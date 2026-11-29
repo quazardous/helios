@@ -167,6 +167,13 @@ Recommended, not decided: all placement is egui-pop's (the layout layer
 grown out of its `UiPop` layout-by-role helpers; egui_stack and egui_fit
 stay separate solvers reached only through egui-pop). The analysis and
 its slices: docs/design/ui-responsibilities.md.
+Symbols with tooltips, not redundant text (2026-11-29, decided): a state
+or condition (a node offline, a disk unplugged, a photo offline, a backup
+short, a fetch in progress) shows as an icon from the registry, one symbol
+per kind of state, with its reason in plain words in the tooltip and as
+its accessible name; a progress state is the icon with a compact ring or
+bar. On-screen text is for actions and details. The rule is in
+docs/gui.md ("Symbols with tooltips, not redundant text").
 The design criterion of egui_hud and the controls layer (2026-11-24,
 decided): a feature must reduce what an agent composing a workshop has to
 know (the presentation decisions it writes, the rules for one control, the
