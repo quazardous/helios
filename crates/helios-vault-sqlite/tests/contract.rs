@@ -10,6 +10,11 @@ fn the_sqlite_store_passes_the_contract() {
     contract::check(|| SqliteStore::in_memory().unwrap());
 }
 
+#[test]
+fn the_sqlite_store_passes_the_virtual_folder_contract() {
+    contract::check_vfolders(|| SqliteStore::in_memory().unwrap());
+}
+
 /// On a file, the vault reads through connections of their own beside
 /// its writer: every rule of the contract still holds.
 #[test]

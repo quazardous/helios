@@ -509,6 +509,7 @@ pub(crate) fn field_message(name: &str) -> Message {
         "flag" => Message::new("gui-rule-field-flag", "flag"),
         "folder" => Message::new("gui-rule-field-folder", "folder"),
         "album" => Message::new("gui-rule-field-album", "album"),
+        "vfolder" => Message::new("gui-rule-field-vfolder", "virtual folder"),
         "captured" => Message::new("gui-rule-field-captured", "capture date"),
         "import" => Message::new("gui-rule-field-import", "import session"),
         "imported" => Message::new("gui-rule-field-imported", "import date"),

@@ -2566,6 +2566,7 @@ gui-rule-field-imported = import date
 gui-rule-field-iso = ISO
 
 gui-rule-field-keyword = keyword
+gui-rule-field-vfolder = virtual folder
 
 gui-rule-field-label = colour label
 

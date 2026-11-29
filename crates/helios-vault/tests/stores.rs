@@ -9,6 +9,11 @@ fn the_memory_store_passes_the_contract() {
 }
 
 #[test]
+fn the_memory_store_passes_the_virtual_folder_contract() {
+    contract::check_vfolders(MemoryStore::default);
+}
+
+#[test]
 fn a_journal_in_the_memory_vault_passes_the_journal_contract() {
     use helios_vault::journal::VaultJournal;
     helios_journal::contract::check(|| {

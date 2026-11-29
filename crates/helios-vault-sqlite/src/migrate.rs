@@ -173,6 +173,32 @@ CREATE TABLE photo_files (
 CREATE INDEX photo_files_photo ON photo_files (photo);
 ",
     },
+    Migration {
+        version: 9,
+        name: "virtual folders",
+        // The Library's own tree (`docs/design/library.md`, virtual
+        // folders), apart from the folders on disk (`folders`): one root,
+        // id 1, and photos linked to any number of folders. The tree of a
+        // library made before is built from its photos' places when it
+        // opens (`helios_library::vfolders::seed`), not here: the step
+        // knows no volume nor library folder.
+        sql: "
+CREATE TABLE vfolders (
+    id       INTEGER PRIMARY KEY,
+    parent   INTEGER REFERENCES vfolders (id),
+    name     TEXT NOT NULL,
+    position INTEGER NOT NULL DEFAULT 0
+);
+CREATE INDEX vfolders_parent ON vfolders (parent);
+INSERT INTO vfolders (id, parent, name, position) VALUES (1, NULL, '', 0);
+CREATE TABLE vfolder_photos (
+    folder INTEGER NOT NULL REFERENCES vfolders (id),
+    photo  TEXT NOT NULL REFERENCES images (id),
+    PRIMARY KEY (folder, photo)
+);
+CREATE INDEX vfolder_photos_photo ON vfolder_photos (photo);
+",
+    },
 ];
 
 /// The image map (`docs/design/image-map.md`): an image is in the Library

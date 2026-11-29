@@ -145,6 +145,12 @@ impl<S: Store> Vault<S> {
     fn walk(&self, changes: &Changes, forward: bool) -> Result<Replayed, String> {
         let done = self.transaction(|store| {
             let mut done = Replayed::default();
+            // Virtual folder links taken back go before the images move,
+            // the folders and links put come after ([`crate::vfolders`]).
+            let (unlinks, tables) = crate::vfolders::walk_order(&changes.documents, forward);
+            for d in unlinks {
+                table_step(store, d, forward, &mut done)?;
+            }
             // A photo-file row goes first, comes back last (module doc).
             for c in &changes.images {
                 let (from, to) = ends(c, forward);
@@ -159,7 +165,11 @@ impl<S: Store> Vault<S> {
                 bring_file(store, &c.image, from, to, &mut done)?;
             }
             // A document is set back only where it still holds the step's.
-            for d in &changes.documents {
+            for d in changes
+                .documents
+                .iter()
+                .filter(|d| !crate::vfolders::is_table(&d.ns))
+            {
                 let (from, to) = if forward {
                     (&d.before, &d.after)
                 } else {
@@ -171,6 +181,9 @@ impl<S: Store> Vault<S> {
                 } else {
                     done.kept += 1;
                 }
+            }
+            for d in tables {
+                table_step(store, d, forward, &mut done)?;
             }
             Ok(done)
         })?;
@@ -193,6 +206,31 @@ impl<S: Store> Vault<S> {
             );
         }
     }
+}
+
+/// A virtual folder's row or link set back where it still holds the
+/// step's, and where the store takes it: a folder that has gained a
+/// folder or a photo since is not removed, a link to a photo gone is not
+/// made; both are kept. The store refuses them before writing anything.
+fn table_step<S: Store>(
+    store: &mut S,
+    d: &DocumentChange,
+    forward: bool,
+    done: &mut Replayed,
+) -> Result<(), String> {
+    let (from, to) = if forward {
+        (&d.before, &d.after)
+    } else {
+        (&d.after, &d.before)
+    };
+    if crate::vfolders::current(store, &d.ns, &d.key)? == *from
+        && crate::vfolders::write(store, &d.ns, &d.key, to.as_ref()).is_ok()
+    {
+        done.changed += 1;
+    } else {
+        done.kept += 1;
+    }
+    Ok(())
 }
 
 pub(crate) fn rows_of<S: Store + ?Sized>(
