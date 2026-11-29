@@ -597,7 +597,7 @@ pub fn card_safety<S: Store>(
         }
         // Left this machine from temp: held by the copies it left for.
         let left = locations.iter().any(|l| spool.holds(&l.path));
-        if !local && !(left && met == Some(true)) {
+        if !(local || (left && met == Some(true))) {
             missing += 1;
             continue;
         }
