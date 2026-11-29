@@ -26,7 +26,7 @@ use serde_json::{Value, json};
 
 /// Stands in for `ssh`: forwards the `-L` socket to the remote path, as
 /// `ssh -N -L here:there` does.
-const FAKE_SSH: &str = r#"#!/usr/bin/env python3
+const FAKE_SSH: &str = r"#!/usr/bin/env python3
 import os, socket, sys, threading
 args = sys.argv[1:]
 fwd = None
@@ -71,20 +71,20 @@ def serve(client):
 while True:
     client, _ = server.accept()
     threading.Thread(target=serve, args=(client,), daemon=True).start()
-"#;
+";
 
 const SUPPORT: &str = "uuid:nas-backup";
 const SMALL: &str = "uuid:nas-small";
 
 /// The stand-in ssh, written once for the process.
 fn fake_ssh() {
+    use std::os::unix::fs::PermissionsExt;
     static SSH: OnceLock<PathBuf> = OnceLock::new();
     SSH.get_or_init(|| {
         let dir = std::env::temp_dir().join(format!("hl-objssh-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let ssh = dir.join("ssh");
         std::fs::write(&ssh, FAKE_SSH).unwrap();
-        use std::os::unix::fs::PermissionsExt;
         std::fs::set_permissions(&ssh, std::fs::Permissions::from_mode(0o755)).unwrap();
         // SAFETY: set once, before any tunnel of this process starts ssh.
         unsafe { std::env::set_var(helios_inspect::reach::SSH_ENV, &ssh) };
@@ -121,8 +121,8 @@ struct Pair {
 
 impl Pair {
     fn new() -> Self {
-        fake_ssh();
         static N: AtomicU32 = AtomicU32::new(0);
+        fake_ssh();
         // Short: Unix socket paths are limited to about 100 bytes.
         let dir = std::env::temp_dir().join(format!(
             "hl-obj-{}-{}",
