@@ -135,18 +135,53 @@ pub fn is_private(command: &str) -> bool {
 }
 
 /// An egui-pop event as the journal keeps it: a private command's
-/// dispatch with its arguments replaced by [`REDACTED`]; any other event
-/// as it is.
+/// dispatch with its arguments replaced by [`REDACTED`]; a bridge call
+/// running a private command (`commands.run`, the `debug.call` step and
+/// its `.vetoed`, a `debug.call.refused`) with the command's arguments
+/// and the call's error replaced too; any other event as it is.
+///
+/// A call is private when its command is in [`PRIVATE`] or when egui-pop
+/// marked it so (`"private": true`, for any command declared
+/// `.private()`).
 pub fn redact(name: &str, data: Json) -> Json {
-    if name != "command.dispatched" {
-        return data;
-    }
-    match data["command"].as_str() {
-        Some(command) if is_private(command) => {
-            json!({ "command": command, "args": REDACTED, "private": true })
-        }
+    match name {
+        "command.dispatched" => match data["command"].as_str() {
+            Some(command) if is_private(command) => {
+                json!({ "command": command, "args": REDACTED, "private": true })
+            }
+            _ => data,
+        },
+        // The step's events: the call it was asked with under `args`.
+        "debug.call" | "debug.call.vetoed" => redact_call(data, &["args"]),
+        // The refusal: the call's own fields.
+        "debug.call.refused" => redact_call(data, &[]),
         _ => data,
     }
+}
+
+/// A bridge call's event with a private command's arguments replaced by
+/// [`REDACTED`]: the call sits under `at` in `data`; the call's error
+/// (which may name what it was given) goes too.
+fn redact_call(mut data: Json, at: &[&str]) -> Json {
+    let marked = data["private"] == Json::Bool(true);
+    let call = at.iter().fold(&mut data, |d, k| &mut d[*k]);
+    if call["collector"] != "commands" || call["action"] != "run" {
+        return data;
+    }
+    let listed = call["args"]["id"].as_str().is_some_and(is_private);
+    if !(marked || listed) {
+        return data;
+    }
+    if call["args"].is_object() {
+        call["args"]["args"] = Json::from(REDACTED);
+    } else {
+        call["args"] = Json::from(REDACTED);
+    }
+    if let Some(e) = data.get_mut("error") {
+        *e = Json::from(REDACTED);
+    }
+    data["private"] = Json::Bool(true);
+    data
 }
 
 /// A photo's fields that name a file, a person or a place, each with the
@@ -307,6 +342,48 @@ mod tests {
         assert_eq!(redact("command.dispatched", plain.clone()), plain);
         let done = json!({ "command": "library.folder", "result": null });
         assert_eq!(redact("command.done", done.clone()), done);
+    }
+
+    #[test]
+    fn a_bridge_call_running_a_private_command_loses_its_arguments() {
+        let secret = "/home/someone/Pictures/2026";
+        let call = |id: &str| {
+            json!({
+                "collector": "commands",
+                "action": "run",
+                "args": { "id": id, "args": { "path": secret } },
+                "origin": "agent:writer",
+            })
+        };
+        // The step's run, done and failed, listed by Helios.
+        for (key, outcome) in [
+            ("result", json!({ "message": "done" })),
+            ("error", json!(format!("cannot open {secret}"))),
+        ] {
+            let mut data = json!({ "args": call("library.folder") });
+            data[key] = outcome;
+            let r = redact("debug.call", data);
+            assert!(!r.to_string().contains("/home/"), "{r}");
+            assert_eq!(r["private"], true, "{r}");
+            assert_eq!(r["args"]["args"]["id"], "library.folder", "{r}");
+            assert_eq!(r["args"]["args"]["args"], REDACTED, "{r}");
+        }
+        // Marked private by egui-pop (a command it declares private),
+        // vetoed; and refused.
+        let mut vetoed = json!({ "args": call("test.keep"), "by": "kiosk", "reason": "no" });
+        vetoed["private"] = json!(true);
+        let r = redact("debug.call.vetoed", vetoed);
+        assert!(!r.to_string().contains("/home/"), "{r}");
+        let mut refused = call("library.folder");
+        refused["reason"] = json!("read-only");
+        let r = redact("debug.call.refused", refused);
+        assert!(!r.to_string().contains("/home/"), "{r}");
+        assert_eq!(r["args"]["id"], "library.folder", "{r}");
+        // A public command's call and another collector's are kept.
+        let plain = json!({ "args": call("vault.rate"), "result": { "message": "done" } });
+        assert_eq!(redact("debug.call", plain.clone()), plain);
+        let store = json!({ "args": { "collector": "store", "action": "get", "args": { "path": "settings/x" } } });
+        assert_eq!(redact("debug.call", store.clone()), store);
     }
 
     #[test]
