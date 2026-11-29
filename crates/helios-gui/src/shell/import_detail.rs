@@ -267,7 +267,7 @@ impl ImportWindow {
 
     /// The texture of a camera's photo, made once per Commons file; `None`
     /// when its picture does not decode (the drawing stays).
-    fn camera_texture(
+    pub(in crate::shell) fn camera_texture(
         &mut self,
         ctx: &egui::Context,
         photo: &helios_connect::camera_photo::Photo,

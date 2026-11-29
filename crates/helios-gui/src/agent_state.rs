@@ -118,6 +118,11 @@ impl Plugin for AgentState {
     }
 
     fn connect(&mut self, ctx: &mut Ctx<'_>) -> Result<(), PluginError> {
+        // The Settings switch that lets every agent read private data
+        // (`agents.private_without_grant`) lifts egui-pop's own refusal of
+        // the private commands and its journal redaction as well: egui-pop
+        // asks it at each request, so a change applies at once.
+        egui_pop_agent::grants::set_private_allowed(&ctx.app(), crate::privacy::agents_unguarded);
         let late = self.late.clone();
         ctx.collector(
             FnCollector::new(

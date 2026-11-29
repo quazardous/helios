@@ -1483,8 +1483,13 @@ photos' names, paths, titles and tags unmasked and runs a `query` naming
 people or places, `helios.workflow.list` gives the items' file names. Both
 the masking and the query refusal ask one function
 (`privacy::agent_reads_private`), read at each request, so they never
-disagree. egui-pop's own refusal of the commands declared private, and its
-redaction of the journal, still follow the grant.
+disagree. The same switch is egui-pop's private-data hook
+(`egui_pop_agent::grants::set_private_allowed`, set by Helios's agent state
+plugin): on, egui-pop no longer refuses the commands declared private and no
+longer redacts the journal an agent reads (a private command's result);
+off, the grant decides again, from the next request. Helios's own
+redaction of a private command's arguments, made as the journal is written
+(bug reports and the log read it too), holds either way.
 
 **Destructive commands and argument schemas (2026-11-19).** The commands
 that delete or forget data (photos to the trash, albums, keywords,

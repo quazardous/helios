@@ -276,6 +276,10 @@ pub(crate) struct ImportWindow {
     pub(super) camera_photos: helios_connect::camera_photo::CameraPhotos,
     /// Each camera photo's texture, by its Commons file, made once.
     pub(super) camera_textures: std::collections::HashMap<String, egui::TextureHandle>,
+    /// The camera photos the sources' rows show this frame, by the
+    /// source's root: those of [`Self::cameras`] whose photo is ready;
+    /// the others keep their drawing (egui-pop's fallback).
+    pub(super) camera_rows: Vec<(std::path::PathBuf, egui::load::SizedTexture)>,
     /// The imports running and ended during this run (the node's
     /// promises, [`crate::activity::Activity::imports`]): the Import
     /// button waits while one imports the photos it would. Their
@@ -1103,6 +1107,16 @@ impl Shell {
         let mut w = self.import.get_mut();
         w.camera_photos = photos;
         w.camera_textures.clear();
+    }
+
+    /// Whether the import window's row of the source at `path` shows its
+    /// camera's photo (from Wikimedia Commons) in its icon's place.
+    pub fn import_source_shows_photo(&self, path: &Path) -> bool {
+        self.import
+            .get()
+            .camera_rows
+            .iter()
+            .any(|(root, _)| root == path)
     }
 
     /// The library's thumbnail cache: the import window shows the photos
