@@ -706,20 +706,17 @@ pub(crate) mod tests {
             assert_eq!(result["photos"][0]["title"], "Grandma at the lake");
         }
 
-        /// With the agents' privacy check switched off in Settings
-        /// ([`crate::privacy::AGENTS_UNGUARDED`]), the runner withheld
-        /// private data by its grant searches a tag and reads the names.
-        #[test]
-        fn the_privacy_switch_off_lets_an_agent_search_and_read_private_data() {
-            use crate::agent_state::PHOTOS;
+        /// Declares the agents' privacy switch
+        /// ([`crate::privacy::AGENTS_UNGUARDED`]) as the Settings app
+        /// does, off, then sets it to `on`.
+        fn set_unguarded(h: &Harness<'static, App>, on: bool) {
             use egui_pop::model::commands::Origin;
             use egui_pop::model::ids::OwnerId;
             use egui_pop::model::values::{Change, Descriptor, Set, Value};
-            let (mut h, socket, _) = app("photos-unguarded");
             let key = format!("settings/{}", crate::privacy::AGENTS_UNGUARDED);
-            {
-                let store = h.state().handle().store();
-                let mut store = store.lock().unwrap();
+            let store = h.state().handle().store();
+            let mut store = store.lock().unwrap();
+            if store.get(&key).is_none() {
                 store
                     .declare(
                         &OwnerId::from_static("test.settings"),
@@ -727,10 +724,89 @@ pub(crate) mod tests {
                         Descriptor::bool("Agents may read private data", false),
                     )
                     .unwrap();
-                store
-                    .set(Set::new(&key, Change::To(Value::Bool(true)), Origin::User).untracked())
-                    .unwrap();
             }
+            store
+                .set(Set::new(&key, Change::To(Value::Bool(on)), Origin::User).untracked())
+                .unwrap();
+        }
+
+        /// The journal as an agent reads it over the socket, without
+        /// egui-pop's `debug.call` steps, and `library.folder`'s
+        /// `command.done` results in it. A bridge call that changes the
+        /// application is journaled with its arguments, a private
+        /// command's included, whatever the reader's grant: a gap of its
+        /// own, left to a follow-up; the command's own entries are what the
+        /// grant and the switch govern.
+        fn folder_done(h: &mut Harness<'static, App>, socket: &Path) -> (Json, Vec<Json>) {
+            let s = socket.to_path_buf();
+            let client = std::thread::spawn(move || {
+                Client::connect(&s).request("snapshot", json!({ "collector": "journal" }))
+            });
+            let mut read = finish(h, client);
+            if let Some(events) = read["result"]["events"].as_array_mut() {
+                events.retain(|e| e["name"] != "debug.call");
+            }
+            let done = read["result"]["events"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter(|e| e["name"] == "command.done" && e["data"]["command"] == "library.folder")
+                .map(|e| e["data"]["result"].clone())
+                .collect();
+            (read, done)
+        }
+
+        /// The privacy switch on lifts egui-pop's own refusal of a private
+        /// command for an agent whose grant withholds private data, and
+        /// egui-pop's redaction of the journal it reads (the command's
+        /// result); off, both hold again. Helios's own redaction, made as
+        /// the journal is written (the command's arguments, read by bug
+        /// reports and the log too: `privacy::redact`), holds either way.
+        #[test]
+        fn the_privacy_switch_lifts_the_private_refusal_and_the_journal_redaction() {
+            const SECRET: &str = "/home/someone/secret-trip";
+            let (mut h, socket, ran) = app("private-hook");
+            set_unguarded(&h, false);
+            let run_folder = |h: &mut Harness<'static, App>| {
+                let s = socket.clone();
+                let client = std::thread::spawn(move || {
+                    Client::connect(&s).run("library.folder", json!({ "path": SECRET }))
+                });
+                finish(h, client)
+            };
+
+            // Off: refused, as today.
+            let refused = run_folder(&mut h);
+            assert!(refused.get("error").is_some(), "{refused}");
+            assert!(names(&ran).is_empty());
+
+            // On: it runs, and the agent reads its result in the journal.
+            set_unguarded(&h, true);
+            let folder = run_folder(&mut h);
+            assert_eq!(folder["result"]["ok"], true, "{folder}");
+            assert_eq!(names(&ran), ["library.folder"]);
+            h.step();
+            let (journal, done) = folder_done(&mut h, &socket);
+            assert_eq!(done, [json!({ "ok": true })], "{journal}");
+            assert!(!journal.to_string().contains(SECRET), "{journal}");
+
+            // Off again: redacted from the next request, and refused.
+            set_unguarded(&h, false);
+            let (journal, done) = folder_done(&mut h, &socket);
+            assert_eq!(done.len(), 1, "{journal}");
+            assert_ne!(done[0], json!({ "ok": true }), "{journal}");
+            assert!(!journal.to_string().contains(SECRET), "{journal}");
+            assert!(run_folder(&mut h).get("error").is_some());
+        }
+
+        /// With the agents' privacy check switched off in Settings
+        /// ([`crate::privacy::AGENTS_UNGUARDED`]), the runner withheld
+        /// private data by its grant searches a tag and reads the names.
+        #[test]
+        fn the_privacy_switch_off_lets_an_agent_search_and_read_private_data() {
+            use crate::agent_state::PHOTOS;
+            let (mut h, socket, _) = app("photos-unguarded");
+            set_unguarded(&h, true);
             let client = std::thread::spawn(move || {
                 Client::connect(&socket).run(PHOTOS, json!({ "query": "tag:family" }))
             });
