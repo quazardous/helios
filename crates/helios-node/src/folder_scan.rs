@@ -7,8 +7,8 @@
 //!   (`library.scan.now`).
 //! - **Watched** ([`ScanTerms::watch`], on by default): the folders are
 //!   watched (inotify, recursively, through `notify`); the paths touched
-//!   are scanned alone once nothing touched them for [`Scanner::settle`]
-//!   (pass 1 and pass 2 over those files only). The schedule stays the
+//!   are scanned alone, all together, once none was touched for
+//!   [`Scanner::settle`] (pass 1 and pass 2 over those files only). The schedule stays the
 //!   fallback: a watch that cannot start (too many watches) is logged and
 //!   left, and a watch that lost events asks for a full scan.
 //! - **Two passes.** The first only lists and stats: a file the vault
@@ -716,7 +716,7 @@ impl FolderScans {
                             let now = Instant::now();
                             let mut state = lock(&w.0);
                             for p in settling {
-                                state.touched.entry(p).or_insert(now);
+                                state.touched.insert(p, now);
                             }
                         }
                     }
@@ -785,19 +785,16 @@ fn next(s: &Scanner, w: &(Mutex<Wake>, Condvar), next_full: Option<Instant>) -> 
             state.touched.clear();
             return Next::Full;
         }
-        let ripe: Vec<PathBuf> = state
-            .touched
-            .iter()
-            .filter(|(_, t)| now.duration_since(**t) >= s.settle)
-            .map(|(p, _)| p.clone())
-            .collect();
-        if !ripe.is_empty() {
-            for p in &ripe {
-                state.touched.remove(p);
-            }
+        // One debounce over everything touched: the paths are scanned
+        // together once none was touched for the settle window. A folder
+        // moved in and the files written into it right after are scanned
+        // once, not the folder first while its files still settle.
+        let latest = state.touched.values().max().copied();
+        if latest.is_some_and(|t| now.duration_since(t) >= s.settle) {
+            let ripe: Vec<PathBuf> = state.touched.drain().map(|(p, _)| p).collect();
             return Next::Paths(ripe);
         }
-        let settled = state.touched.values().map(|t| *t + s.settle).min();
+        let settled = latest.map(|t| t + s.settle);
         let deadline = match (next_full, settled) {
             (Some(a), Some(b)) => Some(a.min(b)),
             (a, b) => a.or(b),

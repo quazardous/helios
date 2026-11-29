@@ -401,16 +401,20 @@ fn watched_a_new_file_is_imported_once_it_settles_without_the_schedule() {
 
     let new = folder.join("later/new.png");
     tiny(&new, 2);
+    // Imported, and the scan that imported it ended: its counts are the
+    // last ones (the vault has the file before the scan ends).
     assert!(
         until(Duration::from_secs(20), || vault
             .at_path(&new)
             .unwrap()
-            .is_some()),
+            .is_some()
+            && !scans.status().running),
         "the new file imported once it settled"
     );
     let last = scans.status().last.unwrap();
     assert_eq!(last.seen, 1, "only the touched file listed: {last:?}");
     assert_eq!(last.imported, 1, "{last:?}");
+    assert_eq!(last.settling, 0, "{last:?}");
     scans.stop();
     node.stop();
 }
