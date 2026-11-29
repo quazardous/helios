@@ -22,7 +22,9 @@
 //!   left. The steps out of the run are hidden ([`skip_key`]): the
 //!   stepper lists the run's alone.
 //! - [`FOLDER_STEP`] (`init.libraryFolder`): the library folder step
-//!   alone, the health warning's fix; with `path`, sets it at once.
+//!   alone, the health warning's fix; with `path`, sets it at once, and
+//!   a wizard on screen closes (the run ended: its Finish cannot write
+//!   the draft over the folder set).
 //! - [`APPLY`] (`init.apply`): the wizard's finish, the draft's settings
 //!   written through their keeper (the library folder made if missing,
 //!   checked writable with room left).
@@ -395,7 +397,12 @@ impl Shell {
                     if let Err(p) = helios_library::import::check_library_folder(&dir) {
                         let said = self.text(p.message());
                         self.notify(crate::dialogs::Level::Error, Message::plain(said.clone()));
-                        self.init_end();
+                        // A command refused while the wizard is open
+                        // leaves it open, its run going on; from Finish
+                        // (the wizard closed), the run ends.
+                        if !self.init_wizard_open() {
+                            self.init_end();
+                        }
                         return Err(said);
                     }
                     self.set_library_folder(&dir)?;
@@ -428,12 +435,33 @@ impl Shell {
         Ok(json!({ "written": written, "reimported": reimported }))
     }
 
-    /// Ends the run, if one is open: its caller hears the outcome read
-    /// from the settings.
+    /// The setup wizard is on screen.
+    fn init_wizard_open(&self) -> bool {
+        self.core
+            .app
+            .handle()
+            .service(&ADMIN)
+            .and_then(|a| a.wizard_flow())
+            .is_some_and(|f| f.wizard == WIZARD)
+    }
+
+    /// Ends the run, if one is open: the wizard closed when it is still
+    /// on screen (a command such as `init.libraryFolder` with a `path`
+    /// completed the setup: its Finish would write the draft over what
+    /// the command set), then its caller hears the outcome read from the
+    /// settings.
     fn init_end(&mut self) {
         let Some(run) = self.core.init.running.take() else {
             return;
         };
+        if self.init_wizard_open() {
+            let app = self.core.app.handle().clone();
+            if let Some(admin) = app.service(&ADMIN)
+                && let Err(e) = admin.wizard_cancel(&app, true)
+            {
+                log::warn!("init: closing the setup: {e}");
+            }
+        }
         let values = DesktopValues {
             folder: self.init_folder(),
         };
