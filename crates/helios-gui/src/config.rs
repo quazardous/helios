@@ -510,6 +510,7 @@ pub const PLACES: &[(&str, &[&str])] = &[
             "system.cache.states",
             "system.cache.thumbnails",
             "system.cache.textures",
+            helios_node_core::shared::CACHE_MAX,
         ],
     ),
     (

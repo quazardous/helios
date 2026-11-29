@@ -205,6 +205,10 @@ setting-system-cache-textures =
     .description = La mémoire graphique que peuvent occuper les vignettes des grilles ; au-delà, les vignettes hors de vue sont libérées, les plus anciennement vues d’abord, et relues depuis le cache des vignettes quand elles reviennent.
     .label = Textures des vignettes
 
+setting-library-remote-cache-max =
+    .description = L’espace disque que peuvent occuper les originaux récupérés depuis d’autres nœuds (.helios/originals à côté du catalogue) avant d’évincer les moins récemment ouverts.
+    .label = Originaux des autres nœuds
+
 setting-system-cache-thumbnails =
     .description = L’espace disque que le cache des vignettes de la bibliothèque (.helios/thumbs à côté du catalogue) peut utiliser avant d’évincer les vignettes les moins récemment utilisées.
     .label = Cache des vignettes

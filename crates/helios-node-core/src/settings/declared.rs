@@ -45,4 +45,17 @@ pub const SETTINGS: &[Setting] = &[
             integer: true,
         },
     },
+    Setting {
+        key: crate::shared::CACHE_MAX,
+        concern: Concern::Machine,
+        label: "Originals from other nodes",
+        about: "Disk space the originals fetched from other nodes (.helios/originals beside the catalogue) may use before evicting the ones opened least recently.",
+        kind: Kind::Number {
+            min: 1.0,
+            max: 100_000.0,
+            default: crate::shared::DEFAULT_CACHE_MAX_GB,
+            unit: "GB",
+            integer: false,
+        },
+    },
 ];

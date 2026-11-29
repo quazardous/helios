@@ -961,6 +961,16 @@ pub fn render_thumbnails<S: Store>(
     Ok(made)
 }
 
+/// The setting that limits [`Originals`], in GB.
+pub const CACHE_MAX: &str = "library.remote.cache_max";
+/// [`CACHE_MAX`]'s default: 20 GB.
+pub const DEFAULT_CACHE_MAX_GB: f64 = 20.0;
+
+/// [`CACHE_MAX`]'s value (GB) in bytes, at least 1 MB.
+pub fn cache_max_bytes(gb: f64) -> u64 {
+    (gb.max(0.001) * 1e9) as u64
+}
+
 /// The local cache of originals fetched from other nodes: its folder
 /// and its size limit in bytes, kept by evicting the file used least
 /// recently.

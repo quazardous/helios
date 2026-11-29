@@ -110,6 +110,7 @@ mod quick_open;
 mod quick_settings;
 mod quit;
 mod raw_front;
+mod remote_open;
 mod report;
 mod reset;
 mod reset_reimport;
