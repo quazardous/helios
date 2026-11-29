@@ -157,6 +157,62 @@ pub struct Volume {
     /// against deletion, corruption or theft.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub raid: bool,
+    /// What the user set on it as a backup support (a headless node's
+    /// config seeds it, `docs/design/network-backup.md`, section 2): its
+    /// quota, class and preference. Only recorded for now:
+    /// placement does not read it yet.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub support: Option<SupportTerms>,
+}
+
+/// A support's terms: how much of it Helios may fill, how safe it is,
+/// and whether it is preferred among supports of equal class.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SupportTerms {
+    /// Bytes Helios may fill; `None`: no limit set.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub quota: Option<u64>,
+    /// How safe it is.
+    #[serde(default)]
+    pub class: SupportClass,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub preferred: bool,
+}
+
+/// How safe a support is: `unsafe` (a USB stick, a card), `normal` (a
+/// PC disk, the default), `protected` (ZFS or RAID).
+#[derive(
+    Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize,
+)]
+#[serde(rename_all = "lowercase")]
+pub enum SupportClass {
+    Unsafe,
+    #[default]
+    Normal,
+    Protected,
+}
+
+impl SupportClass {
+    /// Its name in a config file.
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Unsafe => "unsafe",
+            Self::Normal => "normal",
+            Self::Protected => "protected",
+        }
+    }
+
+    /// The class a config names.
+    pub fn parse(text: &str) -> Result<Self, String> {
+        match text {
+            "unsafe" => Ok(Self::Unsafe),
+            "normal" => Ok(Self::Normal),
+            "protected" => Ok(Self::Protected),
+            other => Err(format!(
+                "unknown support class `{other}`: unsafe, normal or protected"
+            )),
+        }
+    }
 }
 
 impl Volume {
@@ -203,6 +259,7 @@ impl Volume {
             has_dcim: false,
             off_site: false,
             raid: false,
+            support: None,
         }
     }
 

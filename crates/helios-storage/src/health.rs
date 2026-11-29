@@ -226,6 +226,7 @@ mod tests {
             has_dcim: false,
             off_site: false,
             raid: false,
+            support: None,
         }
     }
 

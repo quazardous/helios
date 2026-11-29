@@ -51,6 +51,7 @@ pub mod commands;
 pub use helios_library::darktable;
 pub mod connect;
 pub mod logger;
+pub mod node_config;
 /// The calibration's commands (`helios_node_core::calibrate`).
 pub use helios_node_core::calibrate;
 /// Reads at scale through cursors (`helios_node_core::cursor`).
