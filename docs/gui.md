@@ -234,6 +234,41 @@ from there.
 
 - Unit tests check every name resolves, Phosphor ones included, and that
   every panel has one.
+### Symbols with tooltips, not redundant text (2026-11-29)
+
+A rule for every screen (decided by the owner, 2026-11-29): a state or a
+condition is a talking symbol, not a line of text.
+
+- **A state shows as a registry icon** (see Icons above), its reason in
+  plain words in the icon's **tooltip**. A node offline, a disk
+  unplugged, a photo offline, a backup short of its level, a fetch in
+  progress: each is a symbol on the row, the tile or the status bar.
+- **Each kind of state has its own symbol**, never shared with another:
+  a plug for an unplugged disk, a struck-through server or network
+  glyph for an offline node.
+- **Progress** is the state's icon with a compact progress ring or bar;
+  the details (what, how far, how long left) are in the tooltip.
+- **On-screen text is for actions and details**: a Reconnect button, a
+  path, a count the user acts on. It does not repeat what the symbol
+  already says.
+- **Accessibility**: the symbol's AccessKit name is the tooltip's
+  reason, so a screen reader and an agent read the same words a pointer
+  hover shows. Colour is never the only carrier (the shape differs).
+- **Background work never pops up** (as before): what needs the user
+  waits in the Decisions panel, the status bar carries an indicator,
+  and a run ends with one recap toast.
+
+Three examples:
+
+| State | Symbol | Tooltip (and AccessKit name) |
+|---|---|---|
+| A node offline | a struck-through network glyph on the node's row | "NAS offline: last seen today at 08:12; its copies still count" |
+| A disk unplugged | a plug on the disk's row and on its photos' tiles | "Photos-2023 unplugged: plug it in to open these photos" |
+| A fetch in progress | the source's icon with a small progress ring | "Fetching from Google Photos: 120 of 312, about 2 min left" |
+
+egui-pop carries the same guideline for its widgets (its indicators
+guide), with the icon by name and the tooltip API.
+
 ### Undo and the History panel (2026-10-28)
 
 Helios's kernel owns the undo (egui-pop's ADR 0014, `docs/design/undo.md`):

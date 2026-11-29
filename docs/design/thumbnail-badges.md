@@ -221,6 +221,10 @@ First icons proposed (all in egui-phosphor 0.14):
 
 ## 5. Accessibility and agents
 
+- Badges follow the global rule "Symbols with tooltips, not redundant
+  text" ([gui.md](../gui.md#symbols-with-tooltips-not-redundant-text-2026-11-29)):
+  a symbol per kind of state, its reason in the tooltip and as its
+  accessible name.
 - Every badge has a name. A cell's accessible name is the photo's name
   followed by the names of its badges shown (as the file browser does
   already, now for the library grid too). A clickable badge is its own
