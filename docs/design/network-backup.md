@@ -2,8 +2,9 @@
 
 Status: **decided** (2026-11-29) by the owner; this note writes the
 decisions up and orders the work. It describes the code on `next` as of
-that date. Section 13 lists the questions the code raises that the
-decisions do not settle yet.
+that date. The owner replaced summed durability scores with levels made
+of conditions on 2026-11-29; section 13 records the technical decisions
+taken since and the questions still open.
 
 Related notes: [sync.md](sync.md) (replicas, change log, transport,
 object transfer, reclaim), [node-client-split.md](node-client-split.md)
@@ -20,11 +21,12 @@ backup strategy belongs to the network of nodes, not to one desktop with
 a share mounted on it.
 
 Each node declares the **supports** it sees. Each support has a
-**durability score**. A photo's score is the sum of the scores of the
-supports holding a verified copy of it, the original included. The
-strategy is an ordered list of **rules**: a Library query, a minimum
-score and a target score. Copies go toward the most durable support with
-room. When space runs short, Helios frees it in a fixed order and never
+**class**: `unsafe`, `normal` or `protected`. The strategy is an ordered
+list of **rules**: a Library query, a **minimum** and a **target**. Each
+level is a set of alternatives, and each alternative asks for a number of
+verified copies per class, the original included. A photo meets a level
+when one of its alternatives holds. Copies go first to protected supports
+with room. When space runs short, Helios frees it in a fixed order and never
 goes below a photo's minimum. Background jobs never pop up a question:
 what needs the user waits in a **Decisions panel**.
 
@@ -42,11 +44,16 @@ A **support** is a place a node can write copies to:
 
 Each support has:
 
-- a **role**: safe (copies there count) or not (a scratch disk, a card);
+- a **class**, which says how much a copy there is worth:
+  - `unsafe`: a USB stick, a card, a scratch disk. A copy there never
+    counts;
+  - `normal`: a PC disk, an external disk. The default;
+  - `protected`: the support already protects its data (ZFS or RAID, a
+    NAS with redundancy). A volume's RAID or ZFS flag only seeds this
+    class; the user sets it;
+- an **off-site** mark, for rules that ask for a copy away from home;
 - a **quota**: how much of it Helios may fill;
-- a **durability score**, a small whole number. For example a USB stick
-  0, a PC disk 1, a NAS on ZFS or RAID 2;
-- a **preference** among supports of equal score.
+- a **preference** among supports of the same class.
 
 These options are **library-wide data**, kept in the vault and editable
 from any node. A node's own config file only seeds them the first time
@@ -56,18 +63,30 @@ Known nodes, their supports and the verified copies on them persist in
 the vault. They **keep counting while the node is offline**: a NAS that
 is switched off still holds its copies.
 
-## 3. Scores and rules
+## 3. Levels and rules
 
-**A photo's score** is the sum of the durability scores of the supports
-holding a verified copy, the original included. Two copies on one
-physical drive count once, as today.
+Copies differ in quality, so they are not summed. A level is a **union
+of conditions**.
+
+**A photo's copies** are its verified copies, the original included: the
+original counts as a copy on its own support. Each is counted under its
+support's class. Two copies on one physical drive count once, as today,
+and a disk seen by two nodes counts once (section 13, decision 4). Copies
+on `unsafe` supports and low-res copies (section 6) are not counted.
+
+**A level** (a rule's minimum or its target) is a set of
+**alternatives**, read as OR. Each alternative is a set of copy counts
+per class, read as AND, for example `1 × normal + 1 × protected`. An
+alternative may add a condition on the supports, such as "at least one
+copy on a support marked off-site". A photo **meets** a level when at
+least one of its alternatives is satisfied by the photo's copies.
 
 **The strategy** is an ordered list of rules. Each rule has:
 
 - a Library query, in the search grammar (`rating:>=4`,
   `captured:<2015`, `flag:reject`);
-- a **minimum** score: below it the photo is at risk;
-- a **target** score: what the strategy works toward when there is room;
+- a **minimum**: below it the photo is at risk;
+- a **target**: what the strategy works toward when there is room;
 - what its copies hold (section 6).
 
 The first rule whose query matches a photo wins. A default rule, last,
@@ -75,38 +94,54 @@ catches the rest. The owner's examples:
 
 | Rule | Query | Minimum | Target | Why |
 |---|---|---|---|---|
-| Preferred | `rating:>=4` | 3 | 4 | the best photos get the most copies |
-| Old | `captured:<2015` | 2 | 2 | one NAS copy is enough; the original may live only on the NAS |
-| Rejected | `flag:reject` | 1 | 1 | the original alone is enough |
-| Default | (all) | 2 | 3 | the original plus one copy (the PC's second disk), then a NAS copy |
+| Favourites | `rating:>=4` | as the default | `2 × normal + 1 × protected` | the best photos get the most copies |
+| Old | `captured:<2015` | `1 × protected` OR `2 × normal` | the same | one NAS copy is enough; the original may live only on the NAS |
+| Rejected | `flag:reject` | `1 × normal` | the same | the original alone is enough |
+| Default | (all) | `2 × normal` OR `1 × protected` | `1 × normal + 1 × protected` OR `2 × protected` | the original plus a second disk, or one NAS copy; then the PC and the NAS |
+
+**Open (owner):** may an alternative require distinct machines, for
+example "2 × normal on 2 nodes", so that two disks of one PC do not
+satisfy it? Not decided.
 
 ## 4. Placement
 
-Copies go toward the **most durable support with room**: from the PC to
-the NAS, not from the NAS to the PC. Among equal scores, the preference
-decides. Quotas are filled toward each photo's target, at-risk photos
-(below their minimum) first. A full support is skipped, and the
-shortfall is reported: "38 photos below their minimum: no safe support
-has room".
+For a photo below a level, placement looks at that level's unmet
+alternatives and picks the one that needs the **fewest new copies**.
+Among those, it prefers the one that uses **protected supports with
+room**: copies go from the PC to the NAS, not from the NAS to the PC.
+Among supports of one class, the preference decides. Quotas are filled
+toward each photo's target, at-risk photos (below their minimum) first.
+A full support is skipped, and the shortfall is reported: "38 photos
+below their minimum: no safe support has room".
 
-**The owner's worked example.** A PC with two disks, and a NAS.
+**The owner's worked example.** A PC with two `normal` disks, and a
+`protected` NAS; the default rule.
 
-1. P1 is imported on disk 1 (score 1). The default rule asks for 2.
-2. A copy on disk 2 brings P1 to 2: its minimum is met.
-3. A copy on the NAS brings P1 to 4: its target of 3 is passed.
-4. Later disk 2 fills. A new photo P2 sits at 1, below its minimum.
-5. P1's copy on disk 2 is deleted to make room for P2's copy. P1 stays
-   at 3 (disk 1 plus the NAS), above its minimum, **even while the NAS is
-   offline**: the NAS's copy keeps counting until the NAS is declared
-   lost (section 7).
+1. P1 is imported on disk 1: one normal copy. Its minimum is not met.
+2. Both minimum alternatives need one more copy; `1 × protected` uses
+   the NAS, so P1 is copied there. That one copy meets the minimum and
+   the target (`1 × normal + 1 × protected`).
+3. If the NAS is out of reach, P1 is copied to disk 2 instead
+   (`2 × normal`): the minimum is met, and the NAS copy follows when the
+   NAS returns. The disk 2 copy is then surplus (section 5).
+4. Later disk 2 fills. A new photo P2 has one normal copy, below its
+   minimum, and the NAS is out of reach.
+5. P1's copy on disk 2 is surplus and is deleted to make room for P2's
+   copy. P1 still meets its target (disk 1 plus the NAS), **even while
+   the NAS is offline**: the NAS's copy keeps counting until the NAS is
+   declared lost (section 7). Whether that deletion may rely on an
+   offline copy is still open (section 13, question 8).
 
 ## 5. Space pressure
 
 When a support runs short, Helios frees space in this order. Each step
 runs only when the one before is not enough.
 
-**(a) Surplus copies.** Delete copies above a photo's minimum. Never
-below the minimum, and never a photo's last verified copy.
+**(a) Surplus copies.** A copy is **surplus** when, without it, at least
+one alternative of the photo's minimum is still satisfied. Copies whose
+removal also keeps the target met go first. Never remove the last copy
+of a class that the remaining alternative still needs, and never a
+photo's last verified copy.
 
 **(b) Degrade.** Keep the photo, in a lighter form:
 
@@ -135,14 +170,16 @@ Two settings say whether a step asks first:
 ## 6. What a copy holds
 
 A rule says what its copies hold: **full** (every file of the photo),
-**raw only**, **JPEG only**, or **low res**. A low-res copy counts toward
-a "kept for viewing" level, not toward durability: a photo with only
-low-res copies is viewable, not backed up, and its score does not rise.
+**raw only**, **JPEG only**, or **low res**. A low-res copy counts only
+toward a "kept for viewing" level, never toward a rule's minimum or
+target: a photo with only low-res copies is viewable, not backed up.
+The low-res version is a durable file role of the photo,
+`rendition:low` (section 13, decision 6).
 
 ## 7. Disaster: a support or a node lost
 
-The user **declares** a support or a node lost. Its copies count 0 at
-once, and the strategy rebuilds them elsewhere, at-risk photos first.
+The user **declares** a support or a node lost. Its copies stop counting
+at once, and the strategy rebuilds them elsewhere, at-risk photos first.
 
 The declaration:
 
@@ -175,8 +212,8 @@ says `ask`, the job does not stop on a dialog: the question becomes a
 ## 9. The Storage page
 
 The Storage page lists every known node's supports, grouped by node. A
-support of an offline node is greyed out and still editable: role,
-durability, quota, preference, "declare lost". Edits are library-wide
+support of an offline node is greyed out and still editable: class,
+off-site mark, quota, preference, "declare lost". Edits are library-wide
 data, so they reach the node when it comes back.
 
 ## 10. Browsing while a node is offline
@@ -239,11 +276,15 @@ Authentication and encryption are SSH's.
 
 - **The strategy.** Today one `Strategy` (`copies`, `destinations`,
   `off_site_required`, `triggers`) counts backup copies besides the
-  library copy. It becomes an ordered list of rules with scores, and the
-  original counts.
+  library copy. It becomes an ordered list of rules whose levels are
+  alternatives of copies per class, and the original counts.
 - **Roles.** Today only the backup and archive roles count, and the
-  library copy never does. Now a support is safe or not, and every safe
-  support counts with its score, the original's included.
+  library copy never does. Now every support has a class, and every copy
+  on a `normal` or `protected` support counts under its class, the
+  original's included.
+- **RAID.** Today a volume marked `raid` counts as one copy, on purpose
+  (redundancy does not guard against deletion). It still counts as one
+  copy, now of class `protected`; the flag only seeds the class.
 - **Deletion.** Today Helios never deletes a copy; sync.md's reclaim is
   a separate, hand-started job that needs live confirmation of the other
   copies. Space pressure (section 5) deletes surplus copies by rule, with
@@ -258,55 +299,51 @@ part file and hash) for copies made on another node, and the replicated
 documents for supports and verified copies (`storage/volumes` and
 `storage/verified` are already on sync's list). It replaces sync.md's
 answer to "only backup and archive roles count" (its question 3) with
-scores, and its reclaim rules (section 7) for surplus copies with
+support classes, and its reclaim rules (section 7) for surplus copies with
 section 5 of this note.
 
-## 13. Open questions
+## 13. Technical decisions and open questions
 
-These come from the code; the owner's decisions do not settle them yet.
+Taken on 2026-11-29, after the owner's model of levels as conditions.
 
 1. **Migrating today's strategy.** A library has at most one `Strategy`
-   with `copies: n`. Proposed: it becomes the default rule with minimum
-   and target both `1 + n` (the original on a score-1 disk, plus n
-   copies), every existing backup or archive volume seeded at score 1.
-   `destinations` (a role or one volume) becomes the preference among
-   supports. `off_site_required` has no place in a score: drop it, keep
-   it as a rule condition, or seed off-site volumes with a higher score?
-2. **The `backup:` filter.** The vault measures every photo against one
-   `Backups` rule (`strategy::rule`, one `copies` number for all photos),
-   which feeds `backup:met`, the badges and "safe to format". With rules,
-   a photo's minimum depends on which rule's query matches it, so the
-   vault filter must take the rule list. A rule's own query must then not
-   use `backup:` (it would depend on itself): refuse that key in rules?
-3. **Safe to format.** Today a card is safe once its photos meet the
-   strategy counting backup copies only. With the original counted, the
-   card must never be the original that counts: a card is never a
-   support, and its photos need their minimum from other supports.
-4. **One disk seen by two nodes.** The NAS's disk is a local volume for
-   the NAS node, and may also be a share mounted on the PC
-   (`VolumeKind::Share`). It must be one support, counted once.
-   `Volume::drive` ties partitions on one machine; it does not tie a
-   share to the disk behind it on another node.
-5. **RAID and scores.** Today a volume marked `raid` counts as one copy,
-   on purpose (redundancy does not guard against deletion). A score of 2
-   for a NAS on ZFS or RAID changes that. Proposed: the `raid` flag only
-   seeds the score, the user sets it.
-6. **Offline copies and deletion.** sync.md (section 7) refuses to remove
+   with `copies: n`. It becomes the default rule with minimum = target =
+   `(1 + n) × normal` (the original plus n copies). Existing Backup and
+   Archive volumes start as `normal`. `destinations` (a role or one
+   volume) becomes the preference among supports. `off_site_required`
+   becomes a condition on each alternative: at least one copy on a
+   support marked off-site.
+2. **The `backup:` filter.** It measures each photo against its own
+   rule (the first rule whose query matches it), which feeds
+   `backup:met`, the badges and "safe to format". A rule's query may not
+   use `backup:` (it would depend on itself): validation refuses it.
+3. **Cards and safe to format.** A card never counts as a copy, nor as
+   the original. A card is safe to format once its photos reach their
+   minimum without it.
+4. **One disk seen by two nodes.** A NAS's disk is a local volume for
+   the NAS node and may also be a share mounted on the PC
+   (`VolumeKind::Share`). It counts once, through a support identity
+   shared across nodes: the `.helios/volume.json` marker, or else the
+   filesystem UUID. (`Volume::drive` only ties partitions on one
+   machine.)
+5. **Sharing the storage data before sync.** Until sync.md's change log
+   (its slices 1 to 4) exists, S2 exchanges only the storage documents
+   (supports, copies, rules) over the link: last writer per key,
+   journaled.
+6. **The low-res version** is a durable file role of the photo,
+   `rendition:low`, beside raw-jpeg-pairs' master and rendering. It is
+   not a cache entry (`thumb.1024`).
+7. **The "keep" album** needs a new album field, added in S4.
+
+Still open, for the owner:
+
+8. **Offline copies and deletion.** sync.md (section 7) refuses to remove
    a copy on the strength of an offline replica's old record; the owner's
-   example deletes P1's disk 2 copy while the NAS is offline. Should a
-   surplus deletion that relies on an offline copy ask for a recent
-   verification (for example within the re-check period), or is "declare
-   lost" enough?
-7. **Sharing the storage data before sync.** Supports, rules and verified
-   copies are library-wide, but the change log of sync.md (its slices 1
-   to 4) is not built. Does S2 wait for it, or exchange only the storage
-   documents over the link, last writer per key, until it lands?
-8. **The low-res version.** Is it a new file role of the photo (beside
-   raw-jpeg-pairs' master and rendering), stored in the library like an
-   original, or a separate object? It is durable, so it is not a cache
-   entry (`thumb.1024`).
-9. **The "keep" album.** Albums carry no such mark today: a new album
-   field, replicated as a register.
+   example deletes P1's disk 2 copy while the NAS is offline. May a PC
+   copy be deleted while the NAS is offline: only if the NAS copy was
+   verified within N days, always, or only while the NAS is online?
+9. **Distinct machines.** May an alternative require copies on distinct
+   machines, for example "2 × normal on 2 nodes" (section 3)?
 
 ## 14. Slices
 
@@ -317,22 +354,23 @@ socket pair.
 - **S0, this note.**
 - **B0, the config.** The headless node's config file and flags
   (section 11), seeding the supports.
-- **S1, scores, rules and quotas on one node.** Durability, quota and
-  preference on volumes; the rule list and its migration; the score and
-  the `backup:` filter against rules; placement toward the target on one
-  node.
+- **S1, classes, rules and quotas on one node.** Class, off-site mark,
+  quota and preference on volumes; the rule list, its levels as
+  alternatives and its migration; meeting a level and the `backup:`
+  filter against rules; placement toward the target on one node.
 - **B1, the link.** The SSH tunnel to a node's socket; two nodes see each
   other.
 - **S2, supports known across nodes.** Nodes and their supports in the
   vault, counted while offline; the lost declaration.
 - **B2, object transfer.** sync.md's `want` / `get`, so a node writes a
   copy it received from another.
-- **S3, network placement.** Copies go from the PC to the NAS by score
+- **S3, network placement.** Copies go from the PC to the NAS by class
   and room; shortfalls reported.
 - **S2b, the Storage page across nodes.** Supports grouped by node,
   greyed out when offline, editable.
 - **S4, space pressure.** Surplus deletion, degrading (JPEG twin, low
-  res), expendable photos; the trash and the journal.
+  res as `rendition:low`), expendable photos and the "keep" album field;
+  the trash and the journal.
 - **S5, the decisions queue and panel.** Pending decisions, grouping,
   remembered refusals, the status-bar indicator, the recap toast,
   `decisions.list` and `decisions.answer`.

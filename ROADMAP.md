@@ -699,18 +699,26 @@ reclaim. Building is parked until sync is needed.
 [docs/design/network-backup.md](docs/design/network-backup.md) makes the
 backup strategy global to the network of nodes (a PC node knows a NAS
 node; not a share mounted on the desktop). Each node declares its
-supports (role, quota, durability score), library-wide and counted while
-the node is offline; a photo's score is the sum of its verified copies'
-supports, the original included; the strategy is an ordered list of
-rules (a Library query, a minimum and a target score). Copies go toward
-the most durable support with room; space pressure frees surplus copies,
+supports (class `unsafe`, `normal` or `protected`, quota), library-wide
+and counted while the node is offline. The strategy is an ordered list of
+rules (a Library query, a minimum and a target); a level is a union of
+conditions, not a summed score: alternatives (OR) of copy counts per
+class (AND), the original counting as a copy, a card never. Placement
+takes the unmet alternative needing the fewest new copies, protected
+supports with room first; space pressure frees surplus copies,
 then degrades (JPEG twin, low-res rendition), then deletes photos marked
 expendable, always through the trash and journaled. A support or node is
 lost only when the user declares it. Background jobs never pop up: what
 needs the user waits in a Decisions panel. A headless NAS node takes one
 config file; the first link is an SSH tunnel to its socket. It replaces
-sync.md's "only backup and archive roles count" with scores. Slices S0
-to S5 and B0 to B7 are in the note.
+sync.md's "only backup and archive roles count" with support classes.
+Slices S0 to S5 and B0 to B7 are in the note. (2026-11-29, decided by the
+owner) Levels as conditions replace the first draft's durability scores;
+the note records the technical decisions (migration of `copies: n` to
+`(1+n) × normal`, `backup:` against each photo's rule, one support
+identity across nodes, `rendition:low`). Not decided: whether an
+alternative may require distinct machines, and whether a PC copy may be
+deleted while the NAS is offline.
 
 (2026-10-11) **Photos are not code.** No semantic merge: two concurrent edits
 simply coexist as two versions, and the user keeps one or both.
