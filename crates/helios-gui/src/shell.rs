@@ -366,8 +366,6 @@ enum Action {
     /// Read a page of a photo's undo history (`photo.history`'s
     /// arguments).
     PhotoHistory(Value),
-    /// Seal the photo's open step (`photo.commit`).
-    PhotoCommit,
     /// Run an import of the history again (`import.history.again`'s
     /// arguments), as whom.
     ImportAgain(Value, Origin),
@@ -3157,6 +3155,21 @@ impl Shell {
                 move |_, _| Ok(lock(&view).clone()),
             )
             .expect("shell commands are declared once");
+        // `photo.commit` seals the open step at once, not at the next
+        // frame: a write made right after it (a script, an agent's
+        // batch) is then a step of its own, and the reply says whether a
+        // step was open (#5258 R7).
+        let values = w.values.clone();
+        registry
+            .register(
+                CommandSpec::new(
+                    "photo.commit",
+                    "Commit the photo's open step: the next change, even to the same module, is a new undo step (changes to the same module amend the open step until then)",
+                    "Values",
+                ),
+                move |_, _| Ok(json!({ "sealed": lock(&values).seal() })),
+            )
+            .expect("shell commands are declared once");
         let (q, later) = (w.queue.clone(), w.later.clone());
         let push = move |a: Action| {
             lock(&q).push((
@@ -4235,14 +4248,6 @@ impl Shell {
             )
             .read_only(),
             Box::new(|a, _| Ok(Action::PhotoHistory(a.clone()))),
-        );
-        add(
-            CommandSpec::new(
-                "photo.commit",
-                "Commit the photo's open step: the next change, even to the same module, is a new undo step (changes to the same module amend the open step until then)",
-                "Values",
-            ),
-            Box::new(|_, _| Ok(Action::PhotoCommit)),
         );
         add(
             CommandSpec::new(
@@ -8171,10 +8176,6 @@ impl Shell {
             Action::ImportWith(args, origin) => return self.import_with(&args, &origin),
             Action::ImportHistory(args) => return self.import_history_list(&args),
             Action::PhotoHistory(args) => return self.photo_history(&args),
-            Action::PhotoCommit => {
-                let sealed = lock(&self.core.values).seal();
-                return Ok(json!({ "sealed": sealed }));
-            }
             Action::ImportAgain(args, origin) => return self.import_again(&args, &origin),
             Action::Activity(args) => {
                 self.open_activity(&args);
