@@ -87,13 +87,12 @@ impl Row {
     /// argument takes (null when it is the scope already).
     fn scope(&self) -> Option<(&'static str, &'static str, String)> {
         match self {
-            Row::Volume { .. } => None,
             Row::Folder { path, .. } => Some((FOLDER_COMMAND, "path", path.clone())),
             Row::Quick { quick, .. } => Some((COLLECTION_COMMAND, "id", quick.id.clone())),
             Row::Album { album, .. } => Some((COLLECTION_COMMAND, "id", album.id.clone())),
             Row::Keyword(path) => Some((KEYWORD_COMMAND, "path", path.clone())),
             Row::Import(id) => Some((IMPORT_SESSION_COMMAND, "id", id.clone())),
-            Row::VFolder(_) | Row::Date(_) => None,
+            Row::Volume { .. } | Row::VFolder(_) | Row::Date(_) => None,
         }
     }
 }
@@ -289,7 +288,7 @@ impl Library {
         if mode != self.explorer() {
             self.set_explorer(mode);
         }
-        ui.separator();
+        ui.divider();
     }
 
     /// The Folders mode: the virtual tree from the Library's root, each
