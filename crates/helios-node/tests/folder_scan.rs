@@ -323,7 +323,7 @@ fn skipped_duplicates_are_known_by_their_stat_and_not_hashed_again() {
         .write(true)
         .open(&touched)
         .unwrap()
-        .set_modified(std::time::SystemTime::now() - Duration::from_secs(3600))
+        .set_modified(std::time::SystemTime::now() - Duration::from_hours(1))
         .unwrap();
     let third = scanner.scan();
     assert_eq!((third.candidates, third.hashed), (1, 1), "{third:?}");
