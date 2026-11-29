@@ -23,7 +23,7 @@ const NETWORK: &str = r#"{
 
 /// Stands in for `ssh`: logs its arguments, then forwards the `-L`
 /// socket to the remote path, as `ssh -N -L here:there` does.
-const FAKE_SSH: &str = r#"#!/usr/bin/env python3
+const FAKE_SSH: &str = r"#!/usr/bin/env python3
 import os, socket, sys, threading
 args = sys.argv[1:]
 fwd = None
@@ -70,12 +70,13 @@ def serve(client):
 while True:
     client, _ = server.accept()
     threading.Thread(target=serve, args=(client,), daemon=True).start()
-"#;
+";
 
 struct Place(PathBuf);
 
 impl Place {
     fn new_named(name: &str) -> Self {
+        use std::os::unix::fs::PermissionsExt;
         // Short: Unix socket paths are limited to about 100 bytes.
         let path = std::env::temp_dir().join(format!("hl-{name}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&path);
@@ -83,7 +84,6 @@ impl Place {
         std::fs::write(path.join("network.json"), NETWORK).unwrap();
         let ssh = path.join("ssh");
         std::fs::write(&ssh, FAKE_SSH).unwrap();
-        use std::os::unix::fs::PermissionsExt;
         std::fs::set_permissions(&ssh, std::fs::Permissions::from_mode(0o755)).unwrap();
         Self(path)
     }
