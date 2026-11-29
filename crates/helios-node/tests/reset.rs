@@ -3,6 +3,9 @@
 //! no terminal and no `--confirm RESET` refuses, a held library lock
 //! (Helios running) refuses, and a confirmed reset puts Helios's folders
 //! aside while every photo stays byte for byte.
+//!
+//! Unix only: the fixture home is found through HOME and the XDG folders.
+#![cfg(unix)]
 
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
@@ -77,7 +80,6 @@ fn said(out: &Output) -> String {
     )
 }
 
-#[cfg(unix)]
 #[test]
 fn the_reset_says_its_plan_asks_for_the_word_and_never_touches_a_photo() {
     let home = Home::new("plan");
@@ -150,7 +152,6 @@ fn the_reset_says_its_plan_asks_for_the_word_and_never_touches_a_photo() {
 
 /// A photo folder inside Helios's own folders refuses the reset, before
 /// anything moves.
-#[cfg(unix)]
 #[test]
 fn a_photo_folder_inside_helios_folders_refuses_the_reset() {
     let home = Home::new("inside");

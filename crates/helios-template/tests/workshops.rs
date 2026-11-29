@@ -82,7 +82,6 @@ fn picture() -> Image {
         if c == 3 {
             1.0
         } else {
-            #[allow(clippy::cast_precision_loss)]
             let v = (x * 3 + y * 5 + i64::from(c)) as f32 / 400.0;
             v
         }

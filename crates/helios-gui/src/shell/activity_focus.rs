@@ -315,7 +315,6 @@ fn kind_icon(kind: &str) -> &'static str {
 }
 
 /// How far `done` of `total` is, from 0 to 1, when the job says.
-#[allow(clippy::cast_precision_loss)]
 fn fraction(state: &State) -> Option<f32> {
     match state {
         State::Running {

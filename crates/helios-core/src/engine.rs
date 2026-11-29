@@ -1269,7 +1269,10 @@ impl Engine {
 
     /// [`Engine::render_content`], taking a [`Hold`] on the full-size steps
     /// into `hold` (when asked) before the render runs.
-    #[allow(clippy::too_many_arguments)]
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "render_content's arguments plus the hold, passed through as they are"
+    )]
     fn render_content_holding<T>(
         &self,
         graph: &Graph,
@@ -2114,7 +2117,10 @@ impl Engine {
     /// the render's scale and its image's extent, then its outputs' inner
     /// nodes shaped (and through them, everything they read). Inner nodes
     /// no output reads are never planned.
-    #[allow(clippy::too_many_arguments)]
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "the planning state and the composite's unit, name, module, params, context and inputs"
+    )]
     fn shape_composite(
         &self,
         p: &mut Planning,

@@ -7,7 +7,10 @@
 //! and the next downloads can be answered as expired
 //! ([`FakePicker::expire_downloads`]), as a base URL past its hour is.
 
-#![allow(dead_code)]
+#![allow(
+    dead_code,
+    reason = "shared by several test targets, each using a part"
+)]
 
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::TcpListener;

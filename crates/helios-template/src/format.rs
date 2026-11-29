@@ -293,7 +293,10 @@ impl ResultsMode {
         Self::ALL.into_iter().find(|m| m.name() == name)
     }
 
-    #[allow(clippy::trivially_copy_pass_by_ref)] // serde's skip_serializing_if takes a reference
+    #[allow(
+        clippy::trivially_copy_pass_by_ref,
+        reason = "serde's skip_serializing_if passes the field by reference"
+    )]
     fn is_thumbnails(&self) -> bool {
         *self == ResultsMode::Thumbnails
     }
@@ -888,7 +891,10 @@ pub enum OnBreach {
 }
 
 impl OnBreach {
-    #[allow(clippy::trivially_copy_pass_by_ref)] // serde's skip_serializing_if
+    #[allow(
+        clippy::trivially_copy_pass_by_ref,
+        reason = "serde's skip_serializing_if passes the field by reference"
+    )]
     fn is_flag(&self) -> bool {
         *self == OnBreach::Flag
     }
@@ -1041,7 +1047,10 @@ pub enum At {
 }
 
 impl At {
-    #[allow(clippy::trivially_copy_pass_by_ref)] // serde's skip_serializing_if
+    #[allow(
+        clippy::trivially_copy_pass_by_ref,
+        reason = "serde's skip_serializing_if passes the field by reference"
+    )]
     fn is_output(&self) -> bool {
         *self == At::Output
     }

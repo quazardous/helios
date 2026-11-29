@@ -299,7 +299,16 @@ jobs:
           shared-key: windows
           # A failing build must not cost the next run a full build.
           cache-on-failure: true
+      # Warnings fail the build here as on Linux: code gated to Unix can
+      # leave helpers unused on Windows, which only this job sees.
+      # RUSTFLAGS is set on this step alone, after the cache step, so the
+      # cache key (it hashes the environment the cache step sees) stays the
+      # same. No clippy step on Windows: clippy checks (metadata only,
+      # through clippy-driver), so it would compile the whole workspace a
+      # second time beside this build instead of reusing it.
       - run: cargo build --locked --workspace --all-targets
+        env:
+          RUSTFLAGS: -D warnings
 
   # Every commit of the push or pull request but its head (the test job
   # gates the head) builds, passes clippy and the tests it touches (the

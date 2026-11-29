@@ -1536,7 +1536,10 @@ fn header_ui(
 ///
 /// Where the photos go is never asked: the source's `download` folder
 /// ([`download_folder`]), shown in its Parameters.
-#[allow(clippy::too_many_arguments)]
+#[allow(
+    clippy::too_many_arguments,
+    reason = "the accounts, connectors and the source's id, header, service and chosen state, plus the translator"
+)]
 pub(crate) fn choose_ui(
     ui: &mut egui::Ui,
     accounts: &mut Accounts,

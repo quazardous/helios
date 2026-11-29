@@ -255,7 +255,7 @@ pub fn listen(ending: Arc<Ending>) -> std::io::Result<()> {
 }
 
 #[cfg(windows)]
-#[allow(unsafe_code)] // Win32: a console handler and a hidden window
+#[allow(unsafe_code, reason = "Win32: a console handler and a hidden window")]
 mod windows {
     use std::sync::{Arc, OnceLock};
     use std::time::Duration;

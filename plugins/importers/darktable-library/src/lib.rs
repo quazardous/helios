@@ -743,7 +743,6 @@ pub fn scan_paged(
     read(&con, data_version, cancelled, progress, warnings, pager)
 }
 
-#[allow(clippy::too_many_lines)]
 fn read(
     con: &Connection,
     data_version: Option<i64>,

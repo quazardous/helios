@@ -498,7 +498,6 @@ fn open_macro(
             .clone()
             .or_else(|| x.composite.as_ref().map(ToString::to_string))
             .unwrap_or_default();
-        #[allow(clippy::cast_precision_loss)]
         let pos = [folded.pos[0] + i as f32 * RANK_STEP, folded.pos[1]];
         let mut node = Node::new(inner(&x.name), kind, inner(&x.name), pos);
         let port = |p: &helios_core::PortSpec| {

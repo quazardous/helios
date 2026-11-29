@@ -31,9 +31,7 @@ fn backlit() -> Image {
         if c == 3 {
             return 1.0;
         }
-        #[allow(clippy::cast_precision_loss)]
         let t = x as f32 / (W - 1) as f32;
-        #[allow(clippy::cast_sign_loss)]
         if (y as u32) < SKY_ROWS {
             0.6 + 0.4 * t
         } else {
@@ -118,7 +116,6 @@ fn each_zone_is_measured_on_its_own_pixels() {
     let image = backlit();
     let sky = &masks["sky"];
     let fg = &masks["foreground"];
-    #[allow(clippy::cast_precision_loss)]
     let sky_share = f64::from(SKY_ROWS) * 100.0 / f64::from(H);
     assert!(
         (zone_share(sky) - sky_share).abs() < 1e-9,

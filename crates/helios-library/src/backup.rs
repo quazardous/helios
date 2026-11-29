@@ -83,7 +83,10 @@ pub struct Report {
     pub stale_offline: BTreeMap<String, u64>,
 }
 
-#[allow(clippy::trivially_copy_pass_by_ref)]
+#[allow(
+    clippy::trivially_copy_pass_by_ref,
+    reason = "serde's skip_serializing_if passes the field by reference"
+)]
 fn is_zero(n: &u64) -> bool {
     *n == 0
 }

@@ -77,7 +77,6 @@ fn inner_values(
     if !x.is_driven() {
         return vec![(x.node.clone(), x.param.clone(), value.clone())];
     }
-    #[allow(clippy::cast_precision_loss)]
     let at = match value {
         Value::Float(v) => *v,
         Value::Int(v) => *v as f64,
@@ -1141,7 +1140,6 @@ impl State {
         if opened.is_empty() {
             if let Some([x, y]) = origin {
                 for (k, n) in file.nodes.iter().enumerate() {
-                    #[allow(clippy::cast_precision_loss)]
                     let dx = 180.0 * k as f32;
                     t.positions.insert(renamed[&n.name].clone(), [x + dx, y]);
                 }

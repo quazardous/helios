@@ -84,7 +84,6 @@ fn window(root: &Path, on: bool) -> Harness<'static, Shell> {
         if c == 3 {
             1.0
         } else {
-            #[allow(clippy::cast_precision_loss)]
             let v = 0.05 + x as f32 / 40.0;
             v
         }

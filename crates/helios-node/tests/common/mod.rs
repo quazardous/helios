@@ -2,7 +2,10 @@
 //! `stability`): a deadline wait, the disks a backup strategy sees, and
 //! the photos with a copy on the backup disk. Each target uses a part.
 
-#![allow(dead_code)]
+#![allow(
+    dead_code,
+    reason = "shared by several test targets, each using a part"
+)]
 
 use std::path::Path;
 use std::time::{Duration, Instant};

@@ -245,7 +245,6 @@ fn ramp(median: f64) -> Image {
     for i in 0..w * h {
         // From a quarter to twice the median, evenly.
         let v = mid * (0.25 + 1.75 * f64::from(i) / f64::from(w * h - 1));
-        #[allow(clippy::cast_possible_truncation)]
         let v = v as f32;
         data.extend_from_slice(&[v, v, v, 1.0]);
     }

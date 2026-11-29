@@ -1992,7 +1992,10 @@ fn node_links(args: &[String]) -> Result<Vec<helios_gui::relay::NodeLink>, Strin
 /// console, so `--version`, `--snapshot` and errors print there; with its
 /// output redirected (a pipe, a file), it writes there as is.
 #[cfg(windows)]
-#[allow(unsafe_code)] // two Win32 calls that take and return plain values
+#[allow(
+    unsafe_code,
+    reason = "two Win32 calls that take and return plain values"
+)]
 fn attach_parent_console() {
     use windows_sys::Win32::Foundation::INVALID_HANDLE_VALUE;
     use windows_sys::Win32::System::Console::{

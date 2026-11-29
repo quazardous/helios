@@ -159,7 +159,10 @@ pub fn daylight_xy(t: f32) -> [f32; 2] {
 
 /// darktable's `CCT_to_xy_blackbody`: (0, 0) out of 1667 to 25000 K.
 /// Its constants as darktable writes them.
-#[allow(clippy::excessive_precision)]
+#[allow(
+    clippy::excessive_precision,
+    reason = "darktable's constants, spelled as darktable writes them"
+)]
 pub fn blackbody_xy(t: f32) -> [f32; 2] {
     let x = if (1667.0..=4000.0).contains(&t) {
         ((-0.266_123_9e9 / t - 0.234_358_9e6) / t + 0.877_695_6e3) / t + 0.179910
@@ -368,7 +371,10 @@ pub fn gamut_mapping(xyz: [f32; 3], compression: f32, clip: bool) -> [f32; 3] {
 /// darktable's `matrice_pseudoinverse` for a 3 x 3 matrix, in single
 /// precision as darktable computes it: through the normal equations. Its
 /// loops kept as darktable writes them, for the same rounding.
-#[allow(clippy::needless_range_loop)]
+#[allow(
+    clippy::needless_range_loop,
+    reason = "darktable's loops kept as written, for the same rounding"
+)]
 fn pseudoinverse(m: &M3) -> M3 {
     let mut work = [[0.0f32; 6]; 3];
     for i in 0..3 {
@@ -501,7 +507,10 @@ pub fn camera_illuminant_xy(context: &Context) -> Option<[f32; 2]> {
 
 /// darktable's `xy_to_CCT` (after Lee's paper): valid in 3000 to 50000 K.
 /// Its constants as darktable writes them.
-#[allow(clippy::excessive_precision)]
+#[allow(
+    clippy::excessive_precision,
+    reason = "darktable's constants, spelled as darktable writes them"
+)]
 pub fn xy_to_cct([x, y]: [f32; 2]) -> f32 {
     let n = (x - 0.3366) / (y - 0.1735);
     -949.86315

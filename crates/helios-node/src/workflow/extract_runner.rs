@@ -498,7 +498,10 @@ impl ExtractRunner {
     /// Works `run` until it finishes or its job is cancelled, then ends
     /// the job and says where the run stands.
     /// `stop` is raised by a cancel, which `cancelled` says.
-    #[allow(clippy::too_many_arguments)]
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "the run, its AI and source, its cancel flags, report and status, each owned by a different caller"
+    )]
     fn work(
         &self,
         id: &str,

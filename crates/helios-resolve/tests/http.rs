@@ -3,7 +3,10 @@
 // The resolver reads its API key from an environment variable, and setting
 // one is unsafe since the 2024 edition. Each test sets its own variable, so
 // no two threads race on the same one.
-#![allow(unsafe_code)]
+#![allow(
+    unsafe_code,
+    reason = "the resolver reads its API key from an environment variable; each test sets its own"
+)]
 
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::TcpListener;
