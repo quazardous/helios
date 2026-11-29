@@ -746,6 +746,13 @@ fn connect(link: &dyn Link) -> Result<BufReader<Box<dyn Duplex>>, Refused> {
     Ok(BufReader::new(link.open()?))
 }
 
+/// Sends a request's header line: a link the node's end closed (a broken
+/// pipe, a reset) is `offline`, as a missing answer is, whichever of the
+/// write or the read sees the cut first.
+fn send(io: &mut BufReader<Box<dyn Duplex>>, header: &Value) -> Result<(), Refused> {
+    write_line(io.get_mut(), header).map_err(|e| Refused::new("offline", format!("no answer: {e}")))
+}
+
 /// An answer line, a refusal turned into an error.
 fn answer(reader: &mut impl BufRead) -> Result<Value, Refused> {
     let value = read_header(reader)
@@ -776,7 +783,7 @@ pub fn have(
     if let Some(support) = support {
         header["support"] = json!(support);
     }
-    write_line(io.get_mut(), &header)?;
+    send(&mut io, &header)?;
     answer(&mut io)
 }
 
@@ -788,7 +795,7 @@ pub fn have(
 /// library).
 pub fn exchange(link: &dyn Link, header: &Value) -> Result<Value, Refused> {
     let mut io = connect(link)?;
-    write_line(io.get_mut(), header)?;
+    send(&mut io, header)?;
     answer(&mut io)
 }
 
@@ -812,8 +819,8 @@ pub fn put(link: &dyn Link, put: &Put<'_>, file: &Path) -> Result<Value, Refused
     let mut source = File::open(file)?;
     let size = source.metadata()?.len();
     let mut io = connect(link)?;
-    write_line(
-        io.get_mut(),
+    send(
+        &mut io,
         &json!({
             "op": PUT, "token": put.token, "hash": put.hash.hex(), "size": size,
             "offset": put.offset, "support": put.support, "path": put.path,
@@ -844,8 +851,8 @@ pub fn get(
     to: &mut impl Write,
 ) -> Result<u64, Refused> {
     let mut io = connect(link)?;
-    write_line(
-        io.get_mut(),
+    send(
+        &mut io,
         &json!({ "op": GET, "token": token, "hash": hash.hex(), "offset": offset }),
     )?;
     let head = answer(&mut io)?;
