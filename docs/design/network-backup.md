@@ -289,6 +289,8 @@ the two nodes talk the protocol they already speak locally.
 Authentication and encryption are SSH's.
 How a node is paired and linked is in
 [protocol.md](../protocol.md), "Linking a NAS node over SSH".
+How photos move between nodes (slice B2) is in the same file,
+"Moving photos between nodes".
 
 ## 12. What is reused, what changes
 

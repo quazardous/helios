@@ -36,6 +36,8 @@ use helios_vault::{Store, Vault};
 use serde_json::{Value, json};
 
 use crate::commands::{CommandSpec, Need, object};
+use crate::objects;
+use helios_vault::ImageId;
 
 /// Pairs with a node and records it.
 pub const ADD: &str = "nodes.add";
@@ -137,6 +139,7 @@ pub fn run<S: Store>(vault: &Vault<S>, id: &str, params: &Value) -> Result<Value
             }
             vault.set_known_node(id, None)?;
             links().close(id);
+            links().close_objects(id);
             Ok(json!({ "removed": id }))
         }
         PING => ping(vault, text("id")),
@@ -162,13 +165,13 @@ pub fn run<S: Store>(vault: &Vault<S>, id: &str, params: &Value) -> Result<Value
 }
 
 /// This vault's identity, minted the first time.
-fn identity<S: Store>(vault: &Vault<S>) -> Result<Value, String> {
+pub(crate) fn identity<S: Store>(vault: &Vault<S>) -> Result<Value, String> {
     vault.node_identity(|| json!({ "vault_id": new_token()[..32], "pairing": new_token() }))
 }
 
 /// Compares two tokens in a time that does not depend on where they
 /// differ.
-fn same(a: &str, b: &str) -> bool {
+pub(crate) fn same(a: &str, b: &str) -> bool {
     a.len() == b.len()
         && !a.is_empty()
         && a.bytes().zip(b.bytes()).fold(0u8, |d, (x, y)| d | (x ^ y)) == 0
@@ -282,6 +285,124 @@ fn ping<S: Store>(vault: &Vault<S>, id: &str) -> Result<Value, String> {
     Ok(answer)
 }
 
+/// A copy a remote node made and verified.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Copy {
+    /// The object's hash.
+    pub hash: ImageId,
+    /// The remote's support holding it.
+    pub support: String,
+    /// Its path on that support.
+    pub path: PathBuf,
+    /// Whether the remote held it already (nothing was sent).
+    pub already: bool,
+    /// The bytes sent: less than the file's size when a cut put resumed.
+    pub sent: u64,
+}
+
+/// The known node `remote`'s reach and pairing token.
+fn remote_of<S: Store>(vault: &Vault<S>, remote: &str) -> Result<(Reach, String), String> {
+    let doc = vault
+        .known_node(remote)?
+        .ok_or_else(|| format!("no known node `{remote}`"))?;
+    let reach = Reach::parse(doc["reach"].as_str().unwrap_or_default())?;
+    let token = vault
+        .node_secret(remote)?
+        .ok_or_else(|| format!("node `{remote}` was never paired"))?;
+    Ok((reach, token))
+}
+
+/// Sends `file` to the known node `remote`, as a copy on its support
+/// `support` at `path` (`Helios Backup/<path in library>`): the copy it
+/// verified and recorded, or the one it held already. A put cut earlier
+/// resumes from what the remote's part file holds.
+///
+/// # Errors
+/// The node cannot be reached or refused (its code and message).
+pub fn push<S: Store>(
+    vault: &Vault<S>,
+    remote: &str,
+    support: &str,
+    path: &Path,
+    file: &Path,
+) -> Result<Copy, String> {
+    let hash = helios_library::import::hash_file(file)?;
+    let (reach, token) = remote_of(vault, remote)?;
+    let socket = objects::UnixLink(links().objects(remote, &reach).map_err(|f| f.reason())?);
+    let refused = |e: objects::Refused| {
+        if e.code == "offline" {
+            links().close_objects(remote);
+        }
+        format!("{remote}: {e}")
+    };
+    let have = objects::have(&socket, &token, &[hash], Some(support)).map_err(refused)?;
+    let offset = have["partial"][hash.hex()].as_u64().unwrap_or(0);
+    let path_text = path.to_string_lossy();
+    let put = objects::Put {
+        token: &token,
+        hash,
+        support,
+        path: &path_text,
+        offset,
+    };
+    let done = objects::put(&socket, &put, file).map_err(refused)?;
+    let already = done["already"] == json!(true);
+    let size = std::fs::metadata(file).map_or(0, |m| m.len());
+    let location = &done["location"];
+    Ok(Copy {
+        hash,
+        support: location["support"].as_str().unwrap_or(support).to_string(),
+        path: location["path"]
+            .as_str()
+            .map_or_else(|| path.to_path_buf(), PathBuf::from),
+        already,
+        sent: if already {
+            0
+        } else {
+            size.saturating_sub(offset)
+        },
+    })
+}
+
+/// Reads the object `hash` from the known node `remote` into the part
+/// file `part`, resuming from what it holds, and checks its hash: the
+/// object's size.
+///
+/// # Errors
+/// The node cannot be reached, refused, the link was cut (the part keeps
+/// what came), or the bytes do not match the hash (the part is removed).
+pub fn fetch<S: Store>(
+    vault: &Vault<S>,
+    remote: &str,
+    hash: &ImageId,
+    part: &Path,
+) -> Result<u64, String> {
+    let (reach, token) = remote_of(vault, remote)?;
+    let socket = objects::UnixLink(links().objects(remote, &reach).map_err(|f| f.reason())?);
+    let mut to = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(part)
+        .map_err(|e| format!("{}: {e}", part.display()))?;
+    let offset = to.metadata().map_or(0, |m| m.len());
+    let size = objects::get(&socket, &token, hash, offset, &mut to).map_err(|e| {
+        if e.code == "offline" {
+            links().close_objects(remote);
+        }
+        format!("{remote}: {e}")
+    })?;
+    to.sync_all().map_err(|e| e.to_string())?;
+    drop(to);
+    if helios_library::import::hash_file(part)? != *hash {
+        let _ = std::fs::remove_file(part);
+        return Err(format!(
+            "{remote}: the bytes received do not hash to {}: the part was removed",
+            hash.hex()
+        ));
+    }
+    Ok(size)
+}
+
 /// Pings every known node every `every`, on a thread of its own, until
 /// the vault is dropped.
 pub fn watch<S: Store + Send + 'static>(vault: &Arc<Vault<S>>, every: Duration) {
@@ -369,6 +490,30 @@ impl Links {
         let here = tunnel.here().to_path_buf();
         tunnels.insert(id.to_string(), tunnel);
         Ok(here)
+    }
+
+    /// Where `reach`'s object socket is reached from here
+    /// (`objects::socket_of`), through a tunnel of its own over SSH.
+    fn objects(&self, id: &str, reach: &Reach) -> Result<PathBuf, Failed> {
+        let objects = match reach {
+            Reach::Local(path) => Reach::Local(objects::socket_of(path)),
+            Reach::Ssh {
+                user,
+                host,
+                port,
+                socket,
+            } => Reach::Ssh {
+                user: user.clone(),
+                host: host.clone(),
+                port: *port,
+                socket: objects::socket_of(socket),
+            },
+        };
+        self.socket(&format!("{id}.objects"), &objects)
+    }
+
+    fn close_objects(&self, id: &str) {
+        self.close(&format!("{id}.objects"));
     }
 
     fn close(&self, id: &str) {

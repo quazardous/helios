@@ -853,7 +853,7 @@ fn settle(part: &Path, dest: &Path) -> Result<bool, String> {
 /// `name.ext`, or `name-1.ext`... when the name is taken by another file.
 /// The path, and whether the copy took it (false when a file there
 /// already holds the image: the part is then removed).
-pub(crate) fn place(
+pub fn place(
     part: &Path,
     dir: &Path,
     name: &str,

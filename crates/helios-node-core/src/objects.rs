@@ -1,0 +1,813 @@
+//! Object transfer between nodes (`docs/design/sync.md`, section 4;
+//! `docs/design/network-backup.md`, slice B2): the bytes of photos, which
+//! the bus and the JSON-RPC control messages never carry.
+//!
+//! A node serves its objects on a socket of its own, beside its command
+//! socket: [`socket_of`] (`<command socket>.objects`). Another node reaches
+//! it the way it reaches the command socket, here or through an SSH
+//! tunnel (`helios_inspect::reach`).
+//!
+//! **The frame.** One request per connection: a JSON header line, then,
+//! for a put, the bytes it announced (`size - offset` of them). The
+//! answer is a JSON line, followed for a get by the bytes it announced
+//! (`length`). Every header carries `token`, the serving node's pairing
+//! token: only a node paired with it (`nodes.add`) holds it.
+//!
+//! - `objects.have` `{hashes, support?}` → `{held, partial}`: the hashes
+//!   this node holds a present copy of, and for `support`, the bytes a
+//!   cut put left in its part file, by hash (where a put resumes).
+//! - `objects.put` `{hash, size, offset, support, path}` + bytes →
+//!   first `{ready, offset}` (or a refusal, or `{already, location}`),
+//!   then, once the bytes are in, `{verified, location}` or a refusal.
+//! - `objects.get` `{hash, offset}` → `{size, offset, length}` + bytes.
+//!
+//! **Where a put lands.** `support` is one of this node's own volumes,
+//! plugged in, strongly identified and writable by Helios
+//! (`helios_storage::strategy::may_write`); `path` is the copy's path on
+//! it, under `Helios Backup/` (the `Helios Backup/<path in library>`
+//! layout), never under the library folder nor a mapped folder; the
+//! support has room for it. The bytes go to a part file in
+//! `Helios Backup/.helios-part/`, hashed with BLAKE3 as they come; the
+//! hash is checked once the part is complete and read back, then the part
+//! is placed with no overwrite (`import::place`: `name-1.ext` when the
+//! name is taken). A part whose hash differs is deleted. The copy is
+//! recorded in this node's vault as a location and a verified copy.
+//!
+//! **Safety.** A put never overwrites, never writes outside
+//! `Helios Backup/`, and refuses a hash this node already holds ("already
+//! have it", with where). A get serves only the files this node's vault
+//! knows as present copies of that hash (originals or Helios copies).
+//! Headers are capped ([`MAX_HEADER`]), objects too ([`MAX_OBJECT`]), and
+//! every read or write on the socket times out ([`IDLE`]).
+
+use std::collections::HashSet;
+use std::fs::{File, OpenOptions};
+use std::io::{self, BufRead, BufReader, Read, Seek, SeekFrom, Write};
+use std::os::unix::net::{UnixListener, UnixStream};
+use std::path::{Component, Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, PoisonError};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+use helios_storage::{Identity, VolumeId, Volumes, registry, strategy};
+use helios_vault::{ImageId, Location, Presence, Store, Vault};
+use serde_json::{Value, json};
+
+/// Which hashes a node holds.
+pub const HAVE: &str = "objects.have";
+/// Sends an object's bytes to a node, from an offset.
+pub const PUT: &str = "objects.put";
+/// Reads an object's bytes from a node, from an offset.
+pub const GET: &str = "objects.get";
+
+/// The node-to-node verbs of the object socket.
+pub const IDS: &[&str] = &[HAVE, PUT, GET];
+
+/// The longest header line taken.
+pub const MAX_HEADER: u64 = 64 * 1024;
+/// The most hashes one `objects.have` asks.
+pub const MAX_HASHES: usize = 1024;
+/// The largest object taken (a raw, a video).
+pub const MAX_OBJECT: u64 = 1 << 40;
+/// How long a read or a write on the socket may wait.
+pub const IDLE: Duration = Duration::from_mins(1);
+/// Room a put leaves free on its support.
+pub const RESERVE: u64 = 64 << 20;
+/// How often the accept loop looks for a stop.
+const ACCEPT_POLL: Duration = Duration::from_millis(50);
+/// The part files' folder, under `Helios Backup/`.
+pub const PART_FOLDER: &str = ".helios-part";
+
+/// The object socket beside the command socket `command`.
+pub fn socket_of(command: &Path) -> PathBuf {
+    let mut path = command.as_os_str().to_owned();
+    path.push(".objects");
+    PathBuf::from(path)
+}
+
+/// A refusal: a stable code and a message.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Refused {
+    pub code: String,
+    pub message: String,
+}
+
+impl Refused {
+    fn new(code: &str, message: impl Into<String>) -> Self {
+        Self {
+            code: code.into(),
+            message: message.into(),
+        }
+    }
+
+    fn answer(&self) -> Value {
+        json!({ "ok": false, "code": self.code, "error": self.message })
+    }
+}
+
+impl std::fmt::Display for Refused {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{} ({})", self.message, self.code)
+    }
+}
+
+impl From<io::Error> for Refused {
+    fn from(e: io::Error) -> Self {
+        Refused::new("io", e.to_string())
+    }
+}
+
+/// What the object server needs besides its vault.
+pub struct Options {
+    /// This machine's volumes, plugged in now: where a support is looked
+    /// for.
+    pub volumes: Arc<dyn Volumes>,
+    /// Folders a put never writes under, besides the library folder: the
+    /// read-only folders the node maps.
+    pub map_dirs: Vec<PathBuf>,
+}
+
+/// The object socket being served; stopped and removed when dropped.
+pub struct Server {
+    path: PathBuf,
+    stop: Arc<AtomicBool>,
+    thread: Option<std::thread::JoinHandle<()>>,
+}
+
+impl Drop for Server {
+    fn drop(&mut self) {
+        self.stop.store(true, Ordering::SeqCst);
+        if let Some(thread) = self.thread.take() {
+            let _ = thread.join();
+        }
+        let _ = std::fs::remove_file(&self.path);
+    }
+}
+
+impl Server {
+    /// The socket served.
+    pub fn path(&self) -> &Path {
+        &self.path
+    }
+}
+
+/// Serves `vault`'s objects on the Unix socket `path`, one thread per
+/// connection.
+///
+/// # Errors
+/// The socket cannot be bound.
+pub fn serve<S: Store + Send + 'static>(
+    vault: Arc<Vault<S>>,
+    options: Options,
+    path: &Path,
+) -> io::Result<Server> {
+    let _ = std::fs::remove_file(path);
+    let listener = UnixListener::bind(path)?;
+    listener.set_nonblocking(true)?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600))?;
+    }
+    let stop = Arc::new(AtomicBool::new(false));
+    let shared = Arc::new(Shared {
+        vault,
+        options,
+        busy: Mutex::new(HashSet::new()),
+    });
+    let thread = {
+        let stop = stop.clone();
+        std::thread::Builder::new()
+            .name("helios-objects".into())
+            .spawn(move || {
+                // Polled, so a drop stops it even once the socket file is gone.
+                while !stop.load(Ordering::SeqCst) {
+                    match listener.accept() {
+                        Ok((stream, _)) => {
+                            if stream.set_nonblocking(false).is_err() {
+                                continue;
+                            }
+                            let shared = shared.clone();
+                            let _ = std::thread::Builder::new()
+                                .name("helios-object".into())
+                                .spawn(move || shared.connection(stream));
+                        }
+                        Err(e) if e.kind() == io::ErrorKind::WouldBlock => {
+                            std::thread::sleep(ACCEPT_POLL);
+                        }
+                        Err(_) => std::thread::sleep(ACCEPT_POLL),
+                    }
+                }
+            })?
+    };
+    Ok(Server {
+        path: path.to_path_buf(),
+        stop,
+        thread: Some(thread),
+    })
+}
+
+struct Shared<S: Store> {
+    vault: Arc<Vault<S>>,
+    options: Options,
+    /// The hashes a put is receiving now: one put per hash at a time.
+    busy: Mutex<HashSet<ImageId>>,
+}
+
+/// Reads one header line, at most [`MAX_HEADER`] bytes.
+fn read_header(reader: &mut impl BufRead) -> Result<Value, Refused> {
+    let mut line = Vec::new();
+    reader.take(MAX_HEADER + 1).read_until(b'\n', &mut line)?;
+    if line.len() as u64 > MAX_HEADER {
+        return Err(Refused::new("header", "the header line is too long"));
+    }
+    if line.is_empty() {
+        return Err(Refused::new(
+            "header",
+            "the connection ended before a header",
+        ));
+    }
+    serde_json::from_slice(&line).map_err(|e| Refused::new("header", format!("not JSON: {e}")))
+}
+
+fn write_line(to: &mut impl Write, value: &Value) -> io::Result<()> {
+    let mut line = serde_json::to_vec(value)?;
+    line.push(b'\n');
+    to.write_all(&line)?;
+    to.flush()
+}
+
+fn now_s() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs())
+}
+
+fn hash_of(header: &Value) -> Result<ImageId, Refused> {
+    ImageId::from_hex(header["hash"].as_str().unwrap_or_default())
+        .map_err(|e| Refused::new("hash", format!("not a BLAKE3 hash: {e}")))
+}
+
+/// The part file of `id` on a support mounted at `mount`.
+fn part_path(mount: &Path, id: &ImageId) -> PathBuf {
+    mount
+        .join(strategy::BACKUP_FOLDER)
+        .join(PART_FOLDER)
+        .join(format!("node-{}", id.hex()))
+}
+
+impl<S: Store> Shared<S> {
+    fn connection(&self, stream: UnixStream) {
+        let _ = stream.set_read_timeout(Some(IDLE));
+        let _ = stream.set_write_timeout(Some(IDLE));
+        self.stream(stream);
+    }
+
+    /// Answers one request on `stream`, whichever transport gave it.
+    fn stream<T: Read + Write>(&self, stream: T) {
+        let mut io = BufReader::new(stream);
+        let answer = match read_header(&mut io) {
+            Ok(header) => self.request(&header, &mut io),
+            Err(refused) => Err(refused),
+        };
+        let writer = io.get_mut();
+        match answer {
+            Ok(Some(answer)) => {
+                let _ = write_line(writer, &answer);
+            }
+            // Already answered (a get's bytes), or the connection was cut.
+            Ok(None) => {}
+            Err(refused) => {
+                log::info!(target: "helios::node", "object request refused: {refused}");
+                let _ = write_line(writer, &refused.answer());
+            }
+        }
+    }
+
+    fn request<T: Read + Write>(
+        &self,
+        header: &Value,
+        io: &mut BufReader<T>,
+    ) -> Result<Option<Value>, Refused> {
+        let identity = crate::nodes::identity(&self.vault).map_err(|e| Refused::new("vault", e))?;
+        if !crate::nodes::same(
+            identity["pairing"].as_str().unwrap_or_default(),
+            header["token"].as_str().unwrap_or_default(),
+        ) {
+            return Err(Refused::new(
+                "unpaired",
+                "this node is not paired with the token presented",
+            ));
+        }
+        match header["op"].as_str().unwrap_or_default() {
+            HAVE => self.have(header).map(Some),
+            PUT => self.put(header, io),
+            GET => self.get(header, io.get_mut()),
+            other => Err(Refused::new("op", format!("no object verb `{other}`"))),
+        }
+    }
+
+    /// A present copy of `id` this node's vault knows, its file there.
+    fn held(&self, id: &ImageId) -> Result<Option<Location>, Refused> {
+        let locations = self
+            .vault
+            .locations(id)
+            .map_err(|e| Refused::new("vault", e))?;
+        Ok(locations
+            .into_iter()
+            .find(|l| l.present() && l.path.is_file()))
+    }
+
+    fn have(&self, header: &Value) -> Result<Value, Refused> {
+        let hashes = header["hashes"].as_array().cloned().unwrap_or_default();
+        if hashes.len() > MAX_HASHES {
+            return Err(Refused::new(
+                "limit",
+                format!("at most {MAX_HASHES} hashes at a time"),
+            ));
+        }
+        let mount = match header["support"].as_str() {
+            Some(support) => Some(self.support(support)?.1),
+            None => None,
+        };
+        let mut held = Vec::new();
+        let mut partial = serde_json::Map::new();
+        for hash in hashes {
+            let id = hash_of(&json!({ "hash": hash }))?;
+            if self.held(&id)?.is_some() {
+                held.push(json!(id.hex()));
+            } else if let Some(mount) = &mount
+                && let Ok(meta) = std::fs::metadata(part_path(mount, &id))
+            {
+                partial.insert(id.hex(), json!(meta.len()));
+            }
+        }
+        Ok(json!({ "ok": true, "held": held, "partial": partial }))
+    }
+
+    /// This node's own support `support`, plugged in and writable: the
+    /// volume and its mount.
+    fn support(&self, support: &str) -> Result<(helios_storage::Volume, PathBuf), Refused> {
+        let mounted = self.options.volumes.volumes();
+        if !mounted.iter().any(|v| v.id.as_str() == support) {
+            return Err(Refused::new(
+                "support",
+                format!("`{support}` is not a support of this node, or is not plugged in"),
+            ));
+        }
+        let known =
+            registry::merged(&self.vault, &mounted).map_err(|e| Refused::new("vault", e))?;
+        let volume = known
+            .into_iter()
+            .find(|v| v.id.as_str() == support)
+            .ok_or_else(|| {
+                Refused::new(
+                    "support",
+                    format!("`{support}` is plugged in but not known to this node's vault"),
+                )
+            })?;
+        strategy::may_back_up_to(&volume).map_err(|e| Refused::new("read-only", e))?;
+        if volume.identified_by == Identity::Weak {
+            return Err(Refused::new(
+                "support",
+                format!(
+                    "{}: known only by its label and size, a copy there would not count",
+                    volume.name
+                ),
+            ));
+        }
+        let mount = volume
+            .mount
+            .clone()
+            .ok_or_else(|| Refused::new("support", format!("{}: not plugged in", volume.name)))?;
+        Ok((volume, mount))
+    }
+
+    /// Where `path` (on the support mounted at `mount`) lands, checked.
+    fn target(
+        &self,
+        volume: &helios_storage::Volume,
+        mount: &Path,
+        path: &str,
+    ) -> Result<PathBuf, Refused> {
+        let rel = Path::new(path);
+        let mut parts = rel.components();
+        let normal = rel.components().all(|c| matches!(c, Component::Normal(_)));
+        let first = parts.next();
+        let second = parts.next();
+        let backup = first
+            == Some(Component::Normal(std::ffi::OsStr::new(
+                strategy::BACKUP_FOLDER,
+            )));
+        if !normal || !backup || second.is_none() || rel.file_name().is_none() {
+            return Err(Refused::new(
+                "path",
+                format!(
+                    "`{path}`: a copy goes under {}/ on its support, as a relative path",
+                    strategy::BACKUP_FOLDER
+                ),
+            ));
+        }
+        if second == Some(Component::Normal(std::ffi::OsStr::new(PART_FOLDER))) {
+            return Err(Refused::new(
+                "path",
+                format!("`{path}`: the part files' folder is not a copy's place"),
+            ));
+        }
+        let target = mount.join(rel);
+        strategy::may_write(volume, &target).map_err(|e| Refused::new("path", e))?;
+        let library = helios_library::import::library_root(&self.vault)
+            .map_err(|e| Refused::new("vault", e))?;
+        if let Some(dir) = library
+            .iter()
+            .chain(&self.options.map_dirs)
+            .find(|dir| target.starts_with(dir))
+        {
+            return Err(Refused::new(
+                "map-dir",
+                format!(
+                    "`{path}` is under {}, a folder this node reads but never writes",
+                    dir.display()
+                ),
+            ));
+        }
+        Ok(target)
+    }
+
+    fn put(
+        &self,
+        header: &Value,
+        io: &mut BufReader<impl Read + Write>,
+    ) -> Result<Option<Value>, Refused> {
+        let id = hash_of(header)?;
+        let size = header["size"]
+            .as_u64()
+            .ok_or_else(|| Refused::new("size", "a put names its size"))?;
+        let offset = header["offset"].as_u64().unwrap_or(0);
+        if size > MAX_OBJECT {
+            return Err(Refused::new(
+                "limit",
+                format!("{size} bytes: objects are at most {MAX_OBJECT} bytes"),
+            ));
+        }
+        if offset > size {
+            return Err(Refused::new("offset", "the offset is past the size"));
+        }
+        let (volume, mount) = self.support(header["support"].as_str().unwrap_or_default())?;
+        let target = self.target(&volume, &mount, header["path"].as_str().unwrap_or_default())?;
+        if let Some(location) = self.held(&id)? {
+            return Ok(Some(json!({
+                "ok": true,
+                "already": true,
+                "verified": true,
+                "location": location_answer(&location),
+            })));
+        }
+        if let Some(free) = volume.free
+            && free.saturating_sub(RESERVE) < size - offset
+        {
+            return Err(Refused::new(
+                "quota",
+                format!(
+                    "{}: no room for {} more bytes ({free} free, {RESERVE} kept free)",
+                    volume.name,
+                    size - offset
+                ),
+            ));
+        }
+        let _busy = Busy::take(&self.busy, id)?;
+        let part = part_path(&mount, &id);
+        let staging = part.parent().unwrap_or(&mount);
+        strategy::may_write(&volume, &part).map_err(|e| Refused::new("path", e))?;
+        std::fs::create_dir_all(staging)?;
+        let had = std::fs::metadata(&part).map_or(0, |m| m.len());
+        if offset > had {
+            return Err(Refused::new(
+                "offset",
+                format!("the part holds {had} bytes, a put resumes at {had} at most"),
+            ));
+        }
+        let mut file = OpenOptions::new()
+            .create(true)
+            .truncate(false)
+            .read(true)
+            .write(true)
+            .open(&part)?;
+        file.set_len(offset)?;
+        // The hash of what the part already holds, then of what comes.
+        let mut hasher = blake3::Hasher::new();
+        file.seek(SeekFrom::Start(0))?;
+        io::copy(&mut (&mut file).take(offset), &mut hasher)?;
+        file.seek(SeekFrom::Start(offset))?;
+        write_line(
+            io.get_mut(),
+            &json!({ "ok": true, "ready": true, "offset": offset }),
+        )?;
+        let mut left = size - offset;
+        let mut buffer = vec![0u8; 1 << 20];
+        while left > 0 {
+            let want = usize::try_from(left.min(buffer.len() as u64)).unwrap_or(buffer.len());
+            let n = match io.read(&mut buffer[..want]) {
+                Ok(0) | Err(_) => {
+                    // Cut: keep what came, for a put that resumes.
+                    file.sync_all()?;
+                    return Ok(None);
+                }
+                Ok(n) => n,
+            };
+            hasher.update(&buffer[..n]);
+            file.write_all(&buffer[..n])?;
+            left -= n as u64;
+        }
+        file.sync_all()?;
+        drop(file);
+        let came = ImageId(helios_core::ContentHash(*hasher.finalize().as_bytes()));
+        let back = helios_library::import::hash_file(&part).map_err(|e| Refused::new("io", e));
+        if came != id || back.as_ref().ok() != Some(&id) {
+            let _ = std::fs::remove_file(&part);
+            return Err(Refused::new(
+                "mismatch",
+                format!(
+                    "the bytes received hash to {}, not {}: the part was removed",
+                    came.hex(),
+                    id.hex()
+                ),
+            ));
+        }
+        let dir = target.parent().unwrap_or(&mount);
+        let stem = target
+            .file_stem()
+            .and_then(|s| s.to_str())
+            .unwrap_or("image");
+        let ext = target.extension().and_then(|e| e.to_str()).unwrap_or("");
+        let (placed, _) = helios_library::import::place(&part, dir, stem, ext, &id)
+            .map_err(|e| Refused::new("io", e))?;
+        let rel = placed
+            .strip_prefix(&mount)
+            .map_err(|_| Refused::new("io", "the copy landed outside its support"))?
+            .to_path_buf();
+        let meta = std::fs::metadata(&placed)?;
+        let modified = meta
+            .modified()
+            .ok()
+            .and_then(|m| m.duration_since(UNIX_EPOCH).ok())
+            .map_or(0, |d| d.as_secs());
+        let now = now_s();
+        let location = Location {
+            path: placed.clone(),
+            size: meta.len(),
+            modified,
+            last_verified: now,
+            volume: Some(volume.id.clone()),
+            rel_path: Some(rel.clone()),
+            presence: Presence::Present,
+        };
+        self.vault
+            .know_image(&placed, id)
+            .map_err(|e| Refused::new("vault", e))?;
+        self.vault
+            .update_locations(&[(id, placed, location.clone())])
+            .map_err(|e| Refused::new("vault", e))?;
+        strategy::record_verified(&self.vault, &id, &volume.id, &rel, now)
+            .map_err(|e| Refused::new("vault", e))?;
+        Ok(Some(json!({
+            "ok": true,
+            "verified": true,
+            "location": location_answer(&location),
+        })))
+    }
+
+    fn get(&self, header: &Value, writer: &mut impl Write) -> Result<Option<Value>, Refused> {
+        let id = hash_of(header)?;
+        let offset = header["offset"].as_u64().unwrap_or(0);
+        let location = self.held(&id)?.ok_or_else(|| {
+            Refused::new(
+                "unknown",
+                format!("this node knows no copy of {}", id.hex()),
+            )
+        })?;
+        let mut file = File::open(&location.path)?;
+        let size = file.metadata()?.len();
+        if offset > size {
+            return Err(Refused::new("offset", "the offset is past the size"));
+        }
+        file.seek(SeekFrom::Start(offset))?;
+        let length = size - offset;
+        write_line(
+            writer,
+            &json!({ "ok": true, "size": size, "offset": offset, "length": length }),
+        )?;
+        io::copy(&mut file.take(length), writer)?;
+        writer.flush()?;
+        Ok(None)
+    }
+}
+
+/// A hash being received, freed when dropped.
+struct Busy<'a> {
+    set: &'a Mutex<HashSet<ImageId>>,
+    id: ImageId,
+}
+
+impl<'a> Busy<'a> {
+    fn take(set: &'a Mutex<HashSet<ImageId>>, id: ImageId) -> Result<Self, Refused> {
+        if !set
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .insert(id)
+        {
+            return Err(Refused::new(
+                "busy",
+                format!("{} is being received already", id.hex()),
+            ));
+        }
+        Ok(Self { set, id })
+    }
+}
+
+impl Drop for Busy<'_> {
+    fn drop(&mut self) {
+        self.set
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .remove(&self.id);
+    }
+}
+
+fn location_answer(location: &Location) -> Value {
+    json!({
+        "support": location.volume.as_ref().map(VolumeId::as_str),
+        "path": location.rel_path,
+    })
+}
+
+// The client side: one request per stream.
+
+/// A byte stream to another node's object service, whatever carries it.
+pub trait Duplex: Read + Write + Send {}
+
+impl<T: Read + Write + Send> Duplex for T {}
+
+/// How a stream to a node's object service is opened: the transport's
+/// part (a Unix socket here or forwarded by SSH today; TLS later). The
+/// object frame knows nothing else of the transport.
+pub trait Link {
+    /// A new stream, its timeouts set.
+    ///
+    /// # Errors
+    /// The node cannot be reached (code `offline`).
+    fn open(&self) -> Result<Box<dyn Duplex>, Refused>;
+}
+
+/// The object service on a Unix socket: a node's own, or the end of an
+/// SSH tunnel forwarding it.
+pub struct UnixLink(pub PathBuf);
+
+impl Link for UnixLink {
+    fn open(&self) -> Result<Box<dyn Duplex>, Refused> {
+        let stream = UnixStream::connect(&self.0)
+            .map_err(|e| Refused::new("offline", format!("{}: {e}", self.0.display())))?;
+        stream.set_read_timeout(Some(IDLE))?;
+        stream.set_write_timeout(Some(IDLE))?;
+        Ok(Box::new(stream))
+    }
+}
+
+/// Answers one request on `stream`, as the object server does: for a
+/// transport that accepts its own connections.
+pub fn answer_stream<S: Store>(vault: &Arc<Vault<S>>, options: Options, stream: impl Read + Write) {
+    Shared {
+        vault: vault.clone(),
+        options,
+        busy: Mutex::new(HashSet::new()),
+    }
+    .stream(stream);
+}
+
+fn connect(link: &dyn Link) -> Result<BufReader<Box<dyn Duplex>>, Refused> {
+    Ok(BufReader::new(link.open()?))
+}
+
+/// An answer line, a refusal turned into an error.
+fn answer(reader: &mut impl BufRead) -> Result<Value, Refused> {
+    let value = read_header(reader)
+        .map_err(|e| Refused::new("offline", format!("no answer: {}", e.message)))?;
+    if value["ok"] == json!(true) {
+        Ok(value)
+    } else {
+        Err(Refused::new(
+            value["code"].as_str().unwrap_or("refused"),
+            value["error"].as_str().unwrap_or("refused"),
+        ))
+    }
+}
+
+/// `objects.have` over `link`.
+///
+/// # Errors
+/// The node cannot be reached, or refused.
+pub fn have(
+    link: &dyn Link,
+    token: &str,
+    hashes: &[ImageId],
+    support: Option<&str>,
+) -> Result<Value, Refused> {
+    let mut io = connect(link)?;
+    let hashes: Vec<String> = hashes.iter().map(ImageId::hex).collect();
+    let mut header = json!({ "op": HAVE, "token": token, "hashes": hashes });
+    if let Some(support) = support {
+        header["support"] = json!(support);
+    }
+    write_line(io.get_mut(), &header)?;
+    answer(&mut io)
+}
+
+/// What a put asks.
+pub struct Put<'a> {
+    pub token: &'a str,
+    pub hash: ImageId,
+    pub support: &'a str,
+    pub path: &'a str,
+    /// Where the bytes start: what the node's part already holds.
+    pub offset: u64,
+}
+
+/// `objects.put` of `file` over `link`: the node's last answer
+/// (`verified` or `already`, and `location`).
+///
+/// # Errors
+/// The node cannot be reached, refused, or the link was cut (a put
+/// resumes from what the part holds, `objects.have`'s `partial`).
+pub fn put(link: &dyn Link, put: &Put<'_>, file: &Path) -> Result<Value, Refused> {
+    let mut source = File::open(file)?;
+    let size = source.metadata()?.len();
+    let mut io = connect(link)?;
+    write_line(
+        io.get_mut(),
+        &json!({
+            "op": PUT, "token": put.token, "hash": put.hash.hex(), "size": size,
+            "offset": put.offset, "support": put.support, "path": put.path,
+        }),
+    )?;
+    let first = answer(&mut io)?;
+    if first["ready"] != json!(true) {
+        return Ok(first);
+    }
+    let offset = first["offset"].as_u64().unwrap_or(put.offset);
+    source.seek(SeekFrom::Start(offset))?;
+    let stream = io.get_mut();
+    io::copy(&mut source.take(size - offset), stream)?;
+    stream.flush()?;
+    answer(&mut io)
+}
+
+/// `objects.get` of `hash` from `offset` over `link`, the bytes appended
+/// to `to`: the object's whole size.
+///
+/// # Errors
+/// The node cannot be reached, refused, or the link was cut.
+pub fn get(
+    link: &dyn Link,
+    token: &str,
+    hash: &ImageId,
+    offset: u64,
+    to: &mut impl Write,
+) -> Result<u64, Refused> {
+    let mut io = connect(link)?;
+    write_line(
+        io.get_mut(),
+        &json!({ "op": GET, "token": token, "hash": hash.hex(), "offset": offset }),
+    )?;
+    let head = answer(&mut io)?;
+    let length = head["length"].as_u64().unwrap_or(0);
+    let copied = io::copy(&mut (&mut io).take(length), to)?;
+    if copied != length {
+        return Err(Refused::new(
+            "cut",
+            format!("the link was cut after {copied} of {length} bytes"),
+        ));
+    }
+    Ok(head["size"].as_u64().unwrap_or(0))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_object_socket_sits_beside_the_command_socket() {
+        assert_eq!(
+            socket_of(Path::new("/srv/helios/node.sock")),
+            PathBuf::from("/srv/helios/node.sock.objects")
+        );
+    }
+
+    #[test]
+    fn a_header_line_is_capped() {
+        let long = vec![b'a'; usize::try_from(MAX_HEADER).unwrap() + 10];
+        let err = read_header(&mut &long[..]).unwrap_err();
+        assert_eq!(err.code, "header");
+        let ok = read_header(&mut &b"{\"op\":\"x\"}\n"[..]).unwrap();
+        assert_eq!(ok["op"], "x");
+    }
+}
