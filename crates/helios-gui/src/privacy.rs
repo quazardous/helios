@@ -210,7 +210,9 @@ pub fn private_terms(rule: &helios_vault::rules::Rule) -> Vec<&'static str> {
     fn walk(rule: &helios_vault::rules::Rule, out: &mut Vec<&'static str>) {
         match rule {
             helios_vault::rules::Rule::Group { rules, .. } => {
-                rules.iter().for_each(|r| walk(r, out));
+                for r in rules {
+                    walk(r, out);
+                }
             }
             helios_vault::rules::Rule::Condition(c) => {
                 if is_private_term(c.field.name) && !out.contains(&c.field.name) {
