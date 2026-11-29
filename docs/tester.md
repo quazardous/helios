@@ -16,7 +16,10 @@ open pull requests into `next`; it works through them and reports.
    request's own `check` first and leaves out one whose lints fail (fix
    them on its branch and gate it again). It merges the rest on a
    temporary branch `gate/<n>-…` from `next`, runs the union of the
-   manifests on the bench box (one build, jobs side by side) beside the
+   manifests on the bench box (one build, jobs side by side; duplicates
+   once, a crate's `test-crate` lines merged into one run per target kind,
+   each filter's pull requests named in the report, a red pointed at the
+   failing filter's pull request or at every one of the run as suspects) beside the
    desktop build of the tested commit, and fast-forwards `next` when
    everything is green. Run it alone on its line, with no filter after it
    (a `| grep` eats its verdict). Hand the wait to Monitor; never block
