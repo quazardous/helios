@@ -1,0 +1,3 @@
+kind: added
+
+A headless node scans the folders its config declares (`[[folders]]` in `node.toml`, `--folder`) and imports their photos on its own, in place by default: the files stay where they are and nothing is written under the folder. It scans at start, then every `[scan] every` (6 hours by default), and on `library.scan.now`; a first pass only stats, then new and changed files are hashed on `[scan] workers` threads at a lower priority. Exact duplicates are skipped. `library.scan.status` gives the last scan's counts. `map_dirs` and `auto_import_dirs` are now deprecated aliases of declared folders imported in place.

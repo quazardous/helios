@@ -4,9 +4,15 @@
 //!
 //! ```toml
 //! library_root = "/srv/photos/library"
-//! map_dirs = ["/srv/photos/archive"]
-//! auto_import_dirs = ["/srv/photos/incoming"]
 //! listen = "/run/helios/node.sock"
+//!
+//! [[folders]]
+//! path = "/srv/photos/archive"
+//! # import = "in-place"   (the default; or "copy")
+//!
+//! [scan]
+//! every = "6h"
+//! workers = 1
 //!
 //! [[supports]]
 //! path = "/mnt/backup"
@@ -20,14 +26,20 @@
 //! ```
 //!
 //! - **Precedence**: a flag wins over the file, the file over the
-//!   defaults; a list given by flags (`--map-dir`, `--support`…) replaces
+//!   defaults; a list given by flags (`--folder`, `--support`…) replaces
 //!   the file's. `--set KEY=VALUE` still wins over every settings layer.
 //! - **Where each value came from** is kept ([`Origin`]) and printed by
 //!   `--print-config` ([`NodeConfig::print`]).
 //! - **Refused** ([`NodeConfig::validate`]): an unknown key, a folder that
 //!   does not exist, a bad quota, a support path that is not a folder, a
-//!   mapped folder overlapping a place Helios writes to (the library root,
-//!   a support): mapped folders are read, never written.
+//!   declared folder overlapping a place Helios writes to (the library
+//!   root, a support): declared folders are read, never written.
+//! - **Declared folders** (`[[folders]]`) are what the node scans and
+//!   imports on its own ([`crate::folder_scan`]): in place by default (the
+//!   file stays where it is, recorded there), or copied into the library.
+//!   `map_dirs` and `auto_import_dirs` (and `--map-dir`,
+//!   `--auto-import-dir`) are deprecated aliases: each of their folders is
+//!   a declared folder imported in place, and a note says so.
 //! - **The supports** become volumes with their role ([`Supports`]): a
 //!   detected volume mounted at the support's path takes the support's
 //!   role, another path is added as a folder volume on the volume holding
@@ -199,6 +211,105 @@ impl Support {
     }
 }
 
+/// How a declared folder's photos come into the library.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum FolderImport {
+    /// Recorded where they are: nothing is copied, nothing written there.
+    #[default]
+    InPlace,
+    /// Copied into the library folder; the folder is still only read.
+    Copy,
+}
+
+impl FolderImport {
+    pub fn parse(text: &str) -> Result<Self, String> {
+        match text {
+            "in-place" => Ok(Self::InPlace),
+            "copy" => Ok(Self::Copy),
+            other => Err(format!("unknown import `{other}`: in-place or copy")),
+        }
+    }
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::InPlace => "in-place",
+            Self::Copy => "copy",
+        }
+    }
+}
+
+/// A folder the node reaches, scans and imports on its own.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Folder {
+    pub path: PathBuf,
+    pub import: FolderImport,
+}
+
+impl Folder {
+    /// A folder imported in place.
+    pub fn in_place(path: impl Into<PathBuf>) -> Self {
+        Self {
+            path: path.into(),
+            import: FolderImport::InPlace,
+        }
+    }
+
+    /// A `--folder` flag's value: `path`, or `path,import=copy`.
+    pub fn parse_flag(text: &str) -> Result<Self, String> {
+        let mut parts = text.split(',');
+        let path = parts.next().unwrap_or_default().trim();
+        if path.is_empty() {
+            return Err(format!("--folder `{text}`: the path comes first"));
+        }
+        let mut folder = Self::in_place(absolute(Path::new(path), None));
+        for part in parts.map(str::trim).filter(|p| !p.is_empty()) {
+            let bad = |e: String| format!("--folder `{text}`: {e}");
+            match part.split_once('=') {
+                Some(("import", v)) => folder.import = FolderImport::parse(v).map_err(bad)?,
+                _ => return Err(bad(format!("unknown key `{part}`: import"))),
+            }
+        }
+        Ok(folder)
+    }
+}
+
+/// When and how hard the node scans its declared folders.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ScanTerms {
+    /// Between two scans (the first one runs at start).
+    pub every: std::time::Duration,
+    /// Threads hashing new files at once.
+    pub workers: usize,
+}
+
+impl Default for ScanTerms {
+    fn default() -> Self {
+        Self {
+            every: std::time::Duration::from_secs(6 * 3600),
+            workers: 1,
+        }
+    }
+}
+
+/// A duration: a number and a unit, `s`, `m`, `h` or `d` (`6h`, `30m`).
+pub fn parse_every(text: &str) -> Result<std::time::Duration, String> {
+    let t = text.trim();
+    let bad = || format!("bad duration `{text}`: a number and s, m, h or d, such as 6h");
+    let split = t.find(|c: char| !c.is_ascii_digit()).ok_or_else(bad)?;
+    let n: u64 = t[..split].parse().map_err(|_| bad())?;
+    let scale = match t[split..].trim() {
+        "s" => 1,
+        "m" => 60,
+        "h" => 3600,
+        "d" => 86_400,
+        _ => return Err(bad()),
+    };
+    if n == 0 {
+        return Err(bad());
+    }
+    Ok(std::time::Duration::from_secs(n * scale))
+}
+
 /// A quota: bytes, or a number with a unit (`2TB`, `500 GB`, `1.5TiB`;
 /// decimal units are powers of 1000, binary ones of 1024).
 pub fn parse_quota(text: &str) -> Result<u64, String> {
@@ -235,8 +346,10 @@ pub fn parse_quota(text: &str) -> Result<u64, String> {
 pub struct Flags {
     pub config: Option<PathBuf>,
     pub library_root: Option<PathBuf>,
-    pub map_dirs: Vec<PathBuf>,
-    pub auto_import_dirs: Vec<PathBuf>,
+    /// `--folder`, and the deprecated `--map-dir` and `--auto-import-dir`.
+    pub folders: Vec<Folder>,
+    /// The deprecated flags given, each a note.
+    pub deprecated: Vec<String>,
     pub supports: Vec<Support>,
     /// `--listen`, or `--socket`.
     pub listen: Option<String>,
@@ -250,13 +363,36 @@ pub struct Flags {
 struct File {
     library_root: Option<PathBuf>,
     #[serde(default)]
+    folders: Option<Vec<FileFolder>>,
+    #[serde(default)]
+    scan: Option<FileScan>,
+    /// Deprecated: `[[folders]]` imported in place.
+    #[serde(default)]
     map_dirs: Option<Vec<PathBuf>>,
+    /// Deprecated: `[[folders]]` imported in place.
     #[serde(default)]
     auto_import_dirs: Option<Vec<PathBuf>>,
     #[serde(default)]
     supports: Option<Vec<FileSupport>>,
     listen: Option<String>,
     settings: Option<toml::Table>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct FileFolder {
+    path: PathBuf,
+    #[serde(default)]
+    import: Option<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct FileScan {
+    #[serde(default)]
+    every: Option<String>,
+    #[serde(default)]
+    workers: Option<usize>,
 }
 
 #[derive(Deserialize)]
@@ -288,8 +424,11 @@ pub struct NodeConfig {
     pub library_root: Sourced<Option<PathBuf>>,
     /// The vault file: `--vault`, else `library.helios` under the root.
     pub vault: Sourced<Option<PathBuf>>,
-    pub map_dirs: Sourced<Vec<PathBuf>>,
-    pub auto_import_dirs: Sourced<Vec<PathBuf>>,
+    /// The declared folders the node scans and imports.
+    pub folders: Sourced<Vec<Folder>>,
+    pub scan: Sourced<ScanTerms>,
+    /// What the setup used that is deprecated, each a note.
+    pub deprecated: Vec<String>,
     pub supports: Sourced<Vec<Support>>,
     /// A socket path or an address (`tcp://…`).
     pub listen: Sourced<Option<String>>,
@@ -340,16 +479,54 @@ impl NodeConfig {
             (None, Some(v)) => Sourced::new(Some(v), Origin::File),
             (None, None) => Sourced::new(None, Origin::Default),
         };
-        let list = |flag: &[PathBuf], file: Option<&Vec<PathBuf>>| {
-            if !flag.is_empty() {
-                Sourced::new(
-                    flag.iter().map(|p| absolute(p, None)).collect(),
-                    Origin::Flag,
-                )
-            } else if let Some(file) = file {
-                Sourced::new(file.iter().map(in_file).collect(), Origin::File)
-            } else {
-                Sourced::new(Vec::new(), Origin::Default)
+        let mut deprecated = flags.deprecated.clone();
+        let folders = if !flags.folders.is_empty() {
+            Sourced::new(flags.folders.clone(), Origin::Flag)
+        } else if file.folders.is_some()
+            || file.map_dirs.is_some()
+            || file.auto_import_dirs.is_some()
+        {
+            let mut out = Vec::new();
+            for f in file.folders.iter().flatten() {
+                let import = match &f.import {
+                    None => FolderImport::InPlace,
+                    Some(i) => FolderImport::parse(i)
+                        .map_err(|e| format!("folder {}: {e}", f.path.display()))?,
+                };
+                out.push(Folder {
+                    path: in_file(&f.path),
+                    import,
+                });
+            }
+            for (key, list) in [
+                ("map_dirs", &file.map_dirs),
+                ("auto_import_dirs", &file.auto_import_dirs),
+            ] {
+                if let Some(list) = list {
+                    deprecated.push(format!(
+                        "{key} is deprecated: write [[folders]] (path = \"…\", import = \"in-place\"); its folders are imported in place"
+                    ));
+                    out.extend(list.iter().map(|p| Folder::in_place(in_file(p))));
+                }
+            }
+            Sourced::new(out, Origin::File)
+        } else {
+            Sourced::new(Vec::new(), Origin::Default)
+        };
+        let scan = match &file.scan {
+            None => Sourced::new(ScanTerms::default(), Origin::Default),
+            Some(s) => {
+                let mut terms = ScanTerms::default();
+                if let Some(every) = &s.every {
+                    terms.every = parse_every(every).map_err(|e| format!("[scan] every: {e}"))?;
+                }
+                if let Some(workers) = s.workers {
+                    if workers == 0 {
+                        return Err("[scan] workers: at least 1".into());
+                    }
+                    terms.workers = workers;
+                }
+                Sourced::new(terms, Origin::File)
             }
         };
         let library_root = pick(
@@ -415,8 +592,9 @@ impl NodeConfig {
             file: flags.config.clone(),
             library_root,
             vault,
-            map_dirs: list(&flags.map_dirs, file.map_dirs.as_ref()),
-            auto_import_dirs: list(&flags.auto_import_dirs, file.auto_import_dirs.as_ref()),
+            folders,
+            scan,
+            deprecated,
             supports,
             listen,
             settings,
@@ -424,7 +602,7 @@ impl NodeConfig {
     }
 
     /// Refuses a setup the node cannot run: a folder missing, a support
-    /// that is not a folder, a mapped folder where Helios writes.
+    /// that is not a folder, a declared folder where Helios writes.
     pub fn validate(&self) -> Result<(), String> {
         let folder = |what: &str, p: &Path| -> Result<(), String> {
             match std::fs::metadata(p) {
@@ -442,16 +620,13 @@ impl NodeConfig {
                 folder("library_root's parent", parent)?;
             }
         }
-        for d in &self.map_dirs.value {
-            folder("map_dirs:", d)?;
-        }
-        for d in &self.auto_import_dirs.value {
-            folder("auto_import_dirs:", d)?;
+        for d in &self.folders.value {
+            folder("folder", &d.path)?;
         }
         for s in &self.supports.value {
             folder("support", &s.path)?;
         }
-        // Mapped folders are read only: no place Helios writes to may lie
+        // Declared folders are read only: no place Helios writes to may lie
         // in one, nor hold one.
         let mut writes: Vec<(&str, &Path)> = self
             .supports
@@ -462,11 +637,11 @@ impl NodeConfig {
         if let Some(root) = &self.library_root.value {
             writes.push(("library_root", root));
         }
-        for map in &self.map_dirs.value {
+        for map in self.folders.value.iter().map(|f| &f.path) {
             for (what, place) in &writes {
                 if place.starts_with(map) || map.starts_with(place) {
                     return Err(format!(
-                        "map_dirs: {} overlaps the {what} {}: a mapped folder is read only, Helios never writes there",
+                        "folder {} overlaps the {what} {}: a declared folder is read only, Helios never writes there",
                         map.display(),
                         place.display()
                     ));
@@ -476,9 +651,9 @@ impl NodeConfig {
         Ok(())
     }
 
-    /// Whether Helios may write at `path`: never under a mapped folder.
+    /// Whether Helios may write at `path`: never under a declared folder.
     pub fn may_write(&self, path: &Path) -> bool {
-        !self.map_dirs.value.iter().any(|m| path.starts_with(m))
+        !self.folders.value.iter().any(|f| path.starts_with(&f.path))
     }
 
     /// The resolved setup, one value a line with where it came from.
@@ -514,25 +689,21 @@ impl NodeConfig {
             self.listen.value.clone(),
             self.listen.origin,
         );
-        let paths = |v: &[PathBuf]| {
-            (!v.is_empty()).then(|| {
-                v.iter()
-                    .map(|p| p.display().to_string())
-                    .collect::<Vec<_>>()
-                    .join(", ")
-            })
-        };
-        one(
-            &mut out,
-            "map_dirs",
-            paths(&self.map_dirs.value),
-            self.map_dirs.origin,
+        let _ = writeln!(
+            out,
+            "folders = {}  ({})",
+            self.folders.value.len(),
+            self.folders.origin.name()
         );
-        one(
-            &mut out,
-            "auto_import_dirs",
-            paths(&self.auto_import_dirs.value),
-            self.auto_import_dirs.origin,
+        for f in &self.folders.value {
+            let _ = writeln!(out, "  {} import={}", f.path.display(), f.import.name());
+        }
+        let _ = writeln!(
+            out,
+            "scan = every={}s workers={}  ({})",
+            self.scan.value.every.as_secs(),
+            self.scan.value.workers,
+            self.scan.origin.name()
         );
         let _ = writeln!(
             out,
@@ -557,6 +728,9 @@ impl NodeConfig {
         for (k, v) in sets {
             let _ = writeln!(out, "set {k} = {v}  (flag)");
         }
+        for note in &self.deprecated {
+            let _ = writeln!(out, "deprecated: {note}");
+        }
         out
     }
 
@@ -570,52 +744,6 @@ impl NodeConfig {
             applied: self.supports.value.clone(),
             node: helios_storage::node(),
         })
-    }
-
-    /// The auto-import folders added to the saved sources' document
-    /// (`user/import-sources`, TOML) when it lacks them, each a folder
-    /// imported when new files appear, confirmed by the config. `None`:
-    /// nothing to add.
-    pub fn import_sources(&self, document: Option<&str>) -> Result<Option<String>, String> {
-        let mut doc: toml::Table = document
-            .unwrap_or_default()
-            .parse()
-            .map_err(|e| format!("{}: {e}", crate::auto_import::SOURCES))?;
-        let sources = doc
-            .entry("source")
-            .or_insert_with(|| toml::Value::Array(Vec::new()));
-        let toml::Value::Array(sources) = sources else {
-            return Err(format!(
-                "{}: `source` is not a list",
-                crate::auto_import::SOURCES
-            ));
-        };
-        let mut added = false;
-        for dir in &self.auto_import_dirs.value {
-            let path = dir.display().to_string();
-            let known = sources
-                .iter()
-                .any(|s| s.get("path").and_then(toml::Value::as_str) == Some(path.as_str()));
-            if known {
-                continue;
-            }
-            let mut source = toml::Table::new();
-            let name = dir
-                .file_name()
-                .map_or_else(|| path.clone(), |n| n.to_string_lossy().into_owned());
-            source.insert("name".into(), name.into());
-            source.insert("path".into(), path.into());
-            source.insert("auto".into(), "new-files".into());
-            // Declared by the node's owner in its config: no window to
-            // confirm the first run in.
-            source.insert("confirmed".into(), "config".into());
-            sources.push(toml::Value::Table(source));
-            added = true;
-        }
-        if !added {
-            return Ok(None);
-        }
-        toml::to_string(&doc).map(Some).map_err(|e| e.to_string())
     }
 }
 

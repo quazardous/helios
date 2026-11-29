@@ -93,7 +93,7 @@ use helios_decision::Book;
 use helios_inspect::control::ControlRequest;
 use helios_inspect::{Inspector, Listen, new_token, serve_inspector, write_token};
 use helios_node::ExportDesc;
-use helios_node::node_config::{Flags as NodeFlags, NodeConfig, Support};
+use helios_node::node_config::{Flags as NodeFlags, Folder, NodeConfig, Support};
 use helios_node::vault_node::{Options as VaultNodeOptions, VaultNode};
 use helios_node::workflow::extract_runner::ExtractRunner;
 use helios_node::workflow::runs::{Context as RunsContext, SharedVault, Workflows};
@@ -310,6 +310,8 @@ struct Node {
     first_export: Option<String>,
     /// Imports into the vault the node owns (`--vault`).
     importer: Option<helios_node::vault_node::Importer>,
+    /// The declared folders' scans (`[[folders]]`), when it has some.
+    scans: Option<helios_node::folder_scan::FolderScans>,
     /// The cursors its clients hold on the vault.
     cursors: helios_node::cursor::Cursors,
     /// The settings layers the node keeps in that vault (`user`,
@@ -867,6 +869,7 @@ mod control {
                 || helios_node::library::handles(verb)
                 || helios_node::calibrate::handles(verb)
                 || helios_node::nodes::handles(verb)
+                || helios_node::folder_scan::handles(verb)
         }
     }
 
@@ -1060,6 +1063,29 @@ mod control {
                     answer
                 }
                 Err(e) => refused(None, &Message::plain(e)),
+            };
+            answer["command"] = json!(id);
+            answer["origin"] = json!(origin);
+            return answer;
+        }
+        if helios_node::folder_scan::handles(id) {
+            if !spec.read_only {
+                node.bus.publish(SOURCE, None, &CommandRan { id, origin });
+            }
+            let mut answer = match &node.scans {
+                None => refused(
+                    None,
+                    &Message::plain(
+                        "the node scans no folder: declare some in its config ([[folders]])",
+                    ),
+                ),
+                Some(scans) => match scans.run(id) {
+                    Ok(mut answer) => {
+                        answer["ok"] = json!(true);
+                        answer
+                    }
+                    Err(e) => refused(None, &Message::plain(e)),
+                },
             };
             answer["command"] = json!(id);
             answer["origin"] = json!(origin);
@@ -1828,8 +1854,15 @@ fn parse_args() -> Result<Args, String> {
             }
             "--config" => flags.config = Some(PathBuf::from(value()?)),
             "--library-root" => flags.library_root = Some(PathBuf::from(value()?)),
-            "--map-dir" => flags.map_dirs.push(PathBuf::from(value()?)),
-            "--auto-import-dir" => flags.auto_import_dirs.push(PathBuf::from(value()?)),
+            "--folder" => flags.folders.push(Folder::parse_flag(&value()?)?),
+            // Deprecated aliases: a folder imported in place.
+            "--map-dir" | "--auto-import-dir" => {
+                let folder = Folder::parse_flag(&value()?)?;
+                flags.deprecated.push(format!(
+                    "{arg} is deprecated: write --folder PATH; its folder is imported in place"
+                ));
+                flags.folders.push(folder);
+            }
             "--support" => flags.supports.push(Support::parse_flag(&value()?)?),
             "--print-config" => print_config = true,
             "--control" => control = Some(Listen::parse(&value()?)?),
@@ -1943,25 +1976,6 @@ fn seed_vault(node: &NodeConfig, vault: &Vault, volumes: &dyn helios_storage::Vo
             Ok(Some(_)) => {}
             Err(e) => eprintln!("helios-node: library root: {e}"),
         }
-    }
-}
-
-/// The config's auto-import folders among the saved sources, as the
-/// node starts.
-fn add_import_sources(node: &NodeConfig, vault_node: &VaultNode) {
-    let settings = vault_node.settings();
-    let sources = helios_node::auto_import::SOURCES;
-    let added = settings
-        .read(sources)
-        .and_then(|doc| node.import_sources(doc.as_deref()));
-    match added {
-        Ok(Some(text)) => {
-            if let Err(e) = settings.write(sources, &text) {
-                eprintln!("helios-node: auto_import_dirs: {e}");
-            }
-        }
-        Ok(None) => {}
-        Err(e) => eprintln!("helios-node: auto_import_dirs: {e}"),
     }
 }
 
@@ -2300,9 +2314,17 @@ fn serve(args: &Args, stopper: &Stopper) -> ExitCode {
             seed_vault(setup, &vault, &*options.volumes);
         }
         let mut node = VaultNode::start(vault, file, bus.clone(), &jobs, options);
-        if let Some(setup) = &args.node {
-            add_import_sources(setup, &node);
-        }
+        // The config's declared folders, scanned and imported on their
+        // own; not by a node a client started for a while.
+        let scans = match &args.node {
+            Some(setup) if args.idle_exit.is_none() => {
+                for note in &setup.deprecated {
+                    eprintln!("helios-node: {note}");
+                }
+                node.run_folder_scans(setup.folders.value.clone(), setup.scan.value)
+            }
+            _ => None,
+        };
         // A node that serves on its own runs the saved sources' automatic
         // imports; one a client started for a while (`--idle-exit`) does
         // not: it is there for that client.
@@ -2313,13 +2335,16 @@ fn serve(args: &Args, stopper: &Stopper) -> ExitCode {
             node.vault().clone(),
             node.importer().clone(),
             node.settings(),
+            scans,
         );
         stopper.hold(node);
         held
     });
-    let (vault, importer, settings) = match held {
-        Some((vault, importer, settings)) => (Some(vault), Some(importer), Some(settings)),
-        None => (None, None, None),
+    let (vault, importer, settings, scans) = match held {
+        Some((vault, importer, settings, scans)) => {
+            (Some(vault), Some(importer), Some(settings), scans)
+        }
+        None => (None, None, None, None),
     };
     let edit = match (&vault, &loaded.frame_file) {
         (Some(vault), Some(file)) => match open_edit(
@@ -2412,6 +2437,7 @@ fn serve(args: &Args, stopper: &Stopper) -> ExitCode {
         decisions: loaded.decisions.clone(),
         first_export: loaded.exports.first().map(|e| e.node.clone()),
         importer,
+        scans,
         cursors: helios_node::cursor::Cursors::default(),
         settings,
     });

@@ -50,6 +50,7 @@ pub mod commands;
 /// darktable's sidecars kept in a vault (`helios_library::darktable`).
 pub use helios_library::darktable;
 pub mod connect;
+pub mod folder_scan;
 pub mod logger;
 pub mod node_config;
 /// The calibration's commands (`helios_node_core::calibrate`).

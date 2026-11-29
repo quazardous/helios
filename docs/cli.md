@@ -520,9 +520,19 @@ flag; a flag wins over the file, the file over the defaults, and
 ```toml
 # node.toml, on a NAS
 library_root = "/volume1/helios/library"   # the vault is created here on first run
-map_dirs = ["/volume1/photos"]             # read by the image map, never written
-auto_import_dirs = ["/volume1/helios/incoming"]
 listen = "/run/helios/node.sock"           # or "tcp://127.0.0.1:7878"
+
+[[folders]]                # scanned and imported by the node, never written
+path = "/volume1/photos"
+import = "in-place"        # the default: the files stay where they are
+
+[[folders]]
+path = "/volume1/helios/incoming"
+import = "copy"            # copied into the library root; still only read
+
+[scan]
+every = "6h"               # between two scans (one runs at start); s, m, h or d
+workers = 1                # threads hashing new files, at a lower priority
 
 [[supports]]
 path = "/volume1/helios/backup"
@@ -544,8 +554,8 @@ class = "unsafe"       # a USB disk
 |---|---|---|
 | `library_root` | `--library-root DIR` | none |
 | (the vault) | `--vault FILE` | `library.helios` under the library root |
-| `map_dirs` | `--map-dir DIR`, repeatable | none |
-| `auto_import_dirs` | `--auto-import-dir DIR`, repeatable | none |
+| `[[folders]]` | `--folder DIR[,import=copy]`, repeatable | none |
+| `[scan]` | none | `every = "6h"`, `workers = 1` |
 | `supports` | `--support PATH,role=backup,quota=2TB,class=protected,preferred`, repeatable | none |
 | `listen` | `--listen PATH` (or `--socket`) | `node.sock` under the library root |
 | `[settings]` | `--global FILE` (not both) | the defaults |
@@ -555,9 +565,9 @@ class = "unsafe"       # a USB disk
 - `--print-config` prints the resolved setup, each value with where it
   came from (`flag`, `file` or `default`), and exits.
 - Refused, exit code 2: an unknown key, a folder that does not exist, a
-  bad quota, a support path that is not a folder, and a mapped folder
-  holding, or inside, the library root or a support (a mapped folder is
-  read only).
+  bad quota, a support path that is not a folder, an `import` other than
+  `in-place` or `copy`, and a declared folder holding, or inside, the
+  library root or a support (a declared folder is read only).
 - The first run creates the library root, the vault under it, and makes
   the root the library folder imports copy into.
 - Each support becomes a volume with its role: a volume mounted at its
@@ -567,8 +577,44 @@ class = "unsafe"       # a USB disk
   support is known, the vault (the Storage page) is the reference. Quota,
   class and preference are recorded on the volume; placement does
   not use them yet.
-- Each auto-import folder becomes a saved source imported when new files
-  appear, its first run confirmed by the config.
+- `map_dirs`, `auto_import_dirs`, `--map-dir` and `--auto-import-dir`
+  are deprecated aliases: each of their folders is a declared folder
+  imported in place, and the node says so at start and in
+  `--print-config`. Rewrite them as `[[folders]]`.
+
+### The declared folders' scan
+
+The node scans its declared folders itself: once at start, then every
+`[scan] every`, and when asked. There is no import connector to set up:
+the desktop sees the photos through the shared library.
+
+- **The first pass only stats.** A file the library already holds at
+  that path, with the same size and modification time, is not read
+  again. A file modified in the last 30 seconds (still being copied) waits
+  for the next scan.
+- **The second pass imports** what is new or changed, with the import's
+  usual rules: an exact duplicate (same BLAKE3 hash) of a photo in the
+  library is skipped, near-duplicate signals are measured, a modified file
+  is read again. It runs on `workers` threads (1 by default) at a lower
+  priority (nice 10 on Linux), so a first scan of a large archive leaves
+  the machine usable.
+- **In place**: each photo's original is the file where it is, recorded
+  as such. Nothing is written under a declared folder: no copy, no
+  sidecar, no marker. What Helios derives from a photo (signals,
+  thumbnails, previews) lives in the vault and the node's cache.
+- **Seen and asked**: each scan is a job (kind `scan`) with its progress
+  on the bus, and `helios.library.scanned` carries its counts at the end.
+  Two commands, on the node's control endpoint and the `helios` CLI:
+
+```sh
+helios run library.scan.now --node /run/helios/node.sock     # a scan now
+helios run library.scan.status --node /run/helios/node.sock  # the last one's counts
+```
+
+`library.scan.status` answers `running`, `scans` (ended since start),
+`current` (the one running) and `last`, each with `folders`, `seen`,
+`known`, `settling`, `candidates`, `imported`, `unchanged`, `duplicates`
+and `failed`.
 
 ## The MCP server's roots
 

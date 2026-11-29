@@ -52,6 +52,11 @@ bus-bridge = { workspace = true, features = ["unix"] }
 # `helios import`.
 signal-hook = "0.4"
 
+[target.'cfg(target_os = "linux")'.dependencies]
+# MIT OR Apache-2.0 (with LLVM exception): the folder scan's workers run
+# at a lower priority (`setpriority` on their own thread).
+rustix = { version = "1", default-features = false, features = ["std", "process", "thread"] }
+
 [features]
 ## The stability scenarios (`tests/stability.rs`): `kill -9` in the middle
 ## of the node's own jobs. Off by default so CI leaves them out: the bench
