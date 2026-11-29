@@ -271,9 +271,13 @@ fn the_nodes_log_lines_reach_its_log_file() {
 fn a_run_on_the_debug_endpoint_keeps_its_undo_group() {
     let node = Node::start("debug");
     let list = node.call("control.sock", &["commands", "--enabled"]);
-    assert_eq!(list["commands"].as_array().unwrap().len(), 30, "{list}");
+    assert_eq!(list["commands"].as_array().unwrap().len(), 32, "{list}");
     assert!(
         command(&list, "workflow.extract")["enabled"] == true,
+        "{list}"
+    );
+    assert!(
+        command(&list, "library.scan.now")["enabled"] == true,
         "{list}"
     );
     let run = node.call(

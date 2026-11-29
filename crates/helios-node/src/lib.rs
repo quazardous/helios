@@ -50,6 +50,7 @@ pub mod commands;
 /// darktable's sidecars kept in a vault (`helios_library::darktable`).
 pub use helios_library::darktable;
 pub mod connect;
+pub mod folder_scan;
 pub mod logger;
 pub mod node_config;
 /// The calibration's commands (`helios_node_core::calibrate`).
@@ -91,6 +92,9 @@ pub const FACTS: &[helios_core::FactDecl] = {
     &[
         FactDecl::of::<auto_import::Held<'static>>(
             "An automatic import is held for a confirmation",
+        ),
+        FactDecl::of::<folder_scan::Scanned<'static>>(
+            "A scan of the node's declared folders ended, with its counts",
         ),
         FactDecl::json(
             "helios.extract.run",

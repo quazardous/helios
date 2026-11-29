@@ -13,7 +13,7 @@ use std::sync::Arc;
 
 use common::disk;
 
-use helios_node::node_config::{Flags, NodeConfig, Support, SupportRole, seed_supports};
+use helios_node::node_config::{Flags, Folder, NodeConfig, Support, SupportRole, seed_supports};
 use helios_storage::{Role, SupportClass, Volume, registry};
 use helios_vault::Vault;
 use helios_vault_sqlite::SqliteStore;
@@ -77,8 +77,14 @@ fn a_flag_wins_over_the_file_and_the_file_over_the_defaults() {
         &format!(
             r#"
 library_root = "file-root"
-map_dirs = ["map"]
 listen = "{}"
+
+[[folders]]
+path = "map"
+
+[scan]
+every = "30m"
+workers = 2
 
 [[supports]]
 path = "backup"
@@ -114,9 +120,14 @@ class = "protected"
     );
     assert!(!stdout.contains(text(&in_file)), "{stdout}");
     // The file wins over the defaults; its relative paths are its folder's.
+    assert_eq!(line(&stdout, "folders"), "folders = 1  (file)");
+    assert!(
+        stdout.contains(&format!("  {} import=in-place", map.display())),
+        "{stdout}"
+    );
     assert_eq!(
-        line(&stdout, "map_dirs"),
-        format!("map_dirs = {}  (file)", map.display())
+        line(&stdout, "scan"),
+        "scan = every=1800s workers=2  (file)"
     );
     assert!(
         line(&stdout, "listen").ends_with("file.sock  (file)"),
@@ -130,10 +141,7 @@ class = "protected"
             in_flag.join("library.helios").display()
         )
     );
-    assert_eq!(
-        line(&stdout, "auto_import_dirs"),
-        "auto_import_dirs = (none)  (default)"
-    );
+    assert!(!stdout.contains("deprecated"), "{stdout}");
     // The supports, the settings table and `--set`, each with its origin.
     assert_eq!(line(&stdout, "supports"), "supports = 1  (file)");
     assert!(
@@ -198,8 +206,15 @@ fn a_bad_setup_is_refused_with_a_clear_message() {
         "[[supports]]\npath = \"root\"\nspeed = 3\n",
         "unknown field `speed`",
     );
+    refused("[[folders]]\npath = \"nowhere\"\n", "no such folder");
     refused("map_dirs = [\"nowhere\"]\n", "no such folder");
     refused("auto_import_dirs = [\"nowhere\"]\n", "no such folder");
+    refused(
+        "[[folders]]\npath = \"map\"\nimport = \"move\"\n",
+        "unknown import `move`",
+    );
+    refused("[scan]\nevery = \"often\"\n", "bad duration `often`");
+    refused("[scan]\nworkers = 0\n", "at least 1");
     refused(
         "[[supports]]\npath = \"root\"\nquota = \"lots\"\n",
         "bad quota `lots`",
@@ -217,17 +232,18 @@ fn a_bad_setup_is_refused_with_a_clear_message() {
         "not a folder",
     );
     refused("[[supports]]\npath = \"nowhere\"\n", "no such folder");
-    // A mapped folder is read only: Helios writes neither in it nor above it.
+    // A declared folder is read only: Helios writes neither in it nor
+    // above it.
     refused(
         &format!(
-            "library_root = \"{}\"\nmap_dirs = [\"map\"]\n",
+            "library_root = \"{}\"\n[[folders]]\npath = \"map\"\n",
             map.join("lib").display()
         ),
-        "a mapped folder is read only",
+        "a declared folder is read only",
     );
     refused(
         "map_dirs = [\"root\"]\n[[supports]]\npath = \"root\"\n",
-        "a mapped folder is read only",
+        "a declared folder is read only",
     );
     // A flag is checked the same way.
     let out = node(&["--support", "/x,quota=2XB", "--print-config"]);
@@ -313,9 +329,71 @@ preferred = true
     assert_eq!(terms.quota, Some(500_000_000_000));
     assert_eq!(terms.class, SupportClass::Protected);
     assert!(terms.preferred);
-    let sources = vault.config_layer("user/import-sources").unwrap().unwrap();
-    assert!(sources.contains(text(&incoming)), "{sources}");
-    assert!(sources.contains("new-files"), "{sources}");
+    // The deprecated key is said, and its folder is scanned by the node
+    // itself, not kept among the saved sources.
+    assert!(
+        stderr.contains("auto_import_dirs is deprecated"),
+        "{stderr}"
+    );
+    assert!(
+        vault
+            .config_layer("user/import-sources")
+            .unwrap()
+            .is_none_or(|s| !s.contains(text(&incoming))),
+        "no saved source for a declared folder"
+    );
+}
+
+/// The deprecated keys are read as declared folders imported in place,
+/// each with its note.
+#[test]
+fn the_old_folder_keys_are_declared_folders_with_a_note() {
+    let p = Place::new("aliases");
+    let (map, incoming, cards) = (p.dir("map"), p.dir("incoming"), p.dir("cards"));
+    let config = p.file(
+        "node.toml",
+        "map_dirs = [\"map\"]\nauto_import_dirs = [\"incoming\"]\n\n[[folders]]\npath = \"cards\"\nimport = \"copy\"\n",
+    );
+    let out = node(&["--config", text(&config), "--print-config"]);
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert!(out.status.success(), "{stdout}");
+    assert_eq!(line(&stdout, "folders"), "folders = 3  (file)");
+    assert_eq!(
+        line(&stdout, "scan"),
+        "scan = every=21600s workers=1  (default)"
+    );
+    for (dir, import) in [
+        (&cards, "copy"),
+        (&map, "in-place"),
+        (&incoming, "in-place"),
+    ] {
+        assert!(
+            stdout.contains(&format!("  {} import={import}", dir.display())),
+            "{stdout}"
+        );
+    }
+    assert!(
+        stdout.contains("deprecated: map_dirs is deprecated"),
+        "{stdout}"
+    );
+    assert!(
+        stdout.contains("deprecated: auto_import_dirs is deprecated"),
+        "{stdout}"
+    );
+    // A flag replaces the file's folders; the old flag is an alias.
+    let out = node(&[
+        "--config",
+        text(&config),
+        "--map-dir",
+        text(&map),
+        "--print-config",
+    ]);
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert_eq!(line(&stdout, "folders"), "folders = 1  (flag)");
+    assert!(
+        stdout.contains("deprecated: --map-dir is deprecated"),
+        "{stdout}"
+    );
 }
 
 /// A support reaches the volume list with its role: a detected volume
@@ -391,7 +469,7 @@ fn a_support_reaches_the_volume_list_with_its_role() {
     assert_eq!(usb_again.roles, [Role::Backup].into());
     // Helios never writes under a mapped folder.
     let mapped = NodeConfig::resolve(&Flags {
-        map_dirs: vec![p.dir("photos")],
+        folders: vec![Folder::in_place(p.dir("photos"))],
         ..Flags::default()
     })
     .unwrap();

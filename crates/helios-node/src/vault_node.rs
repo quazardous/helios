@@ -51,6 +51,8 @@ use helios_vault_sqlite::SqliteStore;
 use serde_json::Value;
 
 use crate::auto_import::AutoImports;
+use crate::folder_scan::{FolderScans, Scanner};
+use crate::node_config::{Folder, ScanTerms};
 
 /// How often the node looks whether a health run is due (the desktop's
 /// pace).
@@ -100,6 +102,11 @@ impl Importer {
     /// The node's bus.
     pub fn bus(&self) -> &Arc<Bus> {
         &self.bus
+    }
+
+    /// The node's jobs.
+    pub fn jobs(&self) -> &Jobs {
+        &self.jobs
     }
 
     /// Imports `sources` (`helios_library::import`), the run a job on the
@@ -201,6 +208,7 @@ pub struct VaultNode {
     importer: Importer,
     after_imports: AfterImports,
     auto_imports: Option<AutoImports>,
+    folder_scans: Option<FolderScans>,
 }
 
 impl VaultNode {
@@ -267,7 +275,24 @@ impl VaultNode {
             importer,
             after_imports,
             auto_imports: None,
+            folder_scans: None,
         }
+    }
+
+    /// Scans the declared `folders` from now on ([`crate::folder_scan`]):
+    /// now, then every `terms.every`, and when asked; their new and
+    /// changed photos imported. Once: a second call gives the first
+    /// handle. None when there is no folder.
+    pub fn run_folder_scans(
+        &mut self,
+        folders: Vec<Folder>,
+        terms: ScanTerms,
+    ) -> Option<FolderScans> {
+        if self.folder_scans.is_none() && !folders.is_empty() {
+            let scanner = Scanner::new(self.importer.clone(), folders, terms);
+            self.folder_scans = Some(FolderScans::start(scanner));
+        }
+        self.folder_scans.clone()
     }
 
     /// Runs the saved sources' automatic imports from now on, with no
@@ -331,6 +356,9 @@ impl VaultNode {
     pub fn stop(mut self) {
         if let Some(mut auto) = self.auto_imports.take() {
             auto.stop();
+        }
+        if let Some(scans) = self.folder_scans.take() {
+            scans.stop();
         }
         self.after_imports.stop();
         self.node.link().quit_cancelling_jobs();

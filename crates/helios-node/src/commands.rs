@@ -131,6 +131,7 @@ pub fn registry() -> &'static Registry {
             .chain(crate::promises::specs())
             .chain(crate::calibrate::profile_specs())
             .chain(crate::workflow::extract_runner::specs())
+            .chain(crate::folder_scan::specs())
         {
             registry.register(spec).expect("each verb is declared once");
         }
@@ -268,6 +269,7 @@ mod tests {
                     && !crate::cursor::handles(id)
                     && !crate::promises::handles(id)
                     && !crate::calibrate::PROFILE_IDS.contains(id)
+                    && !crate::folder_scan::handles(id)
             })
             .collect();
         let mut named: Vec<&str> = examples.iter().map(|(id, _)| *id).collect();
