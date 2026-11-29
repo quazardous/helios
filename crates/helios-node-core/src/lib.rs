@@ -27,6 +27,7 @@ pub mod map;
 pub mod node;
 pub mod node_quit;
 pub mod nodes;
+pub mod objects;
 pub mod phases;
 pub mod promises;
 pub mod quit;

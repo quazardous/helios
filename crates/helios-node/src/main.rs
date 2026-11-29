@@ -2544,6 +2544,25 @@ fn serve(args: &Args, stopper: &Stopper) -> ExitCode {
             helios_node::nodes::watch(importer.vault(), std::time::Duration::from_secs(every));
         }
     }
+    // The photos' bytes, for the nodes paired with this one, on a socket
+    // beside the batch one (`objects::socket_of`).
+    let _objects = match (&node.importer, &batch_address) {
+        (Some(importer), Some(helios_inspect::transport::Address::Unix(batch))) => {
+            let path = helios_node::objects::socket_of(batch);
+            let options = helios_node::objects::Options {
+                volumes: helios_storage::system(),
+                map_dirs: Vec::new(),
+            };
+            match helios_node::objects::serve(importer.vault().clone(), options, &path) {
+                Ok(server) => Some(server),
+                Err(e) => {
+                    log::warn!(target: "helios::node", "no object socket at {}: {e}", path.display());
+                    None
+                }
+            }
+        }
+        _ => None,
+    };
     if let Some(idle) = args.idle_exit {
         let promises = node.importer.as_ref().map(|i| i.promises().clone());
         exit_when_idle(idle, node.jobs.clone(), promises, stopper.clone());

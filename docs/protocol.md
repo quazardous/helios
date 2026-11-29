@@ -1014,8 +1014,71 @@ vault pings every known node every 30 s (`HELIOS_NODES_PING_S`, `0` for
 only when asked), so each is seen going offline and coming back.
 `nodes.remove` (`id`) forgets a node, its token and its tunnel.
 
-Not yet: exchanging supports and moving objects between nodes
+Not yet: exchanging supports between nodes
 ([design/network-backup.md](design/network-backup.md), section 14).
+
+## Moving photos between nodes
+
+The bytes of photos never go through the bus nor the JSON-RPC messages.
+A node with a vault serves them on an **object socket** beside its batch
+socket, `<batch socket>.objects` (`/srv/photos/.helios/batch.sock.objects`),
+reached the way the batch socket is: here, or through an SSH tunnel of
+its own. The frame knows nothing of the transport: it runs on any byte
+stream the transport gives (`objects::Link`).
+
+**The frame.** One request per connection: a JSON header line, then for
+a put the bytes it announces; the answer is a JSON line, then for a get
+the bytes it announces. Every header carries `token`, the serving node's
+pairing token, which only a node paired with it holds (`nodes.add`).
+A refusal is `{"ok": false, "code": …, "error": …}`.
+
+| Verb | Header | Answer |
+|---|---|---|
+| `objects.have` | `hashes` (at most 1024), `support` (optional) | `held`: the hashes this node keeps a present copy of; `partial`: for `support`, the bytes a cut put left, by hash |
+| `objects.put` | `hash`, `size`, `offset`, `support`, `path`, then `size - offset` bytes | first `{ready, offset}`, then `{verified: true, location: {support, path}}`; or at once `{already: true, location}` |
+| `objects.get` | `hash`, `offset` | `{size, offset, length}`, then `length` bytes |
+
+```text
+→ {"op":"objects.put","token":"…","hash":"<64 hex>","size":24117248,"offset":0,
+   "support":"uuid:9f1c…","path":"Helios Backup/2026/11/IMG_0042.CR3"}
+← {"ok":true,"ready":true,"offset":0}
+→ <24117248 bytes>
+← {"ok":true,"verified":true,"location":{"support":"uuid:9f1c…","path":"Helios Backup/2026/11/IMG_0042.CR3"}}
+```
+
+**Where a put lands.** `support` must be one of the receiving node's own
+volumes, plugged in, strongly identified, with a backup, archive or
+scratch role (never a card). `path` is the copy's path on it, relative,
+under `Helios Backup/` (the `Helios Backup/<path in library>` layout),
+never in `Helios Backup/.helios-part/`, never under the library folder
+nor a folder the node maps. The support must have room for the bytes
+left, 64 MiB kept free. The bytes go to the part file
+`Helios Backup/.helios-part/node-<hash>`, hashed with BLAKE3 as they
+come. Complete, the part is read back and checked against `hash`: a
+mismatch removes it (`code: mismatch`); a match places it without ever
+replacing a file (`IMG_0042-1.CR3` when the name is taken by another
+file) and records it in the receiver's vault as a present location and
+a verified copy.
+
+**Resuming.** A link cut during a put leaves the part with what came.
+`objects.have` with `support` reports it in `partial`, and a put with
+that `offset` sends only the rest (an offset below what the part holds
+starts over from there; one above is refused).
+
+**Refusals.** `unpaired` (wrong token), `support` (not this node's, not
+plugged in, weakly identified), `read-only` (a card or a disk without a
+backup, archive or scratch role), `path`, `map-dir`, `quota`, `limit`
+(objects over 1 TiB, too many hashes), `busy` (the hash is being
+received), `offset`, `mismatch`, `unknown` (a get of a hash the node
+knows no present copy of: it serves only the originals and copies its
+vault knows), `header` (a header line over 64 KiB or not JSON). A put of
+a hash the node holds already is answered `already`, nothing written.
+Every read and write on the socket times out after 60 s.
+
+`helios_node_core::nodes::push(vault, remote, support, path, file)`
+sends a file to a known node, resuming a cut put, and answers the copy it
+verified (or held already); `nodes::fetch(vault, remote, hash, part)`
+reads an object into a part file, resuming, and checks its hash.
 
 ## The older form
 
