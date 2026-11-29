@@ -8,7 +8,7 @@
 //!     helios-node --graph network.json --socket /path/to/node.sock
 //!                 [--global FILE] [--project DIR] [--user FILE] [--vault FILE] [--runs-vault FILE]
 //!                 [--set KEY=VALUE]... [--control /path/to/control.sock] [--batch-control PATH]
-//!                 [--token-file FILE]
+//!                 [--token-file FILE] [--listen tls://ADDRESS:PORT]
 //!
 //! An endpoint is a Unix socket path or `tcp://127.0.0.1:PORT` (port 0 picks
 //! one); with TCP the node writes a session token to `--token-file` (readable
@@ -60,6 +60,14 @@
 //! open. `helios batch` starts its own node with it, on a socket in a
 //! private directory made for that run.
 //!
+//! `--listen` dispatches on its scheme (`node_config::parse_listen`): a
+//! bare path or `unix:///PATH` is the node's socket (`--socket PATH`, the
+//! old spelling), `tcp://127.0.0.1:PORT` a loopback port, and
+//! `tls://ADDRESS:PORT` (with `--vault` and `--batch-control`) serves the node-to-node link on a TCP port under TLS, for the nodes
+//! paired with this one: its `nodes.hello` and its object service, behind
+//! the vault's self-signed certificate (`docs/protocol.md`, "Linking nodes
+//! over TLS").
+//!
 //! Its exports and batches are jobs people follow (`helios_core::jobs`,
 //! `helios.job.*` on its bus): `job.cancel` with a job's id cancels it, a batch
 //! with its exports.
@@ -93,7 +101,7 @@ use helios_decision::Book;
 use helios_inspect::control::ControlRequest;
 use helios_inspect::{Inspector, Listen, new_token, serve_inspector, write_token};
 use helios_node::ExportDesc;
-use helios_node::node_config::{Flags as NodeFlags, Folder, NodeConfig, Support};
+use helios_node::node_config::{Flags as NodeFlags, Folder, ListenAt, NodeConfig, Support};
 use helios_node::vault_node::{Options as VaultNodeOptions, VaultNode};
 use helios_node::workflow::extract::ImageSource;
 use helios_node::workflow::extract_runner::ExtractRunner;
@@ -1819,6 +1827,9 @@ struct Args {
     print_config: bool,
     control: Option<Listen>,
     batch_control: Option<Listen>,
+    /// The node-to-node TLS port (`--listen tls://…` or the config's
+    /// `listen`), resolved by [`setup`].
+    listen: Option<std::net::SocketAddr>,
     token_file: Option<PathBuf>,
     layers: Vec<(Layer, PathBuf)>,
     sets: Vec<(String, String)>,
@@ -1847,13 +1858,26 @@ fn parse_args() -> Result<Args, String> {
         let mut value = || args.next().ok_or(format!("{arg} needs a value"));
         match arg.as_str() {
             "--graph" => graph = Some(PathBuf::from(value()?)),
-            "--socket" | "--listen" => {
-                let v = value()?;
-                if flags.listen.as_ref().is_some_and(|l| *l != v) {
-                    return Err("--socket and --listen name two places: give one".into());
+            // One parser for the flag and the config's `listen`, by
+            // scheme (`node_config::parse_listen`); `--socket` is the old
+            // spelling of the socket's place.
+            "--socket" | "--listen" => match helios_node::node_config::parse_listen(&value()?)? {
+                ListenAt::Socket(v) => {
+                    if flags.listen.as_ref().is_some_and(|l| *l != v) {
+                        return Err("--socket and --listen name two places: give one".into());
+                    }
+                    flags.listen = Some(v);
                 }
-                flags.listen = Some(v);
-            }
+                ListenAt::Tls(_) if arg == "--socket" => {
+                    return Err("--socket names the node's socket: give tls:// to --listen".into());
+                }
+                ListenAt::Tls(a) => {
+                    if flags.tls.is_some_and(|t| t != a) {
+                        return Err("--listen names two tls:// ports: give one".into());
+                    }
+                    flags.tls = Some(a);
+                }
+            },
             "--config" => flags.config = Some(PathBuf::from(value()?)),
             "--library-root" => flags.library_root = Some(PathBuf::from(value()?)),
             "--folder" => flags.folders.push(Folder::parse_flag(&value()?)?),
@@ -1924,6 +1948,7 @@ fn parse_args() -> Result<Args, String> {
         print_config,
         control,
         batch_control,
+        listen: None,
         token_file,
         layers,
         sets,
@@ -1956,6 +1981,7 @@ fn setup(args: &mut Args) -> Result<bool, String> {
         .ok_or("missing --listen PATH (or --socket, or a library root)")?;
     let listen = Listen::parse(listen)?;
     args.socket = Some(listen);
+    args.listen = node.tls.value;
     if let Some(root) = &node.library_root.value {
         std::fs::create_dir_all(root).map_err(|e| format!("{}: {e}", root.display()))?;
     }
@@ -2209,7 +2235,8 @@ fn main() -> ExitCode {
         Ok(a) => a,
         Err(e) => {
             eprintln!(
-                "helios-node: {e}\nusage: helios-node [--config FILE] [--print-config] [--graph FILE] [--listen PATH|--socket PATH] [--library-root DIR] [--folder DIR]... [--scan-every 6h|off] [--scan-watch on|off] [--map-dir DIR]... [--auto-import-dir DIR]... [--support PATH,role=backup,quota=2TB,class=protected,preferred]... [--global FILE] [--project DIR] [--user FILE] [--vault FILE] [--runs-vault FILE] [--set KEY=VALUE]... [--control PATH] [--batch-control PATH] [--token-file FILE] [--idle-exit SECONDS]"
+                "helios-node: {e}
+usage: helios-node [--config FILE] [--print-config] [--graph FILE] [--listen PATH|unix://PATH|tcp://127.0.0.1:PORT|tls://HOST:PORT]... [--socket PATH] [--library-root DIR] [--folder DIR]... [--scan-every 6h|off] [--scan-watch on|off] [--map-dir DIR]... [--auto-import-dir DIR]... [--support PATH,role=backup,quota=2TB,class=protected,preferred]... [--global FILE] [--project DIR] [--user FILE] [--vault FILE] [--runs-vault FILE] [--set KEY=VALUE]... [--control PATH] [--batch-control PATH] [--token-file FILE] [--idle-exit SECONDS]"
             );
             return ExitCode::from(2);
         }
@@ -2615,20 +2642,51 @@ fn serve(args: &Args, stopper: &Stopper) -> ExitCode {
     let batch_socket = batch_address
         .as_deref()
         .and_then(|a| helios_inspect::transport::Address::parse(a, None).ok());
-    let _objects = match (&node.importer, &batch_socket) {
-        (Some(importer), Some(helios_inspect::transport::Address::Unix(batch))) => {
-            let path = helios_node::objects::socket_of(batch);
-            let options = helios_node::objects::Options {
+    let objects_service = node.importer.as_ref().map(|importer| {
+        helios_node::objects::service(
+            importer.vault().clone(),
+            helios_node::objects::Options {
                 volumes: helios_storage::system(),
                 map_dirs: Vec::new(),
-            };
-            match helios_node::objects::serve(importer.vault().clone(), options, &path) {
+            },
+        )
+    });
+    let _objects = match (&objects_service, &batch_socket) {
+        (Some(service), Some(helios_inspect::transport::Address::Unix(batch))) => {
+            let path = helios_node::objects::socket_of(batch);
+            match helios_node::objects::serve_service(service.clone(), &path) {
                 Ok(server) => Some(server),
                 Err(e) => {
                     log::warn!(target: "helios::node", "no object socket at {}: {e}", path.display());
                     None
                 }
             }
+        }
+        _ => None,
+    };
+    // The node-to-node link over TLS: hello and objects on one port.
+    let _tls = match (&node.importer, &objects_service, args.listen) {
+        (Some(importer), Some(service), Some(listen)) => {
+            match helios_node::tls::serve(importer.vault().clone(), service.clone(), listen) {
+                Ok(server) => {
+                    log::info!(
+                        target: "helios::node",
+                        "node link on tls://{}, certificate {}",
+                        server.addr(),
+                        server.fingerprint()
+                    );
+                    let _ = writeln!(std::io::stdout(), "tls tls://{}", server.addr());
+                    Some(server)
+                }
+                Err(e) => {
+                    eprintln!("helios-node: cannot listen on tls://{listen}: {e}");
+                    return ExitCode::from(1);
+                }
+            }
+        }
+        (_, _, Some(listen)) => {
+            eprintln!("helios-node: --listen tls://{listen} needs --vault");
+            return ExitCode::from(1);
         }
         _ => None,
     };

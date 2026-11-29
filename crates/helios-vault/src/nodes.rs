@@ -7,7 +7,8 @@
 //!
 //! - `nodes/self`: this vault's own identity, its id (what another node
 //!   records when it pairs, and checks on every link) and its pairing
-//!   token (what another node must present to be answered);
+//!   token (what another node must present to be answered), and beside
+//!   it the node's TLS certificate and private key (key [`TLS_KEY`]);
 //! - `nodes/secrets`: the pairing token of each known node, given once
 //!   when the node was added.
 //!
@@ -27,6 +28,9 @@ pub const SELF: &str = "nodes/self";
 
 /// The key of the identity document.
 pub const SELF_KEY: &str = "identity";
+
+/// The key of the TLS certificate document, in [`SELF`].
+pub const TLS_KEY: &str = "tls";
 
 /// The known nodes' pairing tokens, by node id.
 pub const SECRETS: &str = "nodes/secrets";
@@ -69,13 +73,29 @@ impl<S: Store> Vault<S> {
     /// the first time it is asked, in the same transaction, so two first
     /// askers agree.
     pub fn node_identity(&self, mint: impl FnOnce() -> Value) -> Result<Value, String> {
+        self.self_document(SELF_KEY, mint)
+    }
+
+    /// This vault's TLS certificate document: minted by `mint` the first
+    /// time it is asked, as the identity is.
+    pub fn node_certificate(&self, mint: impl FnOnce() -> Value) -> Result<Value, String> {
+        self.self_document(TLS_KEY, mint)
+    }
+
+    /// Replaces (or, with `None`, forgets) this vault's TLS certificate
+    /// document: the next ask mints a new one.
+    pub fn set_node_certificate(&self, doc: Option<&Value>) -> Result<(), String> {
+        self.transaction(|store| store.set_document(SELF, TLS_KEY, doc))
+    }
+
+    fn self_document(&self, key: &str, mint: impl FnOnce() -> Value) -> Result<Value, String> {
         self.transaction(|store| {
-            if let Some(identity) = store.document(SELF, SELF_KEY)? {
-                return Ok(identity);
+            if let Some(doc) = store.document(SELF, key)? {
+                return Ok(doc);
             }
-            let identity = mint();
-            store.set_document(SELF, SELF_KEY, Some(&identity))?;
-            Ok(identity)
+            let doc = mint();
+            store.set_document(SELF, key, Some(&doc))?;
+            Ok(doc)
         })
     }
 }

@@ -1,13 +1,19 @@
 //! How one node reaches another (`docs/design/network-backup.md`,
 //! section 11): a node's command socket on this machine, or one on
-//! another machine through an SSH tunnel.
+//! another machine through an SSH tunnel, or another machine's TLS port.
 //!
-//! - `/path/to/node.sock`: a Unix socket here;
+//! - `/path/to/node.sock` (or `local:/path/to/node.sock`): a Unix socket
+//!   here;
 //! - `ssh://[user@]host[:port]/path/to/node.sock`: the Unix socket at
 //!   that path on `host`, forwarded here by the system `ssh` binary
 //!   (`ssh -N -L <here.sock>:<there.sock>`). The user's ssh config, keys
 //!   and agent are used as they are; Helios never sees nor stores a
-//!   password or a key, and `BatchMode` makes ssh fail rather than ask.
+//!   password or a key, and `BatchMode` makes ssh fail rather than ask;
+//! - `tls://host:port`: the node's TLS port (`helios-node --listen`),
+//!   its certificate pinned by fingerprint when the node is paired.
+//!
+//! Each form names its transport by [`Reach::scheme`]: the node core
+//! keeps one driver per scheme.
 //!
 //! The program run is `ssh`, or the one [`SSH_ENV`] names (a wrapper,
 //! or a test's stand-in).
@@ -22,6 +28,8 @@ use std::time::{Duration, Instant};
 pub const SSH_ENV: &str = "HELIOS_SSH";
 
 const SSH: &str = "ssh://";
+const TLS: &str = "tls://";
+const LOCAL: &str = "local:";
 
 /// Where another node is.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -35,21 +43,60 @@ pub enum Reach {
         port: Option<u16>,
         socket: PathBuf,
     },
+    /// Another machine's TLS port.
+    Tls { host: String, port: u16 },
 }
 
 impl Reach {
-    /// `ssh://[user@]host[:port]/path`, or an absolute socket path.
+    /// The transport's name: `local`, `ssh` or `tls`.
+    pub fn scheme(&self) -> &'static str {
+        match self {
+            Reach::Local(_) => "local",
+            Reach::Ssh { .. } => "ssh",
+            Reach::Tls { .. } => "tls",
+        }
+    }
+
+    /// `ssh://[user@]host[:port]/path`, `tls://host:port`, or an absolute
+    /// socket path (`local:` before it is taken too).
     ///
     /// # Errors
     /// Any other form, with the forms taken.
     pub fn parse(text: &str) -> Result<Self, String> {
-        let forms = "a socket path (/path/node.sock) or ssh://[user@]host[:port]/path/node.sock";
+        let forms = "a socket path (/path/node.sock), ssh://[user@]host[:port]/path/node.sock \
+                     or tls://host:port";
+        if let Some(rest) = text.strip_prefix(TLS) {
+            let (host, port) = rest
+                .rsplit_once(':')
+                .ok_or_else(|| format!("`{text}` names no port: {forms}"))?;
+            let port = port
+                .parse::<u16>()
+                .ok()
+                .filter(|p| *p != 0)
+                .ok_or_else(|| format!("`{text}`: `{port}` is not a port"))?;
+            let host = host
+                .strip_prefix('[')
+                .and_then(|h| h.strip_suffix(']'))
+                .unwrap_or(host);
+            if host.is_empty()
+                || host.starts_with('-')
+                || host.chars().any(|c| c.is_whitespace() || c == '/')
+            {
+                return Err(format!("`{text}` names no host: {forms}"));
+            }
+            return Ok(Reach::Tls {
+                host: host.to_string(),
+                port,
+            });
+        }
         let Some(rest) = text.strip_prefix(SSH) else {
             if text.starts_with("tcp://") {
                 return Err(format!(
-                    "`{text}`: a node links to another's Unix socket, here or over SSH: {forms}"
+                    "`{text}`: a node links to another's Unix socket, here or over SSH, \
+                     or to its TLS port: {forms}"
                 ));
             }
+            let text = text.strip_prefix(LOCAL).unwrap_or(text);
             let path = PathBuf::from(text);
             if !path.is_absolute() {
                 return Err(format!("`{text}` is not {forms}"));
@@ -156,6 +203,8 @@ impl std::fmt::Display for Reach {
                 }
                 write!(f, "{}", socket.display())
             }
+            Reach::Tls { host, port } if host.contains(':') => write!(f, "{TLS}[{host}]:{port}"),
+            Reach::Tls { host, port } => write!(f, "{TLS}{host}:{port}"),
         }
     }
 }
@@ -316,7 +365,31 @@ mod tests {
                 .ssh_args(Path::new("/h"))
                 .is_none()
         );
+        assert_eq!(
+            Reach::parse("local:/tmp/node.sock").unwrap(),
+            Reach::Local("/tmp/node.sock".into())
+        );
+        let tls = Reach::parse("tls://nas.example:7443").unwrap();
+        assert_eq!(
+            tls,
+            Reach::Tls {
+                host: "nas.example".into(),
+                port: 7443
+            }
+        );
+        assert_eq!(tls.scheme(), "tls");
+        assert_eq!(tls.to_string(), "tls://nas.example:7443");
+        assert_eq!(
+            Reach::parse("tls://[::1]:7443").unwrap().to_string(),
+            "tls://[::1]:7443"
+        );
+        assert_eq!(reach.scheme(), "ssh");
+        assert_eq!(bare.scheme(), "ssh");
         for bad in [
+            "tls://nas",
+            "tls://nas:0",
+            "tls://:7443",
+            "tls://nas/x:7443",
             "relative.sock",
             "tcp://127.0.0.1:4000",
             "ssh://nas",

@@ -1022,14 +1022,74 @@ only when asked), so each is seen going offline and coming back.
 Not yet: exchanging supports between nodes
 ([design/network-backup.md](design/network-backup.md), section 14).
 
+## Linking nodes over TLS
+
+TLS is the preferred transport between machines: it depends on no
+system program (no `ssh`, no sshd), only on the node itself. How a node
+is reached is a **transport driver**, chosen by the reach's scheme
+(`helios_node_core::link`): `local` (a Unix socket here, `/path` or
+`local:/path`), `ssh` and `tls`. `nodes.*` and the object transfer use
+the driver only, so all three behave the same. Each driver reports the
+state of its link to a node: `connecting`, `up`, `down` or `refused`.
+The `local` and `ssh` drivers are Unix only (no Windows named pipes).
+
+**Serving.** A node with a vault listens with
+`helios-node … --vault FILE --listen tls://0.0.0.0:7443`. One port
+carries both services: after the TLS handshake the client sends one
+line, `{"channel":"control"}` or `{"channel":"objects"}`, and the stream
+then carries that channel exactly as the Unix sockets do. The control
+channel answers `nodes.hello` only; any other method is refused, so no
+other command of the node is reachable from the network. The objects
+channel is the object frame above, its token checked on every request.
+The node prints `tls tls://ADDRESS:PORT` once it listens.
+
+**The certificate.** Each vault mints once a self-signed certificate
+(ECDSA P-256) and keeps it, with its private key, in `nodes/self` beside
+its identity: never listed, never replicated. Its fingerprint is the
+SHA-256 of the certificate's DER bytes, as 64 lowercase hex digits;
+`nodes.pairing` answers it with the vault id and the token.
+
+**Pairing pins the certificate.** There is no certificate authority.
+`nodes.add {name, reach: "tls://host:port", token}` connects before the
+certificate is trusted, presents the token, and once the remote's
+`nodes.hello` accepts it, records the certificate's fingerprint with the
+known node (`fingerprint`). Given `fingerprint` too (read from the
+NAS's `nodes.pairing`), `nodes.add` checks it on that first connection
+instead, so not even the token reaches another machine. Every later
+connection requires that exact fingerprint; the handshake's signature
+is checked against the certificate's key. Another certificate fails the
+handshake: the node is `refused`, with both fingerprints in the reason
+(`refused: the certificate changed: pinned …, presented …`). To accept
+a new certificate on purpose, remove the node and add it again.
+
+An example NAS, serving its library and the TLS link:
+
+```sh
+# On the NAS:
+helios-node --socket /srv/photos/.helios/node.sock \
+  --vault /srv/photos/library.db \
+  --batch-control /srv/photos/.helios/batch.sock \
+  --listen tls://0.0.0.0:7443
+helios run nodes.pairing --node /srv/photos/.helios/batch.sock
+# → {"vault_id": "…", "token": "…", "fingerprint": "3f9a…"}
+# On the PC:
+helios run nodes.add --vault library.db \
+  --json '{"name": "NAS", "reach": "tls://nas.example:7443", "token": "…", "fingerprint": "3f9a…"}'
+helios run nodes.ping --vault library.db --param id=node-…
+```
+
+Open the port to the PC only (the NAS's firewall): the token guards
+every request, but the port need not face the internet.
+
 ## Moving photos between nodes
 
 The bytes of photos never go through the bus nor the JSON-RPC messages.
 A node with a vault serves them on an **object socket** beside its batch
 socket, `<batch socket>.objects` (`/srv/photos/.helios/batch.sock.objects`),
 reached the way the batch socket is: here, or through an SSH tunnel of
-its own. The frame knows nothing of the transport: it runs on any byte
-stream the transport gives (`objects::Link`).
+its own, and on the objects channel of its TLS port ("Linking nodes over
+TLS"). The frame knows nothing of the transport: it runs on any byte
+stream the transport driver gives (`objects::Link`).
 
 **The frame.** One request per connection: a JSON header line, then for
 a put the bytes it announces; the answer is a JSON line, then for a get

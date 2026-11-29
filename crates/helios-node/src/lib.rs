@@ -64,6 +64,8 @@ pub use helios_node_core::objects;
 /// Durable handles to long work's results (`helios_node_core::promises`).
 pub use helios_node_core::promises;
 pub use helios_node_core::shared;
+/// The node-to-node transports (`helios_node_core::link`, `helios_node_core::tls`).
+pub use helios_node_core::{link, tls};
 pub mod caps;
 pub mod mcp;
 pub mod reset_cli;

@@ -2,10 +2,12 @@
 //! `docs/design/node-client-split.md`): the other nodes this vault knows,
 //! and the link to each, run on the node's own threads.
 //!
-//! - `nodes.add` (`name`, `reach`, `token`) pairs with a node: it reaches
-//!   it, presents the node's pairing token, records the vault id it
-//!   answers and keeps the token as the node's secret (in the vault's
-//!   `nodes/secrets`, never listed nor replicated).
+//! - `nodes.add` (`name`, `reach`, `token`, `fingerprint`?) pairs with a
+//!   node: it reaches it, presents the node's pairing token, records the
+//!   vault id it answers and keeps the token as the node's secret (in the
+//!   vault's `nodes/secrets`, never listed nor replicated). Over TLS it
+//!   also pins the certificate the node presented (or checks the one
+//!   given): every later link requires it.
 //! - `nodes.list` lists the known nodes, offline ones included: name,
 //!   reach, vault id, version, state, last seen and the supports they
 //!   published (none yet).
@@ -20,26 +22,27 @@
 //!   than the one recorded is refused.
 //! - `nodes.hello` (`token`) is what another node asks this one: it
 //!   answers this vault's id and version to the right pairing token only.
-//! - `nodes.pairing` answers this node's own vault id and pairing token,
-//!   to give once to the node that adds it.
+//! - `nodes.pairing` answers this node's own vault id, pairing token and
+//!   TLS certificate fingerprint, to give once to the node that adds it.
 //!
-//! A reach over SSH (`helios_inspect::reach`) is linked by a tunnel of
-//! the system `ssh`, kept open between calls; a link that fails is closed
-//! and opened again on the next ping, so a node that went away is seen
+//! A node is reached by the transport driver of its reach's scheme
+//! (`crate::link`): a socket here, a tunnel of the system `ssh` kept open
+//! between calls, or TLS (`crate::tls`). A link that fails is closed and
+//! opened again on the next ping, so a node that went away is seen
 //! offline, then online again once it is back. [`watch`] pings every
 //! known node on a period, on a thread of its own.
 
-use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex, OnceLock, PoisonError, Weak};
+use std::sync::{Arc, Weak};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use helios_inspect::reach::{Reach, Tunnel};
-use helios_inspect::transport::{self, Address, new_token};
+use helios_inspect::reach::Reach;
+use helios_inspect::transport::new_token;
 use helios_vault::{Store, Vault};
 use serde_json::{Value, json};
 
 use crate::commands::{CommandSpec, Need, object};
+use crate::link::{self, Channel, LinkError, LinkState, Peer};
 use crate::{objects, shared};
 use helios_vault::ImageId;
 
@@ -67,9 +70,6 @@ pub const IDS: &[&str] = &[ADD, LIST, REMOVE, PING, HELLO, PAIRING, JOIN, LIBRAR
 
 /// The format of a known node's document.
 pub const FORMAT: u64 = 1;
-
-/// How long a ping waits for an answer, ssh's start included.
-const TIMEOUT: Duration = Duration::from_secs(10);
 
 /// Whether `id` is one of the commands run here.
 pub fn handles(id: &str) -> bool {
@@ -103,10 +103,19 @@ pub fn specs() -> Vec<CommandSpec> {
             (
                 "reach",
                 json!({ "type": "string",
-                        "description": "a socket path, or ssh://[user@]host[:port]/path/node.sock" }),
+                        "description": "a socket path, ssh://[user@]host[:port]/path/node.sock, \
+                                        or tls://host:port" }),
                 true,
             ),
             token("the node's pairing token (`nodes.pairing` on that node)"),
+            (
+                "fingerprint",
+                json!({ "type": "string", "pattern": "^[0-9a-f]{64}$",
+                        "description": "over TLS, the node's certificate fingerprint \
+                                        (`nodes.pairing` on that node): checked at once \
+                                        rather than taken on the first link" }),
+                false,
+            ),
         ])),
         spec(LIST, "List the known nodes")
             .params(object(&[]))
@@ -141,7 +150,13 @@ pub fn specs() -> Vec<CommandSpec> {
 pub fn run<S: Store>(vault: &Vault<S>, id: &str, params: &Value) -> Result<Value, String> {
     let text = |key: &str| params[key].as_str().unwrap_or_default();
     match id {
-        ADD => add(vault, text("name"), text("reach"), text("token")),
+        ADD => add(
+            vault,
+            text("name"),
+            text("reach"),
+            text("token"),
+            params["fingerprint"].as_str(),
+        ),
         LIST => {
             let nodes: Vec<Value> = vault
                 .known_nodes()?
@@ -159,8 +174,7 @@ pub fn run<S: Store>(vault: &Vault<S>, id: &str, params: &Value) -> Result<Value
                 return Err(format!("no known node `{id}`"));
             }
             vault.set_known_node(id, None)?;
-            links().close(id);
-            links().close_objects(id);
+            link::registry().close(id);
             Ok(json!({ "removed": id }))
         }
         PING => ping(vault, text("id")),
@@ -179,9 +193,11 @@ pub fn run<S: Store>(vault: &Vault<S>, id: &str, params: &Value) -> Result<Value
         }
         PAIRING => {
             let identity = identity(vault)?;
+            let fingerprint = crate::tls::certificate(vault)?.fingerprint;
             Ok(json!({
                 "vault_id": identity["vault_id"],
                 "token": identity["pairing"],
+                "fingerprint": fingerprint,
                 "library_id": shared::library_id(vault)?,
             }))
         }
@@ -219,15 +235,25 @@ fn now_ms() -> u64 {
         .map_or(0, |d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX))
 }
 
-fn add<S: Store>(vault: &Vault<S>, name: &str, reach: &str, token: &str) -> Result<Value, String> {
+fn add<S: Store>(
+    vault: &Vault<S>,
+    name: &str,
+    reach: &str,
+    token: &str,
+    fingerprint: Option<&str>,
+) -> Result<Value, String> {
     let reach = Reach::parse(reach)?;
     let id = format!("node-{}", &new_token()[..16]);
     let started = Instant::now();
-    let answer = links().hello(&id, &reach, token);
-    let hello = match answer {
-        Ok(hello) => hello,
+    let peer = Peer {
+        id: &id,
+        reach: &reach,
+        pin: fingerprint,
+    };
+    let (hello, presented) = match hello(&peer, token) {
+        Ok(found) => found,
         Err(failed) => {
-            links().close(&id);
+            link::registry().close(&id);
             return Err(format!("cannot pair with {reach}: {}", failed.reason()));
         }
     };
@@ -235,9 +261,12 @@ fn add<S: Store>(vault: &Vault<S>, name: &str, reach: &str, token: &str) -> Resu
     let vault_id = hello["vault_id"].as_str().unwrap_or_default().to_string();
     let own = identity(vault)?;
     let refuse = |why: String| {
-        links().close(&id);
+        link::registry().close(&id);
         Err(why)
     };
+    if matches!(reach, Reach::Tls { .. }) && presented.is_none() {
+        return refuse(format!("{reach} presented no certificate"));
+    }
     if vault_id.is_empty() {
         return refuse(format!("{reach} answered no vault id"));
     }
@@ -252,7 +281,7 @@ fn add<S: Store>(vault: &Vault<S>, name: &str, reach: &str, token: &str) -> Resu
         return refuse(format!("{reach} is known already, as `{known}`"));
     }
     let at = now_ms();
-    let doc = json!({
+    let mut doc = json!({
         "format": FORMAT,
         "name": name,
         "reach": reach.to_string(),
@@ -264,6 +293,10 @@ fn add<S: Store>(vault: &Vault<S>, name: &str, reach: &str, token: &str) -> Resu
         "latency_ms": latency.as_millis(),
         "supports": [],
     });
+    if let Some(presented) = presented {
+        // Pinned: every later link requires this certificate.
+        doc["fingerprint"] = json!(presented);
+    }
     vault.set_node_secret(&id, token)?;
     vault.set_known_node(&id, Some(&doc))?;
     let mut answer = doc;
@@ -276,10 +309,20 @@ fn ping<S: Store>(vault: &Vault<S>, id: &str) -> Result<Value, String> {
     let Some(mut doc) = vault.known_node(id)? else {
         return Err(format!("no known node `{id}`"));
     };
-    let reach = Reach::parse(doc["reach"].as_str().unwrap_or_default())?;
+    let (reach, pin) = reach_of(&doc)?;
     let token = vault.node_secret(id)?.unwrap_or_default();
     let started = Instant::now();
-    let found = links().hello(id, &reach, &token);
+    let found = pin.as_ref().map_err(Clone::clone).and_then(|pin| {
+        hello(
+            &Peer {
+                id,
+                reach: &reach,
+                pin: pin.as_deref(),
+            },
+            &token,
+        )
+        .map(|(hello, _)| hello)
+    });
     let latency = started.elapsed();
     let mut answer = json!({ "id": id });
     match found {
@@ -296,7 +339,7 @@ fn ping<S: Store>(vault: &Vault<S>, id: &str) -> Result<Value, String> {
             answer["vault_id"] = hello["vault_id"].clone();
         }
         Ok(hello) => {
-            links().close(id);
+            link::registry().close(id);
             doc["state"] = json!("refused");
             doc["reason"] = json!(format!(
                 "it answers vault {}, not the vault {} it was paired with",
@@ -306,7 +349,7 @@ fn ping<S: Store>(vault: &Vault<S>, id: &str) -> Result<Value, String> {
             answer["vault_id"] = hello["vault_id"].clone();
         }
         Err(failed) => {
-            links().close(id);
+            link::registry().close(id);
             doc["state"] = json!(failed.state());
             doc["reason"] = json!(failed.reason());
         }
@@ -341,16 +384,67 @@ pub struct Copy {
     pub sent: u64,
 }
 
-/// The known node `remote`'s reach and pairing token.
-fn remote_of<S: Store>(vault: &Vault<S>, remote: &str) -> Result<(Reach, String), String> {
+/// A known node's reach, and the certificate fingerprint its links
+/// require (`Err` for a TLS node paired without one: it is refused).
+fn reach_of(doc: &Value) -> Result<(Reach, Result<Option<String>, Failed>), String> {
+    let reach = Reach::parse(doc["reach"].as_str().unwrap_or_default())?;
+    let pin = doc["fingerprint"].as_str().map(str::to_string);
+    let pin = match (&reach, pin) {
+        (Reach::Tls { .. }, None) => Err(Failed::Refused(
+            "it was paired with no certificate fingerprint: add it again".into(),
+        )),
+        (_, pin) => Ok(pin),
+    };
+    Ok((reach, pin))
+}
+
+/// The object service of a known node, through its transport driver.
+pub(crate) struct PeerLink {
+    id: String,
+    reach: Reach,
+    pin: Option<String>,
+}
+
+impl objects::Link for PeerLink {
+    fn open(&self) -> Result<Box<dyn objects::Duplex>, objects::Refused> {
+        let peer = Peer {
+            id: &self.id,
+            reach: &self.reach,
+            pin: self.pin.as_deref(),
+        };
+        link::registry()
+            .driver(&self.reach)
+            .and_then(|driver| driver.open(&peer, Channel::Objects))
+            .map(|opened| opened.stream)
+            .map_err(|e| objects::Refused {
+                code: if e.state == LinkState::Refused {
+                    "refused".into()
+                } else {
+                    "offline".into()
+                },
+                message: e.reason,
+            })
+    }
+}
+
+/// The known node `remote`'s object link and pairing token.
+fn remote_of<S: Store>(vault: &Vault<S>, remote: &str) -> Result<(PeerLink, String), String> {
     let doc = vault
         .known_node(remote)?
         .ok_or_else(|| format!("no known node `{remote}`"))?;
-    let reach = Reach::parse(doc["reach"].as_str().unwrap_or_default())?;
+    let (reach, pin) = reach_of(&doc)?;
+    let pin = pin.map_err(|f| format!("{remote}: {}", f.reason()))?;
     let token = vault
         .node_secret(remote)?
         .ok_or_else(|| format!("node `{remote}` was never paired"))?;
-    Ok((reach, token))
+    Ok((
+        PeerLink {
+            id: remote.to_string(),
+            reach,
+            pin,
+        },
+        token,
+    ))
 }
 
 /// The known node `remote`'s object service, as reached from here, and
@@ -358,10 +452,8 @@ fn remote_of<S: Store>(vault: &Vault<S>, remote: &str) -> Result<(Reach, String)
 pub(crate) fn object_link<S: Store>(
     vault: &Vault<S>,
     remote: &str,
-) -> Result<(objects::UnixLink, String), String> {
-    let (reach, token) = remote_of(vault, remote)?;
-    let socket = links().objects(remote, &reach).map_err(|f| f.reason())?;
-    Ok((objects::UnixLink(socket), token))
+) -> Result<(PeerLink, String), String> {
+    remote_of(vault, remote)
 }
 
 /// Notes that known node `id` could not be reached over its object
@@ -395,11 +487,11 @@ pub(crate) fn link_up<S: Store>(vault: &Vault<S>, id: &str) -> Result<(), String
     shared::follow_link(vault, doc["vault_id"].as_str().unwrap_or_default(), true).map(drop)
 }
 
-/// Closes `remote`'s object tunnel when `refused` says it is gone, so the
-/// next call opens it again.
+/// Closes `remote`'s links when `refused` says it is gone, so the next
+/// call opens them again.
 pub(crate) fn object_link_failed(remote: &str, refused: &objects::Refused) {
     if refused.code == "offline" {
-        links().close_objects(remote);
+        link::registry().close(remote);
     }
 }
 
@@ -418,11 +510,10 @@ pub fn push<S: Store>(
     file: &Path,
 ) -> Result<Copy, String> {
     let hash = helios_library::import::hash_file(file)?;
-    let (reach, token) = remote_of(vault, remote)?;
-    let socket = objects::UnixLink(links().objects(remote, &reach).map_err(|f| f.reason())?);
+    let (socket, token) = remote_of(vault, remote)?;
     let refused = |e: objects::Refused| {
         if e.code == "offline" {
-            links().close_objects(remote);
+            link::registry().close(remote);
         }
         format!("{remote}: {e}")
     };
@@ -503,8 +594,7 @@ pub fn fetch_with<S: Store>(
     part: &Path,
     progress: &mut dyn FnMut(u64),
 ) -> Result<u64, String> {
-    let (reach, token) = remote_of(vault, remote)?;
-    let socket = objects::UnixLink(links().objects(remote, &reach).map_err(|f| f.reason())?);
+    let (socket, token) = remote_of(vault, remote)?;
     let mut to = std::fs::OpenOptions::new()
         .create(true)
         .append(true)
@@ -518,7 +608,7 @@ pub fn fetch_with<S: Store>(
     };
     let size = objects::get(&socket, &token, hash, offset, &mut counting).map_err(|e| {
         if e.code == "offline" {
-            links().close_objects(remote);
+            link::registry().close(remote);
         }
         format!("{remote}: {e}")
     })?;
@@ -594,10 +684,12 @@ pub fn watch<S: Store + Send + 'static>(
 }
 
 /// Why a node did not answer.
+#[derive(Clone)]
 enum Failed {
     /// Not reached: ssh failed, the socket is not there, no answer.
     Offline(String),
-    /// Reached, and it refused (the wrong token, an older node).
+    /// Reached, and it refused (the wrong token, an older node, another
+    /// certificate than the one pinned).
     Refused(String),
 }
 
@@ -617,100 +709,33 @@ impl Failed {
     }
 }
 
-/// The open links, by known node id: one process holds one vault.
-struct Links {
-    tunnels: Mutex<HashMap<String, Tunnel>>,
-    dir: PathBuf,
-}
-
-fn links() -> &'static Links {
-    static LINKS: OnceLock<Links> = OnceLock::new();
-    LINKS.get_or_init(|| Links {
-        tunnels: Mutex::new(HashMap::new()),
-        dir: std::env::temp_dir().join(format!("helios-links-{}", std::process::id())),
-    })
-}
-
-impl Links {
-    /// Where `reach` is reached from here: its socket, or the tunnel's,
-    /// opened when there is none or it ended.
-    fn socket(&self, id: &str, reach: &Reach) -> Result<PathBuf, Failed> {
-        if let Reach::Local(path) = reach {
-            return Ok(path.clone());
+impl From<LinkError> for Failed {
+    fn from(e: LinkError) -> Self {
+        match e.state {
+            LinkState::Refused => Failed::Refused(e.reason),
+            _ => Failed::Offline(e.reason),
         }
-        let mut tunnels = self.tunnels.lock().unwrap_or_else(PoisonError::into_inner);
-        if let Some(tunnel) = tunnels.get_mut(id) {
-            if tunnel.alive() {
-                return Ok(tunnel.here().to_path_buf());
-            }
-            tunnels.remove(id);
-        }
-        private_dir(&self.dir).map_err(|e| Failed::Offline(e.to_string()))?;
-        let tunnel = Tunnel::open(reach, &self.dir.join(format!("{id}.sock")), TIMEOUT)
-            .map_err(|e| Failed::Offline(e.to_string()))?;
-        let here = tunnel.here().to_path_buf();
-        tunnels.insert(id.to_string(), tunnel);
-        Ok(here)
-    }
-
-    /// Where `reach`'s object socket is reached from here
-    /// (`objects::socket_of`), through a tunnel of its own over SSH.
-    fn objects(&self, id: &str, reach: &Reach) -> Result<PathBuf, Failed> {
-        let objects = match reach {
-            Reach::Local(path) => Reach::Local(objects::socket_of(path)),
-            Reach::Ssh {
-                user,
-                host,
-                port,
-                socket,
-            } => Reach::Ssh {
-                user: user.clone(),
-                host: host.clone(),
-                port: *port,
-                socket: objects::socket_of(socket),
-            },
-        };
-        self.socket(&format!("{id}.objects"), &objects)
-    }
-
-    fn close_objects(&self, id: &str) {
-        self.close(&format!("{id}.objects"));
-    }
-
-    fn close(&self, id: &str) {
-        self.tunnels
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .remove(id);
-    }
-
-    /// Asks the node at `reach` its `nodes.hello` with `token`.
-    fn hello(&self, id: &str, reach: &Reach, token: &str) -> Result<Value, Failed> {
-        let socket = self.socket(id, reach)?;
-        let request = json!({
-            "jsonrpc": "2.0", "id": 1, "method": HELLO,
-            "params": { "token": token, "_meta": { "origin": "remote:node" } },
-        });
-        let answer = transport::request_within(&Address::Unix(socket), &request, TIMEOUT)
-            .map_err(|e| Failed::Offline(e.to_string()))?;
-        if let Some(error) = answer.get("error") {
-            return Err(Failed::Refused(
-                error["message"].as_str().unwrap_or("refused").to_string(),
-            ));
-        }
-        Ok(answer["result"].clone())
     }
 }
 
-/// Makes `dir`, readable by this user only.
-fn private_dir(dir: &Path) -> std::io::Result<()> {
-    std::fs::create_dir_all(dir)?;
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700))?;
+/// Asks `peer` its `nodes.hello` with `token`: the answer, and the
+/// certificate fingerprint the transport saw (TLS).
+fn hello(peer: &Peer<'_>, token: &str) -> Result<(Value, Option<String>), Failed> {
+    let opened = link::registry()
+        .driver(peer.reach)
+        .and_then(|driver| driver.open(peer, Channel::Control))?;
+    let request = json!({
+        "jsonrpc": "2.0", "id": 1, "method": HELLO,
+        "params": { "token": token, "_meta": { "origin": "remote:node" } },
+    });
+    let answer =
+        link::request(opened.stream, &request).map_err(|e| Failed::Offline(e.to_string()))?;
+    if let Some(error) = answer.get("error") {
+        return Err(Failed::Refused(
+            error["message"].as_str().unwrap_or("refused").to_string(),
+        ));
     }
-    Ok(())
+    Ok((answer["result"].clone(), opened.fingerprint))
 }
 
 #[cfg(test)]

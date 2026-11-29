@@ -432,6 +432,13 @@ the two nodes talk the protocol they already speak locally.
 Authentication and encryption are SSH's.
 How a node is paired and linked is in
 [protocol.md](../protocol.md), "Linking a NAS node over SSH".
+The transport is a pluggable driver, chosen by the reach's scheme
+(decided 2026-11-29): **TLS is the preferred one**, as it depends on no
+system program; SSH stays as a second driver, and `local` serves tests
+and nodes on one machine. Over TLS, pairing pins the remote node's
+self-signed certificate by its SHA-256 fingerprint, and one port carries
+the control and objects channels: [protocol.md](../protocol.md),
+"Linking nodes over TLS".
 How photos move between nodes (slice B2) is in the same file,
 "Moving photos between nodes".
 

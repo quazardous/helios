@@ -118,6 +118,11 @@ blake3 = "1"
 md5 = "0.8"
 sha1 = "0.10"
 sha2 = "0.10"
+# Apache-2.0 OR ISC OR MIT: TLS between nodes, on ring (no system
+# OpenSSL, no C toolchain beyond ring's).
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12", "logging"] }
+# MIT OR Apache-2.0: each node's self-signed TLS certificate.
+rcgen = "0.14"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 

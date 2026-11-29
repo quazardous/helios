@@ -3,9 +3,10 @@
 //! the bus and the JSON-RPC control messages never carry.
 //!
 //! A node serves its objects on a socket of its own, beside its command
-//! socket: [`socket_of`] (`<command socket>.objects`). Another node reaches
-//! it the way it reaches the command socket, here or through an SSH
-//! tunnel (`helios_inspect::reach`).
+//! socket: [`socket_of`] (`<command socket>.objects`), and on the objects
+//! channel of its TLS port (`crate::tls`). Another node reaches it through
+//! the transport driver of its reach (`crate::link`): here, through an
+//! SSH tunnel, or over TLS.
 //!
 //! **The frame.** One request per connection: a JSON header line, then,
 //! for a put, the bytes it announced (`size - offset` of them). The
@@ -188,6 +189,44 @@ pub fn serve<S: Store + Send + 'static>(
     options: Options,
     path: &Path,
 ) -> io::Result<Server> {
+    serve_service(service(vault, options), path)
+}
+
+/// The object service of `vault`, for every transport serving it: one
+/// set of puts in progress, whichever socket or port they came on.
+pub fn service<S: Store>(vault: Arc<Vault<S>>, options: Options) -> Service<S> {
+    Service(Arc::new(Shared {
+        vault,
+        options,
+        busy: Mutex::new(HashSet::new()),
+    }))
+}
+
+/// A node's object service, shared by the transports serving it.
+pub struct Service<S: Store>(Arc<Shared<S>>);
+
+impl<S: Store> Clone for Service<S> {
+    fn clone(&self) -> Self {
+        Self(self.0.clone())
+    }
+}
+
+impl<S: Store> Service<S> {
+    /// Answers one request on `stream`: for a transport that accepts its
+    /// own connections.
+    pub fn answer(&self, stream: impl Read + Write) {
+        self.0.stream(stream);
+    }
+}
+
+/// Serves `service` on the Unix socket `path`, one thread per connection.
+///
+/// # Errors
+/// The socket cannot be bound.
+pub fn serve_service<S: Store + Send + 'static>(
+    service: Service<S>,
+    path: &Path,
+) -> io::Result<Server> {
     let _ = std::fs::remove_file(path);
     let listener = UnixListener::bind(path)?;
     listener.set_nonblocking(true)?;
@@ -196,11 +235,7 @@ pub fn serve<S: Store + Send + 'static>(
         std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600))?;
     }
     let stop = Arc::new(AtomicBool::new(false));
-    let shared = Arc::new(Shared {
-        vault,
-        options,
-        busy: Mutex::new(HashSet::new()),
-    });
+    let shared = service.0;
     let thread = {
         let stop = stop.clone();
         std::thread::Builder::new()
@@ -674,14 +709,11 @@ fn location_answer(location: &Location) -> Value {
 
 // The client side: one request per stream.
 
-/// A byte stream to another node's object service, whatever carries it.
-pub trait Duplex: Read + Write + Send {}
-
-impl<T: Read + Write + Send> Duplex for T {}
+pub use crate::link::Duplex;
 
 /// How a stream to a node's object service is opened: the transport's
-/// part (a Unix socket here or forwarded by SSH today; TLS later). The
-/// object frame knows nothing else of the transport.
+/// part (`crate::link`'s drivers: a Unix socket here, forwarded by SSH,
+/// or TLS). The object frame knows nothing else of the transport.
 pub trait Link {
     /// A new stream, its timeouts set.
     ///
@@ -708,17 +740,6 @@ impl Link for UnixLink {
         stream.set_write_timeout(Some(IDLE))?;
         Ok(Box::new(stream))
     }
-}
-
-/// Answers one request on `stream`, as the object server does: for a
-/// transport that accepts its own connections.
-pub fn answer_stream<S: Store>(vault: &Arc<Vault<S>>, options: Options, stream: impl Read + Write) {
-    Shared {
-        vault: vault.clone(),
-        options,
-        busy: Mutex::new(HashSet::new()),
-    }
-    .stream(stream);
 }
 
 fn connect(link: &dyn Link) -> Result<BufReader<Box<dyn Duplex>>, Refused> {
