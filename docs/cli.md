@@ -531,8 +531,9 @@ path = "/volume1/helios/incoming"
 import = "copy"            # copied into the library root; still only read
 
 [scan]
-every = "6h"               # between two scans (one runs at start); s, m, h or d
+every = "6h"               # between two scans (one runs at start); s, m, h, d or "off"
 workers = 1                # threads hashing new files, at a lower priority
+watch = true               # watch the folders and scan what is touched
 
 [[supports]]
 path = "/volume1/helios/backup"
@@ -555,7 +556,7 @@ class = "unsafe"       # a USB disk
 | `library_root` | `--library-root DIR` | none |
 | (the vault) | `--vault FILE` | `library.helios` under the library root |
 | `[[folders]]` | `--folder DIR[,import=copy]`, repeatable | none |
-| `[scan]` | none | `every = "6h"`, `workers = 1` |
+| `[scan]` | `--scan-every 6h\|off`, `--scan-watch on\|off` (or `--scan-every=off`) | `every = "6h"`, `workers = 1`, `watch = true` |
 | `supports` | `--support PATH,role=backup,quota=2TB,class=protected,preferred`, repeatable | none |
 | `listen` | `--listen PATH` (or `--socket`) | `node.sock` under the library root |
 | `[settings]` | `--global FILE` (not both) | the defaults |
@@ -585,19 +586,34 @@ class = "unsafe"       # a USB disk
 ### The declared folders' scan
 
 The node scans its declared folders itself: once at start, then every
-`[scan] every`, and when asked. There is no import connector to set up:
-the desktop sees the photos through the shared library.
+`[scan] every` (`"off"`: no scheduled scan), when asked, and, watched,
+the files touched. There is no import connector to set up: the desktop
+sees the photos through the shared library.
 
+- **Watched** (`watch = true`, the default): the folders are watched
+  recursively (inotify on Linux). Once nothing has touched a path for 30
+  seconds, the node scans that path alone: both passes over those files
+  only. The schedule stays the fallback. A watch that cannot start (for
+  example too many watches, `fs.inotify.max_user_watches`) is logged, and
+  the node scans on its schedule only; a watch that lost events asks for a
+  full scan.
 - **The first pass only stats.** A file the library already holds at
   that path, with the same size and modification time, is not read
-  again. A file modified in the last 30 seconds (still being copied) waits
-  for the next scan.
+  again. Neither is a file read once and left out: an exact duplicate of a
+  photo in the library, or, in a `copy` folder, the source of a copy.
+  The node keeps these files as known sightings (size, modification
+  time, hash, and the photo each one is), one library document per folder
+  (`library/scan/known`). A changed size or modification time, or the
+  photo gone from the library, makes the file a candidate again. A file
+  modified in the last 30 seconds (still being copied) waits for the next
+  scan.
 - **The second pass imports** what is new or changed, with the import's
   usual rules: an exact duplicate (same BLAKE3 hash) of a photo in the
   library is skipped, near-duplicate signals are measured, a modified file
   is read again. It runs on `workers` threads (1 by default) at a lower
   priority (nice 10 on Linux), so a first scan of a large archive leaves
-  the machine usable.
+  the machine usable. Each scan leaves one record per folder in the
+  import history: the workers' reports are summed first.
 - **In place**: each photo's original is the file where it is, recorded
   as such. Nothing is written under a declared folder: no copy, no
   sidecar, no marker. What Helios derives from a photo (signals,
@@ -613,8 +629,27 @@ helios run library.scan.status --node /run/helios/node.sock  # the last one's co
 
 `library.scan.status` answers `running`, `scans` (ended since start),
 `current` (the one running) and `last`, each with `folders`, `seen`,
-`known`, `settling`, `candidates`, `imported`, `unchanged`, `duplicates`
-and `failed`.
+`known`, `settling`, `candidates`, `hashed` (files the second pass
+read), `imported`, `unchanged`, `duplicates` and `failed`; and `every_s`
+(`null`: no schedule), `workers` and `watching`.
+
+### A NAS fed only by Helios
+
+When a headless node's folders receive files only through Helios (puts
+and imports from other Helios nodes, with nothing else writing there),
+watching them and scanning them on a schedule is wasted work. Copies
+pushed by other nodes are recorded in the vault as they land, so no
+scan is needed to find them. Turn both off:
+
+```toml
+[scan]
+every = "off"   # no scheduled scan
+watch = false   # no inotify watch
+```
+
+or `helios-node --config node.toml --scan-every=off --scan-watch=off`.
+The folders are then scanned once at start and on `library.scan.now`
+only.
 
 ## The MCP server's roots
 

@@ -579,6 +579,35 @@ pub fn card_safety<S: Store>(
 }
 
 impl Report {
+    /// Adds `other`, the report of another part of the same import (a
+    /// worker's share), to this one: counts summed, lists joined. Its
+    /// history record is not taken: the parts' sum is recorded once.
+    pub fn absorb(&mut self, other: Report) {
+        self.files += other.files;
+        self.added += other.added;
+        self.located += other.located;
+        self.unchanged += other.unchanged;
+        self.skipped += other.skipped;
+        self.asked += other.asked;
+        self.failed += other.failed;
+        self.cancelled |= other.cancelled;
+        self.copied += other.copied;
+        self.fetched += other.fetched;
+        self.unfetched += other.unfetched;
+        self.retried += other.retried;
+        self.sidecars += other.sidecars;
+        self.edits += other.edits;
+        self.edits_reported += other.edits_reported;
+        self.edits_failed += other.edits_failed;
+        self.metadata += other.metadata;
+        self.paired += other.paired;
+        self.read += other.read;
+        self.cards.extend(other.cards);
+        self.changes.images.extend(other.changes.images);
+        self.changes.documents.extend(other.changes.documents);
+        self.copies.extend(other.copies);
+    }
+
     pub(crate) fn count(&mut self, status: Status) {
         self.files += 1;
         match status {
@@ -1522,6 +1551,22 @@ pub fn import_recorded<S: Store>(
         report
     });
     (ended, record)
+}
+
+/// [`import`], leaving no record in the import history: for an import
+/// run in parts (a scan's workers) whose summed report
+/// ([`Report::absorb`]) the caller records once
+/// ([`crate::import_history::record_on`]).
+pub fn import_unrecorded<S: Store>(
+    vault: &Vault<S>,
+    jobs: &Jobs,
+    sources: &[PathBuf],
+    options: &Options,
+    now: u64,
+    emit: &mut impl FnMut(&Value),
+) -> Result<Report, String> {
+    let places = options.places();
+    run_import(vault, jobs, sources, options, &places, now, emit)
 }
 
 /// [`import`], before its record.

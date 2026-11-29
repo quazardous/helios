@@ -1867,6 +1867,14 @@ fn parse_args() -> Result<Args, String> {
             }
             "--support" => flags.supports.push(Support::parse_flag(&value()?)?),
             "--print-config" => print_config = true,
+            "--scan-every" => flags.scan_every = Some(value()?),
+            "--scan-watch" => flags.scan_watch = Some(value()?),
+            a if a.starts_with("--scan-every=") => {
+                flags.scan_every = Some(a["--scan-every=".len()..].to_string());
+            }
+            a if a.starts_with("--scan-watch=") => {
+                flags.scan_watch = Some(a["--scan-watch=".len()..].to_string());
+            }
             "--control" => control = Some(Listen::parse(&value()?)?),
             "--batch-control" => {
                 let listen = Listen::parse(&value()?)?;
@@ -2192,7 +2200,7 @@ fn main() -> ExitCode {
         Ok(a) => a,
         Err(e) => {
             eprintln!(
-                "helios-node: {e}\nusage: helios-node [--config FILE] [--print-config] [--graph FILE] [--listen PATH|--socket PATH] [--library-root DIR] [--map-dir DIR]... [--auto-import-dir DIR]... [--support PATH,role=backup,quota=2TB,class=protected,preferred]... [--global FILE] [--project DIR] [--user FILE] [--vault FILE] [--runs-vault FILE] [--set KEY=VALUE]... [--control PATH] [--batch-control PATH] [--token-file FILE] [--idle-exit SECONDS]"
+                "helios-node: {e}\nusage: helios-node [--config FILE] [--print-config] [--graph FILE] [--listen PATH|--socket PATH] [--library-root DIR] [--folder DIR]... [--scan-every 6h|off] [--scan-watch on|off] [--map-dir DIR]... [--auto-import-dir DIR]... [--support PATH,role=backup,quota=2TB,class=protected,preferred]... [--global FILE] [--project DIR] [--user FILE] [--vault FILE] [--runs-vault FILE] [--set KEY=VALUE]... [--control PATH] [--batch-control PATH] [--token-file FILE] [--idle-exit SECONDS]"
             );
             return ExitCode::from(2);
         }
