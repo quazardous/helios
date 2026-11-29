@@ -196,13 +196,16 @@ pub enum NodePlacement {
     Avoid,
 }
 
-/// How safe a support is: `unsafe` (a USB stick, a card), `normal` (a
-/// PC disk, the default), `protected` (ZFS or RAID).
+/// How safe a support is: `temporary` (a node's spool in the OS temp
+/// area, where an import's overflow waits to leave), `unsafe` (a USB
+/// stick, a card), `normal` (a PC disk, the default), `protected` (ZFS or
+/// RAID). Copies on `temporary` and `unsafe` supports never count.
 #[derive(
     Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize,
 )]
 #[serde(rename_all = "lowercase")]
 pub enum SupportClass {
+    Temporary,
     Unsafe,
     #[default]
     Normal,
@@ -213,6 +216,7 @@ impl SupportClass {
     /// Its name in a config file.
     pub fn name(self) -> &'static str {
         match self {
+            Self::Temporary => "temporary",
             Self::Unsafe => "unsafe",
             Self::Normal => "normal",
             Self::Protected => "protected",
@@ -222,11 +226,12 @@ impl SupportClass {
     /// The class a config names.
     pub fn parse(text: &str) -> Result<Self, String> {
         match text {
+            "temporary" => Ok(Self::Temporary),
             "unsafe" => Ok(Self::Unsafe),
             "normal" => Ok(Self::Normal),
             "protected" => Ok(Self::Protected),
             other => Err(format!(
-                "unknown support class `{other}`: unsafe, normal or protected"
+                "unknown support class `{other}`: temporary, unsafe, normal or protected"
             )),
         }
     }

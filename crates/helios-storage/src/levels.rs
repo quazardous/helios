@@ -107,15 +107,16 @@ impl Rule {
                         self.name
                     ));
                 }
-                if alt
-                    .counts
-                    .get(&SupportClass::Unsafe)
-                    .is_some_and(|n| *n > 0)
-                {
-                    return Err(format!(
-                        "rule {}: a copy on an unsafe support never counts",
-                        self.name
-                    ));
+                for (class, said) in [
+                    (SupportClass::Unsafe, "an unsafe"),
+                    (SupportClass::Temporary, "a temporary"),
+                ] {
+                    if alt.counts.get(&class).is_some_and(|n| *n > 0) {
+                        return Err(format!(
+                            "rule {}: a copy on {said} support never counts",
+                            self.name
+                        ));
+                    }
                 }
             }
         }
@@ -192,10 +193,11 @@ impl Copy {
 }
 
 /// What counts of `copies`: one per drive (the safest class seen there),
-/// never an unsafe one; and whether one of them is off site.
+/// never an unsafe or a temporary one; and whether one of them is off
+/// site.
 fn counted(copies: &[Copy]) -> (BTreeMap<SupportClass, u8>, bool) {
     let mut by_drive: BTreeMap<&str, (SupportClass, bool)> = BTreeMap::new();
-    for c in copies.iter().filter(|c| c.class != SupportClass::Unsafe) {
+    for c in copies.iter().filter(|c| c.class >= SupportClass::Normal) {
         let e = by_drive
             .entry(c.drive.as_str())
             .or_insert((c.class, c.off_site));
@@ -434,6 +436,9 @@ mod tests {
         // An unsafe copy never counts.
         let stick = Copy::new("usb", Unsafe, false);
         assert_eq!(evaluate(&r, &[n("d1"), stick]), BelowMinimum);
+        // Nor does a copy waiting on a temporary support.
+        let spool = Copy::new("spool", SupportClass::Temporary, false);
+        assert_eq!(evaluate(&r, &[n("d1"), spool]), BelowMinimum);
     }
 
     #[test]
@@ -541,6 +546,9 @@ mod tests {
         let mut unsafe_alt = default_rule();
         unsafe_alt.target = vec![Alternative::of(&[(Unsafe, 1)])];
         assert!(validate(&[unsafe_alt]).unwrap_err().contains("unsafe"));
+        let mut temp_alt = default_rule();
+        temp_alt.target = vec![Alternative::of(&[(SupportClass::Temporary, 1)])];
+        assert!(validate(&[temp_alt]).unwrap_err().contains("temporary"));
     }
 
     #[test]

@@ -1,0 +1,3 @@
+kind: added
+
+An import never fails because the library disk is full: what does not fit in the library folder's quota waits on a temporary support, in the system's temporary area (never `/tmp`), whole folders at a time, so a day's photos stay together. Only the overflow goes there; an import that fits goes straight to the library folder. Photos waiting there are the first sent to a backup disk or a NAS, and their temporary files are deleted on their own once they reach their minimum elsewhere. A card holding such photos stays "keep the card" until then. When the temporary disk is nearly full, the import pauses instead of failing.

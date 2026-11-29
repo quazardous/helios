@@ -60,6 +60,7 @@ pub mod rename;
 pub mod settings;
 pub mod signals;
 pub mod stacks;
+pub mod temp;
 pub mod thumb_check;
 pub mod trash;
 
