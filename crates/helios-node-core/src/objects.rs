@@ -70,7 +70,7 @@ pub const MAX_HASHES: usize = 1024;
 /// The largest object taken (a raw, a video).
 pub const MAX_OBJECT: u64 = 1 << 40;
 /// How long a read or a write on the socket may wait.
-pub const IDLE: Duration = Duration::from_secs(60);
+pub const IDLE: Duration = Duration::from_mins(1);
 /// Room a put leaves free on its support.
 pub const RESERVE: u64 = 64 << 20;
 /// How often the accept loop looks for a stop.
