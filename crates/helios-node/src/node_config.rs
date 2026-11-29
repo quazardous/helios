@@ -285,7 +285,7 @@ pub struct ScanTerms {
 impl Default for ScanTerms {
     fn default() -> Self {
         Self {
-            every: std::time::Duration::from_secs(6 * 3600),
+            every: std::time::Duration::from_hours(6),
             workers: 1,
         }
     }

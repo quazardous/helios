@@ -93,6 +93,9 @@ pub const FACTS: &[helios_core::FactDecl] = {
         FactDecl::of::<auto_import::Held<'static>>(
             "An automatic import is held for a confirmation",
         ),
+        FactDecl::of::<folder_scan::Scanned<'static>>(
+            "A scan of the node's declared folders ended, with its counts",
+        ),
         FactDecl::json(
             "helios.extract.run",
             "{ run, state, reason?, images?, nodes?, leaves?, tally? }",
