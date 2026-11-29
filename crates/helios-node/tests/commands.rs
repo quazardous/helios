@@ -169,8 +169,11 @@ fn the_list_has_every_verb_with_its_schema_and_state() {
         .iter()
         .map(|c| c["id"].as_str().unwrap())
         .collect();
-    assert_eq!(ids.len(), 9, "{workflow}");
+    // workflow.extract works without a vault (its rows stay in memory), so
+    // it is enabled here beside workflow.submit.
+    assert_eq!(ids.len(), 10, "{workflow}");
     assert!(ids.iter().all(|id| id.starts_with("workflow.")), "{ids:?}");
+    assert!(ids.contains(&"workflow.extract"), "{ids:?}");
 }
 
 #[test]
@@ -268,7 +271,11 @@ fn the_nodes_log_lines_reach_its_log_file() {
 fn a_run_on_the_debug_endpoint_keeps_its_undo_group() {
     let node = Node::start("debug");
     let list = node.call("control.sock", &["commands", "--enabled"]);
-    assert_eq!(list["commands"].as_array().unwrap().len(), 29, "{list}");
+    assert_eq!(list["commands"].as_array().unwrap().len(), 30, "{list}");
+    assert!(
+        command(&list, "workflow.extract")["enabled"] == true,
+        "{list}"
+    );
     let run = node.call(
         "control.sock",
         &[
