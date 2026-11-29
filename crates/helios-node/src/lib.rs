@@ -58,6 +58,7 @@ pub use helios_node_core::calibrate;
 pub use helios_node_core::cursor;
 pub use helios_node_core::import_promise;
 pub use helios_node_core::library;
+pub use helios_node_core::nodes;
 /// Durable handles to long work's results (`helios_node_core::promises`).
 pub use helios_node_core::promises;
 pub mod caps;

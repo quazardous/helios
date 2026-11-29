@@ -50,6 +50,7 @@ pub mod cache;
 pub mod client;
 pub mod discovery;
 pub mod jobs;
+pub mod reach;
 pub mod request_ids;
 pub mod rpc;
 pub mod transport;

@@ -287,6 +287,8 @@ The first transport between nodes is an **SSH tunnel to the node's
 socket**: the PC forwards the NAS node's control socket over SSH, and
 the two nodes talk the protocol they already speak locally.
 Authentication and encryption are SSH's.
+How a node is paired and linked is in
+[protocol.md](../protocol.md), "Linking a NAS node over SSH".
 
 ## 12. What is reused, what changes
 

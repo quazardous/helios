@@ -52,6 +52,7 @@ pub mod files;
 pub mod journal;
 pub mod keywords;
 pub mod meta;
+pub mod nodes;
 pub mod pairs;
 pub mod promises;
 pub mod read_order;
