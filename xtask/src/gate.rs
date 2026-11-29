@@ -135,12 +135,11 @@ type CrateKey = (String, Vec<(String, String)>);
 
 impl CrateAsks {
     fn target(&mut self, t: Option<String>) -> &mut TargetAsks {
-        let i = match self.targets.iter().position(|e| e.0 == t) {
-            Some(i) => i,
-            None => {
-                self.targets.push((t, BTreeSet::new(), Vec::new()));
-                self.targets.len() - 1
-            }
+        let i = if let Some(i) = self.targets.iter().position(|e| e.0 == t) {
+            i
+        } else {
+            self.targets.push((t, BTreeSet::new(), Vec::new()));
+            self.targets.len() - 1
         };
         &mut self.targets[i]
     }
@@ -182,14 +181,11 @@ pub fn merge(jobs: &[(u64, &[manifest::Job])], branch: &str) -> Vec<Run> {
                 let mut params = job.params.clone();
                 params.sort();
                 args.extend(params.iter().map(|(k, v)| format!("{k}={v}")));
-                match others.iter().position(|(a, _)| *a == args) {
-                    Some(i) => {
-                        others[i].1.insert(*pr);
-                    }
-                    None => {
-                        others.push((args, BTreeSet::from([*pr])));
-                        order.push((false, others.len() - 1));
-                    }
+                if let Some(i) = others.iter().position(|(a, _)| *a == args) {
+                    others[i].1.insert(*pr);
+                } else {
+                    others.push((args, BTreeSet::from([*pr])));
+                    order.push((false, others.len() - 1));
                 }
                 continue;
             }
@@ -201,13 +197,12 @@ pub fn merge(jobs: &[(u64, &[manifest::Job])], branch: &str) -> Vec<Run> {
                 .collect();
             rest.sort();
             let key = (param("crate").unwrap_or_default(), rest);
-            let i = match crates.iter().position(|(k, _)| *k == key) {
-                Some(i) => i,
-                None => {
-                    crates.push((key, CrateAsks::default()));
-                    order.push((true, crates.len() - 1));
-                    crates.len() - 1
-                }
+            let i = if let Some(i) = crates.iter().position(|(k, _)| *k == key) {
+                i
+            } else {
+                crates.push((key, CrateAsks::default()));
+                order.push((true, crates.len() - 1));
+                crates.len() - 1
             };
             let targets: Vec<Option<String>> = match param("test") {
                 Some(t) => t.split('+').map(|t| Some(t.to_string())).collect(),
