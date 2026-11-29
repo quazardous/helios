@@ -24,7 +24,8 @@ use std::sync::Arc;
 use std::sync::mpsc::{Receiver, TryRecvError};
 use std::time::Duration;
 
-use helios_core::{Bus, Message};
+use egui_pop::api::jobs::JobsService;
+use helios_core::Message;
 use helios_inspect::client::Client;
 use helios_node_core::shared::{ORIGINAL_FETCH, original_job};
 use helios_vault::ImageId;
@@ -61,21 +62,23 @@ pub trait OriginalSource: Send + Sync {
 }
 
 /// The desktop's source: its node, asked through its client
-/// (`library.original.fetch`), the node's job followed on `bus` for the
-/// progress.
+/// (`library.original.fetch`), the node's job read from egui-pop's jobs
+/// centre for the progress (the centre is the desktop's one listener of
+/// the job facts; the fetch subscribes to no bus).
 pub struct NodeSource {
     node: Arc<Client>,
-    bus: Arc<Bus>,
+    jobs: Option<Arc<JobsService>>,
     cache_max: f64,
 }
 
 impl NodeSource {
     /// The originals the node behind `node` brings, its job's progress
-    /// heard on `bus`, its cache limited to `cache_max` GB.
-    pub fn new(node: Arc<Client>, bus: Arc<Bus>, cache_max: f64) -> Self {
+    /// read from the jobs centre `jobs` (none: no progress said), its
+    /// cache limited to `cache_max` GB.
+    pub fn new(node: Arc<Client>, jobs: Option<Arc<JobsService>>, cache_max: f64) -> Self {
         Self {
             node,
-            bus,
+            jobs,
             cache_max,
         }
     }
@@ -111,22 +114,22 @@ impl OriginalSource for NodeSource {
         progress: &mut dyn FnMut(u64, u64),
     ) -> Result<PathBuf, String> {
         let job = original_job(&photo.hex());
-        let events = self
-            .bus
-            .subscribe_kinds(&[helios_core::jobs::PROGRESS], None);
         let pending = self.node.call(
             ORIGINAL_FETCH,
             json!({ "photo": photo.hex(), "cache_max": self.cache_max }),
         );
+        let mut said = None;
         loop {
             let answer = pending.wait_timeout(Duration::from_millis(50));
-            for event in events.try_iter() {
-                let p = &event.payload;
-                if p["id"] == job.as_str()
-                    && let (Some(done), Some(total)) = (p["done"].as_u64(), p["total"].as_u64())
-                {
-                    progress(done, total);
-                }
+            if let Some(counts) = self
+                .jobs
+                .as_ref()
+                .and_then(|jobs| jobs.job(&job))
+                .and_then(|j| Some((j.done, j.total?)))
+                && said != Some(counts)
+            {
+                said = Some(counts);
+                progress(counts.0, counts.1);
             }
             if let Some(answer) = answer {
                 return fetched(&answer.map_err(|e| e.message)?);

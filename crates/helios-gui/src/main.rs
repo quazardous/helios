@@ -1195,7 +1195,10 @@ impl App {
             let cache_max = helios_gui::remote_original::cache_max(self.shell.app().handle());
             let source = Arc::new(helios_gui::remote_original::NodeSource::new(
                 persist.node().clone(),
-                persist.bus().clone(),
+                self.shell
+                    .app()
+                    .handle()
+                    .service(&egui_pop::api::jobs::JOBS),
                 cache_max,
             ));
             let fetch = helios_gui::remote_original::Fetch::start(source, id, image);
