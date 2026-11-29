@@ -8,6 +8,11 @@
 //! pre-release of the next patch counting the commits since the last tag
 //! (`0.76.1-dev.18+be34c639`), so every build has its own number; and
 //! `HELIOS_COMMIT`, the commit built (empty without git), for bug reports.
+//!
+//! `HELIOS_GIT_SHA`, when set, names the commit and the script watches it
+//! instead of git's files: the bench box clones afresh for every job, so
+//! `HEAD` and its log always look new there, and watching them rebuilt
+//! helios-gui on every job of an unchanged commit.
 
 use std::process::Command;
 
@@ -54,10 +59,13 @@ fn version() -> String {
             .filter(|o| o.status.success())
             .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_owned())
     };
-    // A new commit or checkout moves HEAD's log: build again then.
-    for path in ["HEAD", "logs/HEAD"] {
-        if let Some(p) = git(&["rev-parse", "--path-format=absolute", "--git-path", path]) {
-            println!("cargo:rerun-if-changed={p}");
+    // A new commit or checkout moves HEAD's log: build again then. With
+    // the commit given, its value is what is watched (`git_sha`).
+    if git_sha().is_none() {
+        for path in ["HEAD", "logs/HEAD"] {
+            if let Some(p) = git(&["rev-parse", "--path-format=absolute", "--git-path", path]) {
+                println!("cargo:rerun-if-changed={p}");
+            }
         }
     }
     git(&["describe", "--tags", "--long", "--match", "v[0-9]*"])
@@ -65,8 +73,21 @@ fn version() -> String {
         .unwrap_or(pkg)
 }
 
+/// `HELIOS_GIT_SHA` when set (the bench box passes the commit it cloned):
+/// cargo compares its value, not a file's time.
+fn git_sha() -> Option<String> {
+    println!("cargo:rerun-if-env-changed=HELIOS_GIT_SHA");
+    std::env::var("HELIOS_GIT_SHA")
+        .ok()
+        .map(|s| s.trim().to_owned())
+        .filter(|s| !s.is_empty())
+}
+
 /// The commit built, short; empty outside a git checkout.
 fn commit() -> String {
+    if let Some(sha) = git_sha() {
+        return sha.chars().take(12).collect();
+    }
     Command::new("git")
         .args(["rev-parse", "--short=12", "HEAD"])
         .output()
