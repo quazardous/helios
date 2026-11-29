@@ -289,7 +289,7 @@ fn the_vfolder_commands_change_only_the_library_and_are_undone() {
     // A creation is not undone while the folder holds what came since:
     // kept.
     let kept = vault.revert(&create).unwrap();
-    assert_eq!((kept.changed, kept.kept), (0, 1));
+    assert_eq!((kept.folders, kept.folders_kept), (0, 1));
     assert!(vault.vfolder_tree().unwrap().at("Japan").is_some());
     assert!(run(&vault, "library.vfolder.nope", &json!({})).is_err());
 }

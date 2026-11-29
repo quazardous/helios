@@ -124,6 +124,14 @@ pub struct Replayed {
     /// Images left as they are: changed since (an edit saved, a new
     /// location) or gone.
     pub kept: u64,
+    /// Virtual folder rows and links set back ([`crate::vfolders`]): not
+    /// images, so counted apart.
+    #[serde(default)]
+    pub folders: u64,
+    /// Virtual folder rows and links left as they are: changed since, or
+    /// refused by the store.
+    #[serde(default)]
+    pub folders_kept: u64,
 }
 
 impl<S: Store> Vault<S> {
@@ -188,7 +196,7 @@ impl<S: Store> Vault<S> {
             Ok(done)
         })?;
         let moved = done.removed + done.restored + done.changed;
-        if moved > 0 {
+        if moved + done.folders > 0 {
             self.placed(changes.images.iter().map(|c| c.image));
             self.library_changed(usize::try_from(moved).unwrap_or(usize::MAX));
         }
@@ -226,9 +234,9 @@ fn table_step<S: Store>(
     if crate::vfolders::current(store, &d.ns, &d.key)? == *from
         && crate::vfolders::write(store, &d.ns, &d.key, to.as_ref()).is_ok()
     {
-        done.changed += 1;
+        done.folders += 1;
     } else {
-        done.kept += 1;
+        done.folders_kept += 1;
     }
     Ok(())
 }
