@@ -31,7 +31,7 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
 use helios_core::jobs::{Jobs, Progress, Start};
 use helios_storage::strategy::{self, Scope, Strategy, Trigger};
-use helios_storage::{Role, Volume, VolumeId, Volumes, registry};
+use helios_storage::{Role, SupportClass, Volume, VolumeId, Volumes, levels, registry};
 use helios_vault::{ImageId, Location, Presence, Store, Vault};
 use serde::Serialize;
 
@@ -60,6 +60,185 @@ pub struct Report {
     pub cancelled: bool,
     /// Bytes read from library copies.
     pub read: u64,
+    /// What the run could not place (a strategy with rules only): the
+    /// photos left below their minimum and the bytes their copies need.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub shortfall: Option<Shortfall>,
+}
+
+/// A support placement may write to, with its room left.
+#[derive(Clone, Debug)]
+pub struct Support {
+    pub volume: Volume,
+    pub class: SupportClass,
+    pub preferred: bool,
+    /// Bytes it may still take: its quota less Helios's copies there,
+    /// and no more than its free space when known; `None`: no limit.
+    pub room: Option<u64>,
+}
+
+impl Support {
+    fn takes(&self, size: u64) -> bool {
+        self.room.is_none_or(|r| r >= size && r > 0)
+    }
+}
+
+/// The supports placement may write to now: plugged in, strongly
+/// identified, writable (`strategy::may_back_up_to`), of a class that
+/// counts; protected first, then the preferred ones, then by id. A
+/// support at or over its quota is left out.
+pub fn supports(
+    strategy: &Strategy,
+    volumes: &[Volume],
+    used: &BTreeMap<VolumeId, u64>,
+) -> Vec<Support> {
+    let mut found: Vec<Support> = volumes
+        .iter()
+        .filter(|v| v.online() && v.identified_by != helios_storage::Identity::Weak)
+        .filter(|v| strategy::may_back_up_to(v).is_ok())
+        .filter_map(|v| {
+            let class = levels::class_of(v)?;
+            if class == SupportClass::Unsafe {
+                return None;
+            }
+            let quota = v.support.as_ref().and_then(|t| t.quota);
+            let left = quota.map(|q| q.saturating_sub(used.get(&v.id).copied().unwrap_or(0)));
+            let room = match (left, v.free) {
+                (Some(l), Some(f)) => Some(l.min(f)),
+                (l, f) => l.or(f),
+            };
+            if room == Some(0) {
+                return None;
+            }
+            Some(Support {
+                volume: v.clone(),
+                class,
+                preferred: strategy.prefers(v),
+                room,
+            })
+        })
+        .collect();
+    found.sort_by(|a, b| {
+        (std::cmp::Reverse(a.class), !a.preferred, &a.volume.id).cmp(&(
+            std::cmp::Reverse(b.class),
+            !b.preferred,
+            &b.volume.id,
+        ))
+    });
+    found
+}
+
+/// What placement could not do: photos left below their minimum, and the
+/// bytes of the copies they still need.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize)]
+pub struct Shortfall {
+    pub photos: u64,
+    pub bytes: u64,
+}
+
+/// Where the next copies go, in the order they are made: first what
+/// brings photos up to their minimum, then toward their target; each a
+/// support and the photos copied there.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Plan {
+    pub minimum: Vec<(VolumeId, Vec<ImageId>)>,
+    pub target: Vec<(VolumeId, Vec<ImageId>)>,
+    pub shortfall: Shortfall,
+}
+
+/// A photo as placement sees it.
+#[derive(Clone, Debug)]
+pub struct Photo {
+    pub id: ImageId,
+    pub size: u64,
+    pub rule: levels::Rule,
+    pub copies: Vec<levels::Copy>,
+    /// Whether a library copy is at hand to copy from.
+    pub source: bool,
+}
+
+/// Places copies of `photos` on `supports` (as [`supports`] orders them):
+/// photos below their minimum first, then toward their target. For each,
+/// the unmet alternative needing the fewest new copies that the supports
+/// can take ([`levels::needs`]), protected copies first, never a second
+/// copy on one drive, never past a support's room. No copy is removed.
+pub fn place(mut photos: Vec<Photo>, mut supports: Vec<Support>) -> Plan {
+    let mut plan = Plan::default();
+    for phase in [true, false] {
+        let mut by: BTreeMap<usize, Vec<ImageId>> = BTreeMap::new();
+        for photo in photos.iter_mut().filter(|p| p.source) {
+            let level = if phase {
+                &photo.rule.minimum
+            } else {
+                &photo.rule.target
+            };
+            // A copy per pass; a level asks for a few at most.
+            for _ in 0..16 {
+                let needs = levels::needs(level, &photo.copies);
+                let drives: Vec<String> = photo.copies.iter().map(|c| c.drive.clone()).collect();
+                let pick = needs.iter().find_map(|need| {
+                    let class = need.next_class()?;
+                    supports.iter().position(|s| {
+                        s.class == class
+                            && s.takes(photo.size)
+                            && (!need.off_site || s.volume.off_site)
+                            && !drives.contains(&strategy::drive_of(&s.volume))
+                    })
+                });
+                let Some(at) = pick else { break };
+                let s = &mut supports[at];
+                if let Some(room) = &mut s.room {
+                    *room = room.saturating_sub(photo.size);
+                }
+                photo.copies.push(levels::Copy::new(
+                    &strategy::drive_of(&s.volume),
+                    s.class,
+                    s.volume.off_site,
+                ));
+                by.entry(at).or_default().push(photo.id);
+            }
+        }
+        let list: Vec<(VolumeId, Vec<ImageId>)> = by
+            .into_iter()
+            .map(|(at, ids)| (supports[at].volume.id.clone(), ids))
+            .collect();
+        if phase {
+            plan.minimum = list;
+        } else {
+            plan.target = list;
+        }
+    }
+    for photo in &photos {
+        if let Some(need) = levels::needs(&photo.rule.minimum, &photo.copies).first() {
+            plan.shortfall.photos += 1;
+            plan.shortfall.bytes += photo.size * u64::from(need.total());
+        }
+    }
+    plan
+}
+
+/// The library's placement now: each photo against its rule in
+/// `strategy`, the supports plugged in with their room ([`supports`],
+/// [`strategy::usage`]), placed ([`place`]).
+pub fn plan<S: Store>(
+    vault: &Vault<S>,
+    volumes: &[Volume],
+    strategy: &Strategy,
+) -> Result<Plan, String> {
+    let rules = strategy.rules();
+    let root = import::library_root(vault)?;
+    let photos = strategy::photo_levels(vault, volumes, strategy)?
+        .into_iter()
+        .map(|(id, p)| Photo {
+            id,
+            size: p.size,
+            source: library_copy(&p.locations, root.as_deref(), volumes).is_some(),
+            rule: rules[p.rule].clone(),
+            copies: p.copies,
+        })
+        .collect();
+    let used = strategy::usage(vault)?;
+    Ok(place(photos, supports(strategy, volumes, &used)))
 }
 
 /// Keeps one backup run at a time: a run asked while one goes on is
@@ -211,7 +390,7 @@ impl<S: Store> Run<'_, S> {
         if on_drive(&locations, &volumes, verified.get(id), &dest) {
             return Ok(Done::Skipped);
         }
-        if let Some(s) = &self.strategy {
+        if let Some(s) = self.strategy.as_ref().filter(|s| !s.has_rules()) {
             let status = strategy::status(&locations, &volumes, verified.get(id), Some(s));
             if !s.needs(&status, &dest) {
                 return Ok(Done::Skipped);
@@ -435,6 +614,17 @@ pub fn run<S: Store>(
         return Ok(Vec::new());
     }
     let volumes = registry::merged(vault, &mounted.volumes())?;
+    if strategy.has_rules() {
+        return run_plan(
+            vault,
+            jobs,
+            mounted,
+            &plan(vault, &volumes, &strategy)?,
+            by_hand,
+            now,
+            cancel,
+        );
+    }
     let dests = strategy::destinations_online(&strategy, &volumes);
     if dests.is_empty() && by_hand {
         return Err("no backup disk of the strategy is plugged in".into());
@@ -455,6 +645,39 @@ pub fn run<S: Store>(
             cancel.clone(),
         )?);
         if reports.last().is_some_and(|r| r.cancelled) {
+            break;
+        }
+    }
+    Ok(reports)
+}
+
+/// Makes the copies of `plan`: one job per support, the minimum's first.
+/// Each report carries the plan's shortfall.
+fn run_plan<S: Store>(
+    vault: &Vault<S>,
+    jobs: &Jobs,
+    mounted: &dyn Volumes,
+    plan: &Plan,
+    by_hand: bool,
+    now: u64,
+    cancel: Option<Arc<AtomicBool>>,
+) -> Result<Vec<Report>, String> {
+    let short = (plan.shortfall != Shortfall::default()).then_some(plan.shortfall);
+    if plan.minimum.is_empty() && plan.target.is_empty() && by_hand {
+        if let Some(s) = short {
+            return Err(format!(
+                "{} photos below their minimum: no safe support has room ({} bytes missing)",
+                s.photos, s.bytes
+            ));
+        }
+    }
+    let mut reports = Vec::new();
+    for (dest, todo) in plan.minimum.iter().chain(&plan.target) {
+        let mut report = backup(vault, jobs, mounted, dest, todo, now, cancel.clone())?;
+        report.shortfall = short;
+        let stop = report.cancelled;
+        reports.push(report);
+        if stop {
             break;
         }
     }

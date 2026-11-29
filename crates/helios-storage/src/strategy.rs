@@ -26,7 +26,7 @@ use helios_vault::{ImageId, Location, Presence, Store, Vault};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
-use crate::{Identity, Role, Volume, VolumeId, VolumeKind};
+use crate::{Identity, Role, Volume, VolumeId, VolumeKind, levels};
 
 /// The folder backup copies go to, at a volume's root.
 pub const BACKUP_FOLDER: &str = "Helios Backup";
@@ -78,6 +78,12 @@ pub struct Strategy {
     pub off_site_required: bool,
     #[serde(default)]
     pub triggers: BTreeSet<Trigger>,
+    /// Its rules, first match wins, the default rule last
+    /// (`docs/design/network-backup.md`, section 3). Empty: a strategy
+    /// kept before rules, read as its migrated default rule
+    /// ([`Strategy::rules`]).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub rules: Vec<levels::Rule>,
 }
 
 impl Default for Strategy {
@@ -90,11 +96,57 @@ impl Default for Strategy {
             destinations: vec![Destination::Role(Role::Backup)],
             off_site_required: false,
             triggers: BTreeSet::from([Trigger::OnImport, Trigger::OnConnect, Trigger::ByHand]),
+            rules: Vec::new(),
         }
     }
 }
 
 impl Strategy {
+    /// The rules it measures photos against. A strategy kept before rules
+    /// (`copies: n`, no `rules`) reads as one default rule whose minimum
+    /// and target are `(1 + n) × normal`, the original plus its `n`
+    /// copies, each alternative asking for an off-site copy when
+    /// `off_site_required` did; `destinations` stay the preference among
+    /// supports ([`Strategy::prefers`]).
+    pub fn rules(&self) -> Vec<levels::Rule> {
+        if !self.rules.is_empty() {
+            return self.rules.clone();
+        }
+        let mut alt = levels::Alternative::of(&[(
+            crate::SupportClass::Normal,
+            self.copies.saturating_add(1),
+        )]);
+        alt.off_site = self.off_site_required;
+        vec![levels::Rule {
+            name: self.name.clone(),
+            query: String::new(),
+            minimum: vec![alt.clone()],
+            target: vec![alt],
+        }]
+    }
+
+    /// Whether it uses rules of its own rather than the migrated `copies`.
+    pub fn has_rules(&self) -> bool {
+        !self.rules.is_empty()
+    }
+
+    /// Checks its rules ([`levels::validate`]); a strategy without rules
+    /// is valid.
+    pub fn validate(&self) -> Result<(), String> {
+        if self.rules.is_empty() {
+            Ok(())
+        } else {
+            levels::validate(&self.rules)
+        }
+    }
+
+    /// Whether `volume` is preferred among supports of its class: its
+    /// terms say so, or it is one of the strategy's destinations.
+    pub fn prefers(&self, volume: &Volume) -> bool {
+        volume.support.as_ref().is_some_and(|t| t.preferred)
+            || self.destinations.iter().any(|d| d.takes(volume))
+    }
+
     /// Whether it runs on `trigger` ("by hand" always does).
     pub fn runs_on(&self, trigger: Trigger) -> bool {
         trigger == Trigger::ByHand || self.triggers.contains(&trigger)
@@ -134,12 +186,16 @@ pub fn load<S: Store>(vault: &Vault<S>, scope: &Scope) -> Result<Option<Strategy
         .transpose()
 }
 
-/// Keeps (or with `None` removes) the strategy of `scope`.
+/// Keeps (or with `None` removes) the strategy of `scope`; refuses one
+/// whose rules are not valid ([`Strategy::validate`]).
 pub fn save<S: Store>(
     vault: &Vault<S>,
     scope: &Scope,
     strategy: Option<&Strategy>,
 ) -> Result<(), String> {
+    if let Some(s) = strategy {
+        s.validate()?;
+    }
     let doc = strategy
         .map(|s| serde_json::to_value(s).map_err(|e| format!("strategy: {e}")))
         .transpose()?;
@@ -335,6 +391,187 @@ pub fn statuses<S: Store>(
             (id, (s, locations))
         })
         .collect())
+}
+
+/// Whether a copy at `rel` (a path inside its volume) is one of Helios's
+/// own, under `Helios Backup/` or `Helios Archive/`.
+pub fn is_helios_copy(rel: &Path) -> bool {
+    rel.starts_with(BACKUP_FOLDER) || rel.starts_with(ARCHIVE_FOLDER)
+}
+
+/// An image's copies as levels count them ([`levels`]): each location not
+/// missing on a known volume whose class counts, the original included.
+/// A copy Helios made counts once verified by hash (`verified`); any
+/// other file of the image is its original or a sighting, matched by hash
+/// when it was read. Unsafe copies are kept (they never count).
+pub fn level_copies(
+    locations: &[Location],
+    volumes: &[Volume],
+    verified: Option<&BTreeMap<String, u64>>,
+) -> Vec<levels::Copy> {
+    locations
+        .iter()
+        .filter(|l| l.presence != Presence::Missing)
+        .filter_map(|l| {
+            // A file no scan has tied to its volume yet: the volume
+            // mounted above it.
+            let held = || {
+                let v = crate::registry::holding(volumes, &l.path)?;
+                let rel = l.path.strip_prefix(v.mount.as_ref()?).ok()?;
+                Some((v.id.clone(), rel.to_path_buf()))
+            };
+            let (id, rel) = match (&l.volume, &l.rel_path) {
+                (Some(id), Some(rel)) => (id.clone(), rel.clone()),
+                (None, _) => held()?,
+                _ => return None,
+            };
+            let (id, rel) = (&id, &rel);
+            let volume = volumes.iter().find(|v| &v.id == id)?;
+            let class = levels::class_of(volume)?;
+            let checked = !is_helios_copy(rel)
+                || verified.is_some_and(|v| v.contains_key(&copy_key(id, rel)));
+            checked.then(|| levels::Copy::new(&drive_of(volume), class, volume.off_site))
+        })
+        .collect()
+}
+
+/// For each image, the index in `rules` of the first rule whose query
+/// takes it (the default rule for the rest): one vault query per rule
+/// with a query.
+pub fn rule_of_images<S: Store>(
+    vault: &Vault<S>,
+    rules: &[levels::Rule],
+) -> Result<BTreeMap<ImageId, usize>, String> {
+    let mut taken: Vec<Option<BTreeSet<ImageId>>> = Vec::new();
+    for rule in rules {
+        let Some(tree) = rule.tree()? else {
+            taken.push(None);
+            continue;
+        };
+        let cursor = vault.open_cursor(helios_vault::Query {
+            rules: Some(tree),
+            ..helios_vault::Query::default()
+        })?;
+        let ids = vault.cursor_ids(cursor.id, 0, usize::MAX);
+        vault.close_cursor(cursor.id);
+        taken.push(Some(ids?.into_iter().collect()));
+    }
+    let default = rules.len().saturating_sub(1);
+    Ok(vault
+        .images()?
+        .into_iter()
+        .map(|image| {
+            let index = taken
+                .iter()
+                .position(|t| t.as_ref().is_none_or(|ids| ids.contains(&image.id)))
+                .unwrap_or(default);
+            (image.id, index)
+        })
+        .collect())
+}
+
+/// One photo against its rule.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PhotoLevel {
+    /// Its rule's index in [`Strategy::rules`].
+    pub rule: usize,
+    pub state: levels::LevelState,
+    /// Its copies as levels count them ([`level_copies`]).
+    pub copies: Vec<levels::Copy>,
+    /// Its size in bytes.
+    pub size: u64,
+    pub locations: Vec<Location>,
+}
+
+/// Every photo of the Library against its rule in `strategy` (its own
+/// rules, or the default rule migrated from `copies`).
+pub fn photo_levels<S: Store>(
+    vault: &Vault<S>,
+    volumes: &[Volume],
+    strategy: &Strategy,
+) -> Result<BTreeMap<ImageId, PhotoLevel>, String> {
+    let rules = strategy.rules();
+    let rule_of = rule_of_images(vault, &rules)?;
+    let verified = verified(vault)?;
+    let mut by_image: BTreeMap<ImageId, (u64, Vec<Location>)> = vault
+        .images()?
+        .into_iter()
+        .map(|i| (i.id, (i.size, Vec::new())))
+        .collect();
+    for (id, location) in vault.all_locations()? {
+        if let Some(e) = by_image.get_mut(&id) {
+            e.1.push(location);
+        }
+    }
+    Ok(by_image
+        .into_iter()
+        .map(|(id, (size, locations))| {
+            let copies = level_copies(&locations, volumes, verified.get(&id));
+            let rule = rule_of.get(&id).copied().unwrap_or(rules.len() - 1);
+            let state = levels::evaluate(&rules[rule], &copies);
+            let level = PhotoLevel {
+                rule,
+                state,
+                copies,
+                size,
+                locations,
+            };
+            (id, level)
+        })
+        .collect())
+}
+
+/// One rule's counts, what the Storage page shows of it.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize)]
+pub struct RuleCount {
+    pub rule: String,
+    /// Photos the rule takes (the first rule matching them).
+    pub photos: u64,
+    pub below_minimum: u64,
+    pub at_minimum: u64,
+    pub at_target: u64,
+}
+
+/// Each rule's counts, in the strategy's order.
+pub fn rule_counts(strategy: &Strategy, photos: &BTreeMap<ImageId, PhotoLevel>) -> Vec<RuleCount> {
+    let mut counts: Vec<RuleCount> = strategy
+        .rules()
+        .into_iter()
+        .map(|r| RuleCount {
+            rule: r.name,
+            ..RuleCount::default()
+        })
+        .collect();
+    for p in photos.values() {
+        let Some(c) = counts.get_mut(p.rule) else {
+            continue;
+        };
+        c.photos += 1;
+        match p.state {
+            levels::LevelState::BelowMinimum => c.below_minimum += 1,
+            levels::LevelState::AtMinimum => c.at_minimum += 1,
+            levels::LevelState::AtTarget => c.at_target += 1,
+        }
+    }
+    counts
+}
+
+/// How many bytes of Helios's own copies (`Helios Backup/`, `Helios
+/// Archive/`) each volume holds, as the vault knows them: what a quota is
+/// measured against.
+pub fn usage<S: Store>(vault: &Vault<S>) -> Result<BTreeMap<VolumeId, u64>, String> {
+    let mut used = BTreeMap::new();
+    for (_, l) in vault.all_locations()? {
+        if l.presence == Presence::Missing {
+            continue;
+        }
+        if let (Some(id), Some(rel)) = (l.volume, l.rel_path)
+            && is_helios_copy(&rel)
+        {
+            *used.entry(id).or_insert(0u64) += l.size;
+        }
+    }
+    Ok(used)
 }
 
 /// Whether Helios may write backup copies to `volume`: a backup, archive
@@ -725,5 +962,59 @@ mod tests {
         assert_eq!(load(&vault, &Scope::Library).unwrap(), Some(strategy));
         save(&vault, &Scope::Library, None).unwrap();
         assert_eq!(load(&vault, &Scope::Library).unwrap(), None);
+    }
+
+    #[test]
+    fn a_strategy_kept_before_rules_reads_as_its_default_rule() {
+        use crate::SupportClass::Normal;
+        use crate::levels::{Alternative, Copy, LevelState, evaluate};
+        // As a library kept it before rules: no `rules` key.
+        let old: Strategy = serde_json::from_value(json!({
+            "name": "Backup",
+            "copies": 2,
+            "destinations": [{ "volume": "uuid:nas" }],
+            "off_site_required": true,
+            "triggers": ["by_hand"],
+        }))
+        .unwrap();
+        assert!(!old.has_rules());
+        let rules = old.rules();
+        let [rule] = rules.as_slice() else {
+            panic!("one default rule: {rules:?}")
+        };
+        assert!(rule.catches_all());
+        let want = vec![Alternative::of(&[(Normal, 3)]).off_site()];
+        assert_eq!((&rule.minimum, &rule.target), (&want, &want));
+        crate::levels::validate(&rules).unwrap();
+        // The original plus two copies, one off site.
+        let near = |d: &str| Copy::new(d, Normal, false);
+        let far = Copy::new("far", Normal, true);
+        assert_eq!(
+            evaluate(rule, &[near("lib"), near("a"), near("b")]),
+            LevelState::BelowMinimum
+        );
+        assert_eq!(
+            evaluate(rule, &[near("lib"), near("a"), far]),
+            LevelState::AtTarget
+        );
+        // The destination stays a preference.
+        let nas = disk("uuid:nas", &[Role::Backup]);
+        let other = disk("uuid:b", &[Role::Backup]);
+        assert!(old.prefers(&nas) && !old.prefers(&other));
+        // Its JSON is unchanged: no `rules` key is written back.
+        assert!(serde_json::to_value(&old).unwrap().get("rules").is_none());
+    }
+
+    #[test]
+    fn a_strategy_with_bad_rules_is_not_kept() {
+        let vault = Vault::new(MemoryStore::default());
+        let mut s = Strategy::default();
+        s.rules = Strategy::default().rules();
+        s.rules[0].minimum.clear();
+        assert!(save(&vault, &Scope::Library, Some(&s)).is_err());
+        assert_eq!(load(&vault, &Scope::Library).unwrap(), None);
+        s.rules = Strategy::default().rules();
+        save(&vault, &Scope::Library, Some(&s)).unwrap();
+        assert_eq!(load(&vault, &Scope::Library).unwrap(), Some(s));
     }
 }

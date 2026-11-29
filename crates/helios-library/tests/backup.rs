@@ -15,7 +15,10 @@ use helios_core::jobs::Jobs;
 use helios_library::backup;
 use helios_library::import::{self, Options, Placement};
 use helios_storage::strategy::{self, Scope, Strategy, Trigger};
-use helios_storage::{Identity, Role, Volume, VolumeId, VolumeKind, Volumes, detect, registry};
+use helios_storage::{
+    Identity, Role, SupportClass, SupportTerms, Volume, VolumeId, VolumeKind, Volumes, detect,
+    levels, registry,
+};
 use helios_vault::{ImageId, MemoryStore, Presence, Vault};
 use serde_json::Value;
 
@@ -575,4 +578,206 @@ fn a_card_import_makes_the_library_copy_then_the_strategy_s_backups() {
     )
     .unwrap();
     assert!(card_now.safe_to_format, "{card_now:?}");
+}
+
+/// The design note's default rule: `2 × normal` OR `1 × protected`, then
+/// `1 × normal + 1 × protected` OR `2 × protected`.
+fn default_rule() -> levels::Rule {
+    use helios_storage::SupportClass::{Normal, Protected};
+    levels::Rule {
+        name: "Default".into(),
+        query: String::new(),
+        minimum: vec![
+            levels::Alternative::of(&[(Normal, 2)]),
+            levels::Alternative::of(&[(Protected, 1)]),
+        ],
+        target: vec![
+            levels::Alternative::of(&[(Normal, 1), (Protected, 1)]),
+            levels::Alternative::of(&[(Protected, 2)]),
+        ],
+    }
+}
+
+/// A protected support (a NAS), with a quota when given.
+fn nas(w: &World, quota: Option<u64>) -> Volume {
+    Volume {
+        support: Some(SupportTerms {
+            quota,
+            class: SupportClass::Protected,
+            preferred: false,
+        }),
+        ..disk("uuid:nas", &w.p.join("NAS"), &[Role::Backup])
+    }
+}
+
+fn rules_strategy(w: &World, rules: Vec<levels::Rule>, extra: &[Volume]) {
+    let mut all = vec![
+        disk("uuid:lib", &w.p.join("libdisk"), &[Role::Library]),
+        w.backup.clone(),
+    ];
+    all.extend(extra.iter().cloned());
+    register(&w.vault, &all);
+    for v in extra {
+        w.plugged.plug(v.clone());
+    }
+    // A scan ties each library copy to its volume: the original counts.
+    helios_storage::scan::scan(&w.vault, &w.plugged.volumes(), "studio", 20, None).unwrap();
+    for v in &all {
+        registry::save(&w.vault, v).unwrap();
+    }
+    let s = Strategy {
+        triggers: [Trigger::ByHand].into(),
+        rules,
+        ..Strategy::default()
+    };
+    strategy::save(&w.vault, &Scope::Library, Some(&s)).unwrap();
+}
+
+fn levels_now(w: &World) -> Vec<strategy::RuleCount> {
+    let s = strategy::load(&w.vault, &Scope::Library).unwrap().unwrap();
+    let known = registry::known(&w.vault).unwrap();
+    strategy::rule_counts(&s, &strategy::photo_levels(&w.vault, &known, &s).unwrap())
+}
+
+#[test]
+fn placement_goes_to_a_protected_support_first() {
+    let w = world("levels-protected", 2);
+    let nas = nas(&w, None);
+    rules_strategy(&w, vec![default_rule()], &[nas.clone()]);
+    // The original counts: one normal copy each, below the minimum.
+    let before = levels_now(&w);
+    assert_eq!(
+        (before[0].photos, before[0].below_minimum),
+        (2, 2),
+        "{before:?}"
+    );
+    let reports = backup::run(&w.vault, &w.jobs, &w.plugged, Trigger::ByHand, 500, None).unwrap();
+    // One NAS copy meets the minimum and the target: nothing on disk A.
+    let [report] = reports.as_slice() else {
+        panic!("one support: {reports:?}")
+    };
+    assert_eq!(report.destination.as_ref(), Some(&nas.id));
+    assert_eq!((report.copied, report.failed), (2, 0), "{report:?}");
+    assert_eq!(report.shortfall, None);
+    let after = levels_now(&w);
+    assert_eq!(
+        (after[0].at_target, after[0].below_minimum),
+        (2, 0),
+        "{after:?}"
+    );
+    // Nothing left to place.
+    let known = registry::merged(&w.vault, &w.plugged.volumes()).unwrap();
+    let s = strategy::load(&w.vault, &Scope::Library).unwrap().unwrap();
+    let plan = backup::plan(&w.vault, &known, &s).unwrap();
+    assert!(
+        plan.minimum.is_empty() && plan.target.is_empty(),
+        "{plan:?}"
+    );
+}
+
+#[test]
+fn a_support_at_its_quota_is_skipped_and_the_shortfall_told() {
+    let w = world("levels-quota", 2);
+    // Room on the NAS for one photo (20 000 bytes each).
+    let nas = nas(&w, Some(30_000));
+    let full_a = Volume {
+        support: Some(SupportTerms {
+            quota: Some(0),
+            ..SupportTerms::default()
+        }),
+        ..w.backup.clone()
+    };
+    rules_strategy(&w, vec![default_rule()], &[nas.clone()]);
+    registry::save(&w.vault, &full_a).unwrap();
+    w.plugged.pull("uuid:a");
+    w.plugged.plug(full_a);
+    let known = registry::merged(&w.vault, &w.plugged.volumes()).unwrap();
+    let s = strategy::load(&w.vault, &Scope::Library).unwrap().unwrap();
+    let plan = backup::plan(&w.vault, &known, &s).unwrap();
+    // One photo to the NAS; disk A, at its quota, takes nothing; the other
+    // photo stays below its minimum, one copy short.
+    assert_eq!(plan.minimum.len(), 1, "{plan:?}");
+    assert_eq!(plan.minimum[0].0, nas.id);
+    assert_eq!(plan.minimum[0].1.len(), 1);
+    assert_eq!(
+        plan.shortfall,
+        backup::Shortfall {
+            photos: 1,
+            bytes: 20_000
+        }
+    );
+    let reports = backup::run(&w.vault, &w.jobs, &w.plugged, Trigger::ByHand, 500, None).unwrap();
+    assert_eq!(reports.len(), 1, "{reports:?}");
+    assert_eq!(reports[0].shortfall, Some(plan.shortfall));
+    // The NAS is full now: by hand, the run says why nothing is copied.
+    let err = backup::run(&w.vault, &w.jobs, &w.plugged, Trigger::ByHand, 600, None).unwrap_err();
+    assert!(err.contains("1 photos below their minimum"), "{err}");
+    let counts = levels_now(&w);
+    assert_eq!((counts[0].below_minimum, counts[0].at_target), (1, 1));
+}
+
+#[test]
+fn below_minimum_photos_are_placed_before_any_goes_toward_its_target() {
+    use helios_storage::SupportClass::Normal;
+    let w = world("levels-order", 2);
+    // No protected support: the minimum's `2 × normal` on disk A, and the
+    // target (which needs a protected copy) cannot be reached.
+    rules_strategy(&w, vec![default_rule()], &[]);
+    let known = registry::merged(&w.vault, &w.plugged.volumes()).unwrap();
+    let s = strategy::load(&w.vault, &Scope::Library).unwrap().unwrap();
+    let plan = backup::plan(&w.vault, &known, &s).unwrap();
+    assert_eq!(plan.minimum.len(), 1, "{plan:?}");
+    assert_eq!(plan.minimum[0].1.len(), 2);
+    assert!(plan.target.is_empty());
+    assert_eq!(plan.shortfall, backup::Shortfall::default());
+    // A favourites rule asking for three normal copies: its photo goes
+    // toward its target on a second normal disk, after the minimum pass.
+    let b = disk("uuid:b", &w.p.join("B"), &[Role::Backup]);
+    let ids: Vec<ImageId> = w
+        .vault
+        .images()
+        .unwrap()
+        .into_iter()
+        .map(|i| i.id)
+        .collect();
+    w.vault
+        .apply(
+            &[helios_vault::Command::set(
+                ids[0],
+                "rating",
+                serde_json::json!(5),
+            )],
+            "user",
+            None,
+            1,
+        )
+        .unwrap();
+    let favourites = levels::Rule {
+        name: "Favourites".into(),
+        query: "rating:>=4".into(),
+        minimum: default_rule().minimum,
+        target: vec![levels::Alternative::of(&[(Normal, 3)])],
+    };
+    rules_strategy(&w, vec![favourites, default_rule()], &[b.clone()]);
+    let counts = levels_now(&w);
+    assert_eq!(
+        (counts[0].rule.as_str(), counts[0].photos),
+        ("Favourites", 1),
+        "the first rule matching wins: {counts:?}"
+    );
+    assert_eq!(counts[1].photos, 1);
+    let known = registry::merged(&w.vault, &w.plugged.volumes()).unwrap();
+    let s = strategy::load(&w.vault, &Scope::Library).unwrap().unwrap();
+    let plan = backup::plan(&w.vault, &known, &s).unwrap();
+    let placed: usize = plan.minimum.iter().map(|(_, ids)| ids.len()).sum();
+    assert_eq!(placed, 2, "both photos to their minimum first: {plan:?}");
+    assert_eq!(plan.target.len(), 1, "{plan:?}");
+    assert_eq!(plan.target[0].1, vec![ids[0]]);
+    backup::run(&w.vault, &w.jobs, &w.plugged, Trigger::ByHand, 700, None).unwrap();
+    let counts = levels_now(&w);
+    assert_eq!(
+        (counts[0].at_target, counts[1].at_minimum),
+        (1, 1),
+        "{counts:?}"
+    );
 }

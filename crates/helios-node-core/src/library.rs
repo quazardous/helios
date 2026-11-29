@@ -91,6 +91,7 @@ pub const IDS: &[&str] = &[
     AGAIN,
     STORAGE_VOLUMES,
     STORAGE_STATUSES,
+    STORAGE_LEVELS,
     STORAGE_SAVE,
     STORAGE_MARK,
     STORAGE_STRATEGY_SET,
@@ -184,6 +185,12 @@ pub const STORAGE_VOLUMES: &str = "storage.volumes";
 /// Reads every photo's backup status against the library's strategy, by
 /// image id (`helios_storage::strategy::statuses`).
 pub const STORAGE_STATUSES: &str = "storage.statuses";
+
+/// Reads each backup rule's counts (`helios_storage::strategy::rule_counts`):
+/// photos it takes, below their minimum, at their minimum and at their
+/// target; and the strategy's rules (its own, or the default rule its
+/// `copies` migrate to). Empty without a strategy.
+pub const STORAGE_LEVELS: &str = "storage.levels";
 
 /// Saves what the user set on a known volume (name, roles, off site,
 /// RAID); answers the volume as kept.
@@ -763,6 +770,11 @@ pub fn specs() -> Vec<CommandSpec> {
         library(
             STORAGE_STATUSES,
             "Read every photo's backup status against the strategy",
+        )
+        .read_only(),
+        library(
+            STORAGE_LEVELS,
+            "Read each backup rule's photos below their minimum and at their target",
         )
         .read_only(),
         library(STORAGE_SAVE, "Save a volume's name, roles and flags").params(object(&[(
@@ -1778,8 +1790,8 @@ pub fn run<S: Store>(
             let volumes = helios_storage::registry::known(vault)?;
             Ok(json!({ "strategy": strategy, "volumes": volumes }))
         }
-        STORAGE_VOLUMES | STORAGE_STATUSES | STORAGE_SAVE | STORAGE_MARK | STORAGE_STRATEGY_SET
-        | STORAGE_CARD => storage(vault, id, params),
+        STORAGE_VOLUMES | STORAGE_STATUSES | STORAGE_LEVELS | STORAGE_SAVE | STORAGE_MARK
+        | STORAGE_STRATEGY_SET | STORAGE_CARD => storage(vault, id, params),
         other => Err(format!("no library command `{other}`")),
     }
 }
@@ -1811,6 +1823,14 @@ fn storage<S: Store>(vault: &Vault<S>, id: &str, params: &Value) -> Result<Value
                     .map(|(id, (status, _))| (id.hex(), json!(status)))
                     .collect();
             Ok(json!({ "statuses": statuses }))
+        }
+        STORAGE_LEVELS => {
+            let Some(s) = strategy::load(vault, &Scope::Library)? else {
+                return Ok(json!({ "rules": [], "counts": [] }));
+            };
+            let volumes = registry::known(vault)?;
+            let photos = strategy::photo_levels(vault, &volumes, &s)?;
+            Ok(json!({ "rules": s.rules(), "counts": strategy::rule_counts(&s, &photos) }))
         }
         STORAGE_SAVE => Ok(json!(registry::save(vault, &volume("volume")?)?)),
         STORAGE_MARK => {
@@ -2518,6 +2538,10 @@ mod tests {
             json!({ "set": true })
         );
         assert_eq!(call(STORAGE_GET, json!({}))["strategy"], strategy);
+        // Its rules: the default rule `copies: 1` migrates to.
+        let levels = call(STORAGE_LEVELS, json!({}));
+        assert_eq!(levels["rules"][0]["minimum"], json!([{ "normal": 2 }]));
+        assert_eq!(levels["counts"][0]["rule"], "Backup", "{levels}");
         assert_eq!(
             call(STORAGE_STRATEGY_SET, json!({ "strategy": null })),
             json!({ "set": false })

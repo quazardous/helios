@@ -230,6 +230,9 @@ pub fn save<S: Store>(vault: &Vault<S>, volume: &Volume) -> Result<Volume, Strin
         record.roles.clone_from(&volume.roles);
         record.off_site = volume.off_site;
         record.raid = volume.raid;
+        // Its terms as a support (class, quota, preference): library-wide
+        // data, edited from any node.
+        record.support.clone_from(&volume.support);
         tx.set_volume(record.id.as_str(), Some(&encode(&record)?))?;
         Ok(record)
     })
