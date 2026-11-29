@@ -151,6 +151,18 @@ pub const SCOPES: &[Entry] = &[
         "which files make a photo (RAW+JPEG pairs, attachments)",
     ),
     table(
+        "vfolders",
+        Library,
+        SQLITE,
+        "the Library's virtual folder tree (explorer view), apart from the folders on disk",
+    ),
+    table(
+        "vfolder_photos",
+        Library,
+        SQLITE,
+        "which photos each virtual folder holds",
+    ),
+    table(
         "sightings",
         Library,
         SQLITE,

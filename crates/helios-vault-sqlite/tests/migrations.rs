@@ -468,7 +468,7 @@ fn schema_5_gains_the_text_index_and_keeps_its_rows() {
     {
         let db = Connection::open(&path).unwrap();
         db.execute_batch(
-            "DROP TABLE photo_files; DROP INDEX fields_name_text; ALTER TABLE versions DROP COLUMN meta; PRAGMA user_version = 5;",
+            "DROP TABLE vfolder_photos; DROP TABLE vfolders; DROP TABLE photo_files; DROP INDEX fields_name_text; ALTER TABLE versions DROP COLUMN meta; PRAGMA user_version = 5;",
         )
             .unwrap();
     }
@@ -536,7 +536,9 @@ fn schema_7_gains_the_photo_file_table_with_no_row() {
     // Back to schema 7 as an older Helios left it.
     {
         let db = Connection::open(&path).unwrap();
-        db.execute_batch("DROP TABLE photo_files; PRAGMA user_version = 7;")
+        db.execute_batch(
+            "DROP TABLE vfolder_photos; DROP TABLE vfolders; DROP TABLE photo_files; PRAGMA user_version = 7;",
+        )
             .unwrap();
     }
     let mut store = SqliteStore::open(&path).unwrap();
