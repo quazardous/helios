@@ -477,6 +477,7 @@ impl Scanner {
         known: &mut Known,
         counts: &mut Counts,
     ) {
+        type Part = (Result<Report, String>, Vec<(PathBuf, String, String)>);
         let workers = self.terms.workers.max(1);
         let mut shares: Vec<Vec<PathBuf>> = vec![Vec::new(); workers];
         let mut stats: HashMap<PathBuf, (u64, u64)> = HashMap::new();
@@ -497,7 +498,6 @@ impl Scanner {
         if copying {
             options.placement = Placement::Copy { into: None };
         }
-        type Part = (Result<Report, String>, Vec<(PathBuf, String, String)>);
         let parts: Vec<Part> = std::thread::scope(|scope| {
             let handles: Vec<_> = shares
                 .into_iter()
@@ -550,19 +550,16 @@ impl Scanner {
             }
         }
         let sources = [folder.path.clone()];
-        match &mut merged {
-            Some(r) => {
-                counts.hashed += r.files;
-                counts.imported += r.added + r.located;
-                counts.unchanged += r.unchanged;
-                counts.duplicates += r.skipped + r.asked;
-                counts.failed += r.failed;
-                self.importer.imported_in_parts(&sources, &options, Ok(r));
-            }
-            None => {
-                let e = error.unwrap_or_else(|| "nothing imported".into());
-                self.importer.imported_in_parts(&sources, &options, Err(&e));
-            }
+        if let Some(r) = &mut merged {
+            counts.hashed += r.files;
+            counts.imported += r.added + r.located;
+            counts.unchanged += r.unchanged;
+            counts.duplicates += r.skipped + r.asked;
+            counts.failed += r.failed;
+            self.importer.imported_in_parts(&sources, &options, Ok(r));
+        } else {
+            let e = error.unwrap_or_else(|| "nothing imported".into());
+            self.importer.imported_in_parts(&sources, &options, Err(&e));
         }
         let vault = self.importer.vault();
         for (path, id, status) in lines {
