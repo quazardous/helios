@@ -20,7 +20,11 @@
 //!
 //! And one read-only command, [`PHOTOS`]: the photos the views show, a
 //! page at a time, for agents allowed only to read; what names a file, a
-//! person or a place only for agents allowed private data.
+//! person or a place only for agents allowed private data. Its `query`, a
+//! Library search text, selects other photos than the filter in force,
+//! run against the vault through the host's [`Search`]; a query naming
+//! people or places needs private data too
+//! ([`crate::privacy::private_terms`]).
 //!
 //! The library and the viewport exist once the shell is assembled, after
 //! the collectors are declared: they are handed over through [`Late`].
@@ -49,11 +53,28 @@ pub const PHOTOS_PAGE: usize = 100;
 /// The largest page [`PHOTOS`] gives.
 pub const PHOTOS_MAX: usize = 1000;
 
-/// What the shell hands over once assembled.
+/// Runs a vault query for [`PHOTOS`]' `query`: the ids of the photos it
+/// selects. The host's reads the node, waiting for its answer
+/// (`persist::search_ids`).
+pub type Search = Rc<dyn Fn(&helios_vault::fields::Query) -> Result<Vec<String>, String>>;
+
+/// What the shell hands over once assembled, and the host's [`Search`]
+/// once the vault is open.
 #[derive(Clone, Default)]
-pub struct Late(Rc<RefCell<Option<Sources>>>);
+pub struct Late(Rc<RefCell<Option<Sources>>>, Rc<RefCell<Option<Search>>>);
 
 impl Late {
+    /// The vault's search, from now on (none without a vault: a `query`
+    /// is refused).
+    pub fn set_search(&self, search: Search) {
+        *self.1.borrow_mut() = Some(search);
+    }
+
+    /// The vault's search, once set.
+    fn search(&self) -> Option<Search> {
+        self.1.borrow().clone()
+    }
+
     /// The shell's library, once assembled.
     pub fn library(&self) -> Option<Rc<RefCell<Library>>> {
         self.0.borrow().as_ref().map(|s| s.library.clone())
@@ -144,7 +165,7 @@ impl Plugin for AgentState {
         ctx.command(
             CommandSpec::new(
                 CommandId::from_static(PHOTOS),
-                "Reads the photos the views show, in their order (the current filter applied): a page of them (`from`, `limit`: 100, at most 1000), each with its id, stars, flag, labels, capture day, whether it is edited and whether its file is at hand; its name, path, title, tags and people only for agents allowed private data",
+                "Reads the photos the views show, in their order (the current filter applied), or those a Library search text selects (`query`, the user's filter left alone): a page of them (`from`, `limit`: 100, at most 1000), each with its id, stars, flag, labels, capture day, whether it is edited and whether its file is at hand; its name, path, title, tags and people only for agents allowed private data, as a query naming them",
                 "Library",
             )
             .schema(photos_schema())
@@ -159,7 +180,16 @@ impl Plugin for AgentState {
                     .try_borrow()
                     .map_err(|_| "the library is busy: ask again".to_string())?;
                 let private = egui_pop_agent::grants::reads_private(call.app, call.origin);
-                Ok(photos_answer(&library, call.args, private))
+                let matches = match call.args["query"].as_str() {
+                    Some(text) => {
+                        let search = late
+                            .search()
+                            .ok_or_else(|| "no vault is open: `query` cannot run".to_string())?;
+                        Some(query_matches(&library, text, private, &*search)?)
+                    }
+                    None => None,
+                };
+                Ok(photos_answer(&library, call.args, private, matches.as_deref()))
             },
         )?;
         ctx.collector(crate::caches::collector())?;
@@ -206,16 +236,52 @@ pub fn photos_schema() -> Json {
         "properties": {
             "from": { "type": "integer", "minimum": 0, "description": "The first photo given, by its index in the views' order" },
             "limit": { "type": "integer", "minimum": 1, "maximum": PHOTOS_MAX, "description": "How many photos, 100 when left out" },
+            "query": { "type": "string", "description": "A Library search text (`rating>=3 flag:pick`): the photos it selects in the vault, in the library's order, instead of those the views show; the user's filter is left alone. Terms naming people or places (words, tags, keywords, title, description, folder, album, import) need private data" },
         },
     })
 }
 
-/// [`PHOTOS`]'s answer: the page of the photos `lib`'s views show that
-/// `args` asks (`from`, `limit`). Without `private`, what names a file,
-/// a person or a place (its name, path, title, description, creator,
-/// copyright and tags) is [`crate::privacy::REDACTED`]: the id, marks,
-/// dates and states stay.
-pub fn photos_answer(lib: &Library, args: &Json, private: bool) -> Json {
+/// The photos of `lib` a search `text` selects in the vault (`search`),
+/// in the library's order. A text the grammar refuses is refused with
+/// its error; one using private terms
+/// ([`crate::privacy::private_terms`]) is refused without `private`,
+/// naming them.
+pub fn query_matches(
+    lib: &Library,
+    text: &str,
+    private: bool,
+    search: &dyn Fn(&helios_vault::fields::Query) -> Result<Vec<String>, String>,
+) -> Result<Vec<String>, String> {
+    let rules = helios_vault::rules::parse_text(text)
+        .map_err(|e| format!("`query` is not a search text: {e}"))?;
+    let terms = crate::privacy::private_terms(&rules);
+    if !private && !terms.is_empty() {
+        return Err(format!(
+            "`query` names people or places ({}): it needs private data, which this agent is withheld",
+            terms.join(", ")
+        ));
+    }
+    let found: std::collections::HashSet<String> =
+        search(&lib.query_of_rules(rules))?.into_iter().collect();
+    Ok(lib
+        .ids()
+        .into_iter()
+        .filter(|id| found.contains(id))
+        .collect())
+}
+
+/// [`PHOTOS`]'s answer: the page that `args` asks (`from`, `limit`) of
+/// the photos `lib`'s views show, or of `matches` (a `query`'s, in the
+/// library's order). Without `private`, what names a file, a person or
+/// a place ([`crate::privacy::PHOTO_FIELDS`]: its name, path, title,
+/// description, creator, copyright and tags) is
+/// [`crate::privacy::REDACTED`]: the id, marks, dates and states stay.
+pub fn photos_answer(
+    lib: &Library,
+    args: &Json,
+    private: bool,
+    matches: Option<&[String]>,
+) -> Json {
     let from = args["from"]
         .as_u64()
         .map_or(0, |n| usize::try_from(n).unwrap_or(usize::MAX));
@@ -223,14 +289,7 @@ pub fn photos_answer(lib: &Library, args: &Json, private: bool) -> Json {
         .as_u64()
         .map_or(PHOTOS_PAGE, |n| usize::try_from(n).unwrap_or(PHOTOS_MAX))
         .clamp(1, PHOTOS_MAX);
-    let shown = lib.shown();
-    let hide = |v: Json| {
-        if private || v.is_null() {
-            v
-        } else {
-            json!(crate::privacy::REDACTED)
-        }
-    };
+    let shown = matches.map_or_else(|| lib.shown(), <[String]>::to_vec);
     let photos: Vec<Json> = shown
         .iter()
         .enumerate()
@@ -245,7 +304,7 @@ pub fn photos_answer(lib: &Library, args: &Json, private: bool) -> Json {
             } else {
                 "none"
             };
-            json!({
+            let mut photo = json!({
                 "index": index,
                 "id": e.id,
                 "rating": e.rating,
@@ -256,14 +315,22 @@ pub fn photos_answer(lib: &Library, args: &Json, private: bool) -> Json {
                 "modified": e.modified,
                 "edited": e.edited,
                 "presence": e.presence,
-                "name": hide(json!(e.name)),
-                "path": hide(json!(lib.file(&e.id))),
-                "title": hide(json!(e.title)),
-                "description": hide(json!(e.description)),
-                "creator": hide(json!(e.creator)),
-                "copyright": hide(json!(e.copyright)),
-                "tags": hide(json!(e.tags)),
-            })
+                "name": e.name,
+                "path": lib.file(&e.id),
+                "title": e.title,
+                "description": e.description,
+                "creator": e.creator,
+                "copyright": e.copyright,
+                "tags": e.tags,
+            });
+            if !private {
+                for (field, _) in crate::privacy::PHOTO_FIELDS {
+                    if !photo[*field].is_null() {
+                        photo[*field] = json!(crate::privacy::REDACTED);
+                    }
+                }
+            }
+            photo
         })
         .collect();
     let next = from.saturating_add(limit);
@@ -382,10 +449,75 @@ pub(crate) mod tests {
         lib
     }
 
+    /// A vault search over the three photos of [`three_photos`]: a vault
+    /// in `dir` holding their marks (all rated 2, the second picked,
+    /// titled and tagged `family`), its ids read back as the library's.
+    pub(crate) fn three_photos_search(dir: &std::path::Path) -> Search {
+        use helios_vault::fields::{PICKED, RATING, TAGS, TITLE};
+        use helios_vault::{Command, MemoryStore, Vault};
+        let vault = Vault::new(MemoryStore::default());
+        let mut names = std::collections::HashMap::new();
+        let mut marks = Vec::new();
+        for name in ["a1", "b2", "c3"] {
+            let file = dir.join(format!("{name}.jpg"));
+            std::fs::write(&file, name).unwrap();
+            let id = vault.import_file(&file, 1).unwrap();
+            names.insert(id.hex(), name.to_string());
+            marks.push(Command::set(id, RATING, json!(2)));
+            if name == "b2" {
+                marks.push(Command::set(id, PICKED, json!(true)));
+                marks.push(Command::set(id, TITLE, json!("Grandma at the lake")));
+                marks.push(Command::add(id, TAGS, "family"));
+            }
+        }
+        vault.apply(&marks, "user", None, 1).unwrap();
+        Rc::new(move |query| {
+            let cursor = vault.open_cursor(query.clone())?;
+            let ids = vault.cursor_ids(cursor.id, 0, cursor.count)?;
+            vault.close_cursor(cursor.id);
+            Ok(ids
+                .iter()
+                .filter_map(|id| names.get(&id.hex()).cloned())
+                .collect())
+        })
+    }
+
+    #[test]
+    fn a_query_selects_in_the_vault_and_private_terms_need_private_data() {
+        let dir = std::env::temp_dir().join(format!("helios-photos-query-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let search = three_photos_search(&dir);
+        let lib = three_photos();
+        let picked = query_matches(&lib, "flag:pick rating>=2", false, &*search).unwrap();
+        assert_eq!(picked, ["b2"]);
+        let answer = photos_answer(&lib, &json!({}), false, Some(&picked));
+        assert_eq!(answer["total"], 1);
+        assert_eq!(answer["photos"][0]["id"], "b2");
+        assert_eq!(answer["photos"][0]["title"], crate::privacy::REDACTED);
+        // In the library's order, whatever the vault's.
+        assert_eq!(
+            query_matches(&lib, "rating:2", false, &*search).unwrap(),
+            ["a1", "b2", "c3"]
+        );
+        let unclosed = query_matches(&lib, "(rating>=2", true, &*search).unwrap_err();
+        assert!(unclosed.contains("not a search text"), "{unclosed}");
+        let withheld = query_matches(&lib, "tag:family", false, &*search).unwrap_err();
+        assert!(
+            withheld.contains("(tag)") && withheld.contains("private data"),
+            "{withheld}"
+        );
+        assert_eq!(
+            query_matches(&lib, "tag:family", true, &*search).unwrap(),
+            ["b2"]
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     #[test]
     fn the_photos_are_paged_and_private_data_only_for_who_may_read_it() {
         let lib = three_photos();
-        let page = photos_answer(&lib, &json!({ "from": 1, "limit": 1 }), true);
+        let page = photos_answer(&lib, &json!({ "from": 1, "limit": 1 }), true, None);
         assert_eq!(page["total"], 3);
         assert_eq!(page["photos"].as_array().unwrap().len(), 1);
         assert_eq!(page["photos"][0]["index"], 1);
@@ -399,7 +531,7 @@ pub(crate) mod tests {
         assert!(egui_pop::core::schema::check(&photos_schema(), &json!({ "limit": 0 })).is_err());
         assert!(egui_pop::core::schema::check(&photos_schema(), &json!({ "from": -1 })).is_err());
 
-        let hidden = photos_answer(&lib, &json!({}), false);
+        let hidden = photos_answer(&lib, &json!({}), false, None);
         let text = hidden.to_string();
         assert!(!text.contains(".jpg"), "{text}");
         assert!(!text.contains("Grandma"), "{text}");
@@ -411,7 +543,7 @@ pub(crate) mod tests {
         assert!(hidden["photos"][0]["title"].is_null());
         assert_eq!(hidden["next"], Json::Null);
         assert_eq!(
-            photos_answer(&Library::default(), &json!({}), false)["total"],
+            photos_answer(&Library::default(), &json!({}), false, None)["total"],
             0
         );
     }

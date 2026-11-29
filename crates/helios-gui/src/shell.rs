@@ -915,6 +915,9 @@ pub struct Shell {
     library_focus: library_focus::LibraryFocus,
     /// The focus windows' list as last kept (`focus_window::OPEN_DOC`).
     focus_windows_kept: Option<String>,
+    /// Where the agents' collectors and commands find the library, and
+    /// the vault's search once the host sets it.
+    agent_state: crate::agent_state::Late,
     /// The application's life, apart from its windows'.
     lifetime: lifetime::Lifetime,
     /// What the node's endpoint asks of the windows' commands.
@@ -1389,6 +1392,7 @@ impl Shell {
             later,
         };
         let mut shell = Shell {
+            agent_state,
             core,
             focus,
             import: import_window::ImportFocus::new(),
@@ -2221,6 +2225,12 @@ impl Shell {
     /// `system.cache.thumbnails` from now on.
     pub fn set_thumb_cache(&self, cache: Arc<helios_thumbs::ThumbCache>) {
         *self.thumb_cache.borrow_mut() = Some(cache);
+    }
+
+    /// The vault search agents' `helios.library.photos` `query` runs
+    /// through, once the vault is open (`persist::search_ids`).
+    pub fn set_agent_search(&self, search: crate::agent_state::Search) {
+        self.agent_state.set_search(search);
     }
 
     pub fn library_mut(&self) -> std::cell::RefMut<'_, crate::library::Library> {

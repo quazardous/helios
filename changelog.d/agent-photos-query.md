@@ -1,0 +1,3 @@
+kind: added
+
+Agents: `helios.library.photos` takes a `query`, a Library search text (`rating>=3 flag:pick`): it lists the photos the text selects in the vault, in the library's order, without touching the user's filter. A text the grammar refuses (an unclosed `(`) is refused with the grammar's error. Terms naming people or places (words, tags, keywords, title, description, folder, album, import session) need private data: an agent withheld it is refused, the refusal naming those terms; a query on rating, dates, flags, labels or the camera is open to an agent allowed only to read. The results stay masked as before.

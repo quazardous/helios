@@ -119,6 +119,81 @@ pub fn redact(name: &str, data: Json) -> Json {
     }
 }
 
+/// A photo's fields that name a file, a person or a place, each with the
+/// terms of the Library's search (`helios_vault::rules::RULE_FIELDS`)
+/// that read it. An agent withheld private data reads these fields as
+/// [`REDACTED`] (`helios.library.photos`) and may not search with these
+/// terms: the masking and the refusal read the same list.
+pub const PHOTO_FIELDS: &[(&str, &[&str])] = &[
+    ("name", &["text"]),
+    ("path", &["folder"]),
+    ("title", &["title"]),
+    ("description", &["description"]),
+    ("creator", &[]),
+    ("copyright", &[]),
+    ("tags", &["tag", "keyword", "text"]),
+];
+
+/// Search terms naming people or places that no photo field shows: an
+/// album (album names are private, `library.collection.list`) and an
+/// import session (its source or account, `import.history.list`).
+pub const PRIVATE_TERMS: &[&str] = &["album", "import"];
+
+/// Search terms that name no file, person or place: marks, dates, the
+/// camera and its settings, where the copies are, backups and culling.
+/// A term in neither list (a field the vault gains) counts as private
+/// until it is sorted here.
+pub const PUBLIC_TERMS: &[&str] = &[
+    "rating",
+    "label",
+    "flag",
+    "captured",
+    "imported",
+    "camera",
+    "make",
+    "lens",
+    "file_type",
+    "iso",
+    "focal_length",
+    "aperture",
+    "shutter",
+    "focus",
+    "clip_white",
+    "clip_black",
+    "presence",
+    "backup",
+    "cull",
+];
+
+/// Whether the search term `field` (a rule field's name) reads private
+/// data: one of [`PHOTO_FIELDS`]' terms, of [`PRIVATE_TERMS`], or any
+/// term not known public ([`PUBLIC_TERMS`]).
+pub fn is_private_term(field: &str) -> bool {
+    !PUBLIC_TERMS.contains(&field)
+        || PRIVATE_TERMS.contains(&field)
+        || PHOTO_FIELDS.iter().any(|(_, terms)| terms.contains(&field))
+}
+
+/// The private terms a search's rules use ([`is_private_term`]), each
+/// once, in the order they come.
+pub fn private_terms(rule: &helios_vault::rules::Rule) -> Vec<&'static str> {
+    fn walk(rule: &helios_vault::rules::Rule, out: &mut Vec<&'static str>) {
+        match rule {
+            helios_vault::rules::Rule::Group { rules, .. } => {
+                rules.iter().for_each(|r| walk(r, out));
+            }
+            helios_vault::rules::Rule::Condition(c) => {
+                if is_private_term(c.field.name) && !out.contains(&c.field.name) {
+                    out.push(c.field.name);
+                }
+            }
+        }
+    }
+    let mut out = Vec::new();
+    walk(rule, &mut out);
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -200,5 +275,44 @@ mod tests {
         assert_eq!(redact("command.dispatched", plain.clone()), plain);
         let done = json!({ "command": "library.folder", "result": null });
         assert_eq!(redact("command.done", done.clone()), done);
+    }
+
+    #[test]
+    fn every_search_term_is_sorted_private_or_public_once() {
+        use helios_vault::rules::RULE_FIELDS;
+        let private: Vec<&str> = PHOTO_FIELDS
+            .iter()
+            .flat_map(|(_, terms)| terms.iter().copied())
+            .chain(PRIVATE_TERMS.iter().copied())
+            .collect();
+        for f in RULE_FIELDS {
+            let (p, q) = (private.contains(&f.name), PUBLIC_TERMS.contains(&f.name));
+            assert!(
+                p != q,
+                "search term `{}`: sort it into privacy::PHOTO_FIELDS or PRIVATE_TERMS, or PUBLIC_TERMS, once",
+                f.name
+            );
+        }
+        for t in private.iter().chain(PUBLIC_TERMS) {
+            assert!(RULE_FIELDS.iter().any(|f| f.name == *t), "`{t}` is gone");
+        }
+    }
+
+    #[test]
+    fn a_search_naming_people_or_places_uses_private_terms() {
+        use helios_vault::rules::parse_text;
+        let terms = |text: &str| private_terms(&parse_text(text).unwrap());
+        assert!(terms("rating>=3 flag:pick camera:X100V").is_empty());
+        assert!(terms("captured>=2024-06-01 label:red").is_empty());
+        assert_eq!(terms("tag:family rating>=2"), ["tag"]);
+        assert_eq!(terms("grandma"), ["text"]);
+        assert_eq!(
+            terms("(title:lake OR keyword:People) tag:x tag:y"),
+            ["title", "keyword", "tag"]
+        );
+        assert!(is_private_term("album"));
+        assert!(is_private_term("folder"));
+        assert!(is_private_term("a field the vault gains"));
+        assert!(!is_private_term("rating"));
     }
 }

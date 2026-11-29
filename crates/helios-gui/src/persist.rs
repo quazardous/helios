@@ -981,13 +981,27 @@ fn search(
     let facets = serde_json::from_value(counted["facets"].clone())
         .map(helios_vault::Facets)
         .map_err(|e| format!("the node's facet counts: {e}"))?;
+    Ok((ids_of(reader, &query)?, facets))
+}
+
+/// The ids of the photos a query (its JSON) selects, in its order, read
+/// through a cursor the node opens and lets go.
+fn ids_of(reader: &Reader, query: &Value) -> Result<Vec<String>, String> {
     let opened = reader.read("cursor.open", json!({ "query": query }))?;
     let cursor = opened["cursor"]
         .as_u64()
         .ok_or("the node opened no cursor")?;
     let ids = cursor_ids(reader, cursor, to_usize(&opened["count"]));
     reader.close(cursor);
-    Ok((ids?, facets))
+    ids
+}
+
+/// The vault search of an agent's `helios.library.photos` `query`
+/// ([`crate::agent_state::Search`]): the ids a query selects, read through
+/// the node. Unlike the Library's own searches it waits for the node on
+/// the thread that asks, as an agent's command answers on its call.
+pub fn search_ids(reader: Reader) -> crate::agent_state::Search {
+    std::rc::Rc::new(move |query: &Query| ids_of(&reader, &query_json(query)))
 }
 
 /// A read of the library going on, on a thread of its own.
