@@ -305,8 +305,10 @@ pub fn watch<S: Store + Send + 'static>(vault: &Arc<Vault<S>>, every: Duration) 
                 }
             }
         })
-        .map(drop)
-        .unwrap_or_else(|e| log::warn!(target: "helios::node", "no link watch: {e}"));
+        .map_or_else(
+            |e| log::warn!(target: "helios::node", "no link watch: {e}"),
+            drop,
+        );
 }
 
 /// Why a node did not answer.
