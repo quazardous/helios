@@ -1337,7 +1337,9 @@ fn the_session_records_a_step_made_outside_the_pass_or_on_another_thread_at_the_
         queued_kinds(&mut h),
         Some(vec!["design".to_string(), "set".to_string()])
     );
-    // On another thread.
+    // On another thread, a step of its own: writes to the same module
+    // amend the open step until a Commit seals it (#5258 R7).
+    h.state().values().lock().unwrap().seal();
     let values = h.state().values().clone();
     let on_thread = set(0.7);
     std::thread::spawn(move || {
