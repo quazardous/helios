@@ -374,7 +374,10 @@ questions this section left open.
 5. **Sharing the storage data before sync.** Until sync.md's change log
    (its slices 1 to 4) exists, S2 exchanges only the storage documents
    (supports, copies, rules) over the link: last writer per key,
-   journaled.
+   journaled. The photo records a headless node imported travel the
+   same way, with their thumbnails, so the desktop sees a NAS's photos
+   through the shared library (no remote import connector). How, in
+   [protocol.md](../protocol.md), "Sharing the library between nodes".
 6. **The low-res version** is a durable file role of the photo,
    `rendition:low`, beside raw-jpeg-pairs' master and rendering. It is
    not a cache entry (`thumb.1024`).

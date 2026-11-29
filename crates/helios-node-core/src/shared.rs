@@ -1,0 +1,816 @@
+//! One library across paired nodes (`docs/design/network-backup.md`,
+//! section 12, "Sharing the library between nodes"): the documents each
+//! node publishes, exchanged over the object link, last writer per key.
+//!
+//! **The documents** (`helios_vault::shared::DOCS`, one per
+//! `<kind>\t<key>`):
+//!
+//! - `support` (a volume id): a support's terms, mirrored from and to
+//!   `storage/volumes`; the fields only this machine knows (`mount`,
+//!   `free`) stay out, and `owner` names the node it belongs to;
+//! - `copy` (`<image>\t<volume>\t<path>`): a copy verified by hash, when,
+//!   mirrored from and to `storage/verified`;
+//! - `rule` (a scope): a backup strategy, mirrored from and to
+//!   `storage/strategies`;
+//! - `photo` (`<image>\t<vault id>`): a photo a node imported, with its
+//!   file's name, size and modification time, where its original is
+//!   (`node`, `support`, `path`) and its thumbnail object's hash.
+//!
+//! Each document carries its last write: `writer` (the vault id that
+//! wrote it), `seq` (that writer's change counter) and `at` (ms). A write
+//! wins when its `(at, writer)` is the greater; a remote write that wins
+//! is journaled (`shared/journal`: who wrote it, when, and through which
+//! link it came).
+//!
+//! **Publishing.** Before each exchange, a node compares its storage
+//! documents and its Library with what it last published, and writes a
+//! document, with its next `seq`, for each that changed.
+//!
+//! **The cursor** is a version vector: for each writer, the highest
+//! `seq` this vault has seen (`shared/state`, `seen`). An exchange sends
+//! the documents whose `seq` is above what the other side has seen of
+//! their writer, in `(writer, seq)` order, so a cut batch resumes. A
+//! document superseded by another writer's is not sent again: the newer
+//! one is.
+//!
+//! **One library.** Every node of a library shares its library id. A
+//! vault mints its own the first time; a node joins another's with
+//! [`join`] (`nodes.join`) before it has exchanged with anyone. An
+//! exchange between two library ids is refused, both ways.
+//!
+//! **Photos on another node.** A photo record from another node becomes a
+//! photo of this Library whose location is that node's place (a path no
+//! file here has, [`REMOTE`]), `offline` on its support: greyed as for an
+//! unplugged disk, `offline_on` naming the support. Its thumbnail object
+//! is fetched from the node over the object link and kept in this
+//! node's thumbnail folder, so it is still shown once the node is gone.
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::path::{Path, PathBuf};
+use std::time::{SystemTime, UNIX_EPOCH};
+
+use helios_core::ContentHash;
+use helios_vault::shared::{DOCS, JOURNAL, STATE, STATE_KEY, SharedTx, THUMBS};
+use helios_vault::storage::{
+    STRATEGIES, STRATEGY_FORMAT, VERIFIED, VOLUME_FORMAT, VOLUMES, VolumeId,
+};
+use helios_vault::{Image, ImageId, Location, Presence, Store, Vault};
+use serde_json::{Map, Value, json};
+
+use crate::objects;
+
+/// The object socket's verb for an exchange.
+pub const EXCHANGE: &str = "library.exchange";
+
+/// A support's terms.
+pub const SUPPORT: &str = "support";
+/// A verified copy.
+pub const COPY: &str = "copy";
+/// A backup strategy rule.
+pub const RULE: &str = "rule";
+/// A photo record.
+pub const PHOTO: &str = "photo";
+
+/// The prefix of a location on another node: `helios-node:<vault id>/…`.
+pub const REMOTE: &str = "helios-node:";
+
+/// A support's fields only the machine it is plugged in knows.
+const LOCAL_FIELDS: &[&str] = &["mount", "free", "format"];
+
+/// Bytes of changes one exchange message carries, under the object
+/// socket's header cap (`objects::MAX_HEADER`).
+const BATCH: usize = 40 * 1024;
+
+/// Rounds one sync makes at most.
+const ROUNDS: usize = 256;
+
+fn now_ms() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX))
+}
+
+fn own_vault<S: Store>(vault: &Vault<S>) -> Result<String, String> {
+    Ok(crate::nodes::identity(vault)?["vault_id"]
+        .as_str()
+        .unwrap_or_default()
+        .to_string())
+}
+
+fn state_of<S: Store>(tx: &SharedTx<'_, S>) -> Result<Value, String> {
+    let mut state = tx.document(STATE, STATE_KEY)?.unwrap_or_else(|| json!({}));
+    if state["library_id"].as_str().is_none_or(str::is_empty) {
+        state["library_id"] = json!(helios_inspect::transport::new_token()[..32]);
+    }
+    if !state["seen"].is_object() {
+        state["seen"] = json!({});
+    }
+    Ok(state)
+}
+
+fn state<S: Store>(vault: &Vault<S>) -> Result<Value, String> {
+    vault.shared_transaction(|tx| {
+        let state = state_of(tx)?;
+        tx.set(STATE, STATE_KEY, Some(&state))?;
+        Ok(state)
+    })
+}
+
+/// Notes that this vault has exchanged with another node of its library:
+/// it may no longer join another.
+fn exchanged<S: Store>(vault: &Vault<S>) -> Result<(), String> {
+    vault.shared_transaction(|tx| {
+        let mut state = state_of(tx)?;
+        if state["exchanged"] != json!(true) {
+            state["exchanged"] = json!(true);
+            tx.set(STATE, STATE_KEY, Some(&state))?;
+        }
+        Ok(())
+    })
+}
+
+/// This vault's library id, minted the first time.
+///
+/// # Errors
+/// The vault's.
+pub fn library_id<S: Store>(vault: &Vault<S>) -> Result<String, String> {
+    Ok(state(vault)?["library_id"]
+        .as_str()
+        .unwrap_or_default()
+        .to_string())
+}
+
+/// Makes this vault a node of the library `library_id`, before it has
+/// exchanged with any other node.
+///
+/// # Errors
+/// An empty id, or a vault that has exchanged already.
+pub fn join<S: Store>(vault: &Vault<S>, library_id: &str) -> Result<Value, String> {
+    if library_id.trim().is_empty() {
+        return Err("no library id to join".into());
+    }
+    let own = own_vault(vault)?;
+    vault.shared_transaction(|tx| {
+        let mut state = state_of(tx)?;
+        if state["library_id"] == library_id {
+            return Ok(json!({ "library_id": library_id, "joined": false }));
+        }
+        let exchanged = state["exchanged"] == json!(true)
+            || state["seen"]
+                .as_object()
+                .is_some_and(|seen| seen.keys().any(|w| *w != own));
+        if exchanged {
+            return Err(format!(
+                "this node shares library {} with other nodes already",
+                state["library_id"].as_str().unwrap_or("?")
+            ));
+        }
+        state["library_id"] = json!(library_id);
+        tx.set(STATE, STATE_KEY, Some(&state))?;
+        Ok(json!({ "library_id": library_id, "joined": true }))
+    })
+}
+
+/// A seen vector, from its JSON.
+fn seen_of(seen: &Value) -> BTreeMap<String, u64> {
+    seen.as_object()
+        .map(|o| {
+            o.iter()
+                .filter_map(|(k, v)| Some((k.clone(), v.as_u64()?)))
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+fn doc_key(kind: &str, key: &str) -> String {
+    format!("{kind}\t{key}")
+}
+
+fn without(mut value: Value, fields: &[&str]) -> Value {
+    if let Some(o) = value.as_object_mut() {
+        for field in fields {
+            o.remove(*field);
+        }
+    }
+    value
+}
+
+/// Whether `path` is a place on another node.
+pub fn is_remote(path: &Path) -> bool {
+    path.to_string_lossy().starts_with(REMOTE)
+}
+
+/// The place a file on node `vault_id` has here.
+fn remote_path(vault_id: &str, support: &str, path: &str) -> PathBuf {
+    PathBuf::from(format!("{REMOTE}{vault_id}/{support}/{path}"))
+}
+
+/// The support a photo on node `vault_id` with no volume is offline on.
+fn node_support(vault_id: &str) -> String {
+    format!("node:{vault_id}")
+}
+
+/// One of this node's documents as it stands: kind, key, value.
+type Doc = (String, String, Value);
+
+/// This node's own documents as they stand now, by document key.
+fn current<S: Store>(
+    library: &[(Image, Vec<Location>)],
+    tx: &SharedTx<'_, S>,
+    own: &str,
+    published: &BTreeMap<String, Value>,
+) -> Result<BTreeMap<String, Doc>, String> {
+    let mut docs = BTreeMap::new();
+    for (id, doc) in tx.documents(VOLUMES)? {
+        let key = doc_key(SUPPORT, &id);
+        let owner = published
+            .get(&key)
+            .and_then(|d| d["value"]["owner"].as_str())
+            .unwrap_or(own)
+            .to_string();
+        let mut value = without(doc, LOCAL_FIELDS);
+        value["owner"] = json!(owner);
+        docs.insert(key, (SUPPORT.to_string(), id, value));
+    }
+    for (image, doc) in tx.documents(VERIFIED)? {
+        for (copy, at) in doc.as_object().into_iter().flatten() {
+            let key = format!("{image}\t{copy}");
+            docs.insert(
+                doc_key(COPY, &key),
+                (COPY.to_string(), key, json!({ "verified_at": at })),
+            );
+        }
+    }
+    for (scope, doc) in tx.documents(STRATEGIES)? {
+        docs.insert(
+            doc_key(RULE, &scope),
+            (RULE.to_string(), scope, without(doc, &["format"])),
+        );
+    }
+    let thumbs: BTreeMap<String, String> = tx
+        .documents(THUMBS)?
+        .into_iter()
+        .filter(|(_, d)| d["own"] == json!(true))
+        .filter_map(|(hash, d)| Some((d["photo"].as_str()?.to_string(), hash)))
+        .collect();
+    for (image, locations) in library {
+        let Some(original) = locations
+            .iter()
+            .filter(|l| l.presence != Presence::Missing && !is_remote(&l.path))
+            .min_by_key(|l| (l.volume.is_none(), !l.present()))
+        else {
+            continue;
+        };
+        let hex = image.id.hex();
+        let key = format!("{hex}\t{own}");
+        let path = original
+            .rel_path
+            .as_ref()
+            .unwrap_or(&original.path)
+            .to_string_lossy()
+            .to_string();
+        let value = json!({
+            "image": hex,
+            "name": original.path.file_name().map(|n| n.to_string_lossy().to_string()),
+            "size": image.size,
+            "partial": image.partial.to_string(),
+            "modified": original.modified,
+            "node": own,
+            "support": original.volume.as_ref().map(VolumeId::as_str),
+            "path": path,
+            "thumb": thumbs.get(&hex),
+        });
+        docs.insert(doc_key(PHOTO, &key), (PHOTO.to_string(), key, value));
+    }
+    Ok(docs)
+}
+
+/// Publishes what changed in this node's own documents since it last
+/// did: the number of documents written.
+///
+/// # Errors
+/// The vault's.
+pub fn publish<S: Store>(vault: &Vault<S>) -> Result<usize, String> {
+    let own = own_vault(vault)?;
+    // Read before the transaction, which holds the store.
+    let library = vault
+        .images()?
+        .into_iter()
+        .map(|image| {
+            let locations = vault.locations(&image.id)?;
+            Ok((image, locations))
+        })
+        .collect::<Result<Vec<_>, String>>()?;
+    vault.shared_transaction(|tx| {
+        let published: BTreeMap<String, Value> = tx.documents(DOCS)?.into_iter().collect();
+        let now = current(&library, tx, &own, &published)?;
+        let mut state = state_of(tx)?;
+        let mut seq = state["seq"].as_u64().unwrap_or(0);
+        let at = now_ms();
+        let mut written = 0;
+        let mut write = |tx: &mut SharedTx<'_, S>, kind: &str, key: &str, value: Value| {
+            seq += 1;
+            written += 1;
+            tx.set(
+                DOCS,
+                &doc_key(kind, key),
+                Some(&json!({
+                    "kind": kind, "key": key, "value": value,
+                    "writer": own, "seq": seq, "at": at,
+                })),
+            )
+        };
+        for (doc, (kind, key, value)) in &now {
+            if published.get(doc).map(|d| &d["value"]) != Some(value) {
+                write(tx, kind, key, value.clone())?;
+            }
+        }
+        // Gone here: a support or rule forgotten, a photo of this node's
+        // no longer in its Library. A copy is never unpublished.
+        let suffix = format!("\t{own}");
+        for (doc, old) in &published {
+            let kind = old["kind"].as_str().unwrap_or_default();
+            let key = old["key"].as_str().unwrap_or_default();
+            let mine = match kind {
+                SUPPORT | RULE => true,
+                PHOTO => key.ends_with(&suffix),
+                _ => false,
+            };
+            if mine && !old["value"].is_null() && !now.contains_key(doc) {
+                write(tx, kind, key, Value::Null)?;
+            }
+        }
+        state["seq"] = json!(seq);
+        state["seen"][&own] = json!(seq);
+        tx.set(STATE, STATE_KEY, Some(&state))?;
+        Ok(written)
+    })
+}
+
+/// The documents above what `seen` says of their writers, in
+/// `(writer, seq)` order, at most one batch: and whether more are left.
+fn changes_since<S: Store>(
+    vault: &Vault<S>,
+    seen: &BTreeMap<String, u64>,
+) -> Result<(Vec<Value>, bool), String> {
+    let mut docs: Vec<Value> = vault
+        .shared_documents(DOCS)?
+        .into_iter()
+        .map(|(_, d)| d)
+        .filter(|d| {
+            let writer = d["writer"].as_str().unwrap_or_default();
+            d["seq"].as_u64().unwrap_or(0) > seen.get(writer).copied().unwrap_or(0)
+        })
+        .collect();
+    docs.sort_by(|a, b| {
+        (a["writer"].as_str(), a["seq"].as_u64()).cmp(&(b["writer"].as_str(), b["seq"].as_u64()))
+    });
+    let mut batch = Vec::new();
+    let mut bytes = 0;
+    for doc in docs {
+        let size = doc.to_string().len();
+        if !batch.is_empty() && bytes + size > BATCH {
+            return Ok((batch, true));
+        }
+        bytes += size;
+        batch.push(doc);
+    }
+    Ok((batch, false))
+}
+
+/// A side effect of an applied document that needs the image tables.
+enum After {
+    Photo(Value),
+    Copy(String, Value),
+}
+
+/// Applies `changes` from another node, come through `via`: the number
+/// of documents that won here.
+fn apply<S: Store>(vault: &Vault<S>, changes: &[Value], via: &str) -> Result<usize, String> {
+    let own = own_vault(vault)?;
+    let mut after = Vec::new();
+    let won = vault.shared_transaction(|tx| {
+        let mut state = state_of(tx)?;
+        let mut won = 0;
+        for change in changes {
+            let (Some(kind), Some(key), Some(writer), Some(seq)) = (
+                change["kind"].as_str(),
+                change["key"].as_str(),
+                change["writer"].as_str(),
+                change["seq"].as_u64(),
+            ) else {
+                continue;
+            };
+            let seen = state["seen"][writer].as_u64().unwrap_or(0);
+            state["seen"][writer] = json!(seen.max(seq));
+            if writer == own {
+                continue;
+            }
+            let at = change["at"].as_u64().unwrap_or(0);
+            let doc = doc_key(kind, key);
+            if let Some(old) = tx.document(DOCS, &doc)? {
+                let old_at = old["at"].as_u64().unwrap_or(0);
+                if (old_at, old["writer"].as_str().unwrap_or_default()) >= (at, writer) {
+                    continue;
+                }
+            }
+            let value = &change["value"];
+            mirror(tx, kind, key, value, &mut after)?;
+            tx.set(DOCS, &doc, Some(change))?;
+            let applied = now_ms();
+            tx.set(
+                JOURNAL,
+                &format!("{applied:016}\t{writer}\t{seq:012}"),
+                Some(&json!({
+                    "kind": kind, "key": key, "writer": writer, "seq": seq,
+                    "written_at": at, "via": via, "applied_at": applied,
+                    "deleted": value.is_null(),
+                })),
+            )?;
+            won += 1;
+        }
+        tx.set(STATE, STATE_KEY, Some(&state))?;
+        Ok(won)
+    })?;
+    for effect in after {
+        match effect {
+            After::Photo(value) => remote_photo(vault, &own, &value)?,
+            After::Copy(key, value) => remote_copy(vault, &own, &key, &value)?,
+        }
+    }
+    Ok(won)
+}
+
+/// Writes a document that won into the storage namespace it mirrors.
+fn mirror<S: Store>(
+    tx: &mut SharedTx<'_, S>,
+    kind: &str,
+    key: &str,
+    value: &Value,
+    after: &mut Vec<After>,
+) -> Result<(), String> {
+    match kind {
+        SUPPORT => {
+            if value.is_null() {
+                return tx.set(VOLUMES, key, None);
+            }
+            let old = tx.document(VOLUMES, key)?.unwrap_or_else(|| json!({}));
+            let local: Map<String, Value> = LOCAL_FIELDS
+                .iter()
+                .filter_map(|f| Some(((*f).to_string(), old.get(*f)?.clone())))
+                .collect();
+            let mut doc = without(value.clone(), &["owner"]);
+            if let Some(o) = doc.as_object_mut() {
+                o.extend(local);
+                o.insert("format".into(), VOLUME_FORMAT.into());
+            }
+            tx.set(VOLUMES, key, Some(&doc))
+        }
+        COPY => {
+            let mut parts = key.splitn(2, '\t');
+            let (Some(image), Some(copy)) = (parts.next(), parts.next()) else {
+                return Ok(());
+            };
+            let Some(at) = value["verified_at"].as_u64() else {
+                return Ok(());
+            };
+            let mut doc = tx.document(VERIFIED, image)?.unwrap_or_else(|| json!({}));
+            let kept = doc[copy].as_u64().unwrap_or(0);
+            doc[copy] = json!(kept.max(at));
+            tx.set(VERIFIED, image, Some(&doc))?;
+            after.push(After::Copy(key.to_string(), value.clone()));
+            Ok(())
+        }
+        RULE => {
+            if value.is_null() {
+                return tx.set(STRATEGIES, key, None);
+            }
+            let mut doc = value.clone();
+            doc["format"] = json!(STRATEGY_FORMAT);
+            tx.set(STRATEGIES, key, Some(&doc))
+        }
+        PHOTO => {
+            if !value.is_null() {
+                after.push(After::Photo(value.clone()));
+            }
+            Ok(())
+        }
+        _ => Ok(()),
+    }
+}
+
+/// A remote node's photo record made a photo of this Library.
+fn remote_photo<S: Store>(vault: &Vault<S>, own: &str, value: &Value) -> Result<(), String> {
+    let node = value["node"].as_str().unwrap_or_default();
+    if node.is_empty() || node == own {
+        return Ok(());
+    }
+    let Some(id) = value["image"]
+        .as_str()
+        .and_then(|h| ImageId::from_hex(h).ok())
+    else {
+        return Ok(());
+    };
+    let partial = value["partial"]
+        .as_str()
+        .and_then(|h| helios_vault::parse_hash(h).ok())
+        .unwrap_or(ContentHash([0; 32]));
+    let support = value["support"]
+        .as_str()
+        .map_or_else(|| node_support(node), str::to_string);
+    let path = value["path"].as_str().unwrap_or_default();
+    let location = Location {
+        path: remote_path(node, &support, path),
+        size: value["size"].as_u64().unwrap_or(0),
+        modified: value["modified"].as_u64().unwrap_or(0),
+        last_verified: 0,
+        volume: Some(VolumeId(support)),
+        rel_path: Some(PathBuf::from(path)),
+        presence: Presence::Offline,
+    };
+    let image = Image {
+        id,
+        size: location.size,
+        partial,
+    };
+    vault.know_remote_photo(&image, &location).map(drop)
+}
+
+/// A copy verified on another node's support, as a location of its image
+/// here (when the image is known): what the strategy counts.
+fn remote_copy<S: Store>(
+    vault: &Vault<S>,
+    own: &str,
+    key: &str,
+    value: &Value,
+) -> Result<(), String> {
+    let mut parts = key.splitn(3, '\t');
+    let (Some(image), Some(volume), Some(path)) = (parts.next(), parts.next(), parts.next()) else {
+        return Ok(());
+    };
+    let Ok(id) = ImageId::from_hex(image) else {
+        return Ok(());
+    };
+    let support = doc_key(SUPPORT, volume);
+    let owner = vault
+        .shared_documents(DOCS)?
+        .into_iter()
+        .find(|(k, _)| *k == support)
+        .and_then(|(_, d)| d["value"]["owner"].as_str().map(str::to_string));
+    // A copy on this node's own support is this node's to record.
+    let Some(owner) = owner.filter(|o| o != own) else {
+        return Ok(());
+    };
+    let location = Location {
+        path: remote_path(&owner, volume, path),
+        size: vault.image(&id)?.map_or(0, |i| i.size),
+        modified: 0,
+        last_verified: value["verified_at"].as_u64().unwrap_or(0),
+        volume: Some(VolumeId(volume.to_string())),
+        rel_path: Some(PathBuf::from(path)),
+        presence: Presence::Offline,
+    };
+    vault.know_remote_copy(&id, &location).map(drop)
+}
+
+/// Answers an exchange on the object socket: applies the caller's
+/// changes, publishes this node's, and answers what the caller has not
+/// seen.
+pub(crate) fn answer<S: Store>(
+    vault: &Vault<S>,
+    header: &Value,
+) -> Result<Value, objects::Refused> {
+    let refused = |code: &str, message: String| objects::Refused {
+        code: code.into(),
+        message,
+    };
+    let vaulted = |e: String| refused("vault", e);
+    let own = library_id(vault).map_err(vaulted)?;
+    let theirs = header["library_id"].as_str().unwrap_or_default();
+    if theirs != own {
+        return Err(refused(
+            "library",
+            format!("this node holds library {own}, not library {theirs}: another library"),
+        ));
+    }
+    exchanged(vault).map_err(vaulted)?;
+    let changes = header["changes"].as_array().cloned().unwrap_or_default();
+    let via = format!("vault {}", header["from"].as_str().unwrap_or("?"));
+    apply(vault, &changes, &via).map_err(vaulted)?;
+    publish(vault).map_err(vaulted)?;
+    let (changes, more) = changes_since(vault, &seen_of(&header["seen"])).map_err(vaulted)?;
+    let state = state(vault).map_err(vaulted)?;
+    Ok(json!({
+        "ok": true,
+        "library_id": own,
+        "vault_id": own_vault(vault).map_err(vaulted)?,
+        "seen": state["seen"],
+        "changes": changes,
+        "more": more,
+    }))
+}
+
+/// What one sync with a node did.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Synced {
+    /// Documents received that won here.
+    pub received: usize,
+    /// Documents sent.
+    pub sent: usize,
+    /// Thumbnails fetched.
+    pub thumbs: usize,
+}
+
+/// Exchanges the library documents with the known node `remote`, then
+/// fetches the thumbnails of its photos into `thumbs` (this node's
+/// thumbnail folder), when given.
+///
+/// # Errors
+/// The node cannot be reached, refused, or holds another library.
+pub fn sync<S: Store>(
+    vault: &Vault<S>,
+    remote: &str,
+    thumbs: Option<&Path>,
+) -> Result<Synced, String> {
+    let (link, token) = crate::nodes::object_link(vault, remote)?;
+    let library = library_id(vault)?;
+    let own = own_vault(vault)?;
+    publish(vault)?;
+    let mut synced = Synced::default();
+    let mut theirs: Option<BTreeMap<String, u64>> = None;
+    let mut remote_vault = String::new();
+    for _ in 0..ROUNDS {
+        let (outgoing, out_more) = match &theirs {
+            Some(seen) => changes_since(vault, seen)?,
+            None => (Vec::new(), true),
+        };
+        let header = json!({
+            "op": EXCHANGE, "token": token, "library_id": library, "from": own,
+            "seen": state(vault)?["seen"], "changes": outgoing,
+        });
+        let answer = objects::exchange(&link, &header).map_err(|e| {
+            crate::nodes::object_link_failed(remote, &e);
+            format!("{remote}: {e}")
+        })?;
+        if answer["library_id"] != json!(library) {
+            return Err(format!(
+                "{remote} holds another library ({})",
+                answer["library_id"].as_str().unwrap_or("?")
+            ));
+        }
+        exchanged(vault)?;
+        answer["vault_id"]
+            .as_str()
+            .unwrap_or_default()
+            .clone_into(&mut remote_vault);
+        synced.sent += outgoing.len();
+        let changes = answer["changes"].as_array().cloned().unwrap_or_default();
+        synced.received += apply(vault, &changes, &format!("node {remote}"))?;
+        theirs = Some(seen_of(&answer["seen"]));
+        let in_more = answer["more"] == json!(true);
+        if !in_more && !out_more && outgoing.is_empty() {
+            break;
+        }
+    }
+    if let Some(dir) = thumbs {
+        synced.thumbs = fetch_thumbs(vault, remote, &remote_vault, dir)?;
+    }
+    Ok(synced)
+}
+
+/// Fetches the thumbnails of `remote`'s photos this node does not hold
+/// yet into `dir`: how many came. One that fails is left for the next
+/// sync.
+fn fetch_thumbs<S: Store>(
+    vault: &Vault<S>,
+    remote: &str,
+    remote_vault: &str,
+    dir: &Path,
+) -> Result<usize, String> {
+    let held: BTreeSet<String> = vault
+        .shared_documents(THUMBS)?
+        .into_iter()
+        .map(|(k, _)| k)
+        .collect();
+    let wanted: Vec<(ImageId, String)> = vault
+        .shared_documents(DOCS)?
+        .into_iter()
+        .filter_map(|(_, d)| {
+            let value = &d["value"];
+            if d["kind"] != PHOTO || value["node"] != remote_vault {
+                return None;
+            }
+            let thumb = ImageId::from_hex(value["thumb"].as_str()?).ok()?;
+            let photo = value["image"].as_str()?.to_string();
+            (!held.contains(&thumb.hex())).then_some((thumb, photo))
+        })
+        .collect();
+    if wanted.is_empty() {
+        return Ok(0);
+    }
+    std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+    let mut fetched = 0;
+    for (thumb, photo) in wanted {
+        let part = dir.join(format!("{}.part", thumb.hex()));
+        let file = dir.join(format!("{}.jpg", thumb.hex()));
+        match crate::nodes::fetch(vault, remote, &thumb, &part) {
+            Ok(_) => {
+                std::fs::rename(&part, &file).map_err(|e| format!("{}: {e}", file.display()))?;
+                record_thumb(vault, &thumb, &photo, &file, false)?;
+                fetched += 1;
+            }
+            Err(e) => {
+                log::info!(target: "helios::node", "thumbnail {} from {remote}: {e}", thumb.hex());
+            }
+        }
+    }
+    Ok(fetched)
+}
+
+fn record_thumb<S: Store>(
+    vault: &Vault<S>,
+    thumb: &ImageId,
+    photo: &str,
+    file: &Path,
+    own: bool,
+) -> Result<(), String> {
+    vault.shared_transaction(|tx| {
+        tx.set(
+            THUMBS,
+            &thumb.hex(),
+            Some(&json!({ "photo": photo, "path": file, "own": own })),
+        )
+    })
+}
+
+/// Publishes the JPEG at `file` as the thumbnail of `photo`, served to
+/// the paired nodes: its hash.
+///
+/// # Errors
+/// The file cannot be read, or the vault's.
+pub fn publish_thumbnail<S: Store>(
+    vault: &Vault<S>,
+    photo: &ImageId,
+    file: &Path,
+) -> Result<ImageId, String> {
+    let thumb = helios_library::import::hash_file(file)?;
+    let file = std::path::absolute(file).map_err(|e| format!("{}: {e}", file.display()))?;
+    record_thumb(vault, &thumb, &photo.hex(), &file, true)?;
+    Ok(thumb)
+}
+
+/// The file of a thumbnail object this node holds, by its hash: what the
+/// object socket serves besides the photos' copies.
+pub(crate) fn thumb_file<S: Store>(vault: &Vault<S>, thumb: &ImageId) -> Option<PathBuf> {
+    let hex = thumb.hex();
+    vault
+        .shared_documents(THUMBS)
+        .ok()?
+        .into_iter()
+        .find(|(k, _)| *k == hex)
+        .and_then(|(_, d)| d["path"].as_str().map(PathBuf::from))
+        .filter(|p| p.is_file())
+}
+
+/// The thumbnail this node holds for `photo` (its own, or one fetched
+/// from the node holding the photo), as a file.
+///
+/// # Errors
+/// The vault's.
+pub fn thumbnail<S: Store>(vault: &Vault<S>, photo: &ImageId) -> Result<Option<PathBuf>, String> {
+    let hex = photo.hex();
+    Ok(vault
+        .shared_documents(THUMBS)?
+        .into_iter()
+        .filter(|(_, d)| d["photo"] == hex)
+        .filter_map(|(_, d)| d["path"].as_str().map(PathBuf::from))
+        .find(|p| p.is_file()))
+}
+
+/// This node's library, for `nodes.library`: its id, what it has seen of
+/// each writer, and its documents counted by kind.
+///
+/// # Errors
+/// The vault's.
+pub fn summary<S: Store>(vault: &Vault<S>) -> Result<Value, String> {
+    let state = state(vault)?;
+    let mut kinds: BTreeMap<String, u64> = BTreeMap::new();
+    for (_, d) in vault.shared_documents(DOCS)? {
+        if !d["value"].is_null() {
+            *kinds
+                .entry(d["kind"].as_str().unwrap_or("?").to_string())
+                .or_default() += 1;
+        }
+    }
+    Ok(json!({
+        "library_id": state["library_id"],
+        "seen": state["seen"],
+        "documents": kinds,
+    }))
+}
+
+/// Where a node keeps the thumbnails it fetched from other nodes: beside
+/// its own (`helios_thumbs::cache_dir`), in `nodes/`.
+pub fn thumbs_dir(vault_file: &Path) -> PathBuf {
+    helios_thumbs::cache_dir(vault_file).join("nodes")
+}

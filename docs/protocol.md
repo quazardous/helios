@@ -1080,6 +1080,77 @@ sends a file to a known node, resuming a cut put, and answers the copy it
 verified (or held already); `nodes::fetch(vault, remote, hash, part)`
 reads an object into a part file, resuming, and checks its hash.
 
+## Sharing the library between nodes
+
+Paired nodes of one library share its documents, before sync's change
+log exists (`docs/design/sync.md`): the supports with their terms, the
+copies verified by hash, the backup strategy rules and the photos each
+node imported. They travel on the object socket, as one more verb:
+
+| Verb | Header | Answer |
+|---|---|---|
+| `library.exchange` | `library_id`, `from` (the caller's vault id), `seen`, `changes` | `library_id`, `vault_id`, `seen`, `changes`, `more` |
+
+**The documents** (`helios_node_core::shared`), one per kind and key:
+
+| Kind | Key | Value | Mirrors |
+|---|---|---|---|
+| `support` | volume id | the volume's terms (roles, class, off site…) and `owner`, the node it belongs to; never `mount` nor `free` | `storage/volumes` |
+| `copy` | `<image>\t<volume>\t<path>` | `verified_at` (seconds) | `storage/verified` |
+| `rule` | scope (`library`) | the strategy | `storage/strategies` |
+| `photo` | `<image>\t<vault id>` | `image`, `name`, `size`, `partial`, `modified`, `node`, `support`, `path` (on the support), `thumb` (its thumbnail object's hash) | the Library |
+
+Each change carries its write: `writer` (a vault id), `seq` (that
+writer's counter, kept in the writer's vault) and `at` (ms). **The last
+writer wins**, by `(at, writer)`; a remote write that wins is mirrored
+into the storage document (the fields only this machine knows, its
+`mount` and `free`, are kept) and journaled in `shared/journal`: what,
+who wrote it, when, and through which link it came.
+
+**The cursor** is a version vector, `seen`: for each writer, the highest
+`seq` the vault has received. A node answers the documents above what
+the caller's `seen` says of their writer, in `(writer, seq)` order,
+40 KiB at a time (`more: true` when some are left); a document
+superseded by another writer's is not sent, the newer one is. Before it
+answers, and before a caller asks, a node publishes what changed in its
+own storage documents and Library since it last did, each with its next
+`seq`.
+
+```text
+→ {"op":"library.exchange","token":"…","library_id":"4be1…","from":"9a07…",
+   "seen":{"9a07…":12},"changes":[]}
+← {"ok":true,"library_id":"4be1…","vault_id":"c3d2…","seen":{"c3d2…":40,"9a07…":12},
+   "changes":[{"kind":"photo","key":"<64 hex>\tc3d2…","writer":"c3d2…","seq":38,"at":1764400000000,
+     "value":{"image":"<64 hex>","name":"IMG_0042.CR3","node":"c3d2…","support":"uuid:9f1c…",
+              "path":"Photos/2026/IMG_0042.CR3","thumb":"<64 hex>",…}}],"more":false}
+```
+
+The caller then sends its own changes above the answer's `seen`, until
+neither side has more. `nodes.sync` (`id`) runs one exchange now; the
+link watch runs one with each node it finds online.
+
+**One library.** A vault mints its library id the first time
+(`nodes.pairing` answers it with the vault id and token). Another node
+joins it with `nodes.join` (`library_id`) before it has exchanged with
+any node. An exchange between two library ids is refused (`code:
+library`), both ways, and nothing is merged. `nodes.library` shows the
+id, `seen` and the documents by kind.
+
+**A photo on another node** becomes a photo of this Library. Its
+location is the node's place, `helios-node:<vault id>/<support>/<path>`,
+which no file of this machine has; it is `offline` on the node's support
+(the support named `node:<vault id>` when the photo is on none), greyed
+as for an unplugged disk. A `copy` on another node's support becomes
+such a location too, when the photo is known here, so the strategy
+counts it as it counts a copy on an unplugged backup disk.
+
+**Thumbnails.** A node publishes a photo's thumbnail as an object
+(`shared::publish_thumbnail`): `objects.get` serves it by its hash beside
+the photos' copies. After an exchange, the caller fetches the
+thumbnails of the node's photos it lacks into its thumbnail folder
+(`<library>/.helios/thumbs/nodes/`), checked by hash, and keeps them:
+the photos are still shown once the node is gone.
+
 ## The older form
 
 A line without `"jsonrpc"` is the older protocol, answered as before:

@@ -9,6 +9,10 @@
 //! - `nodes.list` lists the known nodes, offline ones included: name,
 //!   reach, vault id, version, state, last seen and the supports they
 //!   published (none yet).
+//! - `nodes.join` (`library_id`) makes this node one of another node's
+//!   library, before it has exchanged with any; `nodes.library` shows
+//!   this node's library id and documents; `nodes.sync` (`id`) exchanges
+//!   the library documents with a known node now (`crate::shared`).
 //! - `nodes.remove` (`id`) forgets one, its secret and its tunnel.
 //! - `nodes.ping` (`id`) reaches one now: `online`, `state` (`online`,
 //!   `offline`, `refused`), `latency_ms`, `version`, `vault_id`, and the
@@ -36,7 +40,7 @@ use helios_vault::{Store, Vault};
 use serde_json::{Value, json};
 
 use crate::commands::{CommandSpec, Need, object};
-use crate::objects;
+use crate::{objects, shared};
 use helios_vault::ImageId;
 
 /// Pairs with a node and records it.
@@ -51,9 +55,15 @@ pub const PING: &str = "nodes.ping";
 pub const HELLO: &str = "nodes.hello";
 /// This node's vault id and pairing token.
 pub const PAIRING: &str = "nodes.pairing";
+/// Makes this node one of another node's library.
+pub const JOIN: &str = "nodes.join";
+/// This node's shared library: its id and documents.
+pub const LIBRARY: &str = "nodes.library";
+/// Exchanges the library documents with a known node now.
+pub const SYNC: &str = "nodes.sync";
 
 /// The commands, in [`specs`]' order.
-pub const IDS: &[&str] = &[ADD, LIST, REMOVE, PING, HELLO, PAIRING];
+pub const IDS: &[&str] = &[ADD, LIST, REMOVE, PING, HELLO, PAIRING, JOIN, LIBRARY, SYNC];
 
 /// The format of a known node's document.
 pub const FORMAT: u64 = 1;
@@ -109,6 +119,17 @@ pub fn specs() -> Vec<CommandSpec> {
         spec(PAIRING, "Show this node's vault id and pairing token")
             .params(object(&[]))
             .read_only(),
+        spec(JOIN, "Make this node one of another node's library").params(object(&[(
+            "library_id",
+            json!({ "type": "string", "minLength": 1,
+                    "description": "the library's id (`nodes.pairing` on one of its nodes)" }),
+            true,
+        )])),
+        spec(LIBRARY, "Show this node's shared library")
+            .params(object(&[]))
+            .read_only(),
+        spec(SYNC, "Exchange the library documents with a known node now")
+            .params(object(&[id()])),
     ]
 }
 
@@ -158,7 +179,22 @@ pub fn run<S: Store>(vault: &Vault<S>, id: &str, params: &Value) -> Result<Value
         }
         PAIRING => {
             let identity = identity(vault)?;
-            Ok(json!({ "vault_id": identity["vault_id"], "token": identity["pairing"] }))
+            Ok(json!({
+                "vault_id": identity["vault_id"],
+                "token": identity["pairing"],
+                "library_id": shared::library_id(vault)?,
+            }))
+        }
+        JOIN => shared::join(vault, text("library_id")),
+        LIBRARY => shared::summary(vault),
+        SYNC => {
+            let synced = shared::sync(vault, text("id"), None)?;
+            Ok(json!({
+                "id": text("id"),
+                "received": synced.received,
+                "sent": synced.sent,
+                "thumbs": synced.thumbs,
+            }))
         }
         other => Err(format!("no command `{other}` here")),
     }
@@ -312,6 +348,25 @@ fn remote_of<S: Store>(vault: &Vault<S>, remote: &str) -> Result<(Reach, String)
     Ok((reach, token))
 }
 
+/// The known node `remote`'s object service, as reached from here, and
+/// its pairing token.
+pub(crate) fn object_link<S: Store>(
+    vault: &Vault<S>,
+    remote: &str,
+) -> Result<(objects::UnixLink, String), String> {
+    let (reach, token) = remote_of(vault, remote)?;
+    let socket = links().objects(remote, &reach).map_err(|f| f.reason())?;
+    Ok((objects::UnixLink(socket), token))
+}
+
+/// Closes `remote`'s object tunnel when `refused` says it is gone, so the
+/// next call opens it again.
+pub(crate) fn object_link_failed(remote: &str, refused: &objects::Refused) {
+    if refused.code == "offline" {
+        links().close_objects(remote);
+    }
+}
+
 /// Sends `file` to the known node `remote`, as a copy on its support
 /// `support` at `path` (`Helios Backup/<path in library>`): the copy it
 /// verified and recorded, or the one it held already. A put cut earlier
@@ -404,8 +459,14 @@ pub fn fetch<S: Store>(
 }
 
 /// Pings every known node every `every`, on a thread of its own, until
-/// the vault is dropped.
-pub fn watch<S: Store + Send + 'static>(vault: &Arc<Vault<S>>, every: Duration) {
+/// the vault is dropped; with each node found online, exchanges the
+/// library documents (`shared::sync`) and fetches its photos' thumbnails
+/// into `thumbs`, when given.
+pub fn watch<S: Store + Send + 'static>(
+    vault: &Arc<Vault<S>>,
+    every: Duration,
+    thumbs: Option<PathBuf>,
+) {
     let vault: Weak<Vault<S>> = Arc::downgrade(vault);
     std::thread::Builder::new()
         .name("helios-node-links".into())
@@ -420,8 +481,14 @@ pub fn watch<S: Store + Send + 'static>(vault: &Arc<Vault<S>>, every: Duration) 
                     .map(|(id, _)| id)
                     .collect();
                 for id in ids {
-                    if let Err(e) = ping(&vault, &id) {
-                        log::warn!(target: "helios::node", "pinging node {id}: {e}");
+                    match ping(&vault, &id) {
+                        Ok(answer) if answer["online"] == json!(true) => {
+                            if let Err(e) = shared::sync(&vault, &id, thumbs.as_deref()) {
+                                log::warn!(target: "helios::node", "library with node {id}: {e}");
+                            }
+                        }
+                        Ok(_) => {}
+                        Err(e) => log::warn!(target: "helios::node", "pinging node {id}: {e}"),
                     }
                 }
             }
@@ -569,6 +636,9 @@ mod tests {
             json!({ "id": "node-1" }),
             json!({ "token": "t" }),
             json!({}),
+            json!({ "library_id": "lib" }),
+            json!({}),
+            json!({ "id": "node-1" }),
         ];
         for (spec, example) in specs().iter().zip(examples) {
             validate(&spec.params, &example)

@@ -34,6 +34,7 @@ pub mod quit;
 pub mod reads;
 pub mod reset;
 pub mod settings;
+pub mod shared;
 pub mod volumes;
 pub mod warm;
 pub mod workshops;
