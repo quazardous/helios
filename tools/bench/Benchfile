@@ -638,6 +638,25 @@ mounts = { "target/${branch:-main}" = "/target", registry = "/cargo/registry", c
 source_times = "/target"
 timeout = "30m"
 
+# the measurements kept out of the test suite: the tests `#[ignore]`d as
+# measurements, their names ending in `_measured` (`the_library_read_at_scale_measured`:
+# the library read at 30,000 and 100,000 photos), run with their output
+# shown; `crate=` (helios-gui by default) and `filter=` (a name filter,
+# `@` for `::`) narrow them. What they print is the result, in the job's log
+[jobs.measure]
+about = "the measurement tests kept out of the suite (ignored, named *_measured), their printed costs in the log"
+checkouts = ["helios", "vkdt", "egui-pop"]
+cores = 3
+memory = "3g"
+cwd = "/work/${src:-helios}"
+command = """trap 'sh /tmp/w/helios/tools/bench/trim-target.sh' EXIT; mkdir -p /tmp/w/helios && cp -r --preserve=mode,timestamps . /tmp/w/helios/ && cd /tmp/w/helios && export HELIOS_GIT_SHA="$(git rev-parse HEAD 2> /dev/null)" && { [ "$(cat /target/.built-at 2> /dev/null)" = /tmp/w/helios ] || { rm -rf /target/* && echo /tmp/w/helios > /target/.built-at; }; } && \
+f="${filter:-}"; f="${f//@/::}"; \
+cargo nextest run --locked -p ${crate:-helios-gui} --run-ignored only --no-capture -E 'test(/_measured$/)' $f"""
+env = { CARGO_NET_OFFLINE = "true", HELIOS_SHARED_MACHINE = "1" }
+mounts = { "target/${branch:-main}" = "/target", registry = "/cargo/registry", cargo-git = "/cargo/git", sccache = "/sccache" }
+source_times = "/target"
+timeout = "30m"
+
 # the tests a change touches (base=<commit or branch>, origin/main by
 # default): `cargo xtask affected` maps the files changed since the merge
 # base to the crates and their dependents, plus the critical set (smoke

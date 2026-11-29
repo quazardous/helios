@@ -445,45 +445,25 @@ fn no_strategy_is_a_warning_whose_fix_opens_backup_strategy() {
         )
     );
 
-    // Set: fine.
-    lib.strategy(Some(&Strategy::default()));
-    let h = checked(lib.context(&[&lib.studio, &lib.backup], FIRST));
-    assert_eq!(finding(&h, "backup.strategy").unwrap().level, Level::Ok);
+    // The levels and the strategy set: helios-library's
+    // `tests/health_findings.rs`.
 }
 
+/// On screen only: the finding's line on the page, and its fix opening the
+/// Storage page. Its levels and fixes per case (plugged in, none plugged
+/// in, verified): helios-library's `tests/health_findings.rs`.
 #[test]
 fn photos_short_of_their_copies_offer_back_up_now_or_the_storage_page() {
     let lib = Library::new("met");
     lib.strategy(Some(&Strategy::default()));
-    // The backup disk plugged in: "Back up now".
-    let mut h = checked(lib.context(&[&lib.studio, &lib.backup], FIRST));
+    // None plugged in: the Storage page.
+    let mut h = checked(lib.context(&[&lib.studio], FIRST));
     until(&mut h, "the finding", |h| {
         h.query_by_label("Photos short of their backups: 1")
             .is_some()
     });
-    let f = finding(&h, "backup.met").unwrap();
-    assert_eq!(f.level, Level::Warning);
-    assert_eq!(f.fix.unwrap().command, "library.backupNow");
-
-    // None plugged in: the Storage page.
-    let mut h = checked(lib.context(&[&lib.studio], FIRST));
-    let f = finding(&h, "backup.met").unwrap();
-    assert_eq!(f.fix.unwrap().command, "library.storage");
     fix(&mut h, "backup.met");
     assert!(h.state().storage_page_open());
-
-    // Verified: met.
-    let photo = lib.vault.images().unwrap()[0].id;
-    strategy::record_verified(
-        &lib.vault,
-        &photo,
-        &lib.backup.id,
-        Path::new("photo.jpg"),
-        FIRST,
-    )
-    .unwrap();
-    let h = checked(lib.context(&[&lib.studio, &lib.backup], FIRST));
-    assert_eq!(finding(&h, "backup.met").unwrap().level, Level::Ok);
 }
 
 #[test]
@@ -507,17 +487,8 @@ fn a_backup_disk_away_too_long_asks_to_be_plugged_in() {
     );
     fix(&mut h, "backup.destinations-seen/uuid:backup");
     assert!(h.state().storage_page_open());
-
-    // Ten days, or a longer setting: fine.
-    let h = checked(lib.context(&[&lib.studio], FIRST + 10 * DAY));
-    assert_eq!(
-        finding(&h, "backup.destinations-seen").unwrap().level,
-        Level::Ok
-    );
-    let mut ctx = lib.context(&[&lib.studio], FIRST + 20 * DAY);
-    ctx.backup.as_mut().unwrap().destination_days = 30;
-    let h = checked(ctx);
-    assert!(finding(&h, "backup.destinations-seen/uuid:backup").is_none());
+    // Ten days, or a longer setting, fine: helios-library's
+    // `tests/health_findings.rs`.
 }
 
 #[test]
@@ -563,14 +534,13 @@ fn a_card_short_of_its_backups_is_not_safe_to_format() {
     assert_eq!(f.fix.unwrap().command, "library.backupNow");
 }
 
+/// On screen only: the library's finding on the page, its fix opening the
+/// Storage page. Each case's level, message and fix (opens with room,
+/// almost full, a file that is no library): helios-library's
+/// `tests/health_findings.rs`.
 #[test]
 fn the_library_opens_and_its_disk_needs_room() {
     let lib = Library::new("library");
-    let mut h = checked(lib.context(&[&lib.studio, &lib.backup], FIRST));
-    until(&mut h, "the finding", |h| {
-        h.query_by_label("The library opens and has room").is_some()
-    });
-
     // Its disk at 1 GB free: a warning, the fix on the Storage page.
     let mut home = disk("uuid:home", "Home", &lib.dir);
     home.free = Some(GB);
@@ -579,22 +549,8 @@ fn the_library_opens_and_its_disk_needs_room() {
         h.query_by_label("The library's disk is almost full")
             .is_some()
     });
-    let x = finding(&h, "library.default").unwrap().fix.unwrap();
-    assert_eq!(x.command, "library.storage");
-    assert_eq!(x.args["volume"], "uuid:home");
-
-    // A file that is no library: a problem, its folder offered.
-    let mut ctx = lib.context(&[&lib.studio], FIRST);
-    let bad = lib.dir.join("broken.db");
-    std::fs::write(&bad, vec![0x5a; 8192]).unwrap();
-    ctx.database = Some(database(&bad));
-    ctx.vault = Some(bad);
-    let h = checked(ctx);
-    let f = finding(&h, "library.default").unwrap();
-    assert_eq!(f.level, Level::Problem);
-    let x = f.fix.unwrap();
-    assert_eq!(x.command, "library.openFolder");
-    assert_eq!(x.args["path"], json!(lib.dir.display().to_string()));
+    fix(&mut h, "library.default");
+    assert!(h.state().storage_page_open());
 }
 
 /// Only `check`, over `state`.
