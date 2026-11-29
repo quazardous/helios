@@ -149,6 +149,52 @@ below their minimum: no safe support has room".
    5, offline copies); with an older record the disk 2 copy stays, and P2
    is reported short of room.
 
+**Across the nodes (S3, as built).** `helios_library::backup::plan_across`
+places with the supports of other nodes beside the local disks:
+
+- **Targets.** A support whose shared `support` document names a known
+  node as its owner is a candidate like a local disk: role backup or
+  archive, a class that counts, room under its quota less Helios's copies
+  there (its free space is the other machine's to know). Only a node
+  reached last time it was asked (`state: online`) offers targets; an
+  offline node's supports never are.
+- **Any number of nodes.** Every known node reached now offers its
+  supports, a laptop and a desktop as much as a NAS. Each node places the
+  photos it holds a library copy of and sends them itself; a photo
+  several reached nodes hold is placed by the one with the smallest vault
+  id (the first holder online, a rule every node reads alike; a measure
+  of the best-connected holder may replace it).
+- **Node preference** (owner, 2026-11-29). Each node has a placement
+  preference, `preferred`, `normal` (the default) or `avoid`: a laptop,
+  often away and small, is `avoid`. It is library-wide data
+  (`storage/node_placement`, by vault id, exchanged as `node` documents);
+  S4 reads it to free copies on `avoid` nodes first. An `avoid` node
+  takes a copy only when nothing else can meet a photo's minimum, never
+  toward its target. Seeding it from a node's config file and editing it
+  on the Storage page come with S2b.
+- **Order.** One order for all candidates: the class the alternative
+  needs (protected first), then the node's preference, then the
+  support's own preferred mark, then the most room, then by id. A NAS
+  whose support is set `protected` (a ZFS pool, through its config or the
+  Storage page) takes the copy before a second PC disk.
+- **Execution.** A copy for another node is sent from the photo's
+  library copy with `nodes::push` over the node's object link,
+  resumable; the receiver verifies and records it, and the sender
+  records the same copy, verified, as a place on that node
+  (`helios-node:<vault id>/<support>/<path>`), so the level is met at
+  once, before the next exchange. One job per target support; its report
+  names the node and says the bytes sent, the copies made and the
+  shortfall.
+- **Offline copies.** A copy on an offline node counts while it was
+  verified within `backup.offline_copy.max_age_days` (30 by default;
+  read as that constant until the setting exists). Placement leaves an
+  older one out and places as if it were not there; the report counts
+  them per node (`stale_offline`), and names the nodes the plan relies on
+  (`relies_offline`: photos whose minimum is met only through a copy on
+  that node). Nothing is deleted (S4).
+- **Not yet.** `distinct_nodes` (S1b) is not in the levels yet: two disks
+  of one PC still meet `2 × normal`.
+
 ## 5. Space pressure
 
 When a support runs short, Helios frees space in this order. Each step

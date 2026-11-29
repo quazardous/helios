@@ -180,6 +180,22 @@ pub struct SupportTerms {
     pub preferred: bool,
 }
 
+/// How welcome a node is as a place for copies
+/// (`docs/design/network-backup.md`, section 4): a laptop, often away and
+/// small, is `avoid`; a desktop or a NAS `normal` or `preferred`. An
+/// `avoid` node takes a copy only when nothing else can meet a photo's
+/// minimum, and space pressure (S4) frees its copies first.
+#[derive(
+    Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize,
+)]
+#[serde(rename_all = "lowercase")]
+pub enum NodePlacement {
+    Preferred,
+    #[default]
+    Normal,
+    Avoid,
+}
+
 /// How safe a support is: `unsafe` (a USB stick, a card), `normal` (a
 /// PC disk, the default), `protected` (ZFS or RAID).
 #[derive(

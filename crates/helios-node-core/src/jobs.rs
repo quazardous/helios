@@ -119,7 +119,7 @@ where
 
     /// Backs up, on a thread of the node's, what is below the library's
     /// strategy when it runs on `trigger`, to each destination plugged in
-    /// (`helios_library::backup::run`); an import's report makes it the
+    /// and each reached node's supports (`crate::placement::run`); an import's report makes it the
     /// after-import trigger. Whether a run was started (none once the
     /// node cancelled its jobs).
     pub fn start(self: &Arc<Self>, trigger: Trigger, imported: Option<Imported>) -> bool {
@@ -134,15 +134,24 @@ where
                 let cancel = Some(me.cancel.clone());
                 let mounted = me.volumes.as_ref();
                 let ran = me.gate.run(|| match &imported {
-                    Some(report) => backup::after_import(
+                    Some(report) => crate::placement::after_import(
                         &me.vault,
                         &me.jobs,
                         mounted,
                         report,
                         seconds(),
                         cancel,
+                        backup::OFFLINE_COPY_MAX_AGE_DAYS,
                     ),
-                    None => backup::run(&me.vault, &me.jobs, mounted, trigger, seconds(), cancel),
+                    None => crate::placement::run(
+                        &me.vault,
+                        &me.jobs,
+                        mounted,
+                        trigger,
+                        seconds(),
+                        cancel,
+                        backup::OFFLINE_COPY_MAX_AGE_DAYS,
+                    ),
                 });
                 if let Some(Err(e)) = ran {
                     (me.warn)(format!("backup: {e}"));
