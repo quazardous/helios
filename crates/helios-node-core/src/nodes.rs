@@ -24,6 +24,9 @@
 //!   answers this vault's id and version to the right pairing token only.
 //! - `nodes.pairing` answers this node's own vault id, pairing token and
 //!   TLS certificate fingerprint, to give once to the node that adds it.
+//! - `nodes.add {enrol: PATH}` pairs with a one-time enrolment file
+//!   instead, and `nodes.enrolment.create`, `nodes.enrol` and
+//!   `nodes.listen.set` are [`crate::enrol`]'s.
 //!
 //! A node is reached by the transport driver of its reach's scheme
 //! (`crate::link`): a socket here, a tunnel of the system `ssh` kept open
@@ -65,7 +68,7 @@ pub const LIBRARY: &str = "nodes.library";
 /// Exchanges the library documents with a known node now.
 pub const SYNC: &str = "nodes.sync";
 
-/// The commands, in [`specs`]' order.
+/// The commands, in [`specs`]' order, without [`crate::enrol::IDS`].
 pub const IDS: &[&str] = &[ADD, LIST, REMOVE, PING, HELLO, PAIRING, JOIN, LIBRARY, SYNC];
 
 /// The format of a known node's document.
@@ -73,7 +76,7 @@ pub const FORMAT: u64 = 1;
 
 /// Whether `id` is one of the commands run here.
 pub fn handles(id: &str) -> bool {
-    IDS.contains(&id)
+    IDS.contains(&id) || crate::enrol::IDS.contains(&id)
 }
 
 /// The commands' specs.
@@ -98,16 +101,30 @@ pub fn specs() -> Vec<CommandSpec> {
             (
                 "name",
                 json!({ "type": "string", "minLength": 1, "description": "the node's name, as shown" }),
-                true,
+                false,
             ),
             (
                 "reach",
                 json!({ "type": "string",
                         "description": "a socket path, ssh://[user@]host[:port]/path/node.sock, \
                                         or tls://host:port" }),
-                true,
+                false,
             ),
-            token("the node's pairing token (`nodes.pairing` on that node)"),
+            (
+                "token",
+                json!({ "type": "string", "minLength": 1,
+                        "description": "the node's pairing token (`nodes.pairing` on that node)" }),
+                false,
+            ),
+            (
+                "enrol",
+                json!({ "type": "string", "minLength": 1,
+                        "description": "an enrolment file from that node \
+                                        (`nodes.enrolment.create`), in place of name, \
+                                        reach and token: the node is enrolled and joins \
+                                        this node's library in the same step" }),
+                false,
+            ),
             (
                 "fingerprint",
                 json!({ "type": "string", "pattern": "^[0-9a-f]{64}$",
@@ -140,6 +157,9 @@ pub fn specs() -> Vec<CommandSpec> {
         spec(SYNC, "Exchange the library documents with a known node now")
             .params(object(&[id()])),
     ]
+    .into_iter()
+    .chain(crate::enrol::specs())
+    .collect()
 }
 
 /// Runs command `id` (params already checked against its schema) on
@@ -150,13 +170,23 @@ pub fn specs() -> Vec<CommandSpec> {
 pub fn run<S: Store>(vault: &Vault<S>, id: &str, params: &Value) -> Result<Value, String> {
     let text = |key: &str| params[key].as_str().unwrap_or_default();
     match id {
-        ADD => add(
-            vault,
-            text("name"),
-            text("reach"),
-            text("token"),
-            params["fingerprint"].as_str(),
-        ),
+        ADD if params["enrol"].is_string() => {
+            crate::enrol::add_enrolled(vault, Path::new(text("enrol")))
+        }
+        ADD => {
+            for key in ["name", "reach", "token"] {
+                if text(key).is_empty() {
+                    return Err(format!("`{key}` is needed, or an `enrol` file"));
+                }
+            }
+            add(
+                vault,
+                text("name"),
+                text("reach"),
+                text("token"),
+                params["fingerprint"].as_str(),
+            )
+        }
         LIST => {
             let nodes: Vec<Value> = vault
                 .known_nodes()?
@@ -212,6 +242,7 @@ pub fn run<S: Store>(vault: &Vault<S>, id: &str, params: &Value) -> Result<Value
                 "thumbs": synced.thumbs,
             }))
         }
+        other if crate::enrol::IDS.contains(&other) => crate::enrol::run(vault, other, params),
         other => Err(format!("no command `{other}` here")),
     }
 }
@@ -229,7 +260,7 @@ pub(crate) fn same(a: &str, b: &str) -> bool {
         && a.bytes().zip(b.bytes()).fold(0u8, |d, (x, y)| d | (x ^ y)) == 0
 }
 
-fn now_ms() -> u64 {
+pub(crate) fn now_ms() -> u64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map_or(0, |d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX))
@@ -747,7 +778,8 @@ mod tests {
     #[test]
     fn every_nodes_command_is_declared_once_with_a_schema_its_example_fits() {
         let ids: Vec<String> = specs().iter().map(|s| s.id.clone()).collect();
-        assert_eq!(ids, IDS);
+        let all: Vec<&str> = IDS.iter().chain(crate::enrol::IDS).copied().collect();
+        assert_eq!(ids, all);
         let examples = [
             json!({ "name": "nas", "reach": "ssh://nas/srv/node.sock", "token": "t" }),
             json!({}),
@@ -758,6 +790,9 @@ mod tests {
             json!({ "library_id": "lib" }),
             json!({}),
             json!({ "id": "node-1" }),
+            json!({ "out": "/tmp/nas.enrol", "valid_s": 3600, "uses": 2 }),
+            json!({ "token": "t", "library_id": "lib", "vault_id": "v" }),
+            json!({ "node": "self", "on": true }),
         ];
         for (spec, example) in specs().iter().zip(examples) {
             validate(&spec.params, &example)

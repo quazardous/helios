@@ -1,0 +1,3 @@
+kind: added
+
+Enrolment by a one-time file: `helios-node --vault FILE enrol --out FILE [--valid 24h] [--uses 1]` (or `nodes.enrolment.create` on a running node) writes a private JSON file with the node's name, vault id, addresses, certificate fingerprint and a one-time token, of which the node keeps the hash only. `nodes.add {"enrol": FILE}` on the PC checks the certificate against the file's fingerprint before sending the token, and the node joins the PC's library in the same step; a used, expired, mismatched or unknown-version file, or a node of another library, is refused with its reason. Each node also gets a `listen` role option, seeded from `--listen` and set with `nodes.listen.set`.

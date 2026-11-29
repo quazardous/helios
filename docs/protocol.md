@@ -1038,7 +1038,7 @@ The `local` and `ssh` drivers are Unix only (no Windows named pipes).
 carries both services: after the TLS handshake the client sends one
 line, `{"channel":"control"}` or `{"channel":"objects"}`, and the stream
 then carries that channel exactly as the Unix sockets do. The control
-channel answers `nodes.hello` only; any other method is refused, so no
+channel answers `nodes.hello` and `nodes.enrol` only; any other method is refused, so no
 other command of the node is reachable from the network. The objects
 channel is the object frame above, its token checked on every request.
 The node prints `tls tls://ADDRESS:PORT` once it listens.
@@ -1080,6 +1080,55 @@ helios run nodes.ping --vault library.db --param id=node-…
 
 Open the port to the PC only (the NAS's firewall): the token guards
 every request, but the port need not face the internet.
+
+### Enrolling with a one-time file
+
+Rather than copying a pairing token and a fingerprint by hand, the
+listening node writes an **enrolment file**, and the PC adds the node
+with it (`helios_node_core::enrol`).
+
+```sh
+# On the NAS (the vault not held by a running node):
+helios-node --vault /srv/photos/library.db enrol --out /tmp/nas.enrol \
+  [--valid 24h] [--uses 1] [--name NAS] [--address tls://nas.example:7443]
+# or, on the running node: nodes.enrolment.create {out, valid_s?, uses?, name?, addresses?}
+# On the PC, the file carried over:
+helios run nodes.add --vault library.db --json '{"enrol": "/tmp/nas.enrol"}'
+```
+
+**The file** is JSON, mode 0600: `format` (`helios-enrolment`),
+`version` (1), the node's `name` and `vault_id`, the `addresses` to dial
+(the ones it listens on, `tls://host:port`; an unspecified IP is given
+as the host name), its certificate `fingerprint`, a random `token`, its
+`expires_at` (ms) and its number of `uses` (1 by default). The node
+keeps the token's SHA-256 alone (`nodes/enrolments`, never listed nor
+replicated), with the uses left and the file's path. The token is never
+printed, logged, nor answered by a command.
+
+**Adding with it.** `nodes.add {enrol}` reads the file and dials its
+addresses over TLS with the file's fingerprint pinned, so the handshake
+fails, and nothing is sent, if the node presents another certificate.
+Then it presents the token (`nodes.enrol {token, library_id, vault_id}`
+on the control channel). The node checks the token, **joins the PC's
+library** (`nodes.join`'s, the library exchange's) and consumes one use; at 0 it deletes its own copy of the
+file. It answers its vault id, version, `listen` option and pairing
+token, which the PC keeps as the node's secret, as `nodes.add` does.
+The PC then deletes the file it was given when it lies in the temp
+folder; otherwise the answer's `file.left` names it, for the GUI to
+offer deleting it.
+
+**Refusals**, each with its reason: the file expired; the token was
+used already; the certificate does not match the file's fingerprint;
+the node belongs to another library already (it joined or enrolled
+with one, exchanged with one of its nodes, or knows other nodes); the file's format version
+is unknown. Nothing is recorded and no use is consumed.
+
+**The `listen` role** is separate from enrolment, which gives no role.
+It is a per-node option: on a known node's record (`listen`) and, for
+this node, in `nodes/self` (key `listen`), seeded from the `--listen`
+the node starts with. `nodes.listen.set {node: "self" | ID, on}` sets
+it. The node reads its own option when it starts; starting or stopping
+the listener as the option changes is to come.
 
 ## Moving photos between nodes
 

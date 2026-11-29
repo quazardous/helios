@@ -57,6 +57,8 @@ pub mod node_config;
 pub use helios_node_core::calibrate;
 /// Reads at scale through cursors (`helios_node_core::cursor`).
 pub use helios_node_core::cursor;
+/// Enrolment by a one-time file and the `listen` role (`helios_node_core::enrol`).
+pub use helios_node_core::enrol;
 pub use helios_node_core::import_promise;
 pub use helios_node_core::library;
 pub use helios_node_core::nodes;

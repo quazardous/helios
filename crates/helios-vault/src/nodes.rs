@@ -35,6 +35,14 @@ pub const TLS_KEY: &str = "tls";
 /// The known nodes' pairing tokens, by node id.
 pub const SECRETS: &str = "nodes/secrets";
 
+/// The enrolments this node handed out, by the SHA-256 of their token:
+/// expiry and uses left, never the token itself. Never listed nor
+/// replicated, as [`SECRETS`].
+pub const ENROLMENTS: &str = "nodes/enrolments";
+
+/// The key of this node's `listen` role document, in [`SELF`].
+pub const LISTEN_KEY: &str = "listen";
+
 impl<S: Store> Vault<S> {
     /// Every known node's document, by id.
     pub fn known_nodes(&self) -> Result<Vec<(String, Value)>, String> {
@@ -88,6 +96,39 @@ impl<S: Store> Vault<S> {
         self.transaction(|store| store.set_document(SELF, TLS_KEY, doc))
     }
 
+    /// One of this vault's own documents in [`SELF`] (`listen`), if
+    /// kept.
+    pub fn node_self(&self, key: &str) -> Result<Option<Value>, String> {
+        self.read(|s| s.document(SELF, key))
+    }
+
+    /// Keeps (or, with `None`, forgets) one of this vault's own
+    /// documents in [`SELF`].
+    pub fn set_node_self(&self, key: &str, doc: Option<&Value>) -> Result<(), String> {
+        self.transaction(|store| store.set_document(SELF, key, doc))
+    }
+
+    /// The enrolment whose token hashes to `hash`.
+    pub fn enrolment(&self, hash: &str) -> Result<Option<Value>, String> {
+        self.read(|s| s.document(ENROLMENTS, hash))
+    }
+
+    /// Changes the enrolment whose token hashes to `hash` in one
+    /// transaction: `change` gets what is kept and answers what to keep
+    /// (`None` forgets it) and what to return. Two nodes presenting the
+    /// same token at once are seen one after the other.
+    pub fn update_enrolment<T>(
+        &self,
+        hash: &str,
+        change: impl FnOnce(Option<Value>) -> Result<(Option<Value>, T), String>,
+    ) -> Result<T, String> {
+        self.transaction(|store| {
+            let (doc, answer) = change(store.document(ENROLMENTS, hash)?)?;
+            store.set_document(ENROLMENTS, hash, doc.as_ref())?;
+            Ok(answer)
+        })
+    }
+
     fn self_document(&self, key: &str, mint: impl FnOnce() -> Value) -> Result<Value, String> {
         self.transaction(|store| {
             if let Some(doc) = store.document(SELF, key)? {
@@ -121,5 +162,27 @@ mod tests {
         let first = vault.node_identity(|| json!({ "vault_id": "a" })).unwrap();
         let again = vault.node_identity(|| json!({ "vault_id": "b" })).unwrap();
         assert_eq!(first, again);
+    }
+
+    #[test]
+    fn an_enrolment_is_changed_in_one_transaction_and_own_documents_are_kept() {
+        let vault = Vault::new(MemoryStore::default());
+        assert!(vault.enrolment("h").unwrap().is_none());
+        let uses = |v: &Vault<MemoryStore>| {
+            v.update_enrolment("h", |doc| {
+                let left = doc.map_or(2, |d| d["uses_left"].as_u64().unwrap_or(0));
+                let left = left.saturating_sub(1);
+                Ok((Some(json!({ "uses_left": left })), left))
+            })
+        };
+        assert_eq!(uses(&vault).unwrap(), 1);
+        assert_eq!(uses(&vault).unwrap(), 0);
+        assert_eq!(vault.enrolment("h").unwrap().unwrap()["uses_left"], 0);
+        vault
+            .set_node_self(LISTEN_KEY, Some(&json!({ "on": true })))
+            .unwrap();
+        assert_eq!(vault.node_self(LISTEN_KEY).unwrap().unwrap()["on"], true);
+        vault.set_node_self(LISTEN_KEY, None).unwrap();
+        assert!(vault.node_self(LISTEN_KEY).unwrap().is_none());
     }
 }
