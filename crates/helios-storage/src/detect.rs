@@ -374,6 +374,7 @@ pub fn weak(label: &str, capacity: Option<u64>) -> Volume {
         has_dcim: false,
         off_site: false,
         raid: false,
+        support: None,
     }
 }
 

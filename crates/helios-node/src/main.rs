@@ -93,6 +93,7 @@ use helios_decision::Book;
 use helios_inspect::control::ControlRequest;
 use helios_inspect::{Inspector, Listen, new_token, serve_inspector, write_token};
 use helios_node::ExportDesc;
+use helios_node::node_config::{Flags as NodeFlags, NodeConfig, Support};
 use helios_node::vault_node::{Options as VaultNodeOptions, VaultNode};
 use helios_node::workflow::extract_runner::ExtractRunner;
 use helios_node::workflow::runs::{Context as RunsContext, SharedVault, Workflows};
@@ -1756,7 +1757,15 @@ fn serve_control(
 struct Args {
     /// The network; none: an empty one (a node serving a vault only).
     graph: Option<PathBuf>,
-    socket: Listen,
+    /// Resolved from `--listen`/`--socket`, the config file or the
+    /// library root ([`setup`]).
+    socket: Option<Listen>,
+    /// The setup flags (`--config`, `--library-root`…), before the file.
+    flags: NodeFlags,
+    /// The setup resolved from the flags and the config file.
+    node: Option<NodeConfig>,
+    /// `--print-config`: print the resolved setup and exit.
+    print_config: bool,
     control: Option<Listen>,
     batch_control: Option<Listen>,
     token_file: Option<PathBuf>,
@@ -1772,7 +1781,8 @@ struct Args {
 
 fn parse_args() -> Result<Args, String> {
     let mut graph = None;
-    let mut socket = None;
+    let mut flags = NodeFlags::default();
+    let mut print_config = false;
     let mut control = None;
     let mut batch_control = None;
     let mut token_file = None;
@@ -1786,7 +1796,19 @@ fn parse_args() -> Result<Args, String> {
         let mut value = || args.next().ok_or(format!("{arg} needs a value"));
         match arg.as_str() {
             "--graph" => graph = Some(PathBuf::from(value()?)),
-            "--socket" => socket = Some(Listen::parse(&value()?)?),
+            "--socket" | "--listen" => {
+                let v = value()?;
+                if flags.listen.as_ref().is_some_and(|l| *l != v) {
+                    return Err("--socket and --listen name two places: give one".into());
+                }
+                flags.listen = Some(v);
+            }
+            "--config" => flags.config = Some(PathBuf::from(value()?)),
+            "--library-root" => flags.library_root = Some(PathBuf::from(value()?)),
+            "--map-dir" => flags.map_dirs.push(PathBuf::from(value()?)),
+            "--auto-import-dir" => flags.auto_import_dirs.push(PathBuf::from(value()?)),
+            "--support" => flags.supports.push(Support::parse_flag(&value()?)?),
+            "--print-config" => print_config = true,
             "--control" => control = Some(Listen::parse(&value()?)?),
             "--batch-control" => {
                 let listen = Listen::parse(&value()?)?;
@@ -1803,7 +1825,11 @@ fn parse_args() -> Result<Args, String> {
                 layers.push((Layer::Project, PathBuf::from(value()?).join("helios.toml")));
             }
             "--user" => layers.push((Layer::User, PathBuf::from(value()?))),
-            "--vault" => vault = Some(PathBuf::from(value()?)),
+            "--vault" => {
+                let v = PathBuf::from(value()?);
+                flags.vault = Some(v.clone());
+                vault = Some(v);
+            }
             "--runs-vault" => runs_vault = Some(PathBuf::from(value()?)),
             "--idle-exit" => {
                 let v = value()?;
@@ -1826,7 +1852,10 @@ fn parse_args() -> Result<Args, String> {
     }
     Ok(Args {
         graph,
-        socket: socket.ok_or("missing --socket PATH")?,
+        socket: None,
+        flags,
+        node: None,
+        print_config,
         control,
         batch_control,
         token_file,
@@ -1836,6 +1865,81 @@ fn parse_args() -> Result<Args, String> {
         runs_vault,
         idle_exit,
     })
+}
+
+/// Resolves the node's setup (`helios_node::node_config`): the config
+/// file under the flags, checked; fills the socket and the vault from it.
+/// With `--print-config`, prints it and says to exit.
+fn setup(args: &mut Args) -> Result<bool, String> {
+    let node = NodeConfig::resolve(&args.flags)?;
+    node.validate()?;
+    if node.settings.is_some() && args.layers.iter().any(|(l, _)| *l == Layer::Global) {
+        return Err(
+            "the config file's [settings] table is the global layer: give it or --global, not both"
+                .into(),
+        );
+    }
+    if args.print_config {
+        print!("{}", node.print(&args.sets));
+        return Ok(true);
+    }
+    let listen = node
+        .listen
+        .value
+        .as_deref()
+        .ok_or("missing --listen PATH (or --socket, or a library root)")?;
+    let listen = Listen::parse(listen)?;
+    args.socket = Some(listen);
+    if let Some(root) = &node.library_root.value {
+        std::fs::create_dir_all(root).map_err(|e| format!("{}: {e}", root.display()))?;
+    }
+    args.vault.clone_from(&node.vault.value);
+    args.node = Some(node);
+    Ok(false)
+}
+
+/// What the config gives the vault before its node starts: the supports
+/// seeded in the registry, the library folder (the library root, when
+/// none is set yet).
+fn seed_vault(node: &NodeConfig, vault: &Vault, volumes: &dyn helios_storage::Volumes) {
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs());
+    if let Err(e) =
+        helios_node::node_config::seed_supports(vault, volumes, &node.supports.value, now)
+    {
+        eprintln!("helios-node: supports: {e}");
+    }
+    if let Some(root) = &node.library_root.value {
+        match vault.library_folder() {
+            Ok(None) => {
+                if let Err(e) = vault.set_library_folder(root) {
+                    eprintln!("helios-node: library root: {e}");
+                }
+            }
+            Ok(Some(_)) => {}
+            Err(e) => eprintln!("helios-node: library root: {e}"),
+        }
+    }
+}
+
+/// The config's auto-import folders among the saved sources, as the
+/// node starts.
+fn add_import_sources(node: &NodeConfig, vault_node: &VaultNode) {
+    let settings = vault_node.settings();
+    let sources = helios_node::auto_import::SOURCES;
+    let added = settings
+        .read(sources)
+        .and_then(|doc| node.import_sources(doc.as_deref()));
+    match added {
+        Ok(Some(text)) => {
+            if let Err(e) = settings.write(sources, &text) {
+                eprintln!("helios-node: auto_import_dirs: {e}");
+            }
+        }
+        Ok(None) => {}
+        Err(e) => eprintln!("helios-node: auto_import_dirs: {e}"),
+    }
 }
 
 /// The vault's name for a layer kept in it: `user`, or `project/<dir>`.
@@ -1865,6 +1969,11 @@ fn config(args: &Args, vault: Option<&Vault>) -> Result<Config, String> {
             lines.join("\n")
         }
     };
+    if let Some(text) = args.node.as_ref().and_then(|n| n.settings.as_deref()) {
+        config
+            .load_str(Layer::Global, text)
+            .map_err(problems("the config file's [settings]".into()))?;
+    }
     let mut from_vault = Vec::new();
     for (layer, path) in layers {
         let kept = vault.zip(vault_layer(*layer, path));
@@ -2040,15 +2149,23 @@ fn exit_when_idle(
 fn main() -> ExitCode {
     // The node's `log` lines (its own and its crates') go to its log.
     helios_node::logger::install(log::LevelFilter::Info);
-    let args = match parse_args() {
+    let mut args = match parse_args() {
         Ok(a) => a,
         Err(e) => {
             eprintln!(
-                "helios-node: {e}\nusage: helios-node [--graph FILE] --socket PATH [--global FILE] [--project DIR] [--user FILE] [--vault FILE] [--runs-vault FILE] [--set KEY=VALUE]... [--control PATH] [--batch-control PATH] [--token-file FILE] [--idle-exit SECONDS]"
+                "helios-node: {e}\nusage: helios-node [--config FILE] [--print-config] [--graph FILE] [--listen PATH|--socket PATH] [--library-root DIR] [--map-dir DIR]... [--auto-import-dir DIR]... [--support PATH,role=backup,quota=2TB,class=protected,preferred]... [--global FILE] [--project DIR] [--user FILE] [--vault FILE] [--runs-vault FILE] [--set KEY=VALUE]... [--control PATH] [--batch-control PATH] [--token-file FILE] [--idle-exit SECONDS]"
             );
             return ExitCode::from(2);
         }
     };
+    match setup(&mut args) {
+        Ok(true) => return ExitCode::SUCCESS,
+        Ok(false) => {}
+        Err(e) => {
+            eprintln!("helios-node: {e}");
+            return ExitCode::from(2);
+        }
+    }
     let stopper = Stopper::default();
     stopper.on_signals();
     let code = serve(&args, &stopper);
@@ -2151,13 +2268,18 @@ fn serve(args: &Args, stopper: &Stopper) -> ExitCode {
     // The node owns the vault and runs its jobs: the volume watch, the
     // backups, the health check.
     let held = vault.zip(args.vault.as_ref()).map(|(vault, file)| {
-        let mut node = VaultNode::start(
-            vault,
-            file,
-            bus.clone(),
-            &jobs,
-            VaultNodeOptions::system(hooks.clone()),
-        );
+        let mut options = VaultNodeOptions::system(hooks.clone());
+        // The config's supports, over the machine's volumes.
+        if let Some(setup) = &args.node {
+            options.volumes = setup.volumes(options.volumes);
+        }
+        if let Some(setup) = &args.node {
+            seed_vault(setup, &vault, &*options.volumes);
+        }
+        let mut node = VaultNode::start(vault, file, bus.clone(), &jobs, options);
+        if let Some(setup) = &args.node {
+            add_import_sources(setup, &node);
+        }
         // A node that serves on its own runs the saved sources' automatic
         // imports; one a client started for a while (`--idle-exit`) does
         // not: it is there for that client.
@@ -2294,8 +2416,12 @@ fn serve(args: &Args, stopper: &Stopper) -> ExitCode {
         .with_jobs()
         .with_scheduler(node.scheduler.clone());
     // A TCP endpoint needs a session token, written where only this user reads it.
+    let socket = args
+        .socket
+        .as_ref()
+        .expect("the socket is resolved by setup");
     let tcp = [
-        Some(&args.socket),
+        Some(socket),
         args.control.as_ref(),
         args.batch_control.as_ref(),
     ]
@@ -2314,10 +2440,10 @@ fn serve(args: &Args, stopper: &Stopper) -> ExitCode {
         }
     }
     let instance = inspector.instance().to_string();
-    let address = match serve_inspector(inspector, &args.socket, token.as_deref()) {
+    let address = match serve_inspector(inspector, socket, token.as_deref()) {
         Ok(bound) => bound.address,
         Err(e) => {
-            eprintln!("helios-node: cannot serve on {:?}: {e}", args.socket);
+            eprintln!("helios-node: cannot serve on {socket:?}: {e}");
             return ExitCode::from(1);
         }
     };
@@ -2325,7 +2451,7 @@ fn serve(args: &Args, stopper: &Stopper) -> ExitCode {
     // socket next to the inspect one; a desktop that cannot reach it
     // takes them from the event stream.
     #[cfg(unix)]
-    if let Listen::Unix(path) = &args.socket {
+    if let Listen::Unix(path) = socket {
         let bridge = helios_inspect::bridge_socket(path);
         if let Err(e) = helios_node::bridge::serve(hooks.clone(), &bridge) {
             log::warn!(target: "helios::node", "cannot serve the facts on {}: {e}", bridge.display());

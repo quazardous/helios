@@ -510,6 +510,66 @@ way (`library.edit.head`, `library.edit.save`).
 
 Exit code 3 when no node can be reached or started.
 
+## Running a headless node from a config file
+
+A machine with no desktop (a NAS, a server) runs `helios-node` from one
+config file, `helios-node --config node.toml`. Every key has a matching
+flag; a flag wins over the file, the file over the defaults, and
+`--set KEY=VALUE` still wins over every settings layer.
+
+```toml
+# node.toml, on a NAS
+library_root = "/volume1/helios/library"   # the vault is created here on first run
+map_dirs = ["/volume1/photos"]             # read by the image map, never written
+auto_import_dirs = ["/volume1/helios/incoming"]
+listen = "/run/helios/node.sock"           # or "tcp://127.0.0.1:7878"
+
+[[supports]]
+path = "/volume1/helios/backup"
+role = "backup"        # backup, archive or none
+quota = "2TB"          # how much Helios may fill
+class = "protected"    # unsafe, normal (the default) or protected (RAID, ZFS)
+preferred = true
+
+[[supports]]
+path = "/volumeUSB1/usbshare"
+role = "backup"
+class = "unsafe"       # a USB disk
+
+[settings]             # the global settings layer, as --global would load it
+"system.scheduler.workers" = 2
+```
+
+| Key | Flag | Default |
+|---|---|---|
+| `library_root` | `--library-root DIR` | none |
+| (the vault) | `--vault FILE` | `library.helios` under the library root |
+| `map_dirs` | `--map-dir DIR`, repeatable | none |
+| `auto_import_dirs` | `--auto-import-dir DIR`, repeatable | none |
+| `supports` | `--support PATH,role=backup,quota=2TB,class=protected,preferred`, repeatable | none |
+| `listen` | `--listen PATH` (or `--socket`) | `node.sock` under the library root |
+| `[settings]` | `--global FILE` (not both) | the defaults |
+
+- Relative paths in the file are relative to the file's folder. A list
+  given by flags replaces the file's list.
+- `--print-config` prints the resolved setup, each value with where it
+  came from (`flag`, `file` or `default`), and exits.
+- Refused, exit code 2: an unknown key, a folder that does not exist, a
+  bad quota, a support path that is not a folder, and a mapped folder
+  holding, or inside, the library root or a support (a mapped folder is
+  read only).
+- The first run creates the library root, the vault under it, and makes
+  the root the library folder imports copy into.
+- Each support becomes a volume with its role: a volume mounted at its
+  path takes the role, another folder is added as a volume of the disk
+  holding it (two folders of one disk are not two copies). Backups go to
+  its `Helios Backup/` folder. The config **seeds** the vault: once a
+  support is known, the vault (the Storage page) is the reference. Quota,
+  class and preference are recorded on the volume; placement does
+  not use them yet.
+- Each auto-import folder becomes a saved source imported when new files
+  appear, its first run confirmed by the config.
+
 ## The MCP server's roots
 
 `helios-mcp --read-root DIR` (repeatable) and `--write-root DIR` confine

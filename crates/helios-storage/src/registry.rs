@@ -105,6 +105,7 @@ pub fn record<S: Store>(
                 volume.roles = old.roles;
                 volume.off_site = old.off_site;
                 volume.raid = old.raid;
+                volume.support = old.support;
             } else {
                 volume.roles = seen.default_roles();
                 if holder.as_ref() == Some(&seen.id) {
@@ -136,6 +137,7 @@ pub fn remember<S: Store>(vault: &Vault<S>, volume: &Volume, now: u64) -> Result
             record.roles = old.roles;
             record.off_site = old.off_site;
             record.raid = old.raid;
+            record.support = old.support;
         }
         record.last_seen = Some(LastSeen {
             at: now,
@@ -144,6 +146,42 @@ pub fn remember<S: Store>(vault: &Vault<S>, volume: &Volume, now: u64) -> Result
         });
         tx.set_volume(record.id.as_str(), Some(&encode(&record)?))?;
         Ok(record)
+    })
+}
+
+/// Seeds a volume a node's config declares (a support, with its roles
+/// and terms) the first time the vault meets it: an unknown volume is
+/// written as given, seen on `node` at `now`; a known one keeps what the
+/// vault holds (the vault is the reference once seeded), only its terms
+/// filled when it had none. Returns the volume as stored, with its mount
+/// point.
+pub fn seed<S: Store>(
+    vault: &Vault<S>,
+    volume: &Volume,
+    node: &str,
+    now: u64,
+) -> Result<Volume, String> {
+    vault.storage_transaction(|tx| {
+        let record = if let Some(doc) = tx.volume(volume.id.as_str())? {
+            let mut old = decode(volume.id.as_str(), doc)?;
+            if old.support.is_none() {
+                old.support.clone_from(&volume.support);
+            }
+            old
+        } else {
+            let mut new = volume.clone();
+            new.last_seen = Some(LastSeen {
+                at: now,
+                node: node.to_string(),
+                mount: volume.mount.clone(),
+            });
+            new
+        };
+        tx.set_volume(record.id.as_str(), Some(&encode(&record)?))?;
+        Ok(Volume {
+            mount: volume.mount.clone(),
+            ..record
+        })
     })
 }
 
