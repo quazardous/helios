@@ -339,10 +339,7 @@ pub fn evaluate(rule: &Rule, copies: &[Copy]) -> LevelState {
 /// The first of `rules` whose query matches: `matches(i)` says whether
 /// rule `i`'s query takes the photo (never asked for the default rule).
 /// `None` only for a list without a default rule.
-pub fn first_match<'a>(
-    rules: &'a [Rule],
-    mut matches: impl FnMut(usize) -> bool,
-) -> Option<&'a Rule> {
+pub fn first_match(rules: &[Rule], mut matches: impl FnMut(usize) -> bool) -> Option<&Rule> {
     rules
         .iter()
         .enumerate()
