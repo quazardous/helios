@@ -218,6 +218,7 @@ mod tests {
         "import.show_in_library",
         "import.camera_photos",
         "interface.experimental.workshops",
+        "agents.private_without_grant",
     ];
 
     #[test]

@@ -968,7 +968,7 @@ impl Plugin for Commands {
                     .try_borrow_mut()
                     .map_err(|_| "the Queue panel is busy: ask again".to_string())?
                     .read(call.app, node);
-                let private = egui_pop_agent::grants::reads_private(call.app, call.origin);
+                let private = crate::privacy::agent_reads_private(call.app, call.origin);
                 Ok(list_answer(node.as_deref(), queue.as_ref(), call.args, private))
             },
         )?;

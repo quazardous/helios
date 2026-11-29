@@ -272,6 +272,7 @@ pub(crate) mod tests {
                             Rc::default(),
                             crate::activity::Activity::default().followed(),
                         );
+                        late.set_search(crate::agent_state::tests::three_photos_search(&dir));
                         late
                     },
                     values: Arc::default(),
@@ -633,6 +634,112 @@ pub(crate) mod tests {
             assert_eq!(result["photos"][1]["name"], "b2.jpg", "{result}");
             assert_eq!(result["photos"][1]["title"], "Grandma at the lake");
             assert_eq!(result["next"], 2, "{result}");
+        }
+
+        /// A `query` selects photos in the vault (the user's filter left
+        /// alone), masked as the views' are; a text the grammar refuses is
+        /// refused with its error, and one naming people or places is
+        /// refused to an agent withheld private data, which another allowed
+        /// it runs.
+        #[test]
+        fn a_photos_query_runs_in_the_vault_private_terms_needing_private_data() {
+            use crate::agent_state::PHOTOS;
+            let (mut h, socket, _) = app("photos-query");
+            let run = |h: &mut Harness<'static, App>, args: Json| {
+                let s = socket.clone();
+                let client = std::thread::spawn(move || Client::connect(&s).run(PHOTOS, args));
+                finish(h, client)
+            };
+            let page = run(&mut h, json!({ "query": "flag:pick rating>=2" }));
+            assert_eq!(page["result"]["ok"], true, "{page}");
+            let result = &done_of(&mut h, PHOTOS, 1)[0];
+            assert_eq!(result["total"], 1, "{result}");
+            assert_eq!(result["photos"][0]["id"], "b2", "{result}");
+            assert_eq!(result["photos"][0]["name"], crate::privacy::REDACTED);
+            assert_eq!(result["photos"][0]["title"], crate::privacy::REDACTED);
+            assert!(!result.to_string().contains("Grandma"), "{result}");
+
+            // Refused when it runs: the journal's `command.failed` says why.
+            let failed = |h: &mut Harness<'static, App>, n: usize| {
+                let start = Instant::now();
+                loop {
+                    let errors: Vec<String> = h
+                        .state()
+                        .handle()
+                        .events_since(0)
+                        .into_iter()
+                        .filter(|e| e.name == "command.failed" && e.data["command"] == PHOTOS)
+                        .map(|e| e.data["error"].to_string())
+                        .collect();
+                    if errors.len() >= n {
+                        return errors[n - 1].clone();
+                    }
+                    assert!(
+                        start.elapsed() < Duration::from_secs(20),
+                        "{PHOTOS} did not fail"
+                    );
+                    h.step();
+                    std::thread::sleep(Duration::from_millis(2));
+                }
+            };
+            run(&mut h, json!({ "query": "(rating>=2" }));
+            let unclosed = failed(&mut h, 1);
+            assert!(unclosed.contains("not a search text"), "{unclosed}");
+
+            run(&mut h, json!({ "query": "tag:family" }));
+            let withheld = failed(&mut h, 2);
+            assert!(
+                withheld.contains("(tag)") && withheld.contains("private data"),
+                "{withheld}"
+            );
+            assert_eq!(done_of(&mut h, PHOTOS, 1).len(), 1, "nothing more was read");
+
+            let (mut h, socket, _) =
+                app_with("photos-query-private", Preset::Scenario { private: true });
+            let client = std::thread::spawn(move || {
+                Client::connect(&socket).run(PHOTOS, json!({ "query": "tag:family" }))
+            });
+            let page = finish(&mut h, client);
+            assert_eq!(page["result"]["ok"], true, "{page}");
+            let result = &done_of(&mut h, PHOTOS, 1)[0];
+            assert_eq!(result["total"], 1, "{result}");
+            assert_eq!(result["photos"][0]["title"], "Grandma at the lake");
+        }
+
+        /// With the agents' privacy check switched off in Settings
+        /// ([`crate::privacy::AGENTS_UNGUARDED`]), the runner withheld
+        /// private data by its grant searches a tag and reads the names.
+        #[test]
+        fn the_privacy_switch_off_lets_an_agent_search_and_read_private_data() {
+            use crate::agent_state::PHOTOS;
+            use egui_pop::model::commands::Origin;
+            use egui_pop::model::ids::OwnerId;
+            use egui_pop::model::values::{Change, Descriptor, Set, Value};
+            let (mut h, socket, _) = app("photos-unguarded");
+            let key = format!("settings/{}", crate::privacy::AGENTS_UNGUARDED);
+            {
+                let store = h.state().handle().store();
+                let mut store = store.lock().unwrap();
+                store
+                    .declare(
+                        &OwnerId::from_static("test.settings"),
+                        &key,
+                        Descriptor::bool("Agents may read private data", false),
+                    )
+                    .unwrap();
+                store
+                    .set(Set::new(&key, Change::To(Value::Bool(true)), Origin::User).untracked())
+                    .unwrap();
+            }
+            let client = std::thread::spawn(move || {
+                Client::connect(&socket).run(PHOTOS, json!({ "query": "tag:family" }))
+            });
+            let page = finish(&mut h, client);
+            assert_eq!(page["result"]["ok"], true, "{page}");
+            let result = &done_of(&mut h, PHOTOS, 1)[0];
+            assert_eq!(result["total"], 1, "{result}");
+            assert_eq!(result["photos"][0]["name"], "b2.jpg", "{result}");
+            assert_eq!(result["photos"][0]["title"], "Grandma at the lake");
         }
 
         /// Submitting names a folder written to: an agent withheld private

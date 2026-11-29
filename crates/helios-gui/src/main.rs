@@ -2824,6 +2824,7 @@ fn main() -> Result<(), String> {
             }
             let warm_book = helios_gui::warm::Book::default();
             if let Some(persist) = &persist {
+                shell.set_agent_search(helios_gui::persist::search_ids(persist.reader()));
                 warm_book.set_render(
                     shell.image_states().clone(),
                     shell.render_engine(),

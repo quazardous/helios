@@ -1440,6 +1440,17 @@ since egui-pop's MCP bridge reads it back from there; a unit test fails
 when a command whose title names a `path`, `folder`, `source`,
 `account` or `item` argument is not in the list.
 
+Settings › Developer › Agents' private data holds one switch,
+`agents.private_without_grant` ("Agents may read private data (people,
+places, paths) without a grant"), off by default (2026-11-29). On, Helios's
+own agent answers stop asking the grant: `helios.library.photos` gives the
+photos' names, paths, titles and tags unmasked and runs a `query` naming
+people or places, `helios.workflow.list` gives the items' file names. Both
+the masking and the query refusal ask one function
+(`privacy::agent_reads_private`), read at each request, so they never
+disagree. egui-pop's own refusal of the commands declared private, and its
+redaction of the journal, still follow the grant.
+
 **Destructive commands and argument schemas (2026-11-19).** The commands
 that delete or forget data (photos to the trash, albums, keywords,
 versions, nodes), overwrite marks or settings, sign an account out or reset
@@ -1505,7 +1516,18 @@ says where the next page starts), each with its `id`, `rating`, `flag`,
 allowed only to read follows the library. A photo's `name`, `path`,
 `title`, `description`, `creator`, `copyright` and `tags` name files,
 people and places: they are given only to an agent allowed private
-data, `<private>` otherwise. `helios.workflow.submit` names the folder
+data, `<private>` otherwise. Its `query` (2026-11-29), a Library search
+text read by the vault's grammar (`helios_vault::rules::parse_text`),
+lists the photos the text selects in the vault instead, in the library's
+order, leaving the user's filter alone; a text the grammar refuses is
+refused with its error. A query whose terms name people or places
+(words, `tag`, `keyword`, `title`, `description`, `folder`, `album`,
+`import`, and any term not known public) needs private data too: an
+agent withheld it is refused, the refusal naming the terms. Rating,
+dates, flags, labels, the camera and its settings, presence, backups
+and culling are open to an agent allowed only to read. The masked
+fields and the private terms are one list (`privacy::PHOTO_FIELDS`), so
+they cannot drift apart. `helios.workflow.submit` names the folder
 it writes to, so it is private: an agent withheld private data is
 refused it.
 

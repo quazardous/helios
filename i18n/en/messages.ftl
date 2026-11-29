@@ -2693,6 +2693,8 @@ gui-settings-accounts-no-service = No service with accounts is installed.
 
 gui-settings-accounts-none = No account yet: add one below.
 
+gui-settings-agent-privacy = Agents' private data
+
 gui-settings-automatic-imports = Automatic imports
 
 gui-settings-backup = Backup

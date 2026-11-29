@@ -3021,6 +3021,17 @@ impl Library {
         }
     }
 
+    /// The vault query of a search's rules apart from the filter in
+    /// force (an agent's `helios.library.photos` `query`), its backup
+    /// rule set as the filter's is.
+    pub fn query_of_rules(&self, rules: helios_vault::rules::Rule) -> Query {
+        Query {
+            backup_rule: Some(self.backup_rule.clone()),
+            rules: Some(rules),
+            ..Query::default()
+        }
+    }
+
     /// Asks the host to run the filter's query again (the photos or what
     /// it measures changed); nothing without a filter.
     fn ask_query(&mut self) {
