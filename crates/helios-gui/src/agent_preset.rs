@@ -11,7 +11,7 @@
 //! every command, value writes and `ui` actions, private data withheld.
 //! The token comes from `EGUI_POP_AGENT_TOKEN`, else is written to the
 //! file `EGUI_POP_AGENT_TOKEN_FILE` names; the runner says `hello` with
-//! it (`examples/scenarios.rs`, `egui_pop_test::scenario::live`). Agents
+//! it (the `helios-scenario-runner` crate, `egui_pop_test::scenario::live`). Agents
 //! the user pairs get the same grant; unpaired clients still only read.
 //! `scenario+private` adds private data (paths, accounts, people,
 //! places), which importing a folder or opening a file by its path needs.

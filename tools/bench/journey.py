@@ -41,7 +41,7 @@ its own, nothing answered beforehand) and fixtures only:
 12. `quit-again`: closed as before, exit status 0.
 
 Each step is a scenario of `tools/bench/journey/` replayed over the
-agent socket by the `scenarios` example (egui-pop's scenario runner), its
+agent socket by the `scenarios` runner (egui-pop's scenario runner), its
 invariants checked after every step (no error toast, no failed command,
 no panic). After every step the journey also reads helios-gui's stderr
 and log files: a line at error level or a panic fails the step.

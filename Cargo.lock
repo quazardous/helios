@@ -3173,6 +3173,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "helios-scenario-runner"
+version = "0.92.0"
+dependencies = [
+ "egui-pop-test",
+]
+
+[[package]]
 name = "helios-scopes"
 version = "0.92.0"
 dependencies = [
