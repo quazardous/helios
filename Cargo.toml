@@ -285,25 +285,25 @@ opt-level = 3
 opt-level = 3
 
 [patch.crates-io]
-egui-pop = { git = "https://github.com/quazardous/egui-pop", rev = "fd93d0b5" }
-egui-pop-agent = { git = "https://github.com/quazardous/egui-pop", rev = "fd93d0b5" }
-egui-pop-api = { git = "https://github.com/quazardous/egui-pop", rev = "fd93d0b5" }
-egui-pop-core = { git = "https://github.com/quazardous/egui-pop", rev = "fd93d0b5" }
-egui-pop-editors = { git = "https://github.com/quazardous/egui-pop", rev = "fd93d0b5" }
-egui-pop-fit = { git = "https://github.com/quazardous/egui-pop", rev = "fd93d0b5" }
-egui-pop-hooks = { git = "https://github.com/quazardous/egui-pop", rev = "fd93d0b5" }
-egui-pop-i18n = { git = "https://github.com/quazardous/egui-pop", rev = "fd93d0b5" }
-egui-pop-imaging = { git = "https://github.com/quazardous/egui-pop", rev = "fd93d0b5" }
-egui-pop-model = { git = "https://github.com/quazardous/egui-pop", rev = "fd93d0b5" }
-egui-pop-platform = { git = "https://github.com/quazardous/egui-pop", rev = "fd93d0b5" }
-egui-pop-test = { git = "https://github.com/quazardous/egui-pop", rev = "fd93d0b5" }
-egui-pop-test-macros = { git = "https://github.com/quazardous/egui-pop", rev = "fd93d0b5" }
-egui-pop-tokens = { git = "https://github.com/quazardous/egui-pop", rev = "fd93d0b5" }
-egui-pop-viewport = { git = "https://github.com/quazardous/egui-pop", rev = "fd93d0b5" }
-egui-pop-views = { git = "https://github.com/quazardous/egui-pop", rev = "fd93d0b5" }
-egui-pop-wayland = { git = "https://github.com/quazardous/egui-pop", rev = "fd93d0b5" }
-egui-pop-win32 = { git = "https://github.com/quazardous/egui-pop", rev = "fd93d0b5" }
-egui-pop-winit = { git = "https://github.com/quazardous/egui-pop", rev = "fd93d0b5" }
+egui-pop = { git = "https://github.com/quazardous/egui-pop", rev = "3bd8e16062a763a31149a8c17d6756227b21522c" }
+egui-pop-agent = { git = "https://github.com/quazardous/egui-pop", rev = "3bd8e16062a763a31149a8c17d6756227b21522c" }
+egui-pop-api = { git = "https://github.com/quazardous/egui-pop", rev = "3bd8e16062a763a31149a8c17d6756227b21522c" }
+egui-pop-core = { git = "https://github.com/quazardous/egui-pop", rev = "3bd8e16062a763a31149a8c17d6756227b21522c" }
+egui-pop-editors = { git = "https://github.com/quazardous/egui-pop", rev = "3bd8e16062a763a31149a8c17d6756227b21522c" }
+egui-pop-fit = { git = "https://github.com/quazardous/egui-pop", rev = "3bd8e16062a763a31149a8c17d6756227b21522c" }
+egui-pop-hooks = { git = "https://github.com/quazardous/egui-pop", rev = "3bd8e16062a763a31149a8c17d6756227b21522c" }
+egui-pop-i18n = { git = "https://github.com/quazardous/egui-pop", rev = "3bd8e16062a763a31149a8c17d6756227b21522c" }
+egui-pop-imaging = { git = "https://github.com/quazardous/egui-pop", rev = "3bd8e16062a763a31149a8c17d6756227b21522c" }
+egui-pop-model = { git = "https://github.com/quazardous/egui-pop", rev = "3bd8e16062a763a31149a8c17d6756227b21522c" }
+egui-pop-platform = { git = "https://github.com/quazardous/egui-pop", rev = "3bd8e16062a763a31149a8c17d6756227b21522c" }
+egui-pop-test = { git = "https://github.com/quazardous/egui-pop", rev = "3bd8e16062a763a31149a8c17d6756227b21522c" }
+egui-pop-test-macros = { git = "https://github.com/quazardous/egui-pop", rev = "3bd8e16062a763a31149a8c17d6756227b21522c" }
+egui-pop-tokens = { git = "https://github.com/quazardous/egui-pop", rev = "3bd8e16062a763a31149a8c17d6756227b21522c" }
+egui-pop-viewport = { git = "https://github.com/quazardous/egui-pop", rev = "3bd8e16062a763a31149a8c17d6756227b21522c" }
+egui-pop-views = { git = "https://github.com/quazardous/egui-pop", rev = "3bd8e16062a763a31149a8c17d6756227b21522c" }
+egui-pop-wayland = { git = "https://github.com/quazardous/egui-pop", rev = "3bd8e16062a763a31149a8c17d6756227b21522c" }
+egui-pop-win32 = { git = "https://github.com/quazardous/egui-pop", rev = "3bd8e16062a763a31149a8c17d6756227b21522c" }
+egui-pop-winit = { git = "https://github.com/quazardous/egui-pop", rev = "3bd8e16062a763a31149a8c17d6756227b21522c" }
 egui_hud = { git = "https://github.com/quazardous/egui_hud", rev = "f722bbeb" }
 
 # The fixed cost of every GUI test: each test is a process of its own
