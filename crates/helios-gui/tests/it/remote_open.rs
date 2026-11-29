@@ -17,9 +17,10 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use crate::host::Settle as _;
+use egui::accesskit::Role;
 use egui::vec2;
 use egui_kittest::Harness;
-use egui_kittest::kittest::Queryable as _;
+use egui_kittest::kittest::{NodeT as _, Queryable as _};
 use egui_pop::model::commands::Origin as PopOrigin;
 use helios_core::ContentHash;
 use helios_gui::contexts::{self, Opened};
@@ -127,10 +128,20 @@ fn a_photo_on_another_node_says_its_fetch_then_shows() {
 
     let progress = "Fetching from cloudy… 42%";
     follow_until(&mut h, &mut fetch, &|_, h| {
-        h.query_by_label(progress).is_some()
+        h.query_all_by_label(progress).next().is_some()
     });
-    assert!(
-        h.query_by_label(progress).is_some(),
+    // Two nodes say it: the notice's icon, and its bar with the value.
+    let mut named: Vec<_> = h
+        .query_all_by_label(progress)
+        .map(|n| (n.accesskit_node().role(), n.accesskit_node().value()))
+        .collect();
+    named.sort_by_key(|(role, _)| format!("{role:?}"));
+    assert_eq!(
+        named,
+        vec![
+            (Role::Image, None),
+            (Role::ProgressIndicator, Some("42%".to_string())),
+        ],
         "the viewport says the fetch and how far it is"
     );
     assert!(
