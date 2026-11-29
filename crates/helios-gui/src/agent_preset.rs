@@ -730,22 +730,14 @@ pub(crate) mod tests {
                 .unwrap();
         }
 
-        /// The journal as an agent reads it over the socket, without
-        /// egui-pop's `debug.call` steps, and `library.folder`'s
-        /// `command.done` results in it. A bridge call that changes the
-        /// application is journaled with its arguments, a private
-        /// command's included, whatever the reader's grant: a gap of its
-        /// own, left to a follow-up; the command's own entries are what the
-        /// grant and the switch govern.
+        /// The journal as an agent reads it over the socket, and
+        /// `library.folder`'s `command.done` results in it.
         fn folder_done(h: &mut Harness<'static, App>, socket: &Path) -> (Json, Vec<Json>) {
             let s = socket.to_path_buf();
             let client = std::thread::spawn(move || {
                 Client::connect(&s).request("snapshot", json!({ "collector": "journal" }))
             });
-            let mut read = finish(h, client);
-            if let Some(events) = read["result"]["events"].as_array_mut() {
-                events.retain(|e| e["name"] != "debug.call");
-            }
+            let read = finish(h, client);
             let done = read["result"]["events"]
                 .as_array()
                 .into_iter()
