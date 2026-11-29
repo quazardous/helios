@@ -237,6 +237,11 @@ impl ImportWindow {
         if let Some(kind) = camera.and_then(helios_connect::camera::Camera::kind) {
             placed.item = placed.item.icon(crate::camera_icons::icon(kind));
         }
+        // Its credited photo once ready, in the drawing's place; the
+        // drawing stays while it is not (egui-pop draws the icon then).
+        if let Some((_, texture)) = self.camera_rows.iter().find(|(p, _)| p == path) {
+            placed.item = placed.item.image(*texture);
+        }
         placed
     }
 
@@ -340,7 +345,7 @@ impl ImportWindow {
 
     /// The column's sections, from the connectors' sources, the accounts,
     /// the history and the window's memory.
-    fn source_places(&mut self, words: &Words) -> SourcePlaces {
+    fn source_places(&mut self, ctx: &egui::Context, words: &Words) -> SourcePlaces {
         // The registry's sources: those detected, those given (recent and
         // favourite).
         let mut places = self.memory.recent.clone();
@@ -350,6 +355,17 @@ impl ImportWindow {
         self.cameras = sources
             .iter()
             .filter_map(|(s, _)| Some((s.root.clone()?, s.camera.clone()?)))
+            .collect();
+        // The cameras' photos ready (the setting on, online, a known
+        // model), for their rows.
+        let cameras = self.cameras.clone();
+        self.camera_rows = cameras
+            .into_iter()
+            .filter_map(|(root, camera)| {
+                let photo = self.camera_photos.photo(&camera)?;
+                let texture = self.camera_texture(ctx, &photo)?;
+                Some((root, egui::load::SizedTexture::from_handle(&texture)))
+            })
             .collect();
         let (detected, given): (Vec<_>, Vec<_>) = sources.into_iter().partition(|(_, d)| *d);
         let label_of = |path: &Path| {
@@ -625,7 +641,7 @@ pub(super) fn sources_ui(
             }
         });
     });
-    let places = w.source_places(words);
+    let places = w.source_places(ui.ctx(), words);
     // An account is not highlighted while one of its albums is.
     let selected = w
         .selected_key()

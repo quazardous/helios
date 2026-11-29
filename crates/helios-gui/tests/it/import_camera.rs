@@ -99,14 +99,17 @@ fn temp(name: &str) -> PathBuf {
 /// The import window open, its card connector declaring `camera` on a
 /// card labelled "Holiday card" at `root`.
 fn window(root: &std::path::Path, camera: Option<Camera>) -> Harness<'static, Shell> {
-    window_with(root, camera, None)
+    window_with(root, camera, None, true)
 }
 
-/// [`window`], its camera photos fetched by `photos` when given.
+/// [`window`], its camera photos fetched by `photos` when given, the
+/// setting `on` or off before the window opens (its rows ask for the
+/// photos from its first frame).
 fn window_with(
     root: &std::path::Path,
     camera: Option<Camera>,
     photos: Option<CameraPhotos>,
+    on: bool,
 ) -> Harness<'static, Shell> {
     let mut card = source_at(
         helios_connect::card::ID,
@@ -122,6 +125,22 @@ fn window_with(
     }
     let mut h = headless::harness(shell, vec2(1280.0, 800.0));
     h.run();
+    if !on {
+        use egui_pop::model::values::{Change, Set, Value as PopValue};
+        let store = h.state().app().handle().store();
+        store
+            .lock()
+            .unwrap()
+            .set(
+                Set::new(
+                    &format!("settings/{}", helios_gui::shell::CAMERA_PHOTOS_SETTING),
+                    Change::To(PopValue::Bool(false)),
+                    egui_pop::model::commands::Origin::User,
+                )
+                .untracked(),
+            )
+            .unwrap();
+    }
     h.state_mut()
         .run("library.importWindow", json!({}), Origin::User)
         .unwrap();
@@ -213,23 +232,7 @@ fn nikon_with_photos(root: &std::path::Path, offline: bool, on: bool) -> Harness
         Some(root.join("camera-photos")),
         std::sync::Arc::new(FakeCommons { offline }),
     );
-    let mut h = window_with(root, Some(Camera::new("Nikon", "Z 50")), Some(photos));
-    if !on {
-        use egui_pop::model::values::{Change, Set, Value as PopValue};
-        let store = h.state().app().handle().store();
-        store
-            .lock()
-            .unwrap()
-            .set(
-                Set::new(
-                    &format!("settings/{}", helios_gui::shell::CAMERA_PHOTOS_SETTING),
-                    Change::To(PopValue::Bool(false)),
-                    egui_pop::model::commands::Origin::User,
-                )
-                .untracked(),
-            )
-            .unwrap();
-    }
+    let mut h = window_with(root, Some(Camera::new("Nikon", "Z 50")), Some(photos), on);
     until_shown(&mut h, "Holiday card");
     h.get_by_label("Holiday card").click();
     h.run_steps(3);
@@ -257,6 +260,21 @@ fn a_known_camera_shows_its_credited_photo_from_commons() {
 }
 
 #[test]
+fn a_known_camera_s_photo_shows_on_its_source_row_too() {
+    let root = temp("photo-row");
+    let mut h = nikon_with_photos(&root, false, true);
+    until_shown(&mut h, CREDIT);
+    h.run_steps(2);
+    assert!(
+        h.state().import_source_shows_photo(&root),
+        "the card's row shows the camera's photo"
+    );
+    // Still said by its name.
+    let _ = h.get_by_label("Holiday card");
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+#[test]
 fn the_setting_off_keeps_the_drawing_without_a_credit() {
     let root = temp("photo-off");
     let mut h = nikon_with_photos(&root, false, false);
@@ -266,6 +284,10 @@ fn the_setting_off_keeps_the_drawing_without_a_credit() {
     assert!(
         !root.join("camera-photos").exists(),
         "nothing fetched nor kept, setting off"
+    );
+    assert!(
+        !h.state().import_source_shows_photo(&root),
+        "the row keeps its drawing"
     );
     let _ = std::fs::remove_dir_all(&root);
 }
@@ -277,5 +299,9 @@ fn offline_keeps_the_drawing_without_a_credit() {
     settle(&mut h, 30);
     let _ = h.get_by_role_and_label(Role::Image, "Camera picture: Nikon Z 50");
     assert!(h.query_by_label(CREDIT).is_none(), "no credit, offline");
+    assert!(
+        !h.state().import_source_shows_photo(&root),
+        "the row keeps its drawing"
+    );
     let _ = std::fs::remove_dir_all(&root);
 }
