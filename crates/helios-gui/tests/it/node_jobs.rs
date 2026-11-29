@@ -155,6 +155,50 @@ fn wait_for(events: &Receiver<Envelope>, kind: &str, id: &str) -> Envelope {
     }
 }
 
+/// Waits for the shell's bus to carry an event `kind` for job `id`,
+/// then runs frames until egui-pop's jobs centre has heard it too, at
+/// most [`LONG`]. The two are not the same moment: the host's waker
+/// thread hears the bus apart from the test and hands the event to the
+/// centre's publisher, which a frame drains. A frame run as soon as the
+/// test hears the event can come before the waker thread, and see the
+/// centre as it was (#5595). The centre hears in bus order, so what the
+/// node said before `kind` is in the centre too.
+fn heard(
+    h: &mut egui_kittest::Harness<'_, Shell>,
+    events: &Receiver<Envelope>,
+    kind: &str,
+    id: &str,
+) {
+    wait_for(events, kind, id);
+    let app = h.state().app().handle().clone();
+    let centre = app.service(&JOBS).unwrap();
+    let there = |centre: &centre_jobs::JobsService| {
+        let state = centre.job(id).map(|j| j.state);
+        match kind.strip_prefix("helios.job.") {
+            Some("started") => state.is_some(),
+            Some("paused") => state == Some(JobState::Paused),
+            Some("cancelling") => state == Some(JobState::Cancelling),
+            Some("finished") => state == Some(JobState::Done),
+            Some("failed") => state == Some(JobState::Failed),
+            Some("cancelled") => state == Some(JobState::Cancelled),
+            _ => panic!("no centre state for {kind}"),
+        }
+    };
+    let deadline = Instant::now() + LONG;
+    loop {
+        h.run();
+        if there(&centre) {
+            return;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "the jobs centre did not hear {kind} for {id}: {:#?}",
+            centre.all()
+        );
+        std::thread::sleep(Duration::from_millis(5));
+    }
+}
+
 /// An application bus with `facts` as its journal and relay, the
 /// desktop's fact kinds declared on it, as `main` builds it.
 fn journaled(facts: Arc<Bus>) -> Arc<Kernel> {
@@ -204,8 +248,7 @@ fn a_node_batch_shows_as_a_parent_with_its_children() {
     let second = node
         .jobs
         .start(Start::new("export-2", "Export b.png", "export").parent("batch-1", 1.0));
-    wait_for(&events, "helios.job.started", "node:box/export-2");
-    h.run();
+    heard(&mut h, &events, "helios.job.started", "node:box/export-2");
 
     let centre = app.service(&JOBS).unwrap();
     let parent = centre
@@ -228,8 +271,7 @@ fn a_node_batch_shows_as_a_parent_with_its_children() {
     batch.progress(Progress::new().counts(1, 2));
     second.finished();
     batch.finished();
-    wait_for(&events, "helios.job.finished", "node:box/batch-1");
-    h.run();
+    heard(&mut h, &events, "helios.job.finished", "node:box/batch-1");
     assert_eq!(
         centre.job("node:box/batch-1").unwrap().state,
         JobState::Done
@@ -259,16 +301,14 @@ fn a_reconnection_keeps_the_jobs_consistent() {
     h.state_mut()
         .follow_node_with(node.link("box"), FAST)
         .unwrap();
-    wait_for(&events, "helios.job.started", "node:box/export-1");
-    h.run();
+    heard(&mut h, &events, "helios.job.started", "node:box/export-1");
 
     // The link drops and the node is out of reach: its jobs are lost,
     // not ended.
     node.go_away();
     assert!(h.state().drop_node_link("box"));
-    wait_for(&events, "helios.job.paused", "node:box/batch-1");
-    wait_for(&events, "helios.job.paused", "node:box/export-1");
-    h.run();
+    heard(&mut h, &events, "helios.job.paused", "node:box/batch-1");
+    heard(&mut h, &events, "helios.job.paused", "node:box/export-1");
     let centre = app.service(&JOBS).unwrap();
     let lost = centre.job("node:box/batch-1").unwrap();
     assert_eq!(lost.state, JobState::Paused);
@@ -289,8 +329,7 @@ fn a_reconnection_keeps_the_jobs_consistent() {
 
     // Back: the desktop catches up.
     node.come_back();
-    wait_for(&events, "helios.job.started", "node:box/export-2");
-    h.run();
+    heard(&mut h, &events, "helios.job.started", "node:box/export-2");
     let parent = centre.job("node:box/batch-1").unwrap();
     assert_eq!(parent.state, JobState::Running);
     assert_eq!(parent.done, 1, "its progress while away");
@@ -306,8 +345,7 @@ fn a_reconnection_keeps_the_jobs_consistent() {
     // And follows on.
     second.finished();
     batch.finished();
-    wait_for(&events, "helios.job.finished", "node:box/batch-1");
-    h.run();
+    heard(&mut h, &events, "helios.job.finished", "node:box/batch-1");
     assert_eq!(
         centre.job("node:box/batch-1").unwrap().state,
         JobState::Done
@@ -334,8 +372,7 @@ fn a_node_lost_for_too_long_has_its_jobs_forgotten() {
     let _first = node
         .jobs
         .start(Start::new("export-1", "Export a.png", "export").parent("batch-1", 1.0));
-    wait_for(&events, "helios.job.started", "node:box/export-1");
-    h.run();
+    heard(&mut h, &events, "helios.job.started", "node:box/export-1");
     assert!(
         app.service(&JOBS)
             .unwrap()
@@ -404,8 +441,7 @@ fn cancel_from_the_centre_stops_it_on_the_node() {
     batch.on_cancel(move || {
         let _ = asked.lock().unwrap().send(());
     });
-    wait_for(&events, "helios.job.started", "node:box/batch-1");
-    h.run();
+    heard(&mut h, &events, "helios.job.started", "node:box/batch-1");
 
     // The jobs centre's Cancel: `job.cancel` sent to the node.
     centre_jobs::ask(&app, "node:box/batch-1", Request::Cancel);
@@ -415,8 +451,7 @@ fn cancel_from_the_centre_stops_it_on_the_node() {
         .expect("the node's job was asked to stop");
     wait_for(&events, "helios.job.cancelling", "node:box/batch-1");
     batch.cancelled();
-    wait_for(&events, "helios.job.cancelled", "node:box/batch-1");
-    h.run();
+    heard(&mut h, &events, "helios.job.cancelled", "node:box/batch-1");
     let centre = app.service(&JOBS).unwrap();
     let job = centre.job("node:box/batch-1").unwrap();
     assert_eq!(job.state, JobState::Cancelled);
