@@ -2762,6 +2762,7 @@ version = "0.92.0"
 dependencies = [
  "blake3",
  "dirs",
+ "egui-pop-hooks",
  "egui-pop-model",
  "helios-config",
  "helios-connect",

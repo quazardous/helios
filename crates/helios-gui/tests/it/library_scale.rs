@@ -242,7 +242,11 @@ fn read(path: &Path, n: u32, order: Order) -> Result<Cost, String> {
 /// read shows every photo as the vault holds it. One vault grows from one
 /// size to the next, so the fixture is built once, whatever the machine's
 /// speed.
+///
+/// A measurement, so out of the test suite: the bench box's `measure` job
+/// runs it (`cargo xtask bench-remote measure`, docs/bench.md).
 #[test]
+#[ignore = "a measurement: the bench box's `measure` job runs it"]
 fn the_library_read_at_scale_measured() {
     let dir = scratch("read");
     let mut built = 0;
