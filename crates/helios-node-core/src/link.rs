@@ -424,8 +424,8 @@ impl Transport for Ssh {
 /// Makes `dir`, readable by this user only.
 #[cfg(unix)]
 fn private_dir(dir: &Path) -> io::Result<()> {
-    std::fs::create_dir_all(dir)?;
     use std::os::unix::fs::PermissionsExt;
+    std::fs::create_dir_all(dir)?;
     std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700))
 }
 

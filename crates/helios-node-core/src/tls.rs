@@ -194,7 +194,7 @@ pub struct TlsClient {
 }
 
 impl TlsClient {
-    fn connect(&self, peer: &Peer<'_>, channel: Channel) -> Result<Opened, LinkError> {
+    fn connect(peer: &Peer<'_>, channel: Channel) -> Result<Opened, LinkError> {
         let Reach::Tls { host, port } = peer.reach else {
             return Err(LinkError::down(format!("{} is not over TLS", peer.reach)));
         };
@@ -275,7 +275,7 @@ impl Transport for TlsClient {
     }
 
     fn open(&self, peer: &Peer<'_>, channel: Channel) -> Result<Opened, LinkError> {
-        self.states.record(peer.id, self.connect(peer, channel))
+        self.states.record(peer.id, Self::connect(peer, channel))
     }
 
     fn state(&self, id: &str) -> link::LinkState {
