@@ -567,7 +567,7 @@ impl NodeConfig {
         }
         Arc::new(Supports {
             detected,
-            supports: self.supports.value.clone(),
+            applied: self.supports.value.clone(),
             node: helios_storage::node(),
         })
     }
@@ -625,54 +625,53 @@ impl NodeConfig {
 /// and that volume's drive (two folders of one disk are not two copies).
 pub struct Supports {
     detected: Arc<dyn Volumes>,
-    supports: Vec<Support>,
+    applied: Vec<Support>,
     node: String,
 }
 
 impl Supports {
     /// The volume `support` stands for, among the `detected` ones.
     pub fn volume_of(support: &Support, detected: &[Volume], node: &str) -> Volume {
-        let mut volume = match detected
+        let mut volume = if let Some(v) = detected
             .iter()
             .find(|v| v.mount.as_deref() == Some(support.path.as_path()))
         {
-            Some(v) => v.clone(),
-            None => {
-                let holder = helios_storage::registry::holding(detected, &support.path);
-                let label = support.path.file_name().map_or_else(
-                    || support.path.display().to_string(),
-                    |n| n.to_string_lossy().into_owned(),
-                );
-                let id = match holder {
-                    Some(h) => {
-                        let rel = h
-                            .mount
-                            .as_deref()
-                            .and_then(|m| support.path.strip_prefix(m).ok())
-                            .unwrap_or(&support.path);
-                        format!("folder:{}:{}", h.id, rel.display())
-                    }
-                    None => format!("folder:{node}:{}", support.path.display()),
-                };
-                Volume {
-                    id: VolumeId(id),
-                    identified_by: holder.map_or(Identity::Weak, |h| h.identified_by),
-                    name: label.clone(),
-                    label: Some(label),
-                    kind: holder.map_or(VolumeKind::Internal, |h| h.kind),
-                    roles: BTreeSet::new(),
-                    drive: holder.and_then(|h| h.drive.clone()),
-                    capacity: holder.and_then(|h| h.capacity),
-                    free: helios_storage::detect::free_space(&support.path)
-                        .or_else(|| holder.and_then(|h| h.free)),
-                    mount: Some(support.path.clone()),
-                    node: holder.map_or_else(|| Some(node.to_string()), |h| h.node.clone()),
-                    last_seen: None,
-                    has_dcim: false,
-                    off_site: false,
-                    raid: false,
-                    support: None,
+            v.clone()
+        } else {
+            let holder = helios_storage::registry::holding(detected, &support.path);
+            let label = support.path.file_name().map_or_else(
+                || support.path.display().to_string(),
+                |n| n.to_string_lossy().into_owned(),
+            );
+            let id = match holder {
+                Some(h) => {
+                    let rel = h
+                        .mount
+                        .as_deref()
+                        .and_then(|m| support.path.strip_prefix(m).ok())
+                        .unwrap_or(&support.path);
+                    format!("folder:{}:{}", h.id, rel.display())
                 }
+                None => format!("folder:{node}:{}", support.path.display()),
+            };
+            Volume {
+                id: VolumeId(id),
+                identified_by: holder.map_or(Identity::Weak, |h| h.identified_by),
+                name: label.clone(),
+                label: Some(label),
+                kind: holder.map_or(VolumeKind::Internal, |h| h.kind),
+                roles: BTreeSet::new(),
+                drive: holder.and_then(|h| h.drive.clone()),
+                capacity: holder.and_then(|h| h.capacity),
+                free: helios_storage::detect::free_space(&support.path)
+                    .or_else(|| holder.and_then(|h| h.free)),
+                mount: Some(support.path.clone()),
+                node: holder.map_or_else(|| Some(node.to_string()), |h| h.node.clone()),
+                last_seen: None,
+                has_dcim: false,
+                off_site: false,
+                raid: false,
+                support: None,
             }
         };
         volume.roles = support.role.roles();
@@ -685,7 +684,7 @@ impl Volumes for Supports {
     fn volumes(&self) -> Vec<Volume> {
         let mut all = self.detected.volumes();
         let mut added = Vec::new();
-        for s in &self.supports {
+        for s in &self.applied {
             let v = Self::volume_of(s, &all, &self.node);
             match all.iter_mut().find(|d| d.id == v.id) {
                 Some(d) => *d = v,
