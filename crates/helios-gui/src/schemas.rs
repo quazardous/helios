@@ -224,6 +224,7 @@ pub fn schema(command: &str) -> Option<Json> {
         ),
         "library.quick.open" => object(&[], &[("id", any()), ("place", string_or_null())]),
         // Filters.
+        "library.filter.advanced" => object(&[], &[("open", boolean())]),
         "library.filter.apply" => object(&[], &[("query", any()), ("filter", any())]),
         "library.filter.pin" => object(
             &[],
