@@ -4,7 +4,7 @@ Status: **decided** (2026-11-29) by the owner; this note writes the
 decisions up and orders the work. It describes the code on `next` as of
 that date. The owner replaced summed durability scores with levels made
 of conditions on 2026-11-29; section 13 records the technical decisions
-taken since and the questions still open.
+taken since, and the owner's answers to the two questions left open.
 
 Related notes: [sync.md](sync.md) (replicas, change log, transport,
 object transfer, reclaim), [node-client-split.md](node-client-split.md)
@@ -78,8 +78,15 @@ on `unsafe` supports and low-res copies (section 6) are not counted.
 **alternatives**, read as OR. Each alternative is a set of copy counts
 per class, read as AND, for example `1 × normal + 1 × protected`. An
 alternative may add a condition on the supports, such as "at least one
-copy on a support marked off-site". A photo **meets** a level when at
-least one of its alternatives is satisfied by the photo's copies.
+copy on a support marked off-site", or that its copies sit on a number
+of **distinct nodes** (below). A photo **meets** a level when at least
+one of its alternatives is satisfied by the photo's copies.
+
+**Distinct nodes** (owner, 2026-11-29). An alternative may require its
+copies to be spread over distinct nodes, for example `2 × normal on 2
+nodes`, written `{normal: 2, distinct_nodes: 2}`. Such a rule survives
+the loss of one whole machine: two disks of the same PC do not satisfy
+it. Without the field, any supports count, whatever node they are on.
 
 **The strategy** is an ordered list of rules. Each rule has:
 
@@ -99,9 +106,16 @@ catches the rest. The owner's examples:
 | Rejected | `flag:reject` | `1 × normal` | the same | the original alone is enough |
 | Default | (all) | `2 × normal` OR `1 × protected` | `1 × normal + 1 × protected` OR `2 × protected` | the original plus a second disk, or one NAS copy; then the PC and the NAS |
 
-**Open (owner):** may an alternative require distinct machines, for
-example "2 × normal on 2 nodes", so that two disks of one PC do not
-satisfy it? Not decided.
+The default rule's minimum, both ways:
+
+- any supports: `2 × normal` OR `1 × protected`, that is
+  `[{normal: 2}, {protected: 1}]`; two disks of one PC meet it;
+- distinct machines: `2 × normal on 2 nodes` OR `1 × protected`, that is
+  `[{normal: 2, distinct_nodes: 2}, {protected: 1}]`; the original's PC
+  plus a second machine meet it, two disks of one PC do not.
+
+S1 (the classes and rules slice) does not have `distinct_nodes` yet: it
+is a small follow-up, S1b (section 14).
 
 ## 4. Placement
 
@@ -129,8 +143,11 @@ below their minimum: no safe support has room".
 5. P1's copy on disk 2 is surplus and is deleted to make room for P2's
    copy. P1 still meets its target (disk 1 plus the NAS), **even while
    the NAS is offline**: the NAS's copy keeps counting until the NAS is
-   declared lost (section 7). Whether that deletion may rely on an
-   offline copy is still open (section 13, question 8).
+   declared lost (section 7). Because the deletion relies on the offline
+   NAS copy, it is proposed as a pending decision, never done silently,
+   and only if that copy was verified within the last 30 days (section
+   5, offline copies); with an older record the disk 2 copy stays, and P2
+   is reported short of room.
 
 ## 5. Space pressure
 
@@ -142,6 +159,21 @@ one alternative of the photo's minimum is still satisfied. Copies whose
 removal also keeps the target met go first. Never remove the last copy
 of a class that the remaining alternative still needs, and never a
 photo's last verified copy.
+
+**Offline copies** (owner, 2026-11-29). A copy may be deleted on the
+strength of a copy on an offline node **only if that copy was verified
+within N days**: `backup.offline_copy.max_age_days`, 30 by default. An
+older record still counts toward the levels (the photo still meets its
+minimum and target), but it cannot justify removing a copy elsewhere.
+When the node comes back, its copies are verified again, and their
+records are fresh.
+
+**Relying on an offline copy asks** (owner, 2026-11-29). An action that
+relies on a copy held by an offline node, deleting or degrading a copy
+elsewhere because the offline node's copy keeps the level met, is never
+done silently, even with `backup.surplus.delete = auto`. It becomes a
+pending decision (section 8). Only a copy verified within
+`backup.offline_copy.max_age_days` lets it be proposed at all.
 
 **(b) Degrade.** Keep the photo, in a lighter form:
 
@@ -202,6 +234,11 @@ says `ask`, the job does not stop on a dialog: the question becomes a
   refused in batches.
 - A refused decision is remembered until something changes (the
   photo's rule, the support's room, the copies).
+- An action that relies on a copy held by an **offline node** (deleting
+  or degrading a copy elsewhere) is always a pending decision, whatever
+  the `ask|auto` setting, and says so: "relies on NAS's copy, last
+  verified 2026-11-20". It is proposed only when that copy was verified
+  within `backup.offline_copy.max_age_days` (section 5).
 - A **status-bar indicator** shows how many decisions wait. No toast per
   decision: the user opens the panel when they want.
 - **One small recap toast** ends a strategy run: "240 photos copied, 12
@@ -288,7 +325,9 @@ Authentication and encryption are SSH's.
 - **Deletion.** Today Helios never deletes a copy; sync.md's reclaim is
   a separate, hand-started job that needs live confirmation of the other
   copies. Space pressure (section 5) deletes surplus copies by rule, with
-  `ask` by default, and counts an offline node's copies.
+  `ask` by default, and counts an offline node's copies; it relies on an
+  offline copy only when that copy was verified within
+  `backup.offline_copy.max_age_days` (section 5).
 - **Scope.** Today supports are this machine's volumes. Now they belong
   to nodes, and the vault knows every node's.
 
@@ -302,9 +341,11 @@ answer to "only backup and archive roles count" (its question 3) with
 support classes, and its reclaim rules (section 7) for surplus copies with
 section 5 of this note.
 
-## 13. Technical decisions and open questions
+## 13. Technical decisions
 
 Taken on 2026-11-29, after the owner's model of levels as conditions.
+Decisions 8 and 9 are the owner's answers, the same day, to the two
+questions this section left open.
 
 1. **Migrating today's strategy.** A library has at most one `Strategy`
    with `copies: n`. It becomes the default rule with minimum = target =
@@ -335,15 +376,21 @@ Taken on 2026-11-29, after the owner's model of levels as conditions.
    not a cache entry (`thumb.1024`).
 7. **The "keep" album** needs a new album field, added in S4.
 
-Still open, for the owner:
-
-8. **Offline copies and deletion.** sync.md (section 7) refuses to remove
-   a copy on the strength of an offline replica's old record; the owner's
-   example deletes P1's disk 2 copy while the NAS is offline. May a PC
-   copy be deleted while the NAS is offline: only if the NAS copy was
-   verified within N days, always, or only while the NAS is online?
-9. **Distinct machines.** May an alternative require copies on distinct
-   machines, for example "2 × normal on 2 nodes" (section 3)?
+8. **Offline copies and deletion** (owner). sync.md (section 7) refuses
+   to remove a copy on the strength of an offline replica's old record.
+   Here a copy may be deleted on the strength of a copy on an offline
+   node only if that copy was verified within N days,
+   `backup.offline_copy.max_age_days`, 30 by default. An older record
+   still counts toward the levels, but cannot justify removing a copy
+   elsewhere; it is verified again when the node comes back. An action
+   that relies on an offline node's copy is never silent, even with
+   `auto`: it waits in the Decisions panel, naming the node and the
+   copy's last verification (sections 5 and 8).
+9. **Distinct machines** (owner). An alternative may require its copies
+   on distinct nodes, `{normal: 2, distinct_nodes: 2}` ("2 × normal on 2
+   nodes"), so that it survives the loss of one whole machine and two
+   disks of one PC do not satisfy it (section 3). S1 does not have the
+   field; it comes in S1b.
 
 ## 14. Slices
 
@@ -358,6 +405,8 @@ socket pair.
   quota and preference on volumes; the rule list, its levels as
   alternatives and its migration; meeting a level and the `backup:`
   filter against rules; placement toward the target on one node.
+- **S1b, distinct nodes.** The `distinct_nodes` field of an alternative
+  (section 3), counted over the nodes of the copies' supports.
 - **B1, the link.** The SSH tunnel to a node's socket; two nodes see each
   other.
 - **S2, supports known across nodes.** Nodes and their supports in the
@@ -370,7 +419,8 @@ socket pair.
   greyed out when offline, editable.
 - **S4, space pressure.** Surplus deletion, degrading (JPEG twin, low
   res as `rendition:low`), expendable photos and the "keep" album field;
-  the trash and the journal.
+  the trash and the journal; `backup.offline_copy.max_age_days` (section
+  5).
 - **S5, the decisions queue and panel.** Pending decisions, grouping,
   remembered refusals, the status-bar indicator, the recap toast,
   `decisions.list` and `decisions.answer`.
