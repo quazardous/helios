@@ -48,6 +48,7 @@
 use std::collections::HashSet;
 use std::fs::{File, OpenOptions};
 use std::io::{self, BufRead, BufReader, Read, Seek, SeekFrom, Write};
+#[cfg(unix)]
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Component, Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -79,7 +80,11 @@ pub const IDLE: Duration = Duration::from_mins(1);
 /// Room a put leaves free on its support.
 pub const RESERVE: u64 = 64 << 20;
 /// How often the accept loop looks for a stop.
+#[cfg(unix)]
 const ACCEPT_POLL: Duration = Duration::from_millis(50);
+/// Why the object socket is refused where there are no Unix sockets.
+pub const NO_UNIX_SOCKET: &str =
+    "object transfer needs a Unix socket or the link transport on this platform";
 /// The part files' folder, under `Helios Backup/`.
 pub const PART_FOLDER: &str = ".helios-part";
 
@@ -160,7 +165,24 @@ impl Server {
 /// connection.
 ///
 /// # Errors
+/// The socket cannot be bound; always where there are no Unix sockets
+/// ([`NO_UNIX_SOCKET`]).
+#[cfg(not(unix))]
+pub fn serve<S: Store + Send + 'static>(
+    vault: Arc<Vault<S>>,
+    options: Options,
+    path: &Path,
+) -> io::Result<Server> {
+    let _ = (vault, options, path);
+    Err(io::Error::new(io::ErrorKind::Unsupported, NO_UNIX_SOCKET))
+}
+
+/// Serves `vault`'s objects on the Unix socket `path`, one thread per
+/// connection.
+///
+/// # Errors
 /// The socket cannot be bound.
+#[cfg(unix)]
 pub fn serve<S: Store + Send + 'static>(
     vault: Arc<Vault<S>>,
     options: Options,
@@ -169,7 +191,6 @@ pub fn serve<S: Store + Send + 'static>(
     let _ = std::fs::remove_file(path);
     let listener = UnixListener::bind(path)?;
     listener.set_nonblocking(true)?;
-    #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
         std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600))?;
@@ -262,6 +283,7 @@ fn part_path(mount: &Path, id: &ImageId) -> PathBuf {
 }
 
 impl<S: Store> Shared<S> {
+    #[cfg(unix)]
     fn connection(&self, stream: UnixStream) {
         let _ = stream.set_read_timeout(Some(IDLE));
         let _ = stream.set_write_timeout(Some(IDLE));
@@ -673,6 +695,12 @@ pub trait Link {
 pub struct UnixLink(pub PathBuf);
 
 impl Link for UnixLink {
+    #[cfg(not(unix))]
+    fn open(&self) -> Result<Box<dyn Duplex>, Refused> {
+        Err(Refused::new("unsupported", NO_UNIX_SOCKET))
+    }
+
+    #[cfg(unix)]
     fn open(&self) -> Result<Box<dyn Duplex>, Refused> {
         let stream = UnixStream::connect(&self.0)
             .map_err(|e| Refused::new("offline", format!("{}: {e}", self.0.display())))?;

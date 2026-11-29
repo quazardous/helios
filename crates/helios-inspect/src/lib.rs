@@ -55,6 +55,7 @@ pub mod request_ids;
 pub mod rpc;
 pub mod transport;
 
+#[cfg(unix)]
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
