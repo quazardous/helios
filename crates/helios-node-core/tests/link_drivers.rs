@@ -9,7 +9,10 @@
 //! the PC's vault pairing with it through `nodes.add`.
 #![cfg(unix)]
 // Setting HELIOS_SSH, once, for the tunnels this process opens.
-#![allow(unsafe_code)]
+#![allow(
+    unsafe_code,
+    reason = "std::env::set_var of HELIOS_SSH, once, before the tunnels start"
+)]
 
 use std::os::unix::net::UnixListener;
 use std::path::{Path, PathBuf};
