@@ -1003,10 +1003,15 @@ impl Rack {
                 Cause::Set => {
                     write(&mut s, path, Change::To(value(c.to)), None, false);
                 }
-                // Typed past the soft range: forced, up to the hard one.
+                // A typed value is a deliberate entry: an undo step of its
+                // own, sealed on both sides so neither an earlier nor a
+                // later change to the module amends it (#5258 R7). Typed
+                // past the soft range: forced, up to the hard one.
                 Cause::Typed => {
                     let force = c.to < lo || c.to > hi;
+                    s.seal();
                     let applied = write(&mut s, path, Change::To(value(c.to)), None, force);
+                    s.seal();
                     let note = applied.and_then(|a| match (force, a.clamped) {
                         (_, helios_values::Clamped::Hard) => Some(
                             Message::new("gui-param-held", "{ $label }: held to { $value }")

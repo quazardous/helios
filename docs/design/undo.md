@@ -371,7 +371,10 @@ exposure three times is one Ctrl+Z (`Store::set_amend`, on in the
 desktop). The open step is sealed by a step of another module, a step
 of several modules (sealed at once), a step on another line (the
 workspace's), an undo, a redo or a jump, the photo leaving, and the
-Commit command (`photo.commit`, `Store::seal`). An agent's steps are
+Commit command (`photo.commit`, `Store::seal`). A value typed into a
+parameter's field (a number or an expression) is a deliberate entry:
+the rack seals before and after writing it, so it is a step of its own
+that neither an earlier nor a later drag amends. An agent's steps are
 its request's group and never amend a step. Each amend is committed and
 saved; a version saved for one is marked `amend` (`StepKind::Amend`),
 and the history rebuilt after a restart folds it into the step before.

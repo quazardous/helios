@@ -295,6 +295,54 @@ fn a_typed_expression_sets_the_value() {
     assert!((ev(&h) - 1.5).abs() < 1e-9, "{}", ev(&h));
 }
 
+/// #5258 R7: a drag right after a typed value starts a step of its own,
+/// it does not amend the typed one.
+#[test]
+fn a_drag_after_a_typed_value_is_a_new_step() {
+    let mut h = harness();
+    let at = h
+        .state()
+        .target_rect(&format!("param:{EV}"))
+        .unwrap()
+        .center();
+    h.hover_at(at);
+    press(&h, at, true);
+    press(&h, at, false);
+    h.run();
+    h.key_press(Key::Enter);
+    h.run();
+    clear_typed(&mut h);
+    h.event(egui::Event::Text("1".into()));
+    h.run();
+    h.key_press(Key::Enter);
+    h.run();
+    assert!((ev(&h) - 1.0).abs() < 1e-9, "{}", ev(&h));
+    let steps = |h: &egui_kittest::Harness<'_, Shell>| {
+        h.state().values().lock().unwrap().undo_steps().len()
+    };
+    let typed = steps(&h);
+    h.hover_at(at);
+    h.run();
+    press(&h, at, true);
+    h.run();
+    for k in 1..=5 {
+        h.hover_at(at + vec2(10.0 * k as f32, 0.0));
+        h.run();
+    }
+    press(&h, at + vec2(50.0, 0.0), false);
+    h.run();
+    assert!(ev(&h) > 1.0, "the drag moved it: {}", ev(&h));
+    assert_eq!(steps(&h), typed + 1, "the drag is a step of its own");
+    // One undo puts the drag back, the typed value stays.
+    h.state()
+        .values()
+        .lock()
+        .unwrap()
+        .undo(&Origin::User)
+        .unwrap();
+    assert!((ev(&h) - 1.0).abs() < 1e-9, "{}", ev(&h));
+}
+
 /// Empties the typed entry (it opens on the value shown).
 fn clear_typed(h: &mut egui_kittest::Harness<'_, Shell>) {
     for _ in 0..12 {
