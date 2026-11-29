@@ -161,8 +161,7 @@ fn picture() -> Image {
         if c == 3 {
             1.0
         } else {
-            let v = (x * 3 + y * 5 + i64::from(c)) as f32 / 300.0;
-            v
+            (x * 3 + y * 5 + i64::from(c)) as f32 / 300.0
         }
     })
 }

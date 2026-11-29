@@ -652,12 +652,7 @@ fn mean_channel_stops(a: &Image, b: &Image, zone: Option<&Image>) -> f64 {
         sum += f64::from(d);
         count += 1;
     }
-    if count == 0 {
-        0.0
-    } else {
-        let mean = sum / count as f64;
-        mean
-    }
+    if count == 0 { 0.0 } else { sum / count as f64 }
 }
 
 /// A number for a sentence: three decimals at most.

@@ -89,8 +89,7 @@ impl Module for Gain {
 
 fn picture() -> Image {
     Image::from_fn(Region::new(0, 0, 32, 32), 1, |x, y, _| {
-        let v = (x * 7 + y * 3) as f32 / 256.0;
-        v
+        (x * 7 + y * 3) as f32 / 256.0
     })
 }
 
