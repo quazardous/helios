@@ -112,6 +112,13 @@ target and seeded with it. The job copies its source with
 `--preserve=mode,timestamps`, so only the crates a change touches, and
 those that depend on them, build again.
 
+Directories and `.git` get no old times back, so a build script must not
+watch them: cargo counts a watched directory's own time, and a fresh clone's
+`HEAD` and its log are always new. `helios-i18n`'s build script watches each
+catalogue file, and every job passes the commit it cloned as
+`HELIOS_GIT_SHA`, which `helios-gui`'s build script watches instead of
+git's files. An unchanged commit then rebuilds nothing.
+
 ### The target's budget
 
 Every branch's target counts in full against the project's 300 GB
