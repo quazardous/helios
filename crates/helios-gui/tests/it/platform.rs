@@ -2,7 +2,6 @@
 //! hands its files and links to the running Helios; a long job's end is
 //! said on the desktop only while no window has the focus.
 
-use std::process::Command;
 use std::time::{Duration, Instant};
 
 use egui_pop::api::App;
@@ -11,7 +10,7 @@ use egui_pop::model::values::{Change, Set, Value};
 use egui_pop::platform::instance::{self, InstancePlugin, Launch, Single};
 use egui_pop::platform::notify::{NotifyPlugin, Simulated};
 use helios_gui::platform::{
-    Job, JobEnd, LONG_JOB_SECONDS, Open, Opens, Platform, SCHEME, SETTING_JOBS, job_finished,
+    Job, JobEnd, LONG_JOB_SECONDS, Opens, Platform, SCHEME, SETTING_JOBS, job_finished,
     jobs_enabled, should_notify, window_focused,
 };
 
@@ -43,6 +42,9 @@ fn second_launch_child() {
 #[cfg(unix)]
 #[test]
 fn a_second_launch_hands_over() {
+    use helios_gui::platform::Open;
+    use std::process::Command;
+
     let id = format!("io.github.quazardous.Helios.test-{}", std::process::id());
     let Single::First(first) = instance::single_with(&id, Launch::default()).unwrap() else {
         panic!("nothing else runs under this id");
