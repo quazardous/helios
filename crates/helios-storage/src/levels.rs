@@ -1,0 +1,560 @@
+//! Backup levels made of conditions per support class
+//! (`docs/design/network-backup.md`, sections 3 and 4).
+//!
+//! - A support has a [`SupportClass`]: `unsafe` (never counts), `normal`
+//!   or `protected` ([`class_of`]).
+//! - A [`Level`] is a list of [`Alternative`]s, read as OR. Each asks for
+//!   a number of verified copies per class, read as AND, and may ask for
+//!   one of them on a support marked off site.
+//! - A [`Rule`] is a Library query (the search grammar), a minimum and a
+//!   target. The first rule whose query matches a photo wins; the last
+//!   rule has no query and catches the rest.
+//! - [`evaluate`] measures a photo's copies against its rule
+//!   ([`LevelState`]); [`needs`] says which alternatives of a level are
+//!   unmet and what each still needs, fewest new copies first: what
+//!   placement uses.
+//!
+//! A photo's copies are its verified copies, the original included, each
+//! counted once per physical drive under its support's class. A copy on
+//! an `unsafe` support or a card never counts.
+
+use std::collections::{BTreeMap, BTreeSet};
+
+use helios_vault::rules::{Rule as Tree, RuleKind, parse_text};
+use serde::{Deserialize, Serialize};
+
+use crate::{Identity, Role, SupportClass, Volume, VolumeKind};
+
+/// One way to meet a level: copies per class, all of them, and an
+/// off-site one when `off_site` says so.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Alternative {
+    /// One of the copies is on a support marked off site.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub off_site: bool,
+    /// Verified copies asked for, per class.
+    #[serde(flatten)]
+    pub counts: BTreeMap<SupportClass, u8>,
+}
+
+impl Alternative {
+    /// An alternative asking for `counts`.
+    pub fn of(counts: &[(SupportClass, u8)]) -> Self {
+        Self {
+            off_site: false,
+            counts: counts.iter().copied().filter(|(_, n)| *n > 0).collect(),
+        }
+    }
+
+    /// The same, with an off-site copy asked for.
+    pub fn off_site(mut self) -> Self {
+        self.off_site = true;
+        self
+    }
+}
+
+/// A level: its alternatives, read as OR.
+pub type Level = Vec<Alternative>;
+
+/// A backup rule: which photos (a Library query, empty for all), the
+/// level below which they are at risk and the level worked toward.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Rule {
+    pub name: String,
+    /// A search text (`rating:>=4`); empty: every photo.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub query: String,
+    pub minimum: Level,
+    pub target: Level,
+}
+
+impl Rule {
+    /// Whether it catches every photo: the default rule.
+    pub fn catches_all(&self) -> bool {
+        self.query.trim().is_empty()
+    }
+
+    /// Its query as a rule tree; `None` for the default rule.
+    pub fn tree(&self) -> Result<Option<Tree>, String> {
+        if self.catches_all() {
+            return Ok(None);
+        }
+        parse_text(&self.query)
+            .map(Some)
+            .map_err(|e| format!("rule {}: {}", self.name, e.message))
+    }
+
+    /// Checks it: a query that parses and does not use `backup:` (it would
+    /// depend on itself), and two levels each with an alternative, each
+    /// alternative asking for at least one copy of a class that counts.
+    pub fn validate(&self) -> Result<(), String> {
+        if let Some(tree) = self.tree()?
+            && uses_backup(&tree)
+        {
+            return Err(format!(
+                "rule {}: its query may not use backup: (it would depend on itself)",
+                self.name
+            ));
+        }
+        for (what, level) in [("minimum", &self.minimum), ("target", &self.target)] {
+            if level.is_empty() {
+                return Err(format!("rule {}: its {what} is empty", self.name));
+            }
+            for alt in level {
+                if alt.counts.values().all(|n| *n == 0) {
+                    return Err(format!(
+                        "rule {}: an alternative of its {what} asks for no copy",
+                        self.name
+                    ));
+                }
+                if alt
+                    .counts
+                    .get(&SupportClass::Unsafe)
+                    .is_some_and(|n| *n > 0)
+                {
+                    return Err(format!(
+                        "rule {}: a copy on an unsafe support never counts",
+                        self.name
+                    ));
+                }
+            }
+        }
+        Ok(())
+    }
+}
+
+fn uses_backup(tree: &Tree) -> bool {
+    match tree {
+        Tree::Group { rules, .. } => rules.iter().any(uses_backup),
+        Tree::Condition(c) => c.field.kind == RuleKind::Backup,
+    }
+}
+
+/// Checks a rule list: each rule valid, and the last one the default
+/// (no query), so that every photo has a rule.
+pub fn validate(rules: &[Rule]) -> Result<(), String> {
+    let last = rules
+        .last()
+        .ok_or("a strategy needs at least its default rule")?;
+    for rule in rules {
+        rule.validate()?;
+    }
+    if !last.catches_all() {
+        return Err(format!(
+            "the last rule ({}) must be the default one, with no query",
+            last.name
+        ));
+    }
+    Ok(())
+}
+
+/// The class a copy on `volume` counts under; `None` when it never counts
+/// (a remote source, a volume known only by its label and size). A card,
+/// an ingest volume and a scratch disk are `unsafe` whatever is set; else
+/// the class the user set, else `protected` for a RAID, else `normal`.
+pub fn class_of(volume: &Volume) -> Option<SupportClass> {
+    if volume.kind == VolumeKind::Remote || volume.identified_by == Identity::Weak {
+        return None;
+    }
+    if volume.is_card() || volume.has_dcim || volume.roles.contains(&Role::Ingest) {
+        return Some(SupportClass::Unsafe);
+    }
+    if let Some(terms) = &volume.support {
+        return Some(terms.class);
+    }
+    if volume.roles.contains(&Role::Scratch) && volume.roles.len() == 1 {
+        return Some(SupportClass::Unsafe);
+    }
+    Some(if volume.raid {
+        SupportClass::Protected
+    } else {
+        SupportClass::Normal
+    })
+}
+
+/// One verified copy of a photo, as levels count it.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub struct Copy {
+    /// Its support's physical drive: two copies on one drive count once.
+    pub drive: String,
+    pub class: SupportClass,
+    pub off_site: bool,
+}
+
+impl Copy {
+    pub fn new(drive: &str, class: SupportClass, off_site: bool) -> Self {
+        Self {
+            drive: drive.to_string(),
+            class,
+            off_site,
+        }
+    }
+}
+
+/// What counts of `copies`: one per drive (the safest class seen there),
+/// never an unsafe one; and whether one of them is off site.
+fn counted(copies: &[Copy]) -> (BTreeMap<SupportClass, u8>, bool) {
+    let mut by_drive: BTreeMap<&str, (SupportClass, bool)> = BTreeMap::new();
+    for c in copies.iter().filter(|c| c.class != SupportClass::Unsafe) {
+        let e = by_drive
+            .entry(c.drive.as_str())
+            .or_insert((c.class, c.off_site));
+        e.0 = e.0.max(c.class);
+        e.1 |= c.off_site;
+    }
+    let mut counts = BTreeMap::new();
+    let mut off_site = false;
+    for (class, far) in by_drive.into_values() {
+        *counts.entry(class).or_insert(0u8) += 1;
+        off_site |= far;
+    }
+    (counts, off_site)
+}
+
+/// What an alternative still needs: new copies per class, and whether
+/// one of them must go off site.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Need {
+    /// The alternative's index in its level.
+    pub alternative: usize,
+    /// New copies per class.
+    pub missing: BTreeMap<SupportClass, u8>,
+    /// One of the new copies must be on an off-site support.
+    pub off_site: bool,
+}
+
+impl Need {
+    /// New copies in all.
+    pub fn total(&self) -> u32 {
+        self.missing.values().map(|n| u32::from(*n)).sum()
+    }
+
+    /// The class the next copy goes to: protected before normal.
+    pub fn next_class(&self) -> Option<SupportClass> {
+        self.missing
+            .iter()
+            .rev()
+            .find(|(_, n)| **n > 0)
+            .map(|(c, _)| *c)
+    }
+}
+
+fn need_of(
+    index: usize,
+    alt: &Alternative,
+    counts: &BTreeMap<SupportClass, u8>,
+    far: bool,
+) -> Need {
+    let mut missing: BTreeMap<SupportClass, u8> = alt
+        .counts
+        .iter()
+        .filter_map(|(class, want)| {
+            let have = counts.get(class).copied().unwrap_or(0);
+            (*want > have).then(|| (*class, want - have))
+        })
+        .collect();
+    let off_site = alt.off_site && !far;
+    if off_site && missing.is_empty() {
+        // Met but for its off-site copy: one more, of the safest class
+        // it asks for.
+        if let Some(class) = alt.counts.keys().next_back() {
+            missing.insert(*class, 1);
+        }
+    }
+    Need {
+        alternative: index,
+        missing,
+        off_site,
+    }
+}
+
+/// Whether `copies` meet `level`: one of its alternatives holds.
+pub fn meets(level: &[Alternative], copies: &[Copy]) -> bool {
+    let (counts, far) = counted(copies);
+    level
+        .iter()
+        .enumerate()
+        .any(|(i, a)| need_of(i, a, &counts, far).total() == 0)
+}
+
+/// The unmet alternatives of `level` and what each needs, fewest new
+/// copies first, then the one using more protected supports (copies go to
+/// the NAS, not from it); empty when the level is met.
+pub fn needs(level: &[Alternative], copies: &[Copy]) -> Vec<Need> {
+    let (counts, far) = counted(copies);
+    let all: Vec<Need> = level
+        .iter()
+        .enumerate()
+        .map(|(i, a)| need_of(i, a, &counts, far))
+        .collect();
+    if all.iter().any(|n| n.total() == 0) {
+        return Vec::new();
+    }
+    let mut all = all;
+    all.sort_by_key(|n| {
+        let protected = n
+            .missing
+            .get(&SupportClass::Protected)
+            .copied()
+            .unwrap_or(0);
+        (n.total(), std::cmp::Reverse(protected), n.alternative)
+    });
+    all
+}
+
+/// Where a photo stands against its rule.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum LevelState {
+    /// At risk: its minimum is not met.
+    BelowMinimum,
+    /// Its minimum is met, not its target.
+    AtMinimum,
+    /// Its minimum and its target are met.
+    AtTarget,
+}
+
+impl LevelState {
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::BelowMinimum => "below_minimum",
+            Self::AtMinimum => "at_minimum",
+            Self::AtTarget => "at_target",
+        }
+    }
+}
+
+/// A photo's state from its verified copies (the original included)
+/// against its rule.
+pub fn evaluate(rule: &Rule, copies: &[Copy]) -> LevelState {
+    if !meets(&rule.minimum, copies) {
+        LevelState::BelowMinimum
+    } else if meets(&rule.target, copies) {
+        LevelState::AtTarget
+    } else {
+        LevelState::AtMinimum
+    }
+}
+
+/// The first of `rules` whose query matches: `matches(i)` says whether
+/// rule `i`'s query takes the photo (never asked for the default rule).
+/// `None` only for a list without a default rule.
+pub fn first_match(rules: &[Rule], mut matches: impl FnMut(usize) -> bool) -> Option<&Rule> {
+    rules
+        .iter()
+        .enumerate()
+        .find(|(i, r)| r.catches_all() || matches(*i))
+        .map(|(_, r)| r)
+}
+
+/// The distinct drives among `copies`: a new copy on one of them would
+/// not count.
+pub fn drives(copies: &[Copy]) -> BTreeSet<&str> {
+    copies.iter().map(|c| c.drive.as_str()).collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use SupportClass::{Normal, Protected, Unsafe};
+
+    fn n(drive: &str) -> Copy {
+        Copy::new(drive, Normal, false)
+    }
+    fn p(drive: &str) -> Copy {
+        Copy::new(drive, Protected, false)
+    }
+
+    /// The default rule of the design note: `2 × normal` OR
+    /// `1 × protected`, then `1 × normal + 1 × protected` OR
+    /// `2 × protected`.
+    fn default_rule() -> Rule {
+        Rule {
+            name: "Default".into(),
+            query: String::new(),
+            minimum: vec![
+                Alternative::of(&[(Normal, 2)]),
+                Alternative::of(&[(Protected, 1)]),
+            ],
+            target: vec![
+                Alternative::of(&[(Normal, 1), (Protected, 1)]),
+                Alternative::of(&[(Protected, 2)]),
+            ],
+        }
+    }
+
+    fn examples() -> Vec<Rule> {
+        let d = default_rule();
+        vec![
+            Rule {
+                name: "Favourites".into(),
+                query: "rating:>=4".into(),
+                minimum: d.minimum.clone(),
+                target: vec![Alternative::of(&[(Normal, 2), (Protected, 1)])],
+            },
+            Rule {
+                name: "Old".into(),
+                query: "captured:<2015".into(),
+                minimum: vec![
+                    Alternative::of(&[(Protected, 1)]),
+                    Alternative::of(&[(Normal, 2)]),
+                ],
+                target: vec![
+                    Alternative::of(&[(Protected, 1)]),
+                    Alternative::of(&[(Normal, 2)]),
+                ],
+            },
+            Rule {
+                name: "Rejected".into(),
+                query: "flag:reject".into(),
+                minimum: vec![Alternative::of(&[(Normal, 1)])],
+                target: vec![Alternative::of(&[(Normal, 1)])],
+            },
+            d,
+        ]
+    }
+
+    #[test]
+    fn the_design_note_examples_validate() {
+        validate(&examples()).unwrap();
+    }
+
+    #[test]
+    fn the_default_rule_measures_each_case() {
+        use LevelState::*;
+        let r = default_rule();
+        assert_eq!(evaluate(&r, &[]), BelowMinimum);
+        assert_eq!(evaluate(&r, &[n("d1")]), BelowMinimum, "the original alone");
+        assert_eq!(evaluate(&r, &[n("d1"), n("d2")]), AtMinimum);
+        assert_eq!(evaluate(&r, &[p("nas")]), AtMinimum, "one NAS copy");
+        assert_eq!(evaluate(&r, &[n("d1"), p("nas")]), AtTarget);
+        assert_eq!(evaluate(&r, &[p("nas"), p("nas2")]), AtTarget);
+        // Two copies on one drive count once.
+        assert_eq!(evaluate(&r, &[n("d1"), n("d1")]), BelowMinimum);
+        // An unsafe copy never counts.
+        let stick = Copy::new("usb", Unsafe, false);
+        assert_eq!(evaluate(&r, &[n("d1"), stick]), BelowMinimum);
+    }
+
+    #[test]
+    fn the_other_example_rules_measure_each_case() {
+        use LevelState::*;
+        let rules = examples();
+        let (fav, old, rejected) = (&rules[0], &rules[1], &rules[2]);
+        assert_eq!(evaluate(fav, &[n("d1"), p("nas")]), AtMinimum);
+        assert_eq!(evaluate(fav, &[n("d1"), n("d2"), p("nas")]), AtTarget);
+        assert_eq!(evaluate(old, &[p("nas")]), AtTarget, "the NAS alone");
+        assert_eq!(evaluate(old, &[n("d1"), n("d2")]), AtTarget);
+        assert_eq!(evaluate(old, &[n("d1")]), BelowMinimum);
+        assert_eq!(
+            evaluate(rejected, &[n("d1")]),
+            AtTarget,
+            "the original alone"
+        );
+        assert_eq!(evaluate(rejected, &[]), BelowMinimum);
+    }
+
+    #[test]
+    fn an_off_site_condition_needs_a_far_copy() {
+        let r = Rule {
+            name: "Far".into(),
+            query: String::new(),
+            minimum: vec![Alternative::of(&[(Normal, 2)]).off_site()],
+            target: vec![Alternative::of(&[(Normal, 2)]).off_site()],
+        };
+        assert_eq!(evaluate(&r, &[n("d1"), n("d2")]), LevelState::BelowMinimum);
+        let far = Copy::new("far", Normal, true);
+        assert_eq!(evaluate(&r, &[n("d1"), far]), LevelState::AtTarget);
+        let need = &needs(&r.minimum, &[n("d1"), n("d2")])[0];
+        assert!(need.off_site);
+        assert_eq!(need.total(), 1);
+    }
+
+    #[test]
+    fn placement_needs_fewest_new_copies_then_protected() {
+        let r = default_rule();
+        // The worked example: P1 has one normal copy. Both minimum
+        // alternatives need one copy; the protected one comes first.
+        let n1 = needs(&r.minimum, &[n("d1")]);
+        assert_eq!(n1.len(), 2);
+        assert_eq!(n1[0].alternative, 1);
+        assert_eq!(n1[0].next_class(), Some(Protected));
+        assert_eq!(n1[1].next_class(), Some(Normal));
+        // Toward the target from one normal copy: one protected copy.
+        let t = needs(&r.target, &[n("d1")]);
+        assert_eq!((t[0].alternative, t[0].total()), (0, 1));
+        assert_eq!(t[0].next_class(), Some(Protected));
+        // Nothing at all: one protected copy beats two normal ones.
+        let none = needs(&r.minimum, &[]);
+        assert_eq!((none[0].alternative, none[0].total()), (1, 1));
+        // A met level needs nothing.
+        assert!(needs(&r.minimum, &[p("nas")]).is_empty());
+    }
+
+    #[test]
+    fn the_first_rule_whose_query_matches_wins() {
+        let rules = examples();
+        // A favourite that is also rejected: the first match wins.
+        let got = first_match(&rules, |i| i == 0 || i == 2).unwrap();
+        assert_eq!(got.name, "Favourites");
+        let got = first_match(&rules, |i| i == 2).unwrap();
+        assert_eq!(got.name, "Rejected");
+        // Nothing matches: the default rule.
+        let got = first_match(&rules, |_| false).unwrap();
+        assert_eq!(got.name, "Default");
+    }
+
+    #[test]
+    fn validation_refuses_bad_rules() {
+        let mut bad = default_rule();
+        bad.minimum.clear();
+        assert!(validate(&[bad]).unwrap_err().contains("minimum is empty"));
+        let mut bad = default_rule();
+        bad.target.clear();
+        assert!(validate(&[bad]).unwrap_err().contains("target is empty"));
+        let self_ref = Rule {
+            name: "Loop".into(),
+            query: "backup:met".into(),
+            ..default_rule()
+        };
+        assert!(
+            validate(&[self_ref, default_rule()])
+                .unwrap_err()
+                .contains("backup:")
+        );
+        let nested = Rule {
+            name: "Loop".into(),
+            query: "rating:>=4 (label:red OR backup:short)".into(),
+            ..default_rule()
+        };
+        assert!(validate(&[nested, default_rule()]).is_err());
+        let no_default = Rule {
+            name: "Fav".into(),
+            query: "rating:>=4".into(),
+            ..default_rule()
+        };
+        assert!(validate(&[no_default]).unwrap_err().contains("default"));
+        assert!(validate(&[]).is_err());
+        let mut empty_alt = default_rule();
+        empty_alt.minimum.push(Alternative::default());
+        assert!(validate(&[empty_alt]).unwrap_err().contains("no copy"));
+        let mut unsafe_alt = default_rule();
+        unsafe_alt.target = vec![Alternative::of(&[(Unsafe, 1)])];
+        assert!(validate(&[unsafe_alt]).unwrap_err().contains("unsafe"));
+    }
+
+    #[test]
+    fn rules_read_and_write_as_json() {
+        let rule = Rule {
+            minimum: vec![Alternative::of(&[(Normal, 1), (Protected, 1)]).off_site()],
+            ..default_rule()
+        };
+        let json = serde_json::to_value(&rule).unwrap();
+        assert_eq!(
+            json["minimum"],
+            serde_json::json!([{ "off_site": true, "normal": 1, "protected": 1 }])
+        );
+        let back: Rule = serde_json::from_value(json).unwrap();
+        assert_eq!(back, rule);
+    }
+}

@@ -27,6 +27,7 @@
 pub mod detect;
 pub mod exclude;
 pub mod health;
+pub mod levels;
 pub mod macos;
 pub mod marker;
 pub mod registry;
@@ -159,8 +160,8 @@ pub struct Volume {
     pub raid: bool,
     /// What the user set on it as a backup support (a headless node's
     /// config seeds it, `docs/design/network-backup.md`, section 2): its
-    /// quota, class and preference. Only recorded for now:
-    /// placement does not read it yet.
+    /// quota, class and preference, which placement reads
+    /// (`helios_library::backup::plan`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub support: Option<SupportTerms>,
 }

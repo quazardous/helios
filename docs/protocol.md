@@ -535,6 +535,13 @@ node's vault:
 - `storage.statuses` reads every photo's backup status against the
   library's strategy, by image id: `{"statuses": {"0a…": {"have": 1,
   "want": 1, "off_site_ok": true, "unverified": 0}}}`.
+- `storage.levels` reads the strategy's rules (its own, or the default
+  rule its `copies` migrate to: minimum and target `(1 + copies) ×
+  normal`) and each rule's counts: `{"rules": [{"name": "Default",
+  "minimum": [{"normal": 2}, {"protected": 1}], "target": […]}],
+  "counts": [{"rule": "Default", "photos": 120, "below_minimum": 4,
+  "at_minimum": 16, "at_target": 100}]}`. Empty lists without a
+  strategy.
 - `storage.volume.save` (`volume`, as read) keeps its name, roles, off
   site and RAID flags and answers the volume kept;
   `{"volume": {"id": "uuid:a", "name": "Backup"}}`.
