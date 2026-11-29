@@ -52,6 +52,16 @@ case "$pkg" in
   *) fail "not an .rpm or a .deb: $pkg" ;;
 esac
 
+if [ "$kind" = rpm ]; then
+  echo "== the .rpm's glibc requirements"
+  rpm -qp --requires "$pkg" | tee /tmp/requires.txt
+  # The floor by the glibc package's version (RHEL 9 backports GLIBC_2.35
+  # symbols into its 2.34) and by the soname's symbol version.
+  grep -qx 'glibc >= 2.35' /tmp/requires.txt || fail "the .rpm does not require glibc >= 2.35"
+  grep -qxF 'libc.so.6(GLIBC_2.35)(64bit)' /tmp/requires.txt ||
+    fail "the .rpm does not require libc.so.6(GLIBC_2.35)(64bit)"
+fi
+
 if [ "$refused" = yes ]; then
   echo "== install, which must be refused"
   if install >/tmp/install.log 2>&1; then

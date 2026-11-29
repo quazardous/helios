@@ -1,38 +1,25 @@
 #!/usr/bin/env bash
-# The helios-node packages built and smoke-tested in clean containers, on
-# a machine with podman (or docker) and network:
+# The helios-node packages smoke-tested in clean containers, on a machine
+# with docker (or podman) and network: the release workflow's smoke-linux
+# job, after packaging/node/release.sh built them on Ubuntu 22.04.
 #
-#   packaging/node/smoke-containers.sh VERSION BIN_DIR OUT_DIR
+#   packaging/node/smoke-containers.sh VERSION PKG_DIR LOG_DIR
 #
-# BIN_DIR holds helios-node and helios (the bench box's `package-node`
-# job's outputs `node` and `cli`). Builds the .rpm and .deb
-# (packages.sh, with nfpm downloaded and checked here), then runs
-# smoke-package.sh: the .rpm on Fedora 42 and Rocky Linux 10, the .deb on
-# Debian 12, and the .rpm on Rocky Linux 9, which must refuse it (glibc
-# 2.34, below the floor). Each run's log in OUT_DIR.
+# PKG_DIR holds the .rpm and the .deb of VERSION. Runs smoke-package.sh:
+# the .rpm on Fedora 42 and Rocky Linux 10, the .deb on Debian 12, and the
+# .rpm on Rocky Linux 9, which must refuse it (glibc 2.34, below the
+# floor); on each .rpm run it first checks the package requires
+# `glibc >= 2.35` and `libc.so.6(GLIBC_2.35)(64bit)`. Each run's log in
+# LOG_DIR.
 set -euo pipefail
 
 version="$1"
-bin="$(cd "$2" && pwd)"
+pkgs="$(cd "$2" && pwd)"
 mkdir -p "$3"
 out="$(cd "$3" && pwd)"
 here="$(cd "$(dirname "$0")" && pwd)"
 root="$(cd "$here/../.." && pwd)"
-engine="${CONTAINER:-$(command -v podman || command -v docker)}"
-# nfpm, pinned by version and SHA-256 (as the desktop's packages are).
-nfpm_version=2.48.0
-nfpm_sha256=6d7f9a28b2f397934403950fcbba83f598b08d02edbe79a0815b3b4897341750
-
-tools="$out/tools"
-mkdir -p "$tools"
-if [ ! -x "$tools/nfpm" ]; then
-  archive="nfpm_${nfpm_version}_Linux_x86_64.tar.gz"
-  curl -fsSL --retry 3 -o "$tools/$archive" \
-    "https://github.com/goreleaser/nfpm/releases/download/v$nfpm_version/$archive"
-  echo "$nfpm_sha256  $tools/$archive" | sha256sum -c -
-  tar -C "$tools" -xzf "$tools/$archive" nfpm
-fi
-NFPM="$tools/nfpm" "$here/packages.sh" "$version" "$bin" "$out"
+engine="${CONTAINER:-$(command -v docker || command -v podman)}"
 
 rpm="helios-node-${version}-1.x86_64.rpm"
 deb="helios-node_${version}_amd64.deb"
@@ -41,7 +28,7 @@ run() {
   local name="$1" image="$2"
   shift 2
   echo "== $name ($image)"
-  if "$engine" run --rm -v "$root:/src:ro,z" -v "$out:/pkg:ro,z" "$image" \
+  if "$engine" run --rm -v "$root:/src:ro,z" -v "$pkgs:/pkg:ro,z" "$image" \
     bash /src/packaging/node/smoke-package.sh "$@" >"$out/$name.log" 2>&1; then
     tail -n1 "$out/$name.log"
   else

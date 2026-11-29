@@ -182,12 +182,17 @@ The release workflow checks the tag against the workspace version, then:
    and `THIRD-PARTY-LICENSES.txt` (the crates built in, by license, from
    `cargo deny list`). The AppImage tools (appimagetool and its static
    runtime) come from their GitHub releases, pinned by version and
-   SHA-256;
+   SHA-256; and the headless node's `helios-node-X.Y.Z-1.x86_64.rpm` and
+   `helios-node_X.Y.Z_amd64.deb` for a NAS (`packaging/node/release.sh`,
+   nfpm pinned by version and SHA-256, `SHA256SUMS-node`; see
+   [nas.md](nas.md)), whose glibc floor of 2.35 is the runner's;
 3. tests them (`packaging/linux/smoke.sh`): in a bare Ubuntu 22.04
    container, with no Vulkan loader and no GPU, the tarball's `helios`
    says its version, imports a picture into a new vault and exports it as
    a JPEG through a network on the CPU; the AppImage starts and says its
-   version;
+   version; the node's packages install in clean Fedora 42, Rocky Linux 10
+   and Debian 12 containers and are refused by Rocky Linux 9
+   (`packaging/node/smoke-containers.sh`);
 4. builds the same programs for Windows x86_64 (MSVC, `windows-latest`)
    and packages them (`packaging/windows/release.ps1`):
    `helios-X.Y.Z-windows-x86_64.zip`, a folder that runs where it is

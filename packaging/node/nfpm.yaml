@@ -1,6 +1,7 @@
 # The helios-node package for a NAS or a server (docs/nas.md), .rpm and
 # .deb, built by nfpm (https://nfpm.goreleaser.com) from the two programs
-# the bench box's `package-node` job builds. A template:
+# the release workflow builds on Ubuntu 22.04 (packaging/node/release.sh).
+# A template:
 # packaging/node/packages.sh fills @VERSION@, @BIN@ (the folder holding
 # helios-node and helios), @HERE@ (this folder) and @GLIBC@ (the glibc
 # floor below), then runs nfpm for each format. The same approach as the

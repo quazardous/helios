@@ -32,6 +32,8 @@ Ubuntu 22.04 and later) are built from one nfpm config
 
 ## Install
 
+Both packages are attached to each GitHub Release.
+
 ```bash
 sudo dnf install ./helios-node-VERSION-1.x86_64.rpm     # Fedora, Rocky, Alma
 sudo apt install ./helios-node_VERSION_amd64.deb        # Debian, Ubuntu
@@ -133,14 +135,21 @@ supports mounted as volumes, runs the same node.
 
 ## How the package is built and tested
 
-- The bench box's `package-node` job builds `helios-node` and `helios` in
-  release and keeps them as outputs, with the newest glibc symbol they
-  use (`glibc`).
-- `packaging/node/smoke-containers.sh VERSION BIN_DIR OUT_DIR`, on a
-  machine with podman and network, builds the `.rpm` and `.deb`
-  (`packages.sh`, which refuses programs needing a glibc above the
-  floor) and installs each in a clean container: the `.rpm` on Fedora 42
+- The release workflow builds `helios-node` and `helios` on Ubuntu 22.04
+  (glibc 2.35, the packages' floor), and `packaging/node/release.sh`
+  makes the `.rpm` and `.deb` from them: stripped, refused if either links
+  a GPU or display library, then `packages.sh`, which refuses programs
+  needing a glibc above the floor.
+- `packaging/node/smoke-containers.sh VERSION PKG_DIR LOG_DIR`, in the
+  release's smoke job (docker and network), first checks the `.rpm`
+  requires `glibc >= 2.35` and `libc.so.6(GLIBC_2.35)(64bit)`, then
+  installs each in a clean container: the `.rpm` on Fedora 42
   and Rocky Linux 10, the `.deb` on Debian 12, where the layout is
   checked, the example config printed, and a node started as `helios` on
   a fresh library root imports a folder of three pictures and stops on
   SIGTERM; and the `.rpm` on Rocky Linux 9, which must refuse it.
+- The bench box's `node-files` job checks the package's own files on any
+  branch without building a package: the unit, the sysusers file,
+  `nfpm.yaml`, and the example config read by the branch's `helios-node`
+  (`packaging/node/check-files.sh`). The box's image has a newer glibc
+  than the floor, so the packages are built only by the release.

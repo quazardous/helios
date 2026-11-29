@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
-# Builds the helios-node .rpm and .deb from the two programs (the bench
-# box's `package-node` job, or `cargo build --release -p helios-node
-# --bin helios-node --bin helios` on a glibc 2.35 system):
+# Builds the helios-node .rpm and .deb from the two programs, built on a
+# glibc 2.35 system (the release workflow's Ubuntu 22.04 runner, through
+# packaging/node/release.sh, or `cargo build --release -p helios-node
+# --bin helios-node --bin helios` there):
 #
 #   packaging/node/packages.sh VERSION BIN_DIR OUT_DIR
 #

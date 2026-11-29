@@ -270,32 +270,28 @@ source_times = "/target"
 outputs = { gui = { path = "helios-gui", kind = "file" }, darktable-library = { path = "helios-darktable-library", kind = "file" }, lightroom-catalog = { path = "helios-lightroom-catalog", kind = "file" }, google-photos = { path = "helios-google-photos", kind = "file" } }
 timeout = "1h"
 
-# the headless node for a NAS (docs/nas.md): helios-node and the helios
-# command line in release, stripped, kept as the outputs `node` and `cli`
-# with the newest glibc symbol version they use (`glibc`, which must stay
-# within the packages' floor, packaging/node/nfpm.yaml). The .rpm and .deb
-# are made from them by packaging/node/packages.sh, and smoke-tested in
-# Fedora 42 and Rocky Linux 10 containers (Rocky 9 must refuse the
-# install) by packaging/node/smoke-containers.sh, on a machine with podman
-# and network: this image has neither nfpm nor network
-[jobs.package-node]
-about = "helios-node and helios built in release for a NAS, stripped, kept as outputs with their glibc floor"
+# the headless node's package files (docs/nas.md), checked without
+# building a package: the systemd unit, the sysusers file, nfpm.yaml's
+# paths and glibc requirements, and the example /etc/helios/node.toml read
+# by this commit's helios-node (as shipped, with every commented key on,
+# and its tls:// line refused), by packaging/node/check-files.sh. The
+# .rpm and .deb are built and installed by the release workflow on its
+# Ubuntu 22.04 runner (glibc 2.35, the packages' floor): this image's
+# glibc is newer, so programs built here could not go in them
+[jobs.node-files]
+about = "the helios-node package's unit, sysusers, nfpm config and example config checked against this commit's node"
 first = [{ job = "check", pass = ["branch", "src"] }]
 checkouts = ["helios", "vkdt", "egui-pop"]
 cores = 4
 memory = "4g"
 cwd = "/work/${src:-helios}"
 command = """trap 'sh /tmp/w/helios/tools/bench/trim-target.sh' EXIT; mkdir -p /tmp/w/helios && cp -r --preserve=mode,timestamps . /tmp/w/helios/ && cd /tmp/w/helios && export HELIOS_GIT_SHA="$(git rev-parse HEAD 2> /dev/null)" && { [ "$(cat /target/.built-at 2> /dev/null)" = /tmp/w/helios ] || { rm -rf /target/* && echo /tmp/w/helios > /target/.built-at; }; } && \
-cargo build --locked --release -p helios-node --bin helios-node --bin helios && \
-cp /target/release/helios-node /target/release/helios /out/ && strip /out/helios-node /out/helios && \
-sh packaging/node/glibc-floor.sh /out/helios-node /out/helios | tee /out/glibc.txt && \
-ldd /out/helios-node | tee /out/ldd.txt && ! grep -Ei 'vulkan|libGL|libEGL|wayland|libX' /out/ldd.txt && \
-git rev-parse --short HEAD > /out/commit.txt"""
+cargo build --locked -p helios-node --bin helios-node && \
+{ bash packaging/node/check-files.sh /target/debug/helios-node > /out/node-files.txt 2>&1; s=$?; cat /out/node-files.txt; [ "$s" -eq 0 ]; }"""
 env = { CARGO_NET_OFFLINE = "true" }
 mounts = { "target/${branch:-main}" = "/target", registry = "/cargo/registry", cargo-git = "/cargo/git", sccache = "/sccache" }
 source_times = "/target"
-outputs = { node = { path = "helios-node", kind = "file" }, cli = { path = "helios", kind = "file" }, glibc = { path = "glibc.txt", kind = "file" } }
-timeout = "1h"
+timeout = "30m"
 
 # how long the desktop takes to quit: helios-gui in release, in a headless
 # labwc through wbox, the raw corpus as its library, closed `runs=` times

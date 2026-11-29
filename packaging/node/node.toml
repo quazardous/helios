@@ -12,6 +12,14 @@
 # the first run.
 library_root = "/var/lib/helios/library"
 
+# Where the node listens (a top-level key: keep it above the tables). The
+# default is a socket under the library root (node.sock); reach it from a
+# PC over SSH. tcp:// takes a loopback address only. tls://HOST:PORT (a
+# port opened to the network, the node's certificate pinned at pairing) is
+# refused by this release: it comes with the TLS transport.
+# listen = "/run/helios/node.sock"
+# listen = "tls://0.0.0.0:7879"
+
 # Declared folders, scanned and imported by the node, never written: in
 # place (the photos stay where they are, the default) or copied into the
 # library root (import = "copy").
@@ -27,14 +35,6 @@ library_root = "/var/lib/helios/library"
 # [scan]
 # every = "6h"
 # watch = true
-
-# Where the node listens. The default is a socket under the library root
-# (node.sock); reach it from a PC over SSH. tcp:// takes a loopback address
-# only. tls://HOST:PORT (a port opened to the network, the node's
-# certificate pinned at pairing) is refused by this release: it comes with
-# the TLS transport.
-# listen = "/run/helios/node.sock"
-# listen = "tls://0.0.0.0:7879"
 
 # Places the node may write backup copies to; each must exist.
 # [[supports]]
