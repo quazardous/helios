@@ -162,23 +162,20 @@ pub fn seed<S: Store>(
     now: u64,
 ) -> Result<Volume, String> {
     vault.storage_transaction(|tx| {
-        let record = match tx.volume(volume.id.as_str())? {
-            Some(doc) => {
-                let mut old = decode(volume.id.as_str(), doc)?;
-                if old.support.is_none() {
-                    old.support.clone_from(&volume.support);
-                }
-                old
+        let record = if let Some(doc) = tx.volume(volume.id.as_str())? {
+            let mut old = decode(volume.id.as_str(), doc)?;
+            if old.support.is_none() {
+                old.support.clone_from(&volume.support);
             }
-            None => {
-                let mut new = volume.clone();
-                new.last_seen = Some(LastSeen {
-                    at: now,
-                    node: node.to_string(),
-                    mount: volume.mount.clone(),
-                });
-                new
-            }
+            old
+        } else {
+            let mut new = volume.clone();
+            new.last_seen = Some(LastSeen {
+                at: now,
+                node: node.to_string(),
+                mount: volume.mount.clone(),
+            });
+            new
         };
         tx.set_volume(record.id.as_str(), Some(&encode(&record)?))?;
         Ok(Volume {
