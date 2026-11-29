@@ -316,6 +316,9 @@ node's own files, node-local by construction, rebuilt or set again.
 | `journal/<run>`, `workflow/<...>` | family | library* | workflow runs in progress, their records |
 | `library/settings` | namespace | node* | the library folder's absolute path here |
 | `node/promises`, `node/promise-sequence` | namespace | node | this node's long commands and their ids |
+| `nodes/known` | namespace | library | the nodes of the library and their options, kept across a node's loss |
+| `nodes/secrets` | namespace | node | this node's pairing secrets for its peers; never replicated |
+| `nodes/self` | namespace | node | this node's own identity and role |
 
 `*` marks a doubtful case. By the rule, a doubtful case is library-wide
 unless noted. `folders` is partly a scan cache, but "forgotten" is the

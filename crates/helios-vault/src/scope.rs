@@ -286,6 +286,24 @@ pub const SCOPES: &[Entry] = &[
         "the id sequence of this node's promises",
     ),
     ns(
+        "nodes/known",
+        Library,
+        VAULT,
+        "the nodes of the library and their options, kept across a node's loss",
+    ),
+    ns(
+        "nodes/secrets",
+        Node,
+        VAULT,
+        "this node's pairing secrets for its peers; never replicated",
+    ),
+    ns(
+        "nodes/self",
+        Node,
+        VAULT,
+        "this node's own identity and role",
+    ),
+    ns(
         "library/trash",
         Library,
         LIBRARY,
