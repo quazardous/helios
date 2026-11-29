@@ -37,11 +37,14 @@ pub struct ReadOrder {
 
 impl ReadOrder {
     /// A location's rank, lowest read first: the library folder's copy,
-    /// a copy on a library volume, a copy elsewhere, a source's file.
+    /// a copy on a library volume, a copy elsewhere, a source's file, a
+    /// file on another node (fetched over the link) last.
     pub fn rank(&self, location: &Location) -> u8 {
         let on =
             |set: &BTreeSet<VolumeId>| location.volume.as_ref().is_some_and(|v| set.contains(v));
-        if self
+        if location.is_remote() {
+            4
+        } else if self
             .library
             .as_deref()
             .is_some_and(|root| location.path.starts_with(root))
@@ -151,6 +154,22 @@ mod tests {
             volume: volume.map(|v| VolumeId(v.into())),
             ..Location::seen(path.into(), 1, 1, 1)
         }
+    }
+
+    #[test]
+    fn a_file_on_another_node_is_read_after_every_copy_at_hand() {
+        let order = ReadOrder {
+            sources: BTreeSet::from([VolumeId("card".into())]),
+            ..ReadOrder::default()
+        };
+        let remote = at("helios-node:nas/uuid:p/2026/a.cr3", Some("uuid:p"));
+        let card = at("/media/card/DCIM/a.cr3", Some("card"));
+        assert!(remote.is_remote() && !card.is_remote());
+        let mut all = vec![remote.clone(), card.clone()];
+        assert_eq!(order.pick(&all), Some(&card));
+        order.sort(&mut all);
+        assert_eq!(all, [card, remote.clone()]);
+        assert_eq!(order.pick(std::slice::from_ref(&remote)), Some(&remote));
     }
 
     #[test]

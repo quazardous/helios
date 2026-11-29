@@ -44,8 +44,16 @@ try:
 except FileNotFoundError:
     pass
 server = socket.socket(socket.AF_UNIX)
-server.bind(here)
+# Bound and listening aside, then put in place: a client that sees the
+# socket file is never refused.
+aside = here + '.aside'
+try:
+    os.unlink(aside)
+except FileNotFoundError:
+    pass
+server.bind(aside)
 server.listen(16)
+os.rename(aside, here)
 def pump(a, b):
     try:
         while True:

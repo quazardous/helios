@@ -32,6 +32,19 @@ pub fn open_cache(vault_file: &Path, limit: u64) -> Result<Arc<ThumbCache>, Stri
     Ok(cache)
 }
 
+/// Where the pool reads photo `id`'s thumbnail from on a cache miss: its
+/// file (`path`), unless that is on another node or unknown; then the
+/// thumbnail fetched from that node into `nodes` (the cache's `nodes/`
+/// folder, `helios_node_core::shared::thumbs_dir`), when there is one.
+pub fn source(nodes: Option<&Path>, id: &str, path: Option<&PathBuf>) -> Option<PathBuf> {
+    match path {
+        Some(p) if !helios_vault::is_remote(p) => Some(p.clone()),
+        _ => nodes
+            .map(|dir| helios_node_core::shared::remote_thumb(dir, id))
+            .filter(|f| f.is_file()),
+    }
+}
+
 /// Starts filling the library's thumbnails: every image without one, the
 /// cache first (an offline photo shows its cached thumbnail), its file
 /// read on a miss (`files`: where each image's file is), the cells in
@@ -47,6 +60,10 @@ pub fn start(
 ) -> Loader {
     let sink = shell.library_thumbnails();
     let cache_for_frames = cache.clone();
+    // The thumbnails fetched from other nodes, for their photos.
+    let nodes = cache
+        .as_ref()
+        .map(|c| helios_node_core::shared::thumbs_dir_of(c.dir()));
     let loader = Loader::start(
         cache,
         helios_thumbs::workers(),
@@ -72,7 +89,7 @@ pub fn start(
         .filter(|e| !library.has_thumbnail(&e.id))
         .map(|e| Job {
             id: e.id.clone(),
-            path: paths.get(e.id.as_str()).map(|p| (*p).clone()),
+            path: source(nodes.as_deref(), &e.id, paths.get(e.id.as_str()).copied()),
         })
         .collect();
     loader.load(jobs);
@@ -81,4 +98,32 @@ pub fn start(
     library.set_on_view(loader.preferrer());
     library.set_on_large(loader.larger());
     loader
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_photo_on_another_node_reads_the_thumbnail_fetched_from_it() {
+        let dir = std::env::temp_dir().join(format!("hl-thumb-src-{}", std::process::id()));
+        let nodes = dir.join("nodes");
+        std::fs::create_dir_all(&nodes).unwrap();
+        let id = "ab".repeat(32);
+        let remote = PathBuf::from(format!("helios-node:nas/uuid:p/2026/{id}.cr3"));
+        // Not fetched yet: nothing to read.
+        assert_eq!(source(Some(&nodes), &id, Some(&remote)), None);
+        let fetched = helios_node_core::shared::remote_thumb(&nodes, &id);
+        std::fs::write(&fetched, b"\xFF\xD8").unwrap();
+        assert_eq!(
+            source(Some(&nodes), &id, Some(&remote)),
+            Some(fetched.clone())
+        );
+        // Offline (no file at hand): the fetched thumbnail still.
+        assert_eq!(source(Some(&nodes), &id, None), Some(fetched));
+        // A file here is read itself.
+        let local = PathBuf::from("/photos/a.cr3");
+        assert_eq!(source(Some(&nodes), &id, Some(&local)), Some(local));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }

@@ -2535,9 +2535,23 @@ impl Library {
         self.files = files.into_iter().collect();
     }
 
-    /// Where an image's file is, when it is on disk.
+    /// Where an image's file is, when it is on disk here: not a file on
+    /// another node ([`Library::on_node`]), which is fetched to be read.
     pub fn file(&self, id: &str) -> Option<&Path> {
-        self.files.get(id).map(PathBuf::as_path)
+        self.files
+            .get(id)
+            .map(PathBuf::as_path)
+            .filter(|p| !helios_vault::is_remote(p))
+    }
+
+    /// The place of an image's file on another node, reached now, when
+    /// that is where it is read from (`helios_node_core::shared::original`
+    /// fetches it).
+    pub fn on_node(&self, id: &str) -> Option<&Path> {
+        self.files
+            .get(id)
+            .map(PathBuf::as_path)
+            .filter(|p| helios_vault::is_remote(p))
     }
 
     /// The volumes the vault knows: what an offline photo names.
@@ -3591,7 +3605,7 @@ impl Library {
             .0
             .iter()
             .chain(&self.fed.1)
-            .filter_map(|id| self.files.get(id).cloned())
+            .filter_map(|id| self.file(id).map(Path::to_path_buf))
             .collect();
         feed.on_screen(paths);
     }

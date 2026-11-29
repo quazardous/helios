@@ -14,6 +14,7 @@ use std::sync::{Arc, OnceLock};
 use helios_node_core::{nodes, objects, shared};
 use helios_storage::{Identity, Role, Volume, VolumeId, VolumeKind, detect, registry, strategy};
 use helios_vault::{ImageId, Location, MemoryStore, Presence, Vault};
+use image::ImageEncoder;
 use serde_json::json;
 
 /// Stands in for `ssh`: forwards the `-L` socket to the remote path, as
@@ -36,8 +37,16 @@ try:
 except FileNotFoundError:
     pass
 server = socket.socket(socket.AF_UNIX)
-server.bind(here)
+# Bound and listening aside, then put in place: a client that sees the
+# socket file is never refused.
+aside = here + '.aside'
+try:
+    os.unlink(aside)
+except FileNotFoundError:
+    pass
+server.bind(aside)
 server.listen(16)
+os.rename(aside, here)
 def pump(a, b):
     try:
         while True:
@@ -235,7 +244,7 @@ impl Drop for Pair {
 }
 
 #[test]
-fn the_pc_sees_the_nas_photos_their_original_on_the_nas_and_their_thumbnails_offline_too() {
+fn the_pc_sees_the_nas_photos_present_on_the_nas_while_it_is_up_offline_once_it_is_down() {
     let mut pair = Pair::new(true);
     let ids = pair.nas_imports(&[("a.cr3", b"photo a"), ("b.cr3", b"photo b")]);
 
@@ -254,17 +263,18 @@ fn the_pc_sees_the_nas_photos_their_original_on_the_nas_and_their_thumbnails_off
             "{}",
             original.path.display()
         );
-        assert_eq!(original.presence, Presence::Offline);
+        assert_eq!(original.presence, Presence::Present, "the NAS is up");
         assert_eq!(
             original.volume,
             Some(VolumeId(SUPPORT.into())),
-            "offline on the NAS's support"
+            "on the NAS's support"
         );
-        assert_eq!(Presence::of(&locations), Presence::Offline);
+        assert_eq!(Presence::of(&locations), Presence::Present);
         let thumb = shared::thumbnail(&pair.pc, id)
             .unwrap()
             .expect("a thumbnail");
         assert!(thumb.starts_with(pair.thumbs()));
+        assert_eq!(thumb, shared::remote_thumb(&pair.thumbs(), &id.hex()));
     }
     // The NAS's support is known on the PC, with its terms and not its mount.
     let support = registry::known(&pair.pc)
@@ -279,9 +289,12 @@ fn the_pc_sees_the_nas_photos_their_original_on_the_nas_and_their_thumbnails_off
     let again = pair.sync().unwrap();
     assert_eq!((again.received, again.thumbs), (0, 0), "{again:?}");
 
-    // The NAS stops: the PC still lists them, offline, thumbnails cached.
+    // The NAS stops: the PC still lists them, offline on the NAS's
+    // support, thumbnails cached.
     pair.stop();
     assert!(pair.sync().is_err(), "the NAS is gone");
+    let node = pair.pc.known_node(&pair.remote).unwrap().unwrap();
+    assert_eq!(node["state"], "offline");
     for id in &ids {
         assert!(pair.pc.images().unwrap().iter().any(|i| i.id == *id));
         assert_eq!(
@@ -291,9 +304,113 @@ fn the_pc_sees_the_nas_photos_their_original_on_the_nas_and_their_thumbnails_off
         let thumb = shared::thumbnail(&pair.pc, id).unwrap().expect("cached");
         assert!(std::fs::read(thumb).unwrap().ends_with(b"photo a") || id != &ids[0]);
     }
-    // Back again: the link reopens and the exchange resumes.
+    // Back again: the link reopens, the exchange resumes, present again.
     pair.start();
     assert!(pair.sync().is_ok());
+    for id in &ids {
+        assert_eq!(
+            Presence::of(&pair.pc.locations(id).unwrap()),
+            Presence::Present
+        );
+    }
+}
+
+#[test]
+fn presence_follows_the_link_state_of_the_known_node() {
+    let pair = Pair::new(true);
+    let ids = pair.nas_imports(&[("a.cr3", b"photo a")]);
+    pair.sync().unwrap();
+    let vault_id = pair.pc.known_node(&pair.remote).unwrap().unwrap()["vault_id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let presence = || Presence::of(&pair.pc.locations(&ids[0]).unwrap());
+    assert_eq!(presence(), Presence::Present);
+    assert_eq!(shared::follow_link(&pair.pc, &vault_id, false).unwrap(), 1);
+    assert_eq!(presence(), Presence::Offline);
+    // Another node's going down leaves it as it is.
+    assert_eq!(shared::follow_link(&pair.pc, "another", true).unwrap(), 0);
+    assert_eq!(presence(), Presence::Offline);
+    assert_eq!(shared::follow_link(&pair.pc, &vault_id, true).unwrap(), 1);
+    assert_eq!(presence(), Presence::Present);
+}
+
+#[test]
+fn a_full_size_open_fetches_the_original_once_then_reads_the_cache() {
+    let mut pair = Pair::new(true);
+    let ids = pair.nas_imports(&[("a.cr3", b"the original of photo a")]);
+    pair.sync().unwrap();
+    let originals = shared::Originals {
+        dir: pair.dir.join("pc-originals"),
+        limit: 1 << 20,
+    };
+    let mut told = Vec::new();
+    let file = shared::original(&pair.pc, &ids[0], &originals, &mut |held, size| {
+        told.push((held, size));
+    })
+    .unwrap();
+    assert!(file.starts_with(&originals.dir), "{}", file.display());
+    assert_eq!(file.extension().unwrap(), "cr3");
+    assert_eq!(std::fs::read(&file).unwrap(), b"the original of photo a");
+    assert_eq!(told.last(), Some(&(23, 23)), "progress: {told:?}");
+
+    // The NAS gone: the cached original is read, nothing fetched.
+    pair.stop();
+    let mut again = 0;
+    let cached = shared::original(&pair.pc, &ids[0], &originals, &mut |_, _| again += 1).unwrap();
+    assert_eq!((cached, again), (file.clone(), 0));
+
+    // Not cached and the NAS down: said so.
+    std::fs::remove_file(&file).unwrap();
+    assert!(pair.sync().is_err());
+    let err = shared::original(&pair.pc, &ids[0], &originals, &mut |_, _| {}).unwrap_err();
+    assert_eq!(err, "on nas, offline");
+}
+
+#[test]
+fn the_originals_cache_evicts_the_least_recently_used_past_its_limit() {
+    let pair = Pair::new(true);
+    let ids = pair.nas_imports(&[("a.cr3", b"aaaaaaaaaa"), ("b.cr3", b"bbbbbbbbbb")]);
+    pair.sync().unwrap();
+    let originals = shared::Originals {
+        dir: pair.dir.join("pc-originals"),
+        limit: 15,
+    };
+    let a = shared::original(&pair.pc, &ids[0], &originals, &mut |_, _| {}).unwrap();
+    let b = shared::original(&pair.pc, &ids[1], &originals, &mut |_, _| {}).unwrap();
+    assert!(b.is_file());
+    assert!(!a.is_file(), "a, used least recently, made room for b");
+}
+
+#[test]
+fn a_node_import_renders_and_publishes_its_thumbnails() {
+    let pair = Pair::new(true);
+    // A real picture: a 2×2 PNG.
+    let png = {
+        let mut bytes = Vec::new();
+        image::codecs::png::PngEncoder::new(&mut bytes)
+            .write_image(&[200u8; 12], 2, 2, image::ExtendedColorType::Rgb8)
+            .unwrap();
+        bytes
+    };
+    let folder = pair.dir.join("disk/Photos/2026");
+    std::fs::create_dir_all(&folder).unwrap();
+    std::fs::write(folder.join("p.png"), &png).unwrap();
+    pair.nas.import(&folder, 10).unwrap();
+    let (id, _) = pair.nas.at_path(&folder.join("p.png")).unwrap().unwrap();
+    let cache = helios_thumbs::ThumbCache::open(&pair.dir.join("nas-cache"), 1 << 24).unwrap();
+
+    assert_eq!(shared::render_thumbnails(&*pair.nas, &cache).unwrap(), 1);
+    let thumb = shared::thumbnail(&*pair.nas, &id)
+        .unwrap()
+        .expect("published");
+    assert!(thumb.starts_with(cache.dir()));
+    // Made once.
+    assert_eq!(shared::render_thumbnails(&*pair.nas, &cache).unwrap(), 0);
+    // The PC fetches it with the photo.
+    let synced = pair.sync().unwrap();
+    assert_eq!(synced.thumbs, 1);
+    assert!(shared::thumbnail(&pair.pc, &id).unwrap().is_some());
 }
 
 #[test]

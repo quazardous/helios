@@ -241,6 +241,22 @@ impl Location {
     pub fn present(&self) -> bool {
         self.presence == Presence::Present
     }
+
+    /// Whether it is a place on another node ([`REMOTE`]): no file of
+    /// this machine, read over the node link.
+    pub fn is_remote(&self) -> bool {
+        is_remote(&self.path)
+    }
+}
+
+/// The prefix of a location on another node: `helios-node:<vault id>/…`.
+/// Its presence follows the node's link (present while the node is
+/// reached, offline once it is not), never a look at a disk here.
+pub const REMOTE: &str = "helios-node:";
+
+/// Whether `path` is a place on another node ([`REMOTE`]).
+pub fn is_remote(path: &std::path::Path) -> bool {
+    path.to_string_lossy().starts_with(REMOTE)
 }
 
 /// An image's fields and locations, as [`Store::library_rows`] gives them.

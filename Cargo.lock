@@ -3039,6 +3039,7 @@ dependencies = [
  "helios-vault",
  "helios-vault-sqlite",
  "helios-xmp",
+ "image",
  "log",
  "serde",
  "serde_json",

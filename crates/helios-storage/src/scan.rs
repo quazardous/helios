@@ -91,6 +91,11 @@ pub fn scan<S: Store>(
     };
     let mut updates = Vec::new();
     for (id, old) in vault.all_locations()? {
+        // A file on another node: its presence follows the node's link
+        // (`helios_node_core::shared::follow_link`), not this machine's disks.
+        if old.is_remote() {
+            continue;
+        }
         let mut location = old.clone();
         if location.volume.is_none()
             && let Some((volume, mount)) = owner(&known, node, &location.path)
