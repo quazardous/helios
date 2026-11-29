@@ -1,0 +1,378 @@
+//! The temporary support end to end, on temporary folders standing for
+//! disks: an import over the library folder's quota sends whole virtual
+//! folders to temp and never fails; one within quota touches no temp;
+//! placement pushes the photos waiting on temp first, temp is emptied once
+//! they meet their minimum elsewhere, and only then is the card safe to
+//! format; below the temp disk's floor the import pauses.
+
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::{Duration, SystemTime};
+
+use helios_core::Bus;
+use helios_core::jobs::Jobs;
+use helios_library::import::{self, Options, Placement};
+use helios_library::temp::{Folder, Kind, Spool};
+use helios_library::{backup, temp};
+use helios_storage::strategy::{self, Scope, Strategy, Trigger};
+use helios_storage::{
+    Identity, Role, SupportClass, SupportTerms, Volume, VolumeId, VolumeKind, detect, levels,
+    registry,
+};
+use helios_vault::{MemoryStore, Vault};
+use serde_json::Value;
+
+struct Place(PathBuf);
+
+impl Place {
+    fn new(name: &str) -> Self {
+        let path = std::env::temp_dir().join(format!("helios-temp-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&path);
+        std::fs::create_dir_all(&path).unwrap();
+        Self(path)
+    }
+
+    fn join(&self, name: &str) -> PathBuf {
+        self.0.join(name)
+    }
+}
+
+impl Drop for Place {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+fn disk(id: &str, mount: &Path, roles: &[Role], terms: Option<SupportTerms>) -> Volume {
+    std::fs::create_dir_all(mount).unwrap();
+    Volume {
+        id: VolumeId(id.into()),
+        identified_by: Identity::Uuid,
+        kind: VolumeKind::External,
+        mount: Some(mount.to_path_buf()),
+        roles: roles.iter().copied().collect(),
+        support: terms,
+        ..detect::weak(id, None)
+    }
+}
+
+/// A small JPEG, padded to about 10 kB with bytes of its own, dated by
+/// its modification time on day `day` of June 2024 (a picture is dated so
+/// when it has no raw's capture time).
+fn photo(path: &Path, seed: u8, day: u32) {
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    let mut bytes = Vec::new();
+    image::codecs::jpeg::JpegEncoder::new(&mut bytes)
+        .encode(&[seed; 8 * 8 * 3], 8, 8, image::ExtendedColorType::Rgb8)
+        .unwrap();
+    bytes.extend((0..10_000u32).map(|i| (i as u8).wrapping_mul(seed) ^ seed));
+    std::fs::write(path, bytes).unwrap();
+    // 2024-06-01 12:00 UTC, then a day per `day`.
+    let at =
+        SystemTime::UNIX_EPOCH + Duration::from_secs(1_717_243_200 + u64::from(day - 1) * 86_400);
+    std::fs::File::options()
+        .write(true)
+        .open(path)
+        .unwrap()
+        .set_modified(at)
+        .unwrap();
+}
+
+/// A laptop: a library disk with `quota` bytes, a temp folder (floor
+/// `floor`), a card of three folders' worth of photos (three days, two
+/// photos each).
+struct Laptop {
+    p: Place,
+    vault: Vault<MemoryStore>,
+    bus: Arc<Bus>,
+    jobs: Jobs,
+    lib: Volume,
+    card: PathBuf,
+    spool: PathBuf,
+}
+
+fn laptop(name: &str, quota: u64, floor: u64) -> Laptop {
+    let p = Place::new(name);
+    let vault = Vault::new(MemoryStore::default());
+    let bus = Arc::new(Bus::new());
+    let jobs = Jobs::new(bus.clone());
+    let lib = disk(
+        "uuid:lib",
+        &p.join("libdisk"),
+        &[Role::Library],
+        Some(SupportTerms {
+            quota: Some(quota),
+            ..SupportTerms::default()
+        }),
+    );
+    registry::record(&vault, std::slice::from_ref(&lib), "laptop", 10, None).unwrap();
+    registry::save(&vault, &lib).unwrap();
+    let spool = p.join("spool");
+    Spool {
+        folders: vec![Folder {
+            path: spool.clone(),
+            kind: Kind::Large,
+            quota: None,
+        }],
+        floor,
+    }
+    .save(&vault)
+    .unwrap();
+    let card = p.join("EOS_DIGITAL");
+    for day in 1..=3u32 {
+        for k in 0..2u8 {
+            let seed = u8::try_from(day).unwrap() * 10 + k + 1;
+            photo(
+                &card.join(format!("DCIM/100CANON/d{day}-{k}.jpg")),
+                seed,
+                day,
+            );
+        }
+    }
+    Laptop {
+        p,
+        vault,
+        bus,
+        jobs,
+        lib,
+        card,
+        spool,
+    }
+}
+
+impl Laptop {
+    fn library(&self) -> PathBuf {
+        self.p.join("libdisk/Library")
+    }
+
+    fn options(&self, cancel: Option<Arc<AtomicBool>>) -> Options {
+        Options {
+            placement: Placement::Copy {
+                into: Some(self.library()),
+            },
+            signals: false,
+            mounted: Some(vec![self.lib.clone()]),
+            cancel,
+            ..Options::default()
+        }
+    }
+
+    fn import(&self) -> import::Report {
+        import::import(
+            &self.vault,
+            &self.jobs,
+            std::slice::from_ref(&self.card),
+            &self.options(None),
+            100,
+            &mut |_: &Value| {},
+        )
+        .unwrap()
+    }
+}
+
+/// The files under `dir`, by path relative to it, hidden folders left out.
+fn files_under(dir: &Path) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut todo = vec![dir.to_path_buf()];
+    while let Some(d) = todo.pop() {
+        for e in std::fs::read_dir(&d).into_iter().flatten().flatten() {
+            let path = e.path();
+            if e.file_name().to_string_lossy().starts_with('.') {
+                continue;
+            }
+            if path.is_dir() {
+                todo.push(path);
+            } else {
+                out.push(path.strip_prefix(dir).unwrap().display().to_string());
+            }
+        }
+    }
+    out.sort();
+    out
+}
+
+/// Each folder's photos are about 20.6 kB: 45 kB of room takes two.
+const ROOM_FOR_TWO: u64 = 45_000;
+
+#[test]
+fn an_import_over_quota_sends_whole_folders_to_temp_and_never_fails() {
+    let l = laptop("overflow", ROOM_FOR_TWO, 0);
+    let report = l.import();
+    assert_eq!((report.added, report.failed), (6, 0), "{report:?}");
+    assert_eq!(report.temp, 2, "{report:?}");
+    // Two whole folders local, the third whole on temp.
+    assert_eq!(
+        files_under(&l.library()),
+        [
+            "2024/2024-06-01/d1-0.jpg",
+            "2024/2024-06-01/d1-1.jpg",
+            "2024/2024-06-02/d2-0.jpg",
+            "2024/2024-06-02/d2-1.jpg",
+        ]
+    );
+    assert_eq!(
+        files_under(&l.spool),
+        ["2024/2024-06-03/d3-0.jpg", "2024/2024-06-03/d3-1.jpg"]
+    );
+    let spool = Spool::load(&l.vault).unwrap();
+    assert_eq!(temp::waiting(&l.vault, &spool).unwrap().len(), 2);
+    // The card keeps the only other copy of the photos on temp.
+    let card = &report.cards[0];
+    assert_eq!((card.missing, card.waiting), (0, 2), "{card:?}");
+    assert!(!card.safe_to_format);
+    assert!(
+        card.said().contains("waiting to leave this machine"),
+        "{}",
+        card.said()
+    );
+}
+
+#[test]
+fn an_import_within_quota_touches_no_temp() {
+    let l = laptop("within", 1_000_000, 0);
+    let report = l.import();
+    assert_eq!((report.added, report.temp), (6, 0), "{report:?}");
+    assert_eq!(files_under(&l.library()).len(), 6);
+    assert!(!l.spool.exists(), "no temp folder made");
+}
+
+fn default_rule() -> levels::Rule {
+    use helios_storage::SupportClass::{Normal, Protected};
+    levels::Rule {
+        name: "Default".into(),
+        query: String::new(),
+        minimum: vec![
+            levels::Alternative::of(&[(Normal, 2)]),
+            levels::Alternative::of(&[(Protected, 1)]),
+        ],
+        target: vec![levels::Alternative::of(&[(Protected, 1)])],
+    }
+}
+
+#[derive(Default)]
+struct Plugged(Vec<Volume>);
+
+impl helios_storage::Volumes for Plugged {
+    fn volumes(&self) -> Vec<Volume> {
+        self.0.clone()
+    }
+}
+
+#[test]
+fn placement_pushes_the_photos_on_temp_first_then_temp_empties_and_the_card_is_safe() {
+    let l = laptop("leave", ROOM_FOR_TWO, 0);
+    let report = l.import();
+    let card = report.cards[0].clone();
+    assert_eq!(report.temp, 2);
+    let nas = disk(
+        "uuid:nas",
+        &l.p.join("NAS"),
+        &[Role::Backup],
+        Some(SupportTerms {
+            quota: None,
+            class: SupportClass::Protected,
+            preferred: false,
+        }),
+    );
+    let plugged = Plugged(vec![l.lib.clone(), nas.clone()]);
+    registry::record(&l.vault, &plugged.0, "laptop", 20, None).unwrap();
+    helios_storage::scan::scan(&l.vault, &plugged.0, "laptop", 20, None).unwrap();
+    for v in &plugged.0 {
+        registry::save(&l.vault, v).unwrap();
+    }
+    let s = Strategy {
+        triggers: [Trigger::ByHand].into(),
+        rules: vec![default_rule()],
+        ..Strategy::default()
+    };
+    strategy::save(&l.vault, &Scope::Library, Some(&s)).unwrap();
+    // The photos waiting on temp are placed first.
+    let spool = Spool::load(&l.vault).unwrap();
+    let waiting = temp::waiting(&l.vault, &spool).unwrap();
+    let known = registry::merged(&l.vault, &plugged.0).unwrap();
+    let plan = backup::plan(&l.vault, &known, &s).unwrap();
+    let [(to, ids)] = plan.minimum.as_slice() else {
+        panic!("one support: {plan:?}")
+    };
+    assert_eq!(to, &nas.id);
+    assert_eq!(ids.len(), 6, "{plan:?}");
+    let mut first: Vec<_> = ids[..2].to_vec();
+    first.sort();
+    let mut expected = waiting.clone();
+    expected.sort();
+    assert_eq!(first, expected, "the photos on temp go first");
+    // Still on temp: the card is not safe.
+    let before = import::card_safety(
+        &l.vault,
+        &card.root,
+        &card.path,
+        &card.label,
+        card.files.clone(),
+    )
+    .unwrap();
+    assert!(!before.safe_to_format, "{before:?}");
+    let reports = backup::run(&l.vault, &l.jobs, &plugged, Trigger::ByHand, 500, None).unwrap();
+    assert_eq!(reports[0].copied, 6, "{reports:?}");
+    // Each met its minimum on the NAS: temp is emptied, nothing asked.
+    assert!(
+        files_under(&l.spool).is_empty(),
+        "{:?}",
+        files_under(&l.spool)
+    );
+    assert!(temp::waiting(&l.vault, &spool).unwrap().is_empty());
+    let after = import::card_safety(
+        &l.vault,
+        &card.root,
+        &card.path,
+        &card.label,
+        card.files.clone(),
+    )
+    .unwrap();
+    assert!(after.safe_to_format, "{after:?}");
+}
+
+#[test]
+fn below_the_temp_floor_the_import_pauses_and_can_be_cancelled() {
+    let l = laptop("floor", ROOM_FOR_TWO, u64::MAX / 2);
+    let cancel = Arc::new(AtomicBool::new(false));
+    let options = l.options(Some(cancel.clone()));
+    let (report, paused) = std::thread::scope(|scope| {
+        let running = scope.spawn(|| {
+            import::import(
+                &l.vault,
+                &l.jobs,
+                std::slice::from_ref(&l.card),
+                &options,
+                100,
+                &mut |_: &Value| {},
+            )
+        });
+        let deadline = std::time::Instant::now() + Duration::from_secs(30);
+        let mut paused = None;
+        while paused.is_none() && std::time::Instant::now() < deadline {
+            paused = l
+                .bus
+                .since(0)
+                .into_iter()
+                .find(|e| e.kind == "helios.job.paused")
+                .map(|e| e.payload.clone());
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        // Never hang: stopped either way.
+        cancel.store(true, Ordering::SeqCst);
+        (running.join().unwrap(), paused)
+    });
+    let paused = paused.expect("the import paused");
+    assert!(
+        paused["reason"]
+            .as_str()
+            .is_some_and(|r| r.contains("temporary disk is nearly full")),
+        "{paused}"
+    );
+    // Paused, not failed: cancelled before any file.
+    let report = report.unwrap();
+    assert!(report.cancelled, "{report:?}");
+    assert_eq!((report.files, report.temp), (0, 0), "{report:?}");
+    assert!(files_under(&l.spool).is_empty());
+}

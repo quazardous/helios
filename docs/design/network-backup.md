@@ -245,6 +245,43 @@ Two settings say whether a step asks first:
 - goes through the support's trash first;
 - is journaled, with the photo, the support and the rule that allowed it.
 
+**Temporary supports (S7, as built).** An import never fails on quota
+(owner, 2026-11-29). `helios_library::temp`:
+
+- **One per node by default**, of class `temporary`, in the OS temp
+  area: `$XDG_CACHE_HOME/helios/spool`, else `/var/tmp/helios`, never the
+  tmpfs `/tmp` (Linux); `%TEMP%\Helios` (Windows);
+  `~/Library/Caches/Helios` (macOS). No quota by default, one may be set;
+  a node may declare several folders, each `fast` or `large`, and a floor
+  of free space (1 GiB by default). They are this node's: a local
+  setting of the vault (`settings/temp_folders`).
+- **Never the default path.** An import that fits the library folder's
+  room (its support's quota less the Library's files there, no more than
+  the disk's free space) goes straight there, one write. Only the
+  overflow goes to temp, filed by the same virtual folder
+  (`<temp>/2024/2024-06-03/...`).
+- **Whole folders** (`keep_folders_together`, on by default). In import
+  order, each virtual folder goes whole to the library folder while it
+  fits, else whole to temp; a folder is split only when it alone exceeds
+  every room. The folder each file lands in is read before the copy (a
+  raw's capture time, else the file's time, as signals date a picture).
+- **Counts for nothing.** A temp copy meets no level, wherever the temp
+  folder sits. Placement pushes the photos only on temp first, and an
+  `avoid` node does not hold them back. Once a photo meets its minimum
+  elsewhere through verified copies, its temp file (and sidecars) is
+  deleted at the end of the backup run: safe by construction, so no
+  decision is asked. A card stays "not safe to format" while one of its
+  photos is only on temp.
+- **One API.** `temp::reserve(purpose, bytes)` (or `Spool::reserve`)
+  books bytes, preferring the purpose's kind (`fast` for staging,
+  `large` for an import's overflow or a remote-original cache), and
+  answers a guard that frees them when dropped; bytes booked are counted
+  per purpose. The import books its overflow for its whole run.
+- **Disk-full guard.** Below the floor on a temp disk nothing is booked
+  there: the import pauses, its job saying why, until room is back or it
+  is cancelled. Never a failure. The Decisions queue does not exist yet
+  (S5): the paused job is the state shown.
+
 ## 6. What a copy holds
 
 A rule says what its copies hold: **full** (every file of the photo),
@@ -540,3 +577,5 @@ socket pair.
 - **B3 to B5.** The NAS's image map and thumbnails; the "Helios node"
   import connector; duplicates across nodes.
 - **B7, packaging.** The headless node as something a NAS can run.
+- **S7, temporary supports.** An import's overflow on a temp support,
+  pushed first, freed once it meets its minimum elsewhere (section 5).

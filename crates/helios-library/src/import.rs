@@ -302,6 +302,10 @@ pub struct Options {
     /// rule): its job says so ([`helios_core::jobs::Start::promise`]), so
     /// it is not mirrored as a second promise.
     pub promise: Option<String>,
+    /// When the library folder is short of room: keep each virtual
+    /// folder whole, local or on temp (the default), rather than split it
+    /// file by file ([`crate::temp::split`]).
+    pub keep_folders_together: bool,
 }
 
 /// A removable volume mounted now: its mount point and its identity.
@@ -365,6 +369,7 @@ impl Default for Options {
             filter: None,
             apply: None,
             promise: None,
+            keep_folders_together: true,
         }
     }
 }
@@ -430,6 +435,10 @@ pub struct Report {
     /// Bytes read from the sources: a copied file is read once, hashed
     /// as it is copied.
     pub read: u64,
+    /// Copies written to the temporary support: what the library folder
+    /// had no room for ([`crate::temp`]).
+    #[serde(skip_serializing_if = "is_zero")]
+    pub temp: u64,
     /// For a copy, each card read: whether it is safe to format.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub cards: Vec<Card>,
@@ -479,6 +488,10 @@ pub struct Card {
     /// Photos on it in the Library but short of their strategy's backup
     /// copies (a backup disk not plugged in yet).
     pub short: u64,
+    /// Photos on it whose only other copy is on the temporary support:
+    /// waiting to leave this machine ([`crate::temp`]).
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub waiting: u64,
     pub safe_to_format: bool,
     /// The library folder its photos were copied into.
     pub root: PathBuf,
@@ -495,6 +508,18 @@ impl Card {
     /// "`EOS_DIGITAL`: 2 photos not in the Library" or "`EOS_DIGITAL`: in
     /// the Library, 3 photos short of their backups: keep the card".
     pub fn said(&self) -> String {
+        if self.missing == 0 && self.waiting > 0 {
+            return match self.waiting {
+                1 => format!(
+                    "{}: 1 photo only on the temporary support, waiting to leave this machine: keep the card",
+                    self.label
+                ),
+                n => format!(
+                    "{}: {n} photos only on the temporary support, waiting to leave this machine: keep the card",
+                    self.label
+                ),
+            };
+        }
         match (self.missing, self.short) {
             (0, 0) if self.want == 0 => format!(
                 "{}: safe to format (1 copy, in the Library: no backup set up)",
@@ -542,7 +567,8 @@ pub fn card_safety<S: Store>(
         ),
         None => Default::default(),
     };
-    let (mut missing, mut short) = (0, 0);
+    let spool = crate::temp::Spool::load(vault)?;
+    let (mut missing, mut short, mut waiting) = (0, 0, 0);
     for (_, id) in &files {
         // A file whose image is not in the Library is not held by it.
         // A photo's JPEG is held by the Library as its raw is.
@@ -554,17 +580,31 @@ pub fn card_safety<S: Store>(
             }
         };
         let locations = vault.locations(&id)?;
-        if !locations
+        let here = |l: &&Location| l.present() && l.path.is_file();
+        let local = locations
             .iter()
-            .any(|l| l.present() && l.path.starts_with(root) && l.path.is_file())
-        {
+            .filter(here)
+            .any(|l| l.path.starts_with(root));
+        let on_temp = locations.iter().filter(here).any(|l| spool.holds(&l.path));
+        // A copy on temp counts for nothing: the strategy is measured
+        // without it.
+        let met = strategy.as_ref().map(|s| {
+            let kept = crate::temp::counted(&locations, &spool);
+            helios_storage::strategy::status(&kept, &volumes, verified.get(&id), Some(s)).met()
+        });
+        if !local && on_temp {
+            // Only on temp: waiting to leave this machine, the card holds
+            // its other copy.
+            waiting += 1;
+            continue;
+        }
+        // Left this machine from temp: held by the copies it left for.
+        let left = locations.iter().any(|l| spool.holds(&l.path));
+        if !(local || (left && met == Some(true))) {
             missing += 1;
             continue;
         }
-        if let Some(s) = &strategy
-            && !helios_storage::strategy::status(&locations, &volumes, verified.get(&id), Some(s))
-                .met()
-        {
+        if met == Some(false) {
             short += 1;
         }
     }
@@ -575,7 +615,8 @@ pub fn card_safety<S: Store>(
         missing,
         want: strategy.as_ref().map_or(0, |s| s.copies),
         short,
-        safe_to_format: missing == 0 && short == 0,
+        waiting,
+        safe_to_format: missing == 0 && short == 0 && waiting == 0,
         root: root.to_path_buf(),
         files,
     })
@@ -984,6 +1025,18 @@ struct Run<'a, S: Store> {
     by: String,
     /// The removable volumes mounted as it started ([`Options::places`]).
     places: Vec<Mounted>,
+    /// The files that go to temp: what the library folder has no room
+    /// for ([`Run::plan_overflow`]).
+    to_temp: std::collections::HashSet<PathBuf>,
+    /// Their booking on temp and the staging folder there.
+    temp: Option<TempRun>,
+}
+
+/// An import's overflow on temp: its booking, freed when the import ends,
+/// and where its copies are staged there.
+struct TempRun {
+    booking: crate::temp::Reservation,
+    staging: PathBuf,
 }
 
 impl<S: Store> Run<'_, S> {
@@ -1147,7 +1200,12 @@ impl<S: Store> Run<'_, S> {
             };
         // A copy reads the source once, hashing it as it is copied; its
         // identity is known before the copy takes a name.
-        let staged = match &self.staging {
+        let on_temp = self.to_temp.contains(path);
+        let staging = match &self.temp {
+            Some(t) if on_temp => Some(&t.staging),
+            _ => self.staging.as_ref(),
+        };
+        let staged = match staging {
             Some(staging) if !unread => {
                 let name = path
                     .file_name()
@@ -1234,7 +1292,11 @@ impl<S: Store> Run<'_, S> {
         } else {
             None
         };
-        let new = if let Some(root) = &self.root {
+        let base = match &self.temp {
+            Some(t) if on_temp => Some(t.booking.folder().to_path_buf()),
+            _ => self.root.clone(),
+        };
+        let new = if let Some(root) = &base {
             let none = Signals::default();
             let signals = measured.as_ref().unwrap_or(&none);
             let folder = root.join(self.options.layout.folder(signals.date()));
@@ -1266,6 +1328,10 @@ impl<S: Store> Run<'_, S> {
             );
             line["to"] = json!(dest);
             line["copied"] = json!(copied);
+            if on_temp {
+                line["temp"] = json!(true);
+                self.report.temp += 1;
+            }
             line["sidecars"] = json!(kept);
             // The copy is a sighting at its destination; the image is
             // flagged in the Library.
@@ -1592,7 +1658,12 @@ fn run_import<S: Store>(
         brought: Vec::new(),
         by: id.clone(),
         places: places.to_vec(),
+        to_temp: std::collections::HashSet::new(),
+        temp: None,
     };
+    if let Some(root) = run.root.clone() {
+        run.plan_overflow(&root, &files, &job, &id);
+    }
     for (done, (source, path)) in files.iter().enumerate() {
         if run.stopped() {
             break;
@@ -1692,12 +1763,19 @@ fn run_import<S: Store>(
             }
         }
     }
-    if let Some(staging) = &run.staging {
+    let temp_staging = run.temp.take().map(|t| t.staging);
+    for staging in run.staging.iter().chain(&temp_staging) {
         // This import's own folder, then the shared one when empty.
         let _ = std::fs::remove_dir_all(staging);
         if let Some(shared) = staging.parent() {
             let _ = std::fs::remove_dir(shared);
         }
+    }
+    if run.report.temp > 0 {
+        job.log(format!(
+            "{} photos on the temporary support, waiting to leave this machine",
+            run.report.temp
+        ));
     }
     // What a cancelled import added is recorded too: its undo takes it
     // back.
@@ -1741,6 +1819,177 @@ fn run_import<S: Store>(
     }
     job.finished();
     Ok(run.report)
+}
+
+impl<S: Store> Run<'_, S> {
+    /// When the library folder `root` has no room for every file of the
+    /// import, which go to temp ([`crate::temp::split`]: whole virtual
+    /// folders, in import order) and their booking there. An import that
+    /// fits touches no temp. Below the temp disk's floor it waits, paused,
+    /// until room is back or it is cancelled; it never fails on quota.
+    fn plan_overflow(
+        &mut self,
+        root: &Path,
+        files: &Files,
+        job: &helios_core::jobs::Report,
+        id: &str,
+    ) {
+        use crate::temp::{Purpose, Refused, Spool, split};
+        let local = match library_room(self.vault, root, self.options) {
+            Ok(Some(room)) => room,
+            Ok(None) => return,
+            Err(e) => {
+                job.log(format!("room in the library folder: {e}"));
+                return;
+            }
+        };
+        // Grouped by the virtual folder each file lands in, in import order.
+        let mut groups: Vec<(PathBuf, Vec<(PathBuf, u64)>)> = Vec::new();
+        let mut total = 0u64;
+        for (_, path) in files.iter() {
+            let size = std::fs::metadata(path).map_or(0, |m| m.len());
+            total += size;
+            let folder = guess_folder(path, self.options.layout);
+            match groups.iter_mut().find(|(f, _)| *f == folder) {
+                Some((_, list)) => list.push((path.clone(), size)),
+                None => groups.push((folder, vec![(path.clone(), size)])),
+            }
+        }
+        if total <= local {
+            return;
+        }
+        let spool = match Spool::load(self.vault) {
+            Ok(s) => s,
+            Err(e) => {
+                job.log(format!("temporary support: {e}"));
+                return;
+            }
+        };
+        let room = spool.room_for(Purpose::ImportOverflow).ok().flatten();
+        let sizes: Vec<Vec<u64>> = groups
+            .iter()
+            .map(|(_, list)| list.iter().map(|(_, n)| *n).collect())
+            .collect();
+        let goes = split(&sizes, local, room, self.options.keep_folders_together);
+        let mut bytes = 0;
+        let mut to_temp = std::collections::HashSet::new();
+        for ((_, list), goes) in groups.iter().zip(goes) {
+            for ((path, size), g) in list.iter().zip(goes) {
+                if g == crate::temp::Goes::Temp {
+                    bytes += size;
+                    to_temp.insert(path.clone());
+                }
+            }
+        }
+        let mut paused = false;
+        let booking = loop {
+            match spool.reserve(Purpose::ImportOverflow, bytes) {
+                Ok(b) => break Some(b),
+                // No temp folder: everything stays local, past the quota.
+                Err(Refused::None) => break None,
+                Err(refused) => {
+                    if !paused {
+                        job.paused(&refused.said());
+                        job.log(refused.said());
+                        paused = true;
+                    }
+                    if self.stopped() {
+                        return;
+                    }
+                    std::thread::sleep(POLL);
+                }
+            }
+        };
+        if paused {
+            job.resumed();
+        }
+        let Some(booking) = booking else {
+            job.log("the library folder is over its quota and no temporary folder is declared");
+            return;
+        };
+        let staging = booking
+            .folder()
+            .join(".helios-part")
+            .join(format!("{}-{id}", std::process::id()));
+        if let Err(e) = std::fs::create_dir_all(&staging) {
+            job.log(format!(
+                "{}: {e}: everything stays local",
+                staging.display()
+            ));
+            return;
+        }
+        job.log(format!(
+            "{} files do not fit in the library folder: they wait on the temporary support {}",
+            to_temp.len(),
+            booking.folder().display()
+        ));
+        self.to_temp = to_temp;
+        self.temp = Some(TempRun { booking, staging });
+    }
+}
+
+/// The bytes the library folder `root` may still take: the quota of the
+/// support it is on less the Library's files there, no more than its
+/// disk's free space; `None` when nothing is known.
+fn library_room<S: Store>(
+    vault: &Vault<S>,
+    root: &Path,
+    options: &Options,
+) -> Result<Option<u64>, String> {
+    let mounted = options
+        .mounted
+        .clone()
+        .unwrap_or_else(|| helios_storage::Volumes::volumes(&*helios_storage::system()));
+    let volumes = helios_storage::registry::merged(vault, &mounted)?;
+    let support = volumes
+        .iter()
+        .filter(|v| v.mount.as_ref().is_some_and(|m| root.starts_with(m)))
+        .max_by_key(|v| v.mount.as_ref().map_or(0, |m| m.components().count()));
+    let quota = support.and_then(|v| v.support.as_ref()?.quota);
+    let left = match quota {
+        Some(q) => {
+            let used: u64 = vault
+                .all_locations()?
+                .into_iter()
+                .filter(|(_, l)| l.present() && l.path.starts_with(root))
+                .map(|(_, l)| l.size)
+                .sum();
+            Some(q.saturating_sub(used))
+        }
+        None => None,
+    };
+    let free = root
+        .ancestors()
+        .find(|a| a.exists())
+        .and_then(helios_storage::detect::free_space);
+    Ok(match (left, free) {
+        (Some(l), Some(f)) => Some(l.min(f)),
+        (l, f) => l.or(f),
+    })
+}
+
+/// The virtual folder a file will most likely be filed in, read cheaply
+/// before it is copied: its raw's capture time, else its modification
+/// time, as [`signals::measure`] dates a picture. A guess that differs
+/// from the copy's own date only moves that file.
+fn guess_folder(path: &Path, layout: Layout) -> PathBuf {
+    let taken = if helios_load::Kind::of(path) == helios_load::Kind::Picture {
+        None
+    } else {
+        helios_load::look(path)
+            .ok()
+            .and_then(|l| l.shot)
+            .and_then(|s| signals::exif_time(s.taken.as_deref()?, s.subsec.as_deref()))
+    };
+    let taken = taken.or_else(|| {
+        let t = std::fs::metadata(path).ok()?.modified().ok()?;
+        Some(t.duration_since(std::time::UNIX_EPOCH).ok()?.as_secs_f64())
+    });
+    let signals = Signals {
+        taken,
+        ..Signals::default()
+    };
+    layout.folder(signals.date())
 }
 
 /// The rows an undo of an import goes back to: `before`, with what the

@@ -122,7 +122,9 @@ fn candidate(strategy: &Strategy, v: &Volume, used: &BTreeMap<VolumeId, u64>) ->
         return None;
     }
     let class = levels::class_of(v)?;
-    if class == SupportClass::Unsafe {
+    // Never a copy on a support where it would not count: a temporary
+    // support is where photos wait to leave, never where they go.
+    if class <= SupportClass::Unsafe {
         return None;
     }
     let quota = v.support.as_ref().and_then(|t| t.quota);
@@ -243,10 +245,14 @@ pub struct Photo {
     pub copies: Vec<levels::Copy>,
     /// Whether a library copy is at hand to copy from.
     pub source: bool,
+    /// Whether its only file here is on a temporary support: placed
+    /// first, and an `avoid` node does not hold it back.
+    pub waiting: bool,
 }
 
 /// Places copies of `photos` on `supports` (as [`supports`] orders them):
-/// photos below their minimum first, then toward their target. For each,
+/// photos below their minimum first, then toward their target; within
+/// each, in the order given (the photos waiting on temp first). For each,
 /// the unmet alternative needing the fewest new copies that the supports
 /// can take ([`levels::needs`]), protected copies first, never a second
 /// copy on one drive, never past a support's room. No copy is removed.
@@ -287,7 +293,13 @@ fn place_all(
                         })
                     })
                 };
-                let pick = pick_with(false).or_else(|| if phase { pick_with(true) } else { None });
+                let pick = pick_with(false).or_else(|| {
+                    if phase || photo.waiting {
+                        pick_with(true)
+                    } else {
+                        None
+                    }
+                });
                 let Some(at) = pick else { break };
                 let s = &mut supports[at];
                 if let Some(room) = &mut s.room {
@@ -501,28 +513,37 @@ pub fn plan_across<S: Store>(
     let root = import::library_root(vault)?;
     let verified = strategy::verified(vault)?;
     let mut stale = BTreeMap::new();
-    let photos: Vec<Photo> = strategy::photo_levels(vault, volumes, strategy)?
+    let spool = crate::temp::Spool::load(vault)?;
+    let mut photos: Vec<Photo> = strategy::photo_levels(vault, volumes, strategy)?
         .into_iter()
-        .map(|(id, p)| Photo {
-            id,
-            size: p.size,
-            source: library_copy(&p.locations, root.as_deref(), volumes).is_some()
-                && !net.placed_elsewhere.contains(&id),
-            rule: rules[p.rule].clone(),
-            copies: if net.offline.is_empty() {
-                p.copies
+        .map(|(id, p)| {
+            // A copy on temp counts for nothing, wherever the temp folder
+            // sits.
+            let on_temp = p.locations.iter().any(|l| spool.holds(&l.path));
+            let locations = if on_temp {
+                crate::temp::counted(&p.locations, &spool)
             } else {
-                counted_copies(
-                    &p.locations,
-                    volumes,
-                    verified.get(&id),
-                    net,
-                    now,
-                    &mut stale,
-                )
-            },
+                p.locations.clone()
+            };
+            let waiting =
+                on_temp && crate::temp::is_waiting(&p.locations, &spool, root.as_deref(), volumes);
+            Photo {
+                id,
+                size: p.size,
+                source: library_copy(&p.locations, root.as_deref(), &spool, volumes).is_some()
+                    && !net.placed_elsewhere.contains(&id),
+                rule: rules[p.rule].clone(),
+                copies: if net.offline.is_empty() && !on_temp {
+                    p.copies
+                } else {
+                    counted_copies(&locations, volumes, verified.get(&id), net, now, &mut stale)
+                },
+                waiting,
+            }
         })
         .collect();
+    // The photos waiting on temp first: they are leaving.
+    photos.sort_by_key(|p| !p.waiting);
     let used = strategy::usage(vault)?;
     let mut targets = supports(strategy, volumes, &used);
     for t in &mut targets {
@@ -604,6 +625,7 @@ enum Done {
 fn library_copy(
     locations: &[Location],
     root: Option<&Path>,
+    temp: &crate::temp::Spool,
     volumes: &[Volume],
 ) -> Option<(PathBuf, PathBuf)> {
     let present = || locations.iter().filter(|l| l.present() && l.path.is_file());
@@ -612,6 +634,17 @@ fn library_copy(
     {
         let rel = l.path.strip_prefix(root).ok()?.to_path_buf();
         return Some((l.path.clone(), rel));
+    }
+    // A photo waiting on temp: sent from there, filed by its virtual
+    // folder as it would be in the library folder.
+    if let Some(l) = present().find_map(|l| {
+        let top = temp.folder_of(&l.path)?;
+        Some((
+            l.path.clone(),
+            l.path.strip_prefix(&top.path).ok()?.to_path_buf(),
+        ))
+    }) {
+        return Some(l);
     }
     // A referenced photo: its copy on a library volume, never a card's.
     present().find_map(|l| {
@@ -720,8 +753,13 @@ impl<S: Store> Run<'_, S> {
                 return Ok(Done::Skipped);
             }
         }
-        let (src, in_library) = library_copy(&locations, self.root.as_deref(), &volumes)
-            .ok_or_else(|| format!("{}: no library copy at hand", id.hex()))?;
+        let (src, in_library) = library_copy(
+            &locations,
+            self.root.as_deref(),
+            &crate::temp::Spool::load(self.vault)?,
+            &volumes,
+        )
+        .ok_or_else(|| format!("{}: no library copy at hand", id.hex()))?;
         let target = strategy::backup_path(mount, &in_library);
         strategy::may_write(&dest, &target)?;
         let dir = target.parent().ok_or("a copy needs a folder")?;
@@ -967,7 +1005,14 @@ pub fn run_across<S: Store>(
             volumes: &volumes,
             push: across.map(|a| a.push),
         };
-        return run_plan(vault, jobs, &to, &plan, by_hand, now, cancel);
+        let reports = run_plan(vault, jobs, &to, &plan, by_hand, now, cancel)?;
+        // What left temp for good is freed there: safe by construction.
+        let spool = crate::temp::Spool::load(vault)?;
+        let freed = crate::temp::release(vault, &spool, &volumes, &strategy)?;
+        if freed > 0 {
+            log::info!("temporary support: {freed} photos left this machine, their files freed");
+        }
+        return Ok(reports);
     }
     let dests = strategy::destinations_online(&strategy, &volumes);
     if dests.is_empty() && by_hand {
@@ -1203,8 +1248,13 @@ fn copy_to_node<S: Store>(
     if on_drive(&locations, &volumes, verified.get(image), send.dest) {
         return Ok((Done::Skipped, 0));
     }
-    let (src, in_library) = library_copy(&locations, root, &volumes)
-        .ok_or_else(|| format!("{}: no library copy at hand", image.hex()))?;
+    let (src, in_library) = library_copy(
+        &locations,
+        root,
+        &crate::temp::Spool::load(vault)?,
+        &volumes,
+    )
+    .ok_or_else(|| format!("{}: no library copy at hand", image.hex()))?;
     let path = Path::new(strategy::BACKUP_FOLDER).join(&in_library);
     let pushed = send.push.push(send.node, &send.dest.id, &path, &src)?;
     let location = Location {
@@ -1292,6 +1342,7 @@ mod tests {
             },
             copies: vec![levels::Copy::new("laptop-disk", Normal, false)],
             source: true,
+            waiting: false,
         }
     }
 
