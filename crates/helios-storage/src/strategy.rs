@@ -1008,8 +1008,10 @@ mod tests {
     #[test]
     fn a_strategy_with_bad_rules_is_not_kept() {
         let vault = Vault::new(MemoryStore::default());
-        let mut s = Strategy::default();
-        s.rules = Strategy::default().rules();
+        let mut s = Strategy {
+            rules: Strategy::default().rules(),
+            ..Strategy::default()
+        };
         s.rules[0].minimum.clear();
         assert!(save(&vault, &Scope::Library, Some(&s)).is_err());
         assert_eq!(load(&vault, &Scope::Library).unwrap(), None);

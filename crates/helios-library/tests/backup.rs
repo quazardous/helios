@@ -643,7 +643,7 @@ fn levels_now(w: &World) -> Vec<strategy::RuleCount> {
 fn placement_goes_to_a_protected_support_first() {
     let w = world("levels-protected", 2);
     let nas = nas(&w, None);
-    rules_strategy(&w, vec![default_rule()], &[nas.clone()]);
+    rules_strategy(&w, vec![default_rule()], std::slice::from_ref(&nas));
     // The original counts: one normal copy each, below the minimum.
     let before = levels_now(&w);
     assert_eq!(
@@ -687,7 +687,7 @@ fn a_support_at_its_quota_is_skipped_and_the_shortfall_told() {
         }),
         ..w.backup.clone()
     };
-    rules_strategy(&w, vec![default_rule()], &[nas.clone()]);
+    rules_strategy(&w, vec![default_rule()], std::slice::from_ref(&nas));
     registry::save(&w.vault, &full_a).unwrap();
     w.plugged.pull("uuid:a");
     w.plugged.plug(full_a);
@@ -758,7 +758,11 @@ fn below_minimum_photos_are_placed_before_any_goes_toward_its_target() {
         minimum: default_rule().minimum,
         target: vec![levels::Alternative::of(&[(Normal, 3)])],
     };
-    rules_strategy(&w, vec![favourites, default_rule()], &[b.clone()]);
+    rules_strategy(
+        &w,
+        vec![favourites, default_rule()],
+        std::slice::from_ref(&b),
+    );
     let counts = levels_now(&w);
     assert_eq!(
         (counts[0].rule.as_str(), counts[0].photos),
