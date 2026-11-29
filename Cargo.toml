@@ -305,3 +305,50 @@ egui-pop-wayland = { git = "https://github.com/quazardous/egui-pop", rev = "7a6d
 egui-pop-win32 = { git = "https://github.com/quazardous/egui-pop", rev = "7a6d2538" }
 egui-pop-winit = { git = "https://github.com/quazardous/egui-pop", rev = "7a6d2538" }
 egui_hud = { git = "https://github.com/quazardous/egui_hud", rev = "f722bbeb" }
+
+# The fixed cost of every GUI test: each test is a process of its own
+# (nextest), and each builds a shell. Unoptimized, parsing and resolving
+# the built-in themes (egui-pop-tokens) took about 0.65 s of it, the
+# translation catalogues, the icons' rasterising and egui's first frames
+# most of the rest.
+[profile.dev.package.egui-pop-tokens]
+opt-level = 2
+
+[profile.dev.package.egui-pop-i18n]
+opt-level = 2
+
+[profile.dev.package.egui-pop-api]
+opt-level = 2
+
+[profile.dev.package.egui-pop-core]
+opt-level = 2
+
+[profile.dev.package.fluent-syntax]
+opt-level = 2
+
+[profile.dev.package.fluent-bundle]
+opt-level = 2
+
+[profile.dev.package.egui]
+opt-level = 2
+
+[profile.dev.package.epaint]
+opt-level = 2
+
+[profile.dev.package.resvg]
+opt-level = 2
+
+[profile.dev.package.usvg]
+opt-level = 2
+
+[profile.dev.package.tiny-skia]
+opt-level = 2
+
+[profile.dev.package.tiny-skia-path]
+opt-level = 2
+
+[profile.dev.package.skrifa]
+opt-level = 2
+
+[profile.dev.package.read-fonts]
+opt-level = 2

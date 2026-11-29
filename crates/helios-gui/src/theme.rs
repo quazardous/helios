@@ -89,12 +89,21 @@ pub const HELIOS_NUMBERS: &[(&str, &str, f32)] = &[
 ];
 
 /// egui-pop's built-in themes and Helios's.
+///
+/// Parsed and checked once per process, then cloned: the built-in texts
+/// never change, and each shell (several in some tests) parsed them
+/// again.
 pub fn themes() -> Themes {
-    let mut themes = Themes::default();
-    for (name, text) in BUILT_IN {
-        themes.add_text(name, text).expect("built-in themes parse");
-    }
-    themes
+    static BUILT: std::sync::OnceLock<Themes> = std::sync::OnceLock::new();
+    BUILT
+        .get_or_init(|| {
+            let mut themes = Themes::default();
+            for (name, text) in BUILT_IN {
+                themes.add_text(name, text).expect("built-in themes parse");
+            }
+            themes
+        })
+        .clone()
 }
 
 /// The themes a user picks from: every theme known but egui-pop's bases,
