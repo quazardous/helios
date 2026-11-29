@@ -12,6 +12,8 @@
 //!   mirrored from and to `storage/verified`;
 //! - `rule` (a scope): a backup strategy, mirrored from and to
 //!   `storage/strategies`;
+//! - `node` (a vault id): a node's placement preference (`preferred`,
+//!   `normal`, `avoid`), mirrored from and to `storage/node_placement`;
 //! - `photo` (`<image>\t<vault id>`): a photo a node imported, with its
 //!   file's name, size and modification time, where its original is
 //!   (`node`, `support`, `path`) and its thumbnail object's hash.
@@ -57,7 +59,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use helios_core::ContentHash;
 use helios_vault::shared::{DOCS, JOURNAL, STATE, STATE_KEY, SharedTx, THUMBS};
 use helios_vault::storage::{
-    STRATEGIES, STRATEGY_FORMAT, VERIFIED, VOLUME_FORMAT, VOLUMES, VolumeId,
+    NODE_PLACEMENT, STRATEGIES, STRATEGY_FORMAT, VERIFIED, VOLUME_FORMAT, VOLUMES, VolumeId,
 };
 use helios_vault::{Image, ImageId, Location, Presence, Store, Vault};
 use serde_json::{Map, Value, json};
@@ -75,6 +77,8 @@ pub const COPY: &str = "copy";
 pub const RULE: &str = "rule";
 /// A photo record.
 pub const PHOTO: &str = "photo";
+/// A node's placement preference.
+pub const NODE: &str = "node";
 
 /// The prefix of a location on another node: `helios-node:<vault id>/…`.
 pub const REMOTE: &str = helios_vault::REMOTE;
@@ -261,7 +265,7 @@ pub fn follow_link<S: Store>(
 }
 
 /// The place a file on node `vault_id` has here.
-fn remote_path(vault_id: &str, support: &str, path: &str) -> PathBuf {
+pub(crate) fn remote_path(vault_id: &str, support: &str, path: &str) -> PathBuf {
     PathBuf::from(format!("{REMOTE}{vault_id}/{support}/{path}"))
 }
 
@@ -300,6 +304,9 @@ fn current<S: Store>(
                 (COPY.to_string(), key, json!({ "verified_at": at })),
             );
         }
+    }
+    for (node, doc) in tx.documents(NODE_PLACEMENT)? {
+        docs.insert(doc_key(NODE, &node), (NODE.to_string(), node, doc));
     }
     for (scope, doc) in tx.documents(STRATEGIES)? {
         docs.insert(
@@ -549,6 +556,7 @@ fn mirror<S: Store>(
             doc["format"] = json!(STRATEGY_FORMAT);
             tx.set(STRATEGIES, key, Some(&doc))
         }
+        NODE => tx.set(NODE_PLACEMENT, key, (!value.is_null()).then_some(value)),
         PHOTO => {
             if !value.is_null() {
                 after.push(After::Photo(value.clone()));

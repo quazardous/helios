@@ -29,6 +29,7 @@ pub mod node_quit;
 pub mod nodes;
 pub mod objects;
 pub mod phases;
+pub mod placement;
 pub mod promises;
 pub mod quit;
 pub mod reads;

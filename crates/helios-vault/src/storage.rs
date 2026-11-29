@@ -125,6 +125,9 @@ pub const STRATEGIES: &str = "storage/strategies";
 
 /// The namespace of the copies verified by hash, one document per image.
 pub const VERIFIED: &str = "storage/verified";
+/// Each node's placement preference (`preferred`, `normal`, `avoid`), by
+/// vault id: library-wide, exchanged between nodes like the supports.
+pub const NODE_PLACEMENT: &str = "storage/node_placement";
 
 /// The strategy format this Helios writes.
 pub const STRATEGY_FORMAT: u64 = 1;
