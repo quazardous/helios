@@ -62,6 +62,7 @@ pub use helios_node_core::nodes;
 pub use helios_node_core::objects;
 /// Durable handles to long work's results (`helios_node_core::promises`).
 pub use helios_node_core::promises;
+pub use helios_node_core::shared;
 pub mod caps;
 pub mod mcp;
 pub mod reset_cli;

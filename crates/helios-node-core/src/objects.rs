@@ -20,6 +20,11 @@
 //!   first `{ready, offset}` (or a refusal, or `{already, location}`),
 //!   then, once the bytes are in, `{verified, location}` or a refusal.
 //! - `objects.get` `{hash, offset}` → `{size, offset, length}` + bytes.
+//!   Besides the photos' copies, it serves the thumbnail objects this
+//!   node publishes (`crate::shared`).
+//! - `library.exchange` `{library_id, from, seen, changes}` →
+//!   `{library_id, vault_id, seen, changes, more}`: the shared library's
+//!   documents ([`crate::shared`]), both ways, in one line each.
 //!
 //! **Where a put lands.** `support` is one of this node's own volumes,
 //! plugged in, strongly identified and writable by Helios
@@ -303,6 +308,7 @@ impl<S: Store> Shared<S> {
             HAVE => self.have(header).map(Some),
             PUT => self.put(header, io),
             GET => self.get(header, io.get_mut()),
+            crate::shared::EXCHANGE => crate::shared::answer(&self.vault, header).map(Some),
             other => Err(Refused::new("op", format!("no object verb `{other}`"))),
         }
     }
@@ -313,9 +319,12 @@ impl<S: Store> Shared<S> {
             .vault
             .locations(id)
             .map_err(|e| Refused::new("vault", e))?;
-        Ok(locations
+        let copy = locations
             .into_iter()
-            .find(|l| l.present() && l.path.is_file()))
+            .find(|l| l.present() && l.path.is_file());
+        Ok(copy.or_else(|| {
+            crate::shared::thumb_file(&self.vault, id).map(|path| Location::seen(path, 0, 0, 0))
+        }))
     }
 
     fn have(&self, header: &Value) -> Result<Value, Refused> {
@@ -719,6 +728,18 @@ pub fn have(
         header["support"] = json!(support);
     }
     write_line(io.get_mut(), &header)?;
+    answer(&mut io)
+}
+
+/// A `library.exchange` over `link`: its `header` (op, token and body
+/// in one line), the node's answer.
+///
+/// # Errors
+/// The node cannot be reached, or refused (code `library` for another
+/// library).
+pub fn exchange(link: &dyn Link, header: &Value) -> Result<Value, Refused> {
+    let mut io = connect(link)?;
+    write_line(io.get_mut(), header)?;
     answer(&mut io)
 }
 

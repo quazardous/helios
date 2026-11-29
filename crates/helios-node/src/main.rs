@@ -2541,7 +2541,13 @@ fn serve(args: &Args, stopper: &Stopper) -> ExitCode {
             .and_then(|s| s.parse::<u64>().ok())
             .unwrap_or(30);
         if every > 0 {
-            helios_node::nodes::watch(importer.vault(), std::time::Duration::from_secs(every));
+            helios_node::nodes::watch(
+                importer.vault(),
+                std::time::Duration::from_secs(every),
+                args.vault
+                    .as_deref()
+                    .map(helios_node_core::shared::thumbs_dir),
+            );
         }
     }
     // The photos' bytes, for the nodes paired with this one, on a socket

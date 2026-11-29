@@ -60,6 +60,7 @@ pub mod rotation;
 pub mod rules;
 mod rules_text;
 pub mod settings;
+pub mod shared;
 pub mod sightings;
 pub mod snapshots;
 pub mod stacks;
