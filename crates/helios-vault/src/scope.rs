@@ -417,7 +417,7 @@ mod tests {
         let mut out = Vec::new();
         let mut dirs: Vec<(String, PathBuf)> = std::fs::read_dir(&crates)
             .unwrap()
-            .filter_map(|d| d.ok())
+            .filter_map(Result::ok)
             .map(|d| {
                 (
                     d.file_name().to_string_lossy().into_owned(),
@@ -430,7 +430,7 @@ mod tests {
         for (krate, dir) in dirs {
             let mut stack = vec![dir];
             while let Some(dir) = stack.pop() {
-                for entry in std::fs::read_dir(&dir).unwrap().filter_map(|d| d.ok()) {
+                for entry in std::fs::read_dir(&dir).unwrap().filter_map(Result::ok) {
                     let path = entry.path();
                     if path.is_dir() {
                         stack.push(path);
@@ -551,13 +551,11 @@ mod tests {
                         if !constant {
                             continue;
                         }
-                        match resolve(krate, path, last) {
-                            Some(v) => v,
-                            None => {
-                                unresolved.push(format!("{}: {arg}", path.display()));
-                                continue;
-                            }
-                        }
+                        let Some(v) = resolve(krate, path, last) else {
+                            unresolved.push(format!("{}: {arg}", path.display()));
+                            continue;
+                        };
+                        v
                     };
                     out.insert(format!("{prefix}{name}"), path.display().to_string());
                 }
@@ -572,6 +570,15 @@ mod tests {
 
     #[test]
     fn every_namespace_the_code_names_is_declared() {
+        // Checked last, the other way: a declared namespace the code no longer names is
+        // stale. These few are written through an argument the scan does
+        // not follow (a variable, a tuple constant).
+        const PASSED_AS_ARGUMENTS: &[&str] = &[
+            "calibration/profiles",
+            "calibration/defaults",
+            "look/defaults",
+            "library/cull",
+        ];
         let found = namespaces_in_code();
         // The guard reads something: a scan that finds nothing proves nothing.
         assert!(found.contains_key("library/collections"), "{found:#?}");
@@ -585,15 +592,6 @@ mod tests {
             missing.is_empty(),
             "vault namespaces with no scope: {missing:#?}\n{HOW}"
         );
-        // The other way: a declared namespace the code no longer names is
-        // stale. These few are written through an argument the scan does
-        // not follow (a variable, a tuple constant).
-        const PASSED_AS_ARGUMENTS: &[&str] = &[
-            "calibration/profiles",
-            "calibration/defaults",
-            "look/defaults",
-            "library/cull",
-        ];
         let stale: Vec<_> = SCOPES
             .iter()
             .filter(|e| e.kind == Kind::Namespace)
