@@ -1,0 +1,41 @@
+# A headless Helios node (docs/nas.md), installed disabled:
+#   sudo systemctl enable --now helios-node
+# Paths it may write are listed in ReadWritePaths: add your library root
+# and every backup support of /etc/helios/node.toml there, with
+#   sudo systemctl edit helios-node
+# ([Service] then ReadWritePaths=/srv/photos/library /mnt/backup).
+[Unit]
+Description=Helios headless node
+Documentation=https://github.com/quazardous/helios/blob/main/docs/nas.md
+After=network-online.target local-fs.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=helios
+Group=helios
+ExecStart=/usr/bin/helios-node --config /etc/helios/node.toml
+Restart=on-failure
+RestartSec=10s
+# A NAS serves files first: Helios takes what is left.
+Nice=10
+IOSchedulingClass=idle
+# /var/lib/helios (the example library root), created for the helios user.
+StateDirectory=helios
+StateDirectoryMode=0750
+RuntimeDirectory=helios
+RuntimeDirectoryMode=0750
+ProtectSystem=strict
+ReadWritePaths=/var/lib/helios
+ProtectHome=read-only
+PrivateTmp=true
+NoNewPrivileges=true
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+RestrictSUIDSGID=true
+LockPersonality=true
+UMask=0027
+
+[Install]
+WantedBy=multi-user.target

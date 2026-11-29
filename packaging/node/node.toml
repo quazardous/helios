@@ -1,0 +1,49 @@
+# The headless Helios node's setup, read by helios-node.service
+# (helios-node --config /etc/helios/node.toml). Every key and its flag are
+# in docs/cli.md, "Running a headless node from a config file"; installing
+# on a NAS is in docs/nas.md. Check it with:
+#   sudo -u helios helios-node --config /etc/helios/node.toml --print-config
+#
+# Any folder the node writes to (the library root, each support) must also
+# be in the service's ReadWritePaths (systemctl edit helios-node), and be
+# writable by the helios user.
+
+# The vault (library.helios) and imported copies live here; created on
+# the first run.
+library_root = "/var/lib/helios/library"
+
+# Declared folders, scanned and imported by the node, never written: in
+# place (the photos stay where they are, the default) or copied into the
+# library root (import = "copy").
+# [[folders]]
+# path = "/srv/photos/archive"
+#
+# [[folders]]
+# path = "/srv/photos/incoming"
+# import = "copy"
+
+# How the scan runs: one at start, then every `every` (or "off"), and a
+# watch that imports a new file once it has settled.
+# [scan]
+# every = "6h"
+# watch = true
+
+# Where the node listens. The default is a socket under the library root
+# (node.sock); reach it from a PC over SSH. tcp:// takes a loopback address
+# only. tls://HOST:PORT (a port opened to the network, the node's
+# certificate pinned at pairing) is refused by this release: it comes with
+# the TLS transport.
+# listen = "/run/helios/node.sock"
+# listen = "tls://0.0.0.0:7879"
+
+# Places the node may write backup copies to; each must exist.
+# [[supports]]
+# path = "/mnt/backup"
+# role = "backup"        # backup, archive or none
+# quota = "2TB"          # how much Helios may fill
+# class = "protected"    # unsafe, normal (the default) or protected (RAID, ZFS)
+# preferred = true
+
+# The global settings layer, as --global would load it.
+# [settings]
+# "system.scheduler.workers" = 2
