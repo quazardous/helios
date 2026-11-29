@@ -2850,11 +2850,14 @@ gui-library-offline-on = Sur { $volume }, vu pour la dernière fois le { $date }
 
 gui-library-offline-unknown = Sur un disque qui n’est pas branché
 
+gui-library-node-offline-since = Sur { $node }, hors ligne depuis { $time }
+
+gui-library-disk-unplugged = Sur { $disk }, débranché
+
 gui-library-missing-note = Manquante : son fichier n’est plus où il était, et aucune autre copie n’est connue
 
 gui-library-plug-in = Branchez { $volume } pour ouvrir cette photo (vu pour la dernière fois le { $date } sur { $node })
 
-gui-library-badge-offline = hors ligne
 gui-library-badge-quick = rapide
 
 gui-library-cannot-open = La bibliothèque ne peut pas être ouverte : { $error }

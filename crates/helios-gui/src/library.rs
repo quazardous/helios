@@ -448,6 +448,10 @@ pub struct Entry {
     /// The volume an offline copy is on (its id), to say which one to
     /// plug in.
     pub offline_on: Option<String>,
+    /// The node its copies are on, when it is offline because that node
+    /// is not reached (not a disk unplugged here): its name and when it
+    /// was last reached.
+    pub offline_node: Option<NodeNote>,
     /// When its file was found changed by another application (seconds
     /// since 1970), until the user acknowledges it: a badge in the grid.
     pub changed_outside: Option<u64>,
@@ -474,6 +478,103 @@ pub struct Entry {
     pub aperture: Option<f64>,
     pub shutter: Option<f64>,
     pub iso: Option<f64>,
+}
+
+/// Another node as the library names it: its name, and when it was last
+/// reached (milliseconds since the epoch, the known node's `last_seen`
+/// that `nodes.list` answers).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct NodeNote {
+    pub name: String,
+    pub last_seen: Option<u64>,
+}
+
+/// Why a photo's copies are not at hand: on another node not reached,
+/// or on a disk of this node not plugged in.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Absence {
+    NodeOffline,
+    Unplugged,
+}
+
+impl Absence {
+    /// The registry icon that tells it: a struck cloud for a node (as the
+    /// viewport's notice, [`crate::remote_original::OFFLINE_ICON`]), the
+    /// plugs for a disk (as the import window's volumes).
+    pub fn icon(self) -> &'static str {
+        match self {
+            Self::NodeOffline => crate::remote_original::OFFLINE_ICON,
+            Self::Unplugged => "phosphor:plugs",
+        }
+    }
+}
+
+/// Why an offline photo is not at hand.
+pub fn absence_of(entry: &Entry) -> Absence {
+    if entry.offline_node.is_some() {
+        Absence::NodeOffline
+    } else {
+        Absence::Unplugged
+    }
+}
+
+/// What an offline photo's symbol says (its tooltip and accessible name):
+/// "On cloudy, offline since 17:42" for a node not reached, "On Ann's
+/// disk, unplugged" for a disk; `volume`: the disk it names, when known.
+pub fn absence_message(entry: &Entry, volume: Option<&VolumeNote>) -> Message {
+    if let Some(node) = &entry.offline_node {
+        return match node.last_seen {
+            Some(ms) => Message::new(
+                "gui-library-node-offline-since",
+                "On { $node }, offline since { $time }",
+            )
+            .with("node", node.name.clone())
+            .with("time", seen_text(ms)),
+            None => Message::new("gui-remote-offline", "On { $node }, offline")
+                .with("node", node.name.clone()),
+        };
+    }
+    let disk = volume
+        .map(|v| v.name.clone())
+        .or_else(|| entry.offline_on.clone());
+    match disk {
+        Some(disk) => {
+            Message::new("gui-library-disk-unplugged", "On { $disk }, unplugged").with("disk", disk)
+        }
+        None => Message::new(
+            "gui-library-offline-unknown",
+            "On a disk that is not plugged in",
+        ),
+    }
+}
+
+/// When a node was last reached, short and in the system's time zone:
+/// its time (`17:42`) today, its day (`2026-11-28`) before.
+pub fn seen_text(ms: u64) -> String {
+    seen_text_in(ms, chrono::Utc::now(), &chrono::Local)
+}
+
+/// [`seen_text`] as of `now` in time zone `tz`.
+pub fn seen_text_in<Tz: chrono::TimeZone>(
+    ms: u64,
+    now: chrono::DateTime<chrono::Utc>,
+    tz: &Tz,
+) -> String
+where
+    Tz::Offset: std::fmt::Display,
+{
+    let Some(at) = i64::try_from(ms)
+        .ok()
+        .and_then(chrono::DateTime::from_timestamp_millis)
+    else {
+        return "?".into();
+    };
+    let (at, now) = (at.with_timezone(tz), now.with_timezone(tz));
+    if at.date_naive() == now.date_naive() {
+        at.format("%H:%M").to_string()
+    } else {
+        at.format("%Y-%m-%d").to_string()
+    }
 }
 
 /// A volume as the library names it: its name, and when and on which
@@ -2256,7 +2357,9 @@ pub fn srgb(small: &Image) -> ColorImage {
 
 /// The badges' words for an image not at hand, translated.
 struct PresenceWords {
-    offline: String,
+    /// The context the per-photo words (where an offline copy is) are
+    /// translated in.
+    ctx: egui::Context,
     missing: String,
     backed_up: String,
     short: String,
@@ -2274,7 +2377,7 @@ struct PresenceWords {
 impl PresenceWords {
     fn of(ctx: &egui::Context) -> Self {
         Self {
-            offline: crate::i18n::text(ctx, Message::new("gui-library-badge-offline", "offline")),
+            ctx: ctx.clone(),
             missing: crate::i18n::text(ctx, Message::new("gui-library-badge-missing", "missing")),
             backed_up: crate::i18n::text(
                 ctx,
@@ -2336,6 +2439,8 @@ struct Items<'a> {
     quick: &'a HashSet<String>,
     /// How many heads the photos with more than one have.
     heads: &'a HashMap<String, usize>,
+    /// The volumes the vault knows: the disk an offline photo names.
+    volumes: &'a HashMap<String, VolumeNote>,
 }
 
 impl Items<'_> {
@@ -2383,10 +2488,15 @@ impl LibraryItems<String> for Items<'_> {
         // Not at hand: on a disk not plugged in, or gone.
         match entry.presence {
             helios_vault::Presence::Present => {}
+            // A symbol for where it is, named for its tooltip: a node
+            // not reached, or a disk not plugged in.
             helios_vault::Presence::Offline => {
-                badges.push(
-                    Badge::icon("phosphor:plugs", &self.words.offline).tone(BadgeTone::Warning),
-                );
+                let volume = entry
+                    .offline_on
+                    .as_deref()
+                    .and_then(|v| self.volumes.get(v));
+                let said = crate::i18n::text(&self.words.ctx, absence_message(entry, volume));
+                badges.push(Badge::icon(absence_of(entry).icon(), said).tone(BadgeTone::Warning));
             }
             helios_vault::Presence::Missing => {
                 badges.push(
@@ -3103,6 +3213,9 @@ impl Library {
     pub fn presence_note(&self, id: &str) -> Option<Message> {
         match self.entry(id)?.presence {
             helios_vault::Presence::Present => None,
+            helios_vault::Presence::Offline if self.entry(id)?.offline_node.is_some() => {
+                Some(absence_message(self.entry(id)?, None))
+            }
             helios_vault::Presence::Offline => Some(match self.offline_volume(id) {
                 Some(v) => {
                     let (date, node) = v.seen();
@@ -3149,6 +3262,16 @@ impl Library {
     /// and its culling measures (soft focus, blown highlights, crushed
     /// shadows) once measured.
     pub fn badges_of(&self, ctx: &egui::Context, id: &str) -> Vec<String> {
+        self.badge_marks_of(ctx, id)
+            .into_iter()
+            .map(|(_, said)| said)
+            .collect()
+    }
+
+    /// [`Library::badges_of`] with the registry icon each is drawn as
+    /// (`None`: drawn as its text), for tests and agents to tell the
+    /// symbols apart.
+    pub fn badge_marks_of(&self, ctx: &egui::Context, id: &str) -> Vec<(Option<String>, String)> {
         let Some(&i) = self.index.get(id) else {
             return Vec::new();
         };
@@ -3163,11 +3286,12 @@ impl Library {
             backups: (self.backup_badges == Shown::Yes).then_some(&self.backups),
             quick: &self.quick_set,
             heads: &self.head_counts,
+            volumes: &self.volumes,
         };
         items
             .badges(0)
             .iter()
-            .map(|b| b.said().to_owned())
+            .map(|b| (b.icon.clone(), b.said().to_owned()))
             .collect()
     }
 
@@ -5285,6 +5409,7 @@ impl Library {
                 backups: (self.backup_badges == Shown::Yes).then_some(&self.backups),
                 quick: &self.quick_set,
                 heads: &self.head_counts,
+                volumes: &self.volumes,
             };
             let thumbs = Thumbs {
                 textures: &self.textures,
@@ -5659,6 +5784,7 @@ impl Library {
                 backups: (self.backup_badges == Shown::Yes).then_some(&self.backups),
                 quick: &self.quick_set,
                 heads: &self.head_counts,
+                volumes: &self.volumes,
             };
             let thumbs = Thumbs {
                 textures: &self.textures,
@@ -6388,5 +6514,22 @@ mod tests {
                 PathBuf::from("/p/c.jpg"),
             ]
         );
+    }
+}
+
+#[cfg(test)]
+mod seen_tests {
+    use super::seen_text_in;
+
+    #[test]
+    fn a_node_last_seen_today_says_its_time_and_before_today_its_day() {
+        let at = chrono::DateTime::parse_from_rfc3339("2026-11-29T17:42:10Z")
+            .unwrap()
+            .to_utc();
+        let ms = u64::try_from(at.timestamp_millis()).unwrap();
+        let later = at + chrono::Duration::hours(2);
+        assert_eq!(seen_text_in(ms, later, &chrono::Utc), "17:42");
+        let tomorrow = at + chrono::Duration::days(1);
+        assert_eq!(seen_text_in(ms, tomorrow, &chrono::Utc), "2026-11-29");
     }
 }

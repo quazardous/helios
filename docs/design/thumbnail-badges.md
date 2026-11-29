@@ -56,7 +56,9 @@ same overlays.
 | rating | 5 stars, empty stars on hover, clickable | bottom left | same |
 | stack | pill with count and chevron, clickable (expand / collapse) | top left, under the flag | `Entry::stack`, from the read |
 | RAW | text pill | bottom right row | file extension (`helios_load::Kind::of`), no I/O |
-| offline / missing | text pill, warning / danger | bottom right row | `Entry::presence`, from the read; hover tooltip (where the photo was last seen) by `presence_hover` |
+| offline: a node not reached | icon (`phosphor:cloud-slash`), warning, named "On cloudy, offline since 17:42" (its tooltip and accessible name) | bottom right row | `Entry::offline_node`: the offline copy's place on another node (`helios-node:<vault id>/…`), named and dated from `nodes.list` (the known node's `last_seen`), read once per library read |
+| offline: a disk unplugged | icon (`phosphor:plugs`), warning, named "On Ann's disk, unplugged" | bottom right row | `Entry::offline_on`, the volume named from the volumes storage read |
+| missing | icon (`phosphor:link-break`), danger | bottom right row | `Entry::presence`, from the read; hover tooltip by `presence_hover` |
 | changed outside | text pill, info | bottom right row | `Entry::changed_outside`, from the read |
 | quick (quick collection) | text pill, info | bottom right row | `quick_set`, held in memory |
 | N versions | text pill, info | bottom right row | `head_counts`, one scan per refresh (`set_heads`) |
