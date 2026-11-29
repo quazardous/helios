@@ -4476,17 +4476,30 @@ fn vfolder_changes_are_undone_and_redone<S: Store>(s: S) {
     let gone = v.delete_vfolder(a.id, true).unwrap();
     assert_eq!(v.vfolder_tree().unwrap().at("B/A"), None);
     let back = v.revert(&gone).unwrap();
-    assert_eq!(back.changed, 3);
+    // Folder rows and links are not images: counted apart.
+    assert_eq!(
+        (back.changed, back.kept, back.folders, back.folders_kept),
+        (0, 0, 3, 0),
+        "two links and the folder: {back:?}"
+    );
     assert_eq!(vfolder_ids(&v, "B/A", false), vec![id(1), id(2)]);
     v.replay(&gone).unwrap();
     v.revert(&gone).unwrap();
     // A link taken out since stays out when the add is undone: kept.
     v.remove_from_vfolder(a.id, &[id(2)]).unwrap();
     let kept = v.revert(&added).unwrap();
-    assert_eq!((kept.changed, kept.kept), (1, 1));
+    assert_eq!(
+        (kept.changed, kept.kept, kept.folders, kept.folders_kept),
+        (0, 0, 1, 1),
+        "{kept:?}"
+    );
     v.revert(&moved).unwrap();
     let undone = v.revert(&made).unwrap();
-    assert_eq!(undone.changed, 1);
+    assert_eq!(
+        (undone.changed, undone.folders, undone.folders_kept),
+        (0, 1, 0),
+        "{undone:?}"
+    );
     assert_eq!(v.vfolder_tree().unwrap().at("A"), None);
 }
 
