@@ -1279,6 +1279,10 @@ impl Shell {
         // newest step of another; with the focus nowhere such, to the one
         // focused last (`crate::history`).
         egui_pop::api::history::set_routing(app.handle(), egui_pop::api::history::Routing::Focus);
+        // #5258 R7: changes to the same module amend the photo's open
+        // step until something seals it (darktable's model); Commit
+        // (`photo.commit`) seals it by hand.
+        lock(&values).set_amend(true);
         // The viewport engine and its render cache: one per process, every
         // window's viewport renders on it.
         let engine = crate::viewport::engine();
@@ -3151,6 +3155,21 @@ impl Shell {
                     "Preferences",
                 ),
                 move |_, _| Ok(lock(&view).clone()),
+            )
+            .expect("shell commands are declared once");
+        // `photo.commit` seals the open step at once, not at the next
+        // frame: a write made right after it (a script, an agent's
+        // batch) is then a step of its own, and the reply says whether a
+        // step was open (#5258 R7).
+        let values = w.values.clone();
+        registry
+            .register(
+                CommandSpec::new(
+                    "photo.commit",
+                    "Commit the photo's open step: the next change, even to the same module, is a new undo step (changes to the same module amend the open step until then)",
+                    "Values",
+                ),
+                move |_, _| Ok(json!({ "sealed": lock(&values).seal() })),
             )
             .expect("shell commands are declared once");
         let (q, later) = (w.queue.clone(), w.later.clone());
