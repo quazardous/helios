@@ -2566,7 +2566,6 @@ gui-rule-field-imported = import date
 gui-rule-field-iso = ISO
 
 gui-rule-field-keyword = keyword
-gui-rule-field-vfolder = virtual folder
 
 gui-rule-field-label = colour label
 
@@ -2587,6 +2586,8 @@ gui-rule-field-tag = tag
 gui-rule-field-text = name or tag
 
 gui-rule-field-title = title
+
+gui-rule-field-vfolder = virtual folder
 
 gui-rule-high-name = Second value
 
