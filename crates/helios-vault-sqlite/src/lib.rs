@@ -1894,7 +1894,7 @@ impl Store for SqliteStore {
             .collect::<Result<Vec<_>, _>>()
             .map_err(err)?;
         rows.into_iter()
-            .map(|(f, p)| Ok((f as u64, ImageId::from_hex(&p).map_err(|e| e.to_string())?)))
+            .map(|(f, p)| Ok((f as u64, ImageId::from_hex(&p)?)))
             .collect()
     }
 

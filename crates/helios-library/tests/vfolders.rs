@@ -71,7 +71,7 @@ fn an_import_places_each_photo_in_the_folder_mirroring_its_own() {
     let alone = p.0.join("alone.png");
     picture(&alone, 4);
     let vault = Vault::new(MemoryStore::default());
-    let jobs = Jobs::new(Default::default());
+    let jobs = Jobs::new(std::sync::Arc::default());
     let report = import::import(
         &vault,
         &jobs,
