@@ -226,6 +226,22 @@ fn until(h: &mut H<'_>, what: &str, done: impl Fn(&H<'_>) -> bool) {
     panic!("never got there: {what}");
 }
 
+/// Steps frames until the Settings app's reads have landed and the
+/// frames have settled, for ten seconds at most. A read answers on its
+/// own thread: one landing in the middle of a bare `h.run()` asks for
+/// more frames than its step budget, a race the host's load decides.
+fn settle_reads(h: &mut H<'_>) {
+    let deadline = Instant::now() + Duration::from_secs(10);
+    loop {
+        let idle = reads(h).in_flight() == 0;
+        if h.try_run().is_ok() && idle && reads(h).in_flight() == 0 {
+            return;
+        }
+        assert!(Instant::now() < deadline, "the reads never settled");
+        std::thread::sleep(Duration::from_millis(10));
+    }
+}
+
 fn known(vault: &Vault<SqliteStore>, id: &str) -> Volume {
     registry::known(vault)
         .unwrap()
@@ -434,7 +450,7 @@ fn the_backup_wizard_sets_up_the_strategy() {
     assert!(h.get_by_label("Next").accesskit_node().is_disabled());
     let state = |h: &mut H<'_>, cmd: &str, args: serde_json::Value| {
         let out = run(h, cmd, args);
-        h.run();
+        settle_reads(h);
         out
     };
     assert_eq!(

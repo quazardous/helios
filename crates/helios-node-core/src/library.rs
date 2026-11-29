@@ -1945,6 +1945,7 @@ mod tests {
             json!({ "id": "1700000000000-42-0" }),
             json!({}),
             json!({}),
+            json!({}),
             json!({ "volume": { "id": "uuid:a", "name": "Backup" } }),
             json!({ "volume": { "id": "label:B" }, "mount": "/media/b", "library": "/photos" }),
             json!({ "strategy": null }),
