@@ -1,0 +1,18 @@
+[package]
+name = "helios-scenario-runner"
+description = "Helios's live scenario runner (the `scenarios` binary): egui-pop's scenario command line, in a crate of its own so the box builds it without helios-gui's test dependencies"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+publish = false
+
+[[bin]]
+name = "scenarios"
+path = "src/main.rs"
+
+[dependencies]
+egui-pop-test.workspace = true
+
+[lints]
+workspace = true

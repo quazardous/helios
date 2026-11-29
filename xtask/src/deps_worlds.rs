@@ -165,6 +165,8 @@ const NAMED: &[(&str, World)] = &[
     ("helios-i18n-extract", World::DevTool),
     // egui_hud's bench, on Helios's controls.
     ("helios-controls-gallery", World::DevTool),
+    // The live scenario runner, for the box's `journey` and `scenarios`.
+    ("helios-scenario-runner", World::DevTool),
     ("xtask", World::DevTool),
 ];
 
