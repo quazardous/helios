@@ -22,9 +22,12 @@ Scenario(
         Expect(Tree(has: (role: "Button", label: "Import $count"))),
         Shot("picked"),
         Ui(Click(role: "Button", label: "Import $count")),
-        Wait(Event("job.finished")),
+        // The window's import runs as the node's promise, not a job: its
+        // end is the Library's `helios.library.imported` (as in the
+        // journey's import step).
+        Wait(Event("helios.library.imported")),
         Wait(Settled),
-        Expect(Journal(has: "job.finished", data: { "kind": "import" })),
+        Expect(Journal(has: "helios.library.imported")),
         Expect(Value("helios.library.count", 4)),
         Expect(NoError),
         Shot("imported"),

@@ -9,7 +9,9 @@ Python that has the wbox library:
 
 For each scenario file (`*.ron`), a world of its own: a throwaway
 library (`--vault`), a workspace, a configuration with the first-run
-questions answered, and a folder of known photos (the plugin tests'
+questions answered (the pointer notice in its settings, the setup
+wizard given a throwaway library folder over the socket before the
+scenario starts), and a folder of known photos (the plugin tests'
 JPEG fixtures and a synthetic picture). `helios-gui` starts in its own
 compositor with its agent socket on and writable (`EGUI_POP_AGENT_SOCKET`,
 `HELIOS_AGENT_PRESET=scenario+private`, the runner's token in
@@ -107,7 +109,7 @@ def config(name: str, screen: str) -> dict:
 def world(work: Path) -> dict:
     """A throwaway library, workspace, configuration and photos folder."""
     shutil.rmtree(work, ignore_errors=True)
-    for d in ("config", "workspace", "photos", "state", "agent"):
+    for d in ("config", "workspace", "photos", "state", "agent", "library-folder"):
         (work / d).mkdir(parents=True)
     # The agent socket's folder must be private.
     os.chmod(work / "agent", 0o700)
@@ -137,7 +139,52 @@ def world(work: Path) -> dict:
         "image": image,
         "count": sum(1 for _ in photos.iterdir()),
         "socket": work / "agent" / "helios.sock",
+        "library_folder": work / "library-folder",
     }
+
+
+def command(sock: Path, cmd: str, args: dict, token: str = TOKEN) -> dict:
+    """Runs the command `cmd` over the agent socket: its JSON-RPC answer."""
+    request = {
+        "jsonrpc": "2.0",
+        "id": 1,
+        "method": "call",
+        "params": {"collector": "commands", "action": "run", "args": {"id": cmd, "args": args}},
+    }
+    with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as s:
+        s.settimeout(10)
+        s.connect(str(sock))
+        say_hello(s, token)
+        s.sendall((json.dumps(request) + "\n").encode())
+        return read_line(s)
+
+
+def answer_first_run(sock: Path, folder: Path, within: float = 90.0) -> str:
+    """Answers the first-run setup as a user does: its wizard given
+    `folder` as the library folder, then finished. A fresh library has no
+    library folder, so helios-gui starts on that wizard, a focus screen
+    over the whole main window; the scenarios start where a set-up user
+    does. Retried until helios-gui listens and the wizard is open, at
+    most `within` seconds; `ok`, else why not."""
+    steps = [
+        ("admin.wizard.set", {"key": "library.folder", "value": str(folder)}),
+        ("admin.wizard.finish", {}),
+    ]
+    deadline = time.monotonic() + within
+    why = "not tried"
+    while steps and time.monotonic() < deadline:
+        cmd, args = steps[0]
+        try:
+            answer = command(sock, cmd, args)
+            result = answer.get("result")
+            if "error" not in answer and isinstance(result, dict) and result.get("ok", True):
+                steps.pop(0)
+                continue
+            why = f"{cmd}: {json.dumps(answer.get('error') or result)}"
+        except (OSError, RuntimeError, ValueError) as exc:
+            why = f"{cmd}: {exc}"
+        time.sleep(0.5)
+    return "ok" if not steps else f"not answered within {within:.0f} s: {why}"
 
 
 def quit_app(sock: Path, proc, within: float = 10.0, token: str = TOKEN) -> str:
@@ -204,6 +251,10 @@ def run_one(args, scenario: Path) -> dict:
         }
         entry["launch"] = comp.launch(cmd, env)
         if "error" in entry["launch"]:
+            entry["passed"] = False
+            return entry
+        entry["first_run"] = answer_first_run(w["socket"], w["library_folder"])
+        if entry["first_run"] != "ok":
             entry["passed"] = False
             return entry
         runner = [
