@@ -126,6 +126,7 @@ pub fn registry() -> &'static Registry {
             .iter()
             .flat_map(|set| set())
             .chain(crate::library::specs())
+            .chain(crate::nodes::specs())
             .chain(crate::cursor::specs())
             .chain(crate::promises::specs())
             .chain(crate::calibrate::profile_specs())
@@ -263,6 +264,7 @@ mod tests {
             .map(|s| s.id.as_str())
             .filter(|id| {
                 !crate::library::handles(id)
+                    && !crate::nodes::handles(id)
                     && !crate::cursor::handles(id)
                     && !crate::promises::handles(id)
                     && !crate::calibrate::PROFILE_IDS.contains(id)
@@ -312,6 +314,7 @@ mod tests {
             .iter()
             .flat_map(|set| set())
             .chain(crate::library::specs())
+            .chain(crate::nodes::specs())
             .chain(crate::cursor::specs())
             .chain(crate::promises::specs())
             .chain(crate::calibrate::profile_specs())

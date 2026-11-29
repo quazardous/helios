@@ -974,6 +974,49 @@ origin, the bus event of a change). `Client::call` returns at once with a
 with every call. Windows named pipes are not served yet: there the
 endpoints are loopback TCP behind the token.
 
+## Linking a NAS node over SSH
+
+A node knows other nodes, kept in its vault while they are offline
+(`nodes/known`): a name, how to reach it, the vault id it paired with,
+its version, its state (`online`, `offline`, `refused`), when it was
+last seen and the supports it published (none yet). A node is reached
+at its batch endpoint's Unix socket, here (`/path/to/batch.sock`) or on
+another machine through SSH: `ssh://[user@]host[:port]/path/to/batch.sock`.
+
+For SSH the node runs the system `ssh` (or the program `HELIOS_SSH`
+names) as `ssh -N -L <here.sock>:<there.sock> -o BatchMode=yes …`: the
+user's ssh config, keys and agent are used, Helios never sees nor keeps
+a password or a key, and ssh fails rather than ask. The forwarded socket
+lives in a folder only the node's user can read. The tunnel is kept
+between calls; one that fails is closed and opened again on the next
+ping.
+
+Pairing is done once. On the NAS, `nodes.pairing` answers its vault id
+and its pairing token. On the PC, `nodes.add` reaches the NAS, presents
+that token (`nodes.hello`, answered to the right token only), records
+the vault id it answers, and keeps the token in the vault's
+`nodes/secrets`, never listed and never sent to another node. Every
+later link checks both: a node answering another vault id is refused.
+
+```sh
+# On the NAS (its node serves /srv/photos/.helios/batch.sock):
+helios run nodes.pairing --node /srv/photos/.helios/batch.sock
+# On the PC:
+helios run nodes.add --vault library.db \
+  --json '{"name": "NAS", "reach": "ssh://photo@nas.example/srv/photos/.helios/batch.sock", "token": "…"}'
+helios run nodes.list --vault library.db
+helios run nodes.ping --vault library.db --param id=node-…
+```
+
+`nodes.ping` (`id`) answers `online`, `state`, `latency_ms`, `version`,
+`vault_id`, `last_seen` and, when not online, `reason`. A node with a
+vault pings every known node every 30 s (`HELIOS_NODES_PING_S`, `0` for
+only when asked), so each is seen going offline and coming back.
+`nodes.remove` (`id`) forgets a node, its token and its tunnel.
+
+Not yet: exchanging supports and moving objects between nodes
+([design/network-backup.md](design/network-backup.md), section 14).
+
 ## The older form
 
 A line without `"jsonrpc"` is the older protocol, answered as before:

@@ -866,6 +866,7 @@ mod control {
                 || BATCH_VERBS.contains(&verb)
                 || helios_node::library::handles(verb)
                 || helios_node::calibrate::handles(verb)
+                || helios_node::nodes::handles(verb)
         }
     }
 
@@ -1040,6 +1041,28 @@ mod control {
                 Err(e) => refused(None, &Message::plain(e)),
             };
             answer["command"] = json!(id);
+            return answer;
+        }
+        if helios_node::nodes::handles(id) {
+            node.bus.publish(SOURCE, None, &CommandRan { id, origin });
+            let Some(importer) = &node.importer else {
+                return refused(
+                    None,
+                    &Message::new(
+                        "node-command-needs-vault",
+                        "the node keeps no vault: start it with --vault",
+                    ),
+                );
+            };
+            let mut answer = match helios_node::nodes::run(importer.vault(), id, params) {
+                Ok(mut answer) => {
+                    answer["ok"] = json!(true);
+                    answer
+                }
+                Err(e) => refused(None, &Message::plain(e)),
+            };
+            answer["command"] = json!(id);
+            answer["origin"] = json!(origin);
             return answer;
         }
         if helios_node::library::handles(id) {
@@ -2509,6 +2532,17 @@ fn serve(args: &Args, stopper: &Stopper) -> ExitCode {
             return ExitCode::from(1);
         }
         stopper.rendezvous(path);
+    }
+    // The known nodes pinged on a period (`HELIOS_NODES_PING_S`, 30 s;
+    // 0: only when asked), so each is seen going offline and back.
+    if let Some(importer) = &node.importer {
+        let every = std::env::var("HELIOS_NODES_PING_S")
+            .ok()
+            .and_then(|s| s.parse::<u64>().ok())
+            .unwrap_or(30);
+        if every > 0 {
+            helios_node::nodes::watch(importer.vault(), std::time::Duration::from_secs(every));
+        }
     }
     if let Some(idle) = args.idle_exit {
         let promises = node.importer.as_ref().map(|i| i.promises().clone());
