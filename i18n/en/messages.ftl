@@ -869,6 +869,18 @@ gui-history-version-remove = Remove version
 
 gui-history-version-switch = Switch version
 
+gui-history-vfolder-add = Add photos to the folder “{ $name }”
+
+gui-history-vfolder-create = Make the folder “{ $name }”
+
+gui-history-vfolder-delete = Delete a folder
+
+gui-history-vfolder-move = Move the folder “{ $name }”
+
+gui-history-vfolder-remove = Take photos out of the folder “{ $name }”
+
+gui-history-vfolder-rename = Rename the folder to “{ $name }”
+
 gui-history-workshop-accept = Workshop “{ $name }”: a photo accepted
 
 gui-history-workshop-decide = Workshop “{ $name }”: a junction decided
@@ -1543,6 +1555,8 @@ gui-library-cull-unmeasured = not measured
 
 gui-library-culling-strip = Culling filmstrip
 
+gui-library-dates-none = No capture date read yet
+
 gui-library-delete-rejected = Delete Rejected…
 
 gui-library-disk-unplugged = On { $disk }, unplugged
@@ -1560,6 +1574,10 @@ gui-library-duplicate = Duplicate
 gui-library-duplicate-original = Duplicate Original
 
 gui-library-empty = No photos yet: import a card or a folder, or drop photos on the window
+
+gui-library-explorer-dates = Dates
+
+gui-library-explorer-physical = Physical
 
 gui-library-facet-backup = Backup
 
@@ -1872,6 +1890,8 @@ gui-library-version-copy = Copy
 gui-library-version-not-changed = The photo's versions were not changed: { $error }
 
 gui-library-versions-strip = Versions
+
+gui-library-vfolders-none = No folder yet
 
 gui-library-view = View as
 
