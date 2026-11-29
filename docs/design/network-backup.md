@@ -269,6 +269,63 @@ The declaration:
 A node that is not seen keeps counting until it is declared lost. After
 N days without a sighting, a warning says so.
 
+### What a lost node loses
+
+Losing a whole node must lose nothing of the vault but that node's own
+data. Every table and document namespace of the vault is classified
+once, in `helios_vault::scope::SCOPES`, as **library-wide** (replicated
+to the other nodes, backed up across them) or **node-local** (stays on
+its node, its loss accepted). Replication (sync.md) and the cross-node
+backup of the vault ask `helios_vault::scope::scope_of(name)` for a table
+or a document's namespace. A name nobody declared answers library-wide.
+
+Two guards keep the list whole. One opens a fresh SQLite vault with every
+migration applied and fails on a table with no scope, or on a declared
+table that no migration creates. The other reads every namespace the
+workspace's code writes and fails on one with no scope. A new table or
+namespace is added with its scope and a one-line reason; when unsure,
+library-wide.
+
+Per-machine settings (the GPU chosen, window layouts, local tool paths)
+and caches (thumbnails, previews) are not in the vault: they live in the
+node's own files, node-local by construction, rebuilt or set again.
+
+| Name | Kind | Scope | What it holds |
+|---|---|---|---|
+| `images` | table | library | photo records, Library flag |
+| `fields` | table | library | ratings, flags, labels, keywords, capture metadata |
+| `audit` | table | library | every field change: the library's history |
+| `versions` | table | library | edits and develop histories |
+| `photo_files` | table | library | the files of a photo (pairs, attachments) |
+| `sightings` | table | library | where each file is, by volume: copies, placement |
+| `folders` | table | library* | folders listed or forgotten by the user |
+| `documents` | table | per namespace | the container of the namespaces below |
+| `vault_state` | table | node | facts about this database file (clean shutdown) |
+| `library/collections`, `library/quick` | namespace | library* | albums, smart albums, quick collections |
+| `stacks`, `signals` | namespace | library | stacks and the import signals they come from |
+| `content`, `snapshots` | namespace | library | changed-outside content, edit snapshots |
+| `config` | namespace | library | user and project configuration layers |
+| `storage/volumes`, `storage/verified`, `storage/strategies` | namespace | library | supports, verified copies, backup rules |
+| `import/accounts`, `import/claims` | namespace | library | import accounts (no secrets), checked hashes |
+| `workshops/sessions`, `/books`, `/runs` | namespace | library | workshop records and decisions |
+| `calibration/profiles`, `/defaults`, `look/defaults` | namespace | library | camera profiles and looks |
+| `library/trash`, `/import/history`, `/decisions`, `/darktable-orphans`, `/meta` | namespace | library | trash jobs, import history, pending decisions, orphan sidecars, metadata templates |
+| `library/filters` | namespace | library* | pinned and recent filters |
+| `library/capture`, `library/cull` | namespace | library* | backfill progress (rebuildable) |
+| `extract/<extractor>` | family | library | extractor results kept on the photos |
+| `journal/<run>`, `workflow/<...>` | family | library* | workflow runs in progress, their records |
+| `library/settings` | namespace | node* | the library folder's absolute path here |
+| `node/promises`, `node/promise-sequence` | namespace | node | this node's long commands and their ids |
+
+`*` marks a doubtful case. By the rule, a doubtful case is library-wide
+unless noted. `folders` is partly a scan cache, but "forgotten" is the
+user's choice. The quick-collection target and the filters are UI habits
+a user expects on every machine. Backfill progress can be rebuilt, and
+replicating it does no harm. Another node may take over a workflow run in
+progress. `library/settings` is node-local because it holds an absolute
+path, which means nothing on another machine. It turns library-wide when
+the library folder becomes a volume and a relative path.
+
 ## 8. Decisions, not popups
 
 Background jobs do everything they can without asking. When a setting

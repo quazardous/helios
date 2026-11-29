@@ -59,6 +59,7 @@ pub mod read_order;
 pub mod rotation;
 pub mod rules;
 mod rules_text;
+pub mod scope;
 pub mod settings;
 pub mod shared;
 pub mod sightings;
