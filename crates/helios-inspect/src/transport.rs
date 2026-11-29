@@ -779,6 +779,7 @@ impl Write for Stream {
     }
 }
 
+#[cfg(unix)]
 fn read_answer(stream: impl Read) -> io::Result<Value> {
     let mut line = String::new();
     BufReader::new(stream).read_line(&mut line)?;

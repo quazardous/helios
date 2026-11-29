@@ -819,17 +819,20 @@ mod tests {
         );
         let unknown = client.request("export", json!({})).unwrap_err();
         assert_eq!(unknown.code, rpc::code::METHOD_NOT_FOUND);
+        // The list is the registry the service runs, whole and in order:
+        // derived from `specs`, so a module adding commands keeps it true.
         let commands = client.request("commands.list", json!({})).unwrap();
-        assert_eq!(
-            commands["commands"].as_array().unwrap().len(),
-            1 + library::IDS.len()
-                + cursor::IDS.len()
-                + promises::IDS.len()
-                + calibrate::specs().len()
-                + init::specs().len()
-                + reads::IDS.len()
-                + workshops::IDS.len()
-        );
+        let listed: Vec<&str> = commands["commands"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|c| c["id"].as_str().unwrap())
+            .collect();
+        let registry = specs();
+        let expected: Vec<&str> = registry.iter().map(|s| s.id.as_str()).collect();
+        assert_eq!(listed, expected);
+        let unique: std::collections::HashSet<&str> = listed.iter().copied().collect();
+        assert_eq!(unique.len(), listed.len(), "a command id is listed twice");
     }
 
     /// A window with one command that applies and one that does not.
