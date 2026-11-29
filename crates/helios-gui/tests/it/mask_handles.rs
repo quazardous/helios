@@ -259,6 +259,9 @@ fn circle_feather_drags_resets_wheels_and_escape_cancels() {
     assert!((f1 - (f0 + 30.0 * k)).abs() < 1.0, "{f0} → {f1}");
     assert_eq!(f(&h, "node/circle/radius"), r);
     assert_eq!(steps(&h), ["drag circle feather"]);
+    // The same drag again would amend that step (undo R7): sealed, so
+    // the next one is undone alone.
+    commit(&h);
     // Inside the radius: no feather, never a negative one.
     let from = handle(&h, "feather");
     let centre = handle(&h, "centre");
@@ -473,6 +476,13 @@ fn focus(h: &mut Harness<'_, Shell>, area: &str) {
     );
 }
 
+/// Seals the open step, as the Commit command does (`photo.commit`): two
+/// moves of the same handle are one gesture, which amends its own open
+/// step (undo R7), so a test that means a step per move commits between.
+fn commit(h: &Harness<'_, Shell>) {
+    h.state().values().lock().unwrap().seal();
+}
+
 fn key(h: &mut Harness<'_, Shell>, k: Key) {
     h.key_press(k);
     h.step();
@@ -501,6 +511,7 @@ fn a_focused_point_moves_by_arrow_and_one_undo_puts_x_and_y_back() {
     let (x0, y0) = (f(&h, "node/circle/x"), f(&h, "node/circle/y"));
     let n = steps(&h).len();
     key(&mut h, Key::ArrowRight);
+    commit(&h);
     key(&mut h, Key::ArrowDown);
     let (x1, y1) = (f(&h, "node/circle/x"), f(&h, "node/circle/y"));
     assert!(x1 > x0 && y1 > y0, "({x0}, {y0}) -> ({x1}, {y1})");
@@ -542,6 +553,7 @@ fn tab_walks_the_handles_and_plus_minus_step_a_radius() {
     key(&mut h, Key::Plus);
     let r1 = f(&h, "node/circle/radius");
     assert!(r1 > r0, "{r0} -> {r1}");
+    commit(&h);
     key(&mut h, Key::Minus);
     assert!(f(&h, "node/circle/radius") < r1);
     assert_eq!(steps(&h).len(), n + 2, "one undo step per key");
@@ -620,6 +632,7 @@ fn tab_reaches_a_path_point_an_arrow_moves_it_and_one_undo_puts_it_back() {
     );
     assert!(p1[2] > p0[2] && p1[4] > p0[4], "{p0:?} -> {p1:?}");
     assert_eq!(p1[6..], p0[6..], "the other points stay");
+    commit(&h);
     key(&mut h, Key::ArrowDown);
     let p2 = points(&h);
     assert!(p2[1] > p1[1], "{p1:?} -> {p2:?}");

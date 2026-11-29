@@ -574,6 +574,9 @@ fn a_held_arrow_steps_a_slider_as_one_undo_step() {
     };
     assert!(step > 0.0);
     settle(&mut h);
+    // The tap is a step of its own: a Commit seals it, which the run of
+    // the same arrow would amend (undo R7).
+    h.state().values().lock().unwrap().seal();
     let before = steps(&h).len();
     hold(&mut h, Key::ArrowRight, 9);
     assert!((f(&h, EV) - 11.0 * step).abs() < 1e-9, "{}", f(&h, EV));

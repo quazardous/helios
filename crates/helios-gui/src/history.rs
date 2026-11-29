@@ -59,7 +59,8 @@
 //!   a redo or a jump that walks a step made out of sight makes egui-pop
 //!   say "Undone in \<place\>", with Go there.
 //! - **Snapshots** (`crate::edit_snapshots`): taking one saves nothing,
-//!   it records a name and the head step; the next save of the edit pins
+//!   it records a name and the head step, which it seals (a later change
+//!   of the same module does not amend into it); the next save of the edit pins
 //!   it to that version, which the vault keeps. Until then it is
 //!   pending (egui-pop's `Snapshot::pending`: the History panel says "not
 //!   saved yet"), and lost if the app quits first. Restoring one
@@ -894,13 +895,19 @@ impl History for HeliosHistory {
         name: &str,
         origin: &PopOrigin,
     ) -> Result<Snapshot, Refusal> {
-        let store = self.lock();
+        let mut store = self.lock();
         if Self::check(&store, request)? != HistoryScope::Image {
             return Err(no_snapshots(&request.scope));
         }
         let name = name.trim();
         if name.is_empty() {
             return Err(Refusal::new(RefusalKind::Owner, "a snapshot needs a name"));
+        }
+        // A snapshot names the state at the head step: taking one seals
+        // it, so a later change to the same module is a step of its own
+        // and does not amend into the state the snapshot pins (undo R7).
+        if !request.dry_run {
+            store.seal();
         }
         let mut book = edit_snapshots::lock(&self.snapshots);
         let taken = book.take(&store, name, to_helios(origin), now(), request.dry_run);

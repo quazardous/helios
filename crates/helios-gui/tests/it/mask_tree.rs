@@ -762,6 +762,9 @@ fn a_row_s_eye_and_lock_act_on_that_row() {
         rows(&h)
     );
     assert_eq!(cursor(&h).as_deref(), Some("dot"));
+    // Shown again as a step of its own: a Commit seals the hide, which
+    // the same row's eye would amend (undo R7).
+    h.state().values().lock().unwrap().seal();
     h.get_by_label("Show spot: its opacity full").click();
     for _ in 0..3 {
         h.step();

@@ -374,8 +374,9 @@ write, and either only a step given the same aim (its reason), so each
 keeps its label and its why: a drag after a write is its own
 "drag exposure" step. The open step is sealed by a step of another module, a step
 of several modules (sealed at once), a step on another line (the
-workspace's), an undo, a redo or a jump, the photo leaving, and the
-Commit command (`photo.commit`, `Store::seal`). A value typed into a
+workspace's), an undo, a redo or a jump, the photo leaving, a snapshot
+taken (it names the state at that step), and the Commit command
+(`photo.commit`, `Store::seal`). A value typed into a
 parameter's field (a number or an expression) is a deliberate entry:
 the rack seals before and after writing it, so it is a step of its own
 that neither an earlier nor a later drag amends. An agent's steps are
