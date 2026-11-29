@@ -30,11 +30,12 @@ library_root = "/var/lib/helios/library"
 # path = "/srv/photos/incoming"
 # import = "copy"
 
-# How the scan runs: one at start, then every `every` (or "off"), and a
-# watch that imports a new file once it has settled.
+# How the scan runs: one at start, then every `every` (s, m, h or d); a
+# file modified in the last 30 seconds waits for the next scan. `workers`
+# threads hash new files, at a lower priority.
 # [scan]
 # every = "6h"
-# watch = true
+# workers = 1
 
 # Places the node may write backup copies to; each must exist.
 # [[supports]]
