@@ -1113,9 +1113,6 @@ struct App {
     library_reading: Option<LibraryReading>,
     /// Images being made ready, opened in the viewport as each is.
     preparing: Vec<Preparing>,
-    /// The catalogue's file: the originals fetched from other nodes are
-    /// kept beside it.
-    vault_file: Option<PathBuf>,
     /// A photo's original being fetched from another node, opened once
     /// it is at hand (`helios_gui::remote_original`).
     fetching: Option<helios_gui::remote_original::Fetch>,
@@ -1195,23 +1192,13 @@ impl App {
         // On another node: its original fetched first, off this thread,
         // its thumbnail drawn meanwhile with the fetch's progress over it.
         if helios_vault::is_remote(&path) {
-            let file = self.vault_file.clone().ok_or("no library open")?;
-            let node = helios_gui::remote_original::node_name(persist.library().vault(), &image)
-                .unwrap_or_else(|| "?".to_string());
-            let limit = helios_gui::remote_original::cache_limit(self.shell.app().handle());
-            let source = Arc::new(helios_gui::remote_original::VaultSource::new(&file, limit));
-            let jobs = self.shell.jobs();
-            let title = self
-                .shell
-                .text(helios_gui::remote_original::fetching_message(&node, None));
-            let fetch = helios_gui::remote_original::Fetch::start(
-                source,
-                id,
-                image,
-                node,
-                Some(&jobs),
-                &title,
-            );
+            let cache_max = helios_gui::remote_original::cache_max(self.shell.app().handle());
+            let source = Arc::new(helios_gui::remote_original::NodeSource::new(
+                persist.node().clone(),
+                persist.bus().clone(),
+                cache_max,
+            ));
+            let fetch = helios_gui::remote_original::Fetch::start(source, id, image);
             self.shell.open_from_library(Some(id));
             self.fetching = Some(fetch);
             return Ok(());
@@ -2224,7 +2211,6 @@ fn main() -> Result<(), String> {
     let health_file = vault_file.clone();
     let catalogue_file = vault_file.clone();
     let thumbs_file = vault_file.clone();
-    let originals_file = vault_file.clone();
     let map_file = vault_file.clone();
     // The windows' commands are served beside the node's, answered by the
     // window once it is open.
@@ -2938,7 +2924,6 @@ fn main() -> Result<(), String> {
                 frames: start::Frames::default(),
                 library_reading,
                 preparing: preparing.into_iter().collect(),
-                vault_file: originals_file.clone(),
                 fetching: None,
                 #[cfg(target_os = "macos")]
                 menu_bar: helios_gui::macos::MenuBar::new(),
@@ -3108,7 +3093,14 @@ fn boot(from: BootFrom) -> Booted {
     if let Some(node) = &node {
         node.quit_on(hooks.clone());
     }
-    let library = node.as_ref().map(LocalNode::library);
+    // The originals fetched from other nodes are kept beside the
+    // catalogue (`library.original.fetch`).
+    let library = node.as_ref().map(|n| match library_file.as_deref() {
+        Some(file) => n
+            .library()
+            .with_originals(helios_node_core::shared::Originals::of(file, 0).dir),
+        None => n.library(),
+    });
     // The node watches the machine's cards and disks, with or without a
     // window; without a library, a watch of the desktop's own still lists
     // the cards.

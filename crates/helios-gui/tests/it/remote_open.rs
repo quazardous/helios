@@ -7,8 +7,9 @@
 //! The fetch itself (the object link, the cache, its limit) is
 //! `helios-node-core`'s `tests/shared.rs`; here a source of the test's
 //! own stands behind `remote_original::OriginalSource`, the seam the
-//! desktop fills with its vault (`VaultSource`): the two-node fixture
-//! (an ssh stand-in, two vaults) is not reachable from a kittest.
+//! desktop fills with its node's client (`NodeSource`, the node's
+//! `library.original.fetch`): the two-node fixture (an ssh stand-in, two
+//! vaults) is not reachable from a kittest.
 
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{Receiver, Sender, channel};
@@ -66,6 +67,10 @@ struct Cloudy {
 }
 
 impl OriginalSource for Cloudy {
+    fn node(&self, _: &ImageId) -> Option<String> {
+        Some("cloudy".into())
+    }
+
     fn original(&self, _: &ImageId, progress: &mut dyn FnMut(u64, u64)) -> Result<PathBuf, String> {
         if self.offline {
             return Err("on cloudy, offline".into());
@@ -118,7 +123,7 @@ fn a_photo_on_another_node_says_its_fetch_then_shows() {
     let mut h = window(&dir);
     darkroom(&mut h, &dir, ID);
     let (source, go) = cloudy(&dir, false);
-    let mut fetch = Fetch::start(source, ID, image(), "cloudy".into(), None, "");
+    let mut fetch = Fetch::start(source, ID, image());
 
     let progress = "Fetching from cloudy… 42%";
     follow_until(&mut h, &mut fetch, &|_, h| {
@@ -161,7 +166,7 @@ fn a_photo_on_an_offline_node_says_so_in_place_of_the_image() {
     let mut h = window(&dir);
     darkroom(&mut h, &dir, ID);
     let (source, _go) = cloudy(&dir, true);
-    let mut fetch = Fetch::start(source, ID, image(), "cloudy".into(), None, "");
+    let mut fetch = Fetch::start(source, ID, image());
 
     let step = follow_until(&mut h, &mut fetch, &|s, _| *s != Step::Waiting);
     assert_eq!(step, Step::Offline);

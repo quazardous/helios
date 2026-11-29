@@ -1,30 +1,34 @@
 //! Opening a photo whose file is on another node, full size (the loupe,
-//! the darkroom): its original is fetched off the interface's thread
-//! through `helios_node_core::shared::original` (a copy at hand, the
-//! cached original, or the node's over the object link), then opened as
-//! any other.
+//! the darkroom): its original is brought here by the node
+//! (`library.original.fetch`, `helios_node_core::shared`: a copy at
+//! hand, the cached original, or the other node's over the object link),
+//! then opened as any other. The desktop asks its node's client and
+//! follows the node's job; it never opens the vault.
 //!
 //! - **While it comes**, the viewport draws its large thumbnail with the
 //!   [`FETCHING_ICON`] and a bar over it, named "Fetching from cloudy…
-//!   42%" (accessible name and tooltip), and the fetch reports as a job
-//!   ([`helios_core::jobs`]): the status bar's Activity shows it. Nothing
-//!   pops up.
+//!   42%" (accessible name and tooltip). The fetch is the node's job
+//!   ([`JOB_KIND`], `helios_core::jobs`): the status bar's Activity
+//!   shows it. Nothing pops up.
 //! - **Its node offline**, the thumbnail is greyed under the
 //!   [`OFFLINE_ICON`] (a struck cloud: a node, not a disk unplugged),
 //!   named "On cloudy, offline".
 //! - **The cache's limit** is the [`CACHE_MAX`] setting (GB), read as
-//!   each fetch starts.
+//!   each fetch starts and passed to the node.
 //!
 //! The fetch goes through [`OriginalSource`], so a test hands a source of
-//! its own; the desktop's is [`VaultSource`].
+//! its own; the desktop's is [`NodeSource`].
 
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::mpsc::{Receiver, TryRecvError};
+use std::time::Duration;
 
-use helios_core::Message;
-use helios_node_core::shared::Originals;
-use helios_vault::{ImageId, Store, Vault};
+use helios_core::{Bus, Message};
+use helios_inspect::client::Client;
+use helios_node_core::shared::{ORIGINAL_FETCH, original_job};
+use helios_vault::ImageId;
+use serde_json::{Value, json};
 
 use crate::viewport::Notice;
 
@@ -34,18 +38,21 @@ pub const FETCHING_ICON: &str = "phosphor:cloud-arrow-down";
 pub const OFFLINE_ICON: &str = "phosphor:cloud-slash";
 /// The setting that limits the originals fetched (GB).
 pub const CACHE_MAX: &str = helios_node_core::shared::CACHE_MAX;
-/// The kind of the job a fetch reports as.
-pub const JOB_KIND: &str = "remote-original";
+/// The kind of the node's job a fetch reports as.
+pub const JOB_KIND: &str = helios_node_core::shared::ORIGINAL_JOB;
 
-/// Where a photo's original comes from: the seam the desktop's vault
-/// fills ([`VaultSource`]) and a test's source stands in for. It is
+/// Where a photo's original comes from: the seam the node's client
+/// fills ([`NodeSource`]) and a test's source stands in for. It is
 /// asked on the fetch's thread.
 pub trait OriginalSource: Send + Sync {
+    /// The name of the node holding `photo`, when it is on another one.
+    fn node(&self, photo: &ImageId) -> Option<String>;
+
     /// The file to open `photo` from, `progress` told the bytes come and
     /// the file's size; `on <node>, offline` when its node is not reached.
     ///
     /// # Errors
-    /// As `helios_node_core::shared::original`.
+    /// As `library.original.fetch`.
     fn original(
         &self,
         photo: &ImageId,
@@ -53,61 +60,92 @@ pub trait OriginalSource: Send + Sync {
     ) -> Result<PathBuf, String>;
 }
 
-/// The desktop's source: the catalogue `vault_file`, opened on the
-/// fetch's thread (a vault's connection stays on its thread), and its
-/// originals' cache beside it.
-pub struct VaultSource {
-    vault_file: PathBuf,
-    originals: Originals,
+/// The desktop's source: its node, asked through its client
+/// (`library.original.fetch`), the node's job followed on `bus` for the
+/// progress.
+pub struct NodeSource {
+    node: Arc<Client>,
+    bus: Arc<Bus>,
+    cache_max: f64,
 }
 
-impl VaultSource {
-    /// The originals of the catalogue `vault_file`, kept beside it,
-    /// limited to `limit` bytes.
-    pub fn new(vault_file: &std::path::Path, limit: u64) -> Self {
+impl NodeSource {
+    /// The originals the node behind `node` brings, its job's progress
+    /// heard on `bus`, its cache limited to `cache_max` GB.
+    pub fn new(node: Arc<Client>, bus: Arc<Bus>, cache_max: f64) -> Self {
         Self {
-            vault_file: vault_file.to_path_buf(),
-            originals: Originals::of(vault_file, limit),
+            node,
+            bus,
+            cache_max,
         }
     }
 }
 
-impl OriginalSource for VaultSource {
+/// The file `library.original.fetch` answered, or its node offline.
+fn fetched(answer: &Value) -> Result<PathBuf, String> {
+    if answer["offline"] == true {
+        let node = answer["node"].as_str().unwrap_or("?");
+        return Err(format!("on {node}, offline"));
+    }
+    answer["path"]
+        .as_str()
+        .map(PathBuf::from)
+        .ok_or_else(|| format!("`{ORIGINAL_FETCH}` answered no file"))
+}
+
+impl OriginalSource for NodeSource {
+    fn node(&self, photo: &ImageId) -> Option<String> {
+        let answer = self
+            .node
+            .request(
+                ORIGINAL_FETCH,
+                json!({ "photo": photo.hex(), "plan": true }),
+            )
+            .ok()?;
+        answer["node"].as_str().map(str::to_string)
+    }
+
     fn original(
         &self,
         photo: &ImageId,
         progress: &mut dyn FnMut(u64, u64),
     ) -> Result<PathBuf, String> {
-        let store = helios_vault_sqlite::SqliteStore::open(&self.vault_file)?;
-        let vault = Vault::new(store);
-        helios_node_core::shared::original(&vault, photo, &self.originals, progress)
+        let job = original_job(&photo.hex());
+        let events = self
+            .bus
+            .subscribe_kinds(&[helios_core::jobs::PROGRESS], None);
+        let pending = self.node.call(
+            ORIGINAL_FETCH,
+            json!({ "photo": photo.hex(), "cache_max": self.cache_max }),
+        );
+        loop {
+            let answer = pending.wait_timeout(Duration::from_millis(50));
+            for event in events.try_iter() {
+                let p = &event.payload;
+                if p["id"] == job.as_str()
+                    && let (Some(done), Some(total)) = (p["done"].as_u64(), p["total"].as_u64())
+                {
+                    progress(done, total);
+                }
+            }
+            if let Some(answer) = answer {
+                return fetched(&answer.map_err(|e| e.message)?);
+            }
+        }
     }
 }
 
-/// The name of the node holding photo `photo` in `vault`, when it is on
-/// one it knows.
-pub fn node_name<S: Store>(vault: &Vault<S>, photo: &ImageId) -> Option<String> {
-    let locations = vault.locations(photo).ok()?;
-    let vault_id = locations
-        .iter()
-        .find_map(|l| helios_node_core::shared::node_of(&l.path))?;
-    let nodes = vault.known_nodes().ok()?;
-    let (node, doc) = nodes.into_iter().find(|(_, d)| d["vault_id"] == vault_id)?;
-    Some(doc["name"].as_str().unwrap_or(&node).to_string())
-}
-
-/// The limit of the originals' cache in bytes, from `app`'s settings now
+/// The limit of the originals' cache in GB, from `app`'s settings now
 /// ([`CACHE_MAX`], its default when unset).
-pub fn cache_limit(app: &egui_pop::api::app::AppHandle) -> u64 {
+pub fn cache_max(app: &egui_pop::api::app::AppHandle) -> f64 {
     let store = app.store();
     let store = store
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
-    let gb = store
+    store
         .get(&format!("settings/{CACHE_MAX}"))
         .and_then(|e| e.value.to_json().as_f64())
-        .unwrap_or(helios_node_core::shared::DEFAULT_CACHE_MAX_GB);
-    helios_node_core::shared::cache_max_bytes(gb)
+        .unwrap_or(helios_node_core::shared::DEFAULT_CACHE_MAX_GB)
 }
 
 /// The node a fetch's error says offline: `on <node>, offline…`.
@@ -137,6 +175,7 @@ pub fn offline_message(node: &str) -> Message {
 
 /// What the fetch said from its thread.
 enum Said {
+    Node(String),
     Bytes(u64, u64),
     Done(Result<PathBuf, String>),
 }
@@ -159,34 +198,18 @@ pub struct Fetch {
     /// The photo, by id (hex) and as an image id.
     pub id: String,
     pub image: ImageId,
-    /// The node it comes from, by name.
-    pub node: String,
+    /// The node it comes from, by name, once its source said it.
+    pub node: Option<String>,
     said: Receiver<Said>,
     held: u64,
     total: u64,
-    report: Option<helios_core::jobs::Report>,
     ended: bool,
 }
 
 impl Fetch {
-    /// Starts fetching `image`'s original, from node `node` (its name),
-    /// out of `source` on a thread of its own, reported as a job on
-    /// `jobs` (titled with `title`) when given.
-    pub fn start(
-        source: Arc<dyn OriginalSource>,
-        id: &str,
-        image: ImageId,
-        node: String,
-        jobs: Option<&helios_core::jobs::Jobs>,
-        title: &str,
-    ) -> Fetch {
-        let report = jobs.map(|jobs| {
-            jobs.start(
-                helios_core::jobs::Start::new(&format!("{JOB_KIND}-{id}"), title, JOB_KIND)
-                    .images([id.to_string()])
-                    .not_cancellable(),
-            )
-        });
+    /// Starts fetching `image`'s original out of `source`, on a thread
+    /// of its own: its node named first, then its bytes as they come.
+    pub fn start(source: Arc<dyn OriginalSource>, id: &str, image: ImageId) -> Fetch {
         let (tx, said) = std::sync::mpsc::channel();
         let photo = image;
         let spawned = std::thread::Builder::new()
@@ -194,6 +217,9 @@ impl Fetch {
             .spawn({
                 let tx = tx.clone();
                 move || {
+                    if let Some(node) = source.node(&photo) {
+                        let _ = tx.send(Said::Node(node));
+                    }
                     let mut told = |held, total| {
                         let _ = tx.send(Said::Bytes(held, total));
                     };
@@ -207,11 +233,10 @@ impl Fetch {
         Fetch {
             id: id.to_string(),
             image,
-            node,
+            node: None,
             said,
             held: 0,
             total: 0,
-            report,
             ended: false,
         }
     }
@@ -221,15 +246,17 @@ impl Fetch {
         (self.total > 0).then(|| (self.held as f64 / self.total as f64).clamp(0.0, 1.0) as f32)
     }
 
-    /// The notice the viewport draws while it comes.
-    pub fn notice(&self, ctx: &egui::Context) -> Notice {
+    /// The notice the viewport draws while it comes, once its node is
+    /// known.
+    pub fn notice(&self, ctx: &egui::Context) -> Option<Notice> {
+        let node = self.node.as_deref()?;
         let percent = self.fraction().map(|f| (f * 100.0).floor() as u64);
-        Notice {
+        Some(Notice {
             icon: FETCHING_ICON,
-            name: crate::i18n::text(ctx, fetching_message(&self.node, percent)),
+            name: crate::i18n::text(ctx, fetching_message(node, percent)),
             fraction: Some(self.fraction().unwrap_or(0.0)),
             greyed: false,
-        }
+        })
     }
 
     /// Reads what the fetch said since the last frame and draws it in
@@ -243,6 +270,7 @@ impl Fetch {
         let mut step = Step::Waiting;
         loop {
             match self.said.try_recv() {
+                Ok(Said::Node(node)) => self.node = Some(node),
                 Ok(Said::Bytes(held, total)) => {
                     self.held = held;
                     self.total = total;
@@ -260,21 +288,12 @@ impl Fetch {
         }
         match &step {
             Step::Waiting => {
-                if let Some(r) = &self.report
-                    && self.total > 0
-                {
-                    r.progress(
-                        helios_core::jobs::Progress::new()
-                            .counts(self.held, self.total)
-                            .item(&self.id),
-                    );
-                }
-                viewport.set_notice(Some(self.notice(ctx)));
+                viewport.set_notice(self.notice(ctx));
                 ctx.request_repaint_after(std::time::Duration::from_millis(100));
             }
             Step::Offline => viewport.set_notice(Some(Notice {
                 icon: OFFLINE_ICON,
-                name: crate::i18n::text(ctx, offline_message(&self.node)),
+                name: crate::i18n::text(ctx, offline_message(self.node.as_deref().unwrap_or("?"))),
                 fraction: None,
                 greyed: true,
             })),
@@ -286,21 +305,13 @@ impl Fetch {
     fn end(&mut self, done: Result<PathBuf, String>) -> Step {
         self.ended = true;
         match done {
-            Ok(file) => {
-                if let Some(r) = &self.report {
-                    r.finished_result(serde_json::json!({ "path": file }));
-                }
-                Step::Ready(file)
-            }
+            Ok(file) => Step::Ready(file),
             Err(e) => {
-                if let Some(r) = &self.report {
-                    r.failed(&e);
-                }
                 let Some(node) = offline_node(&e) else {
                     return Step::Failed(e);
                 };
-                if self.node == "?" {
-                    self.node = node.to_string();
+                if self.node.is_none() {
+                    self.node = Some(node.to_string());
                 }
                 Step::Offline
             }
@@ -316,6 +327,18 @@ impl Fetch {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_node_answer_is_a_file_or_its_node_offline() {
+        assert_eq!(
+            fetched(&json!({ "photo": "ab", "path": "/l/.helios/originals/ab.cr3" })),
+            Ok(PathBuf::from("/l/.helios/originals/ab.cr3"))
+        );
+        let offline = fetched(&json!({ "photo": "ab", "node": "cloudy", "offline": true }));
+        assert_eq!(offline, Err("on cloudy, offline".to_string()));
+        assert_eq!(offline_node(&offline.unwrap_err()), Some("cloudy"));
+        assert!(fetched(&json!({ "photo": "ab" })).is_err());
+    }
 
     #[test]
     fn the_offline_error_names_its_node() {

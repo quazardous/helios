@@ -28,6 +28,7 @@ pub struct Library<S: Store> {
     vault: Arc<Vault<S>>,
     bus: Arc<Bus>,
     promises: Option<Arc<Promises<S>>>,
+    originals: Option<PathBuf>,
 }
 
 impl<S: Store> Clone for Library<S> {
@@ -36,6 +37,7 @@ impl<S: Store> Clone for Library<S> {
             vault: self.vault.clone(),
             bus: self.bus.clone(),
             promises: self.promises.clone(),
+            originals: self.originals.clone(),
         }
     }
 }
@@ -54,7 +56,17 @@ impl<S: Store + 'static> Library<S> {
             vault,
             bus,
             promises: None,
+            originals: None,
         }
+    }
+
+    /// Its service keeps the originals fetched from other nodes in `dir`
+    /// (`library.original.fetch`): `.helios/originals` beside the
+    /// catalogue, `crate::shared::Originals::of`.
+    #[must_use]
+    pub fn with_originals(mut self, dir: PathBuf) -> Self {
+        self.originals = Some(dir);
+        self
     }
 
     /// Its promises (the imports by rule) run by `promises`, the node's.
@@ -86,6 +98,10 @@ impl<S: Store + 'static> Library<S> {
             Jobs::new(self.bus.clone()),
             instance,
         );
+        let service = match &self.originals {
+            Some(dir) => service.with_originals(dir.clone()),
+            None => service,
+        };
         match &self.promises {
             Some(promises) => service.with_promises(promises.clone()),
             None => service,
