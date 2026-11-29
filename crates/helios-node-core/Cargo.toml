@@ -36,6 +36,7 @@ serde_json.workspace = true
 egui-pop-hooks.workspace = true
 helios-export.workspace = true
 helios-testkit.workspace = true
+image = { version = "0.25", default-features = false, features = ["png"] }
 helios-module-whitebalance = { path = "../../modules/whitebalance" }
 
 [lints]

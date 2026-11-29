@@ -312,6 +312,11 @@ fn ping<S: Store>(vault: &Vault<S>, id: &str) -> Result<Value, String> {
         }
     }
     vault.set_known_node(id, Some(&doc))?;
+    shared::follow_link(
+        vault,
+        doc["vault_id"].as_str().unwrap_or_default(),
+        doc["state"] == "online",
+    )?;
     answer["online"] = json!(doc["state"] == "online");
     answer["state"] = doc["state"].clone();
     answer["last_seen"] = doc["last_seen"].clone();
@@ -357,6 +362,37 @@ pub(crate) fn object_link<S: Store>(
     let (reach, token) = remote_of(vault, remote)?;
     let socket = links().objects(remote, &reach).map_err(|f| f.reason())?;
     Ok((objects::UnixLink(socket), token))
+}
+
+/// Notes that known node `id` could not be reached over its object
+/// link: offline, its files offline here until it is reached again.
+pub(crate) fn link_down<S: Store>(vault: &Vault<S>, id: &str) -> Result<(), String> {
+    let Some(mut doc) = vault.known_node(id)? else {
+        return Ok(());
+    };
+    if doc["state"] == "online" {
+        doc["state"] = json!("offline");
+        doc["reason"] = json!("its object link is cut");
+        vault.set_known_node(id, Some(&doc))?;
+    }
+    shared::follow_link(vault, doc["vault_id"].as_str().unwrap_or_default(), false).map(drop)
+}
+
+/// Notes that known node `id` answered over its object link: online,
+/// its files present here.
+pub(crate) fn link_up<S: Store>(vault: &Vault<S>, id: &str) -> Result<(), String> {
+    let Some(mut doc) = vault.known_node(id)? else {
+        return Ok(());
+    };
+    if doc["state"] != "online" {
+        doc["state"] = json!("online");
+        if let Some(fields) = doc.as_object_mut() {
+            fields.remove("reason");
+        }
+    }
+    doc["last_seen"] = json!(now_ms());
+    vault.set_known_node(id, Some(&doc))?;
+    shared::follow_link(vault, doc["vault_id"].as_str().unwrap_or_default(), true).map(drop)
 }
 
 /// Closes `remote`'s object tunnel when `refused` says it is gone, so the
@@ -432,6 +468,41 @@ pub fn fetch<S: Store>(
     hash: &ImageId,
     part: &Path,
 ) -> Result<u64, String> {
+    fetch_with(vault, remote, hash, part, &mut |_| {})
+}
+
+/// A file written to, counting what it has: the bytes held so far, told
+/// to `progress` after each write.
+struct Counting<'a, W> {
+    to: W,
+    held: u64,
+    progress: &'a mut dyn FnMut(u64),
+}
+
+impl<W: std::io::Write> std::io::Write for Counting<'_, W> {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        let n = self.to.write(buf)?;
+        self.held += n as u64;
+        (self.progress)(self.held);
+        Ok(n)
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        self.to.flush()
+    }
+}
+
+/// [`fetch`], telling `progress` the bytes the part holds as they come.
+///
+/// # Errors
+/// As [`fetch`].
+pub fn fetch_with<S: Store>(
+    vault: &Vault<S>,
+    remote: &str,
+    hash: &ImageId,
+    part: &Path,
+    progress: &mut dyn FnMut(u64),
+) -> Result<u64, String> {
     let (reach, token) = remote_of(vault, remote)?;
     let socket = objects::UnixLink(links().objects(remote, &reach).map_err(|f| f.reason())?);
     let mut to = std::fs::OpenOptions::new()
@@ -440,7 +511,12 @@ pub fn fetch<S: Store>(
         .open(part)
         .map_err(|e| format!("{}: {e}", part.display()))?;
     let offset = to.metadata().map_or(0, |m| m.len());
-    let size = objects::get(&socket, &token, hash, offset, &mut to).map_err(|e| {
+    let mut counting = Counting {
+        to: &mut to,
+        held: offset,
+        progress,
+    };
+    let size = objects::get(&socket, &token, hash, offset, &mut counting).map_err(|e| {
         if e.code == "offline" {
             links().close_objects(remote);
         }
@@ -461,7 +537,9 @@ pub fn fetch<S: Store>(
 /// Pings every known node every `every`, on a thread of its own, until
 /// the vault is dropped; with each node found online, exchanges the
 /// library documents (`shared::sync`) and fetches its photos' thumbnails
-/// into `thumbs`, when given.
+/// into `thumbs`, when given. Before each round, the thumbnails of the
+/// photos this node imported since are rendered into its own cache
+/// (`thumbs`' parent) and published (`shared::render_thumbnails`).
 pub fn watch<S: Store + Send + 'static>(
     vault: &Arc<Vault<S>>,
     every: Duration,
@@ -471,9 +549,25 @@ pub fn watch<S: Store + Send + 'static>(
     std::thread::Builder::new()
         .name("helios-node-links".into())
         .spawn(move || {
+            // This node's own thumbnail cache, beside the one of the nodes'.
+            let mut own: Option<helios_thumbs::ThumbCache> = None;
             loop {
                 std::thread::sleep(every);
                 let Some(vault) = vault.upgrade() else { return };
+                // Its photos imported since the last round get their
+                // thumbnails, published before the exchange.
+                if let Some(cache) = thumbs.as_deref().and_then(Path::parent) {
+                    if own.is_none() {
+                        own = helios_thumbs::ThumbCache::open(cache, helios_thumbs::DEFAULT_LIMIT)
+                            .map_err(|e| log::warn!(target: "helios::node", "no thumbnails: {e}"))
+                            .ok();
+                    }
+                    if let Some(own) = &own
+                        && let Err(e) = shared::render_thumbnails(&vault, own)
+                    {
+                        log::warn!(target: "helios::node", "thumbnails: {e}");
+                    }
+                }
                 let ids: Vec<String> = vault
                     .known_nodes()
                     .unwrap_or_default()

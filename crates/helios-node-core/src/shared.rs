@@ -40,10 +40,15 @@
 //!
 //! **Photos on another node.** A photo record from another node becomes a
 //! photo of this Library whose location is that node's place (a path no
-//! file here has, [`REMOTE`]), `offline` on its support: greyed as for an
-//! unplugged disk, `offline_on` naming the support. Its thumbnail object
-//! is fetched from the node over the object link and kept in this
-//! node's thumbnail folder, so it is still shown once the node is gone.
+//! file here has, [`REMOTE`]) on its support. Its presence follows the
+//! node's link ([`follow_link`]): present while the node is reached,
+//! `offline` once it is not, greyed as for an unplugged disk, `offline_on`
+//! naming the support. Its thumbnail object is fetched from the node over
+//! the object link and kept in this node's thumbnail folder
+//! ([`remote_thumb`]), so it is still shown once the node is gone; its
+//! original is fetched only when it is opened ([`original`]). A node
+//! renders and publishes its own photos' thumbnails
+//! ([`render_thumbnails`]).
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
@@ -72,7 +77,7 @@ pub const RULE: &str = "rule";
 pub const PHOTO: &str = "photo";
 
 /// The prefix of a location on another node: `helios-node:<vault id>/…`.
-pub const REMOTE: &str = "helios-node:";
+pub const REMOTE: &str = helios_vault::REMOTE;
 
 /// A support's fields only the machine it is plugged in knows.
 const LOCAL_FIELDS: &[&str] = &["mount", "free", "format"];
@@ -197,7 +202,62 @@ fn without(mut value: Value, fields: &[&str]) -> Value {
 
 /// Whether `path` is a place on another node.
 pub fn is_remote(path: &Path) -> bool {
-    path.to_string_lossy().starts_with(REMOTE)
+    helios_vault::is_remote(path)
+}
+
+/// The node vault id a remote place is on (`helios-node:<vault id>/…`).
+pub fn node_of(path: &Path) -> Option<String> {
+    let path = path.to_string_lossy();
+    let rest = path.strip_prefix(REMOTE)?;
+    Some(rest.split('/').next()?.to_string()).filter(|v| !v.is_empty())
+}
+
+/// Whether the known node holding vault `vault_id` was reached last time
+/// it was asked (`nodes.list`'s `state`).
+fn node_online<S: Store>(vault: &Vault<S>, vault_id: &str) -> bool {
+    vault.known_nodes().is_ok_and(|nodes| {
+        nodes
+            .iter()
+            .any(|(_, d)| d["vault_id"] == vault_id && d["state"] == "online")
+    })
+}
+
+/// A remote place's presence while its node is `online` or not.
+fn presence_of_link(online: bool) -> Presence {
+    if online {
+        Presence::Present
+    } else {
+        Presence::Offline
+    }
+}
+
+/// Makes the presence of the files on node `vault_id` follow its link:
+/// present while it is reached (`online`), offline once it is not, as
+/// for a disk plugged in or not. The number of places changed.
+///
+/// # Errors
+/// The vault's.
+pub fn follow_link<S: Store>(
+    vault: &Vault<S>,
+    vault_id: &str,
+    online: bool,
+) -> Result<usize, String> {
+    if vault_id.is_empty() {
+        return Ok(0);
+    }
+    let presence = presence_of_link(online);
+    let updates: Vec<_> = vault
+        .all_locations()?
+        .into_iter()
+        .filter(|(_, l)| l.presence != presence && node_of(&l.path).as_deref() == Some(vault_id))
+        .map(|(id, old)| {
+            let mut location = old.clone();
+            location.presence = presence;
+            (id, old.path, location)
+        })
+        .collect();
+    vault.update_locations(&updates)?;
+    Ok(updates.len())
 }
 
 /// The place a file on node `vault_id` has here.
@@ -526,7 +586,7 @@ fn remote_photo<S: Store>(vault: &Vault<S>, own: &str, value: &Value) -> Result<
         last_verified: 0,
         volume: Some(VolumeId(support)),
         rel_path: Some(PathBuf::from(path)),
-        presence: Presence::Offline,
+        presence: presence_of_link(node_online(vault, node)),
     };
     let image = Image {
         id,
@@ -568,7 +628,7 @@ fn remote_copy<S: Store>(
         last_verified: value["verified_at"].as_u64().unwrap_or(0),
         volume: Some(VolumeId(volume.to_string())),
         rel_path: Some(PathBuf::from(path)),
-        presence: Presence::Offline,
+        presence: presence_of_link(node_online(vault, &owner)),
     };
     vault.know_remote_copy(&id, &location).map(drop)
 }
@@ -632,7 +692,13 @@ pub fn sync<S: Store>(
     remote: &str,
     thumbs: Option<&Path>,
 ) -> Result<Synced, String> {
-    let (link, token) = crate::nodes::object_link(vault, remote)?;
+    let (link, token) = match crate::nodes::object_link(vault, remote) {
+        Ok(link) => link,
+        Err(e) => {
+            crate::nodes::link_down(vault, remote)?;
+            return Err(e);
+        }
+    };
     let library = library_id(vault)?;
     let own = own_vault(vault)?;
     publish(vault)?;
@@ -648,10 +714,16 @@ pub fn sync<S: Store>(
             "op": EXCHANGE, "token": token, "library_id": library, "from": own,
             "seen": state(vault)?["seen"], "changes": outgoing,
         });
-        let answer = objects::exchange(&link, &header).map_err(|e| {
-            crate::nodes::object_link_failed(remote, &e);
-            format!("{remote}: {e}")
-        })?;
+        let answer = match objects::exchange(&link, &header) {
+            Ok(answer) => answer,
+            Err(e) => {
+                crate::nodes::object_link_failed(remote, &e);
+                if e.code == "offline" {
+                    crate::nodes::link_down(vault, remote)?;
+                }
+                return Err(format!("{remote}: {e}"));
+            }
+        };
         if answer["library_id"] != json!(library) {
             return Err(format!(
                 "{remote} holds another library ({})",
@@ -672,6 +744,7 @@ pub fn sync<S: Store>(
             break;
         }
     }
+    crate::nodes::link_up(vault, remote)?;
     if let Some(dir) = thumbs {
         synced.thumbs = fetch_thumbs(vault, remote, &remote_vault, dir)?;
     }
@@ -712,7 +785,9 @@ fn fetch_thumbs<S: Store>(
     let mut fetched = 0;
     for (thumb, photo) in wanted {
         let part = dir.join(format!("{}.part", thumb.hex()));
-        let file = dir.join(format!("{}.jpg", thumb.hex()));
+        // By the photo's id: what the Library's thumbnail pool looks for
+        // ([`remote_thumb`]); a newer thumbnail of the photo replaces it.
+        let file = remote_thumb(dir, &photo);
         match crate::nodes::fetch(vault, remote, &thumb, &part) {
             Ok(_) => {
                 std::fs::rename(&part, &file).map_err(|e| format!("{}: {e}", file.display()))?;
@@ -809,8 +884,210 @@ pub fn summary<S: Store>(vault: &Vault<S>) -> Result<Value, String> {
     }))
 }
 
+/// The file of the thumbnail fetched from another node for the photo
+/// `photo` (its id, hex) in `dir` ([`thumbs_dir`]): `<photo>.jpg`.
+pub fn remote_thumb(dir: &Path, photo: &str) -> PathBuf {
+    dir.join(format!("{photo}.jpg"))
+}
+
 /// Where a node keeps the thumbnails it fetched from other nodes: beside
 /// its own (`helios_thumbs::cache_dir`), in `nodes/`.
 pub fn thumbs_dir(vault_file: &Path) -> PathBuf {
-    helios_thumbs::cache_dir(vault_file).join("nodes")
+    thumbs_dir_of(&helios_thumbs::cache_dir(vault_file))
+}
+
+/// [`thumbs_dir`] from the thumbnail cache's folder.
+pub fn thumbs_dir_of(cache_dir: &Path) -> PathBuf {
+    cache_dir.join("nodes")
+}
+
+/// Renders the thumbnail of each photo of this node's Library whose
+/// original is at hand here and that has none published yet, into
+/// `cache` (the node's thumbnail cache, `helios_thumbs::cache_dir`), and
+/// publishes it ([`publish_thumbnail`]) for the paired nodes: how many
+/// were made. It reads the file's embedded preview on the CPU
+/// (`helios_thumbs::read`), as the Library's first read does: no GUI, no
+/// GPU. A file with nothing readable as a picture is skipped.
+///
+/// # Errors
+/// The vault's.
+pub fn render_thumbnails<S: Store>(
+    vault: &Vault<S>,
+    cache: &helios_thumbs::ThumbCache,
+) -> Result<usize, String> {
+    let published: BTreeSet<String> = vault
+        .shared_documents(THUMBS)?
+        .into_iter()
+        .filter(|(_, d)| d["own"] == json!(true))
+        .filter_map(|(_, d)| d["photo"].as_str().map(str::to_string))
+        .collect();
+    let order = vault.read_order()?;
+    let mut made = 0;
+    for image in vault.images()? {
+        let hex = image.id.hex();
+        if published.contains(&hex) {
+            continue;
+        }
+        let locations: Vec<Location> = vault
+            .locations(&image.id)?
+            .into_iter()
+            .filter(|l| !l.is_remote())
+            .collect();
+        let Some(file) = order.file(&locations) else {
+            continue;
+        };
+        let thumb = match helios_thumbs::read::read(&file.path, helios_thumbs::SMALL) {
+            Ok(Some(thumb)) => thumb,
+            Ok(None) => continue,
+            Err(e) => {
+                log::info!(target: "helios::node", "no thumbnail for {hex}: {e}");
+                continue;
+            }
+        };
+        let key = helios_thumbs::key_of(&hex);
+        cache.put(&key, helios_thumbs::SMALL, &thumb)?;
+        let jpeg = cache.dir().join(cache.file_of(&key, helios_thumbs::SMALL));
+        publish_thumbnail(vault, &image.id, &jpeg)?;
+        made += 1;
+    }
+    Ok(made)
+}
+
+/// The local cache of originals fetched from other nodes: its folder
+/// and its size limit in bytes, kept by evicting the file used least
+/// recently.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Originals {
+    pub dir: PathBuf,
+    pub limit: u64,
+}
+
+impl Originals {
+    /// The cache of a library whose catalogue is `vault_file`:
+    /// `.helios/originals` beside it, limited to `limit` bytes.
+    pub fn of(vault_file: &Path, limit: u64) -> Self {
+        let library = vault_file
+            .parent()
+            .filter(|p| !p.as_os_str().is_empty())
+            .unwrap_or(Path::new("."));
+        Self {
+            dir: library.join(".helios").join("originals"),
+            limit,
+        }
+    }
+
+    /// The cached file of photo `id` (hex), named as its original `name`
+    /// (its extension kept, for the readers that go by it).
+    fn file(&self, id: &str, name: &Path) -> PathBuf {
+        match name.extension() {
+            Some(ext) => self.dir.join(format!("{id}.{}", ext.to_string_lossy())),
+            None => self.dir.join(id),
+        }
+    }
+
+    /// Removes the files used least recently until the cache holds at
+    /// most its limit, `keep` aside: what was removed, in bytes.
+    fn evict(&self, keep: &Path) -> u64 {
+        let Ok(dir) = std::fs::read_dir(&self.dir) else {
+            return 0;
+        };
+        let mut files: Vec<(SystemTime, u64, PathBuf)> = dir
+            .flatten()
+            .filter(|e| e.path().extension().is_none_or(|x| x != "part"))
+            .filter_map(|e| {
+                let meta = e.metadata().ok()?;
+                meta.is_file()
+                    .then(|| (meta.modified().unwrap_or(UNIX_EPOCH), meta.len(), e.path()))
+            })
+            .collect();
+        let mut held: u64 = files.iter().map(|f| f.1).sum();
+        files.sort();
+        let mut removed = 0;
+        for (_, size, path) in files {
+            if held <= self.limit {
+                break;
+            }
+            if path == keep {
+                continue;
+            }
+            if std::fs::remove_file(&path).is_ok() {
+                held -= size;
+                removed += size;
+            }
+        }
+        removed
+    }
+}
+
+/// Marks a cached original used now: the last the eviction takes.
+fn touch(file: &Path) {
+    if let Ok(f) = std::fs::File::options().append(true).open(file) {
+        let _ = f.set_modified(SystemTime::now());
+    }
+}
+
+/// The file to open photo `photo` full size from: its original at hand
+/// here, else the copy of its original on another node, fetched over the
+/// object link (`nodes::fetch`) into `originals` once, then read from
+/// there. `progress` is told the bytes come and the file's size while it
+/// comes. Only the photo asked is fetched.
+///
+/// # Errors
+/// No copy of the photo here nor on a known node; its node offline
+/// (`on <node>, offline`); the fetch failed.
+pub fn original<S: Store>(
+    vault: &Vault<S>,
+    photo: &ImageId,
+    originals: &Originals,
+    progress: &mut dyn FnMut(u64, u64),
+) -> Result<PathBuf, String> {
+    let locations = vault.locations(photo)?;
+    let order = vault.read_order()?;
+    let here: Vec<Location> = locations
+        .iter()
+        .filter(|l| !l.is_remote())
+        .cloned()
+        .collect();
+    if let Some(file) = order.file(&here) {
+        return Ok(file.path.clone());
+    }
+    let Some(remote) = locations.iter().find(|l| l.is_remote()) else {
+        return Err(format!("no copy of {} at hand", photo.hex()));
+    };
+    let name = remote
+        .rel_path
+        .clone()
+        .unwrap_or_else(|| remote.path.clone());
+    let file = originals.file(&photo.hex(), &name);
+    if file.is_file() {
+        touch(&file);
+        return Ok(file);
+    }
+    let vault_id = node_of(&remote.path).unwrap_or_default();
+    let (node, doc) = vault
+        .known_nodes()?
+        .into_iter()
+        .find(|(_, d)| d["vault_id"] == vault_id)
+        .ok_or_else(|| format!("{}: on a node this one does not know", photo.hex()))?;
+    let node_name = doc["name"].as_str().unwrap_or(&node).to_string();
+    if doc["state"] != "online" {
+        return Err(format!("on {node_name}, offline"));
+    }
+    std::fs::create_dir_all(&originals.dir)
+        .map_err(|e| format!("{}: {e}", originals.dir.display()))?;
+    let part = file.with_extension("part");
+    let size = remote.size;
+    match crate::nodes::fetch_with(vault, &node, photo, &part, &mut |held| progress(held, size)) {
+        Ok(_) => {}
+        // The part removed: the bytes were wrong, not the link.
+        Err(e) if !part.exists() => return Err(e),
+        Err(e) => {
+            crate::nodes::link_down(vault, &node)?;
+            return Err(format!("on {node_name}, offline: {e}"));
+        }
+    }
+    std::fs::rename(&part, &file).map_err(|e| format!("{}: {e}", file.display()))?;
+    touch(&file);
+    originals.evict(&file);
+    Ok(file)
 }
