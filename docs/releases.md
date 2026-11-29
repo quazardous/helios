@@ -213,11 +213,28 @@ The release workflow checks the tag against the workspace version, then:
    the tag of the manifest's runtime), which brings flatpak-builder and
    everything the script needs, so it installs nothing from Ubuntu's
    archive;
-7. creates the GitHub Release, titled "Helios X.Y.Z", with that version's
+7. builds the headless node alone (`helios-node` and `helios`) static,
+   for `x86_64-unknown-linux-musl` and `aarch64-unknown-linux-musl`
+   (job `node-musl`), with [cargo-zigbuild](https://github.com/rust-cross/cargo-zigbuild)
+   (MIT or Apache-2.0) and [zig](https://ziglang.org) (MIT) as the C
+   compiler and linker: build tools, nothing of theirs is linked in. It
+   packages them (`packaging/node/tarball.sh`) as
+   `helios-node-X.Y.Z-linux-{x86_64,aarch64}-musl.tar.gz` and tests them
+   (`packaging/node/smoke-musl.sh`) in an Alpine container (no glibc) and
+   a Debian 10 one (glibc 2.28), the aarch64 build under QEMU: both
+   programs say their version, `--print-config` runs, three pictures are
+   imported. A red job does not hold the Release back: it ships without
+   these tarballs;
+8. creates the GitHub Release, titled "Helios X.Y.Z", with that version's
    CHANGELOG.md section as its notes, and attaches the files, with one
    `SHA256SUMS` for all of them;
-8. opens the winget-pkgs pull request for the new installer (see "winget"
-   below), when the `WINGET_TOKEN` secret is set.
+9. builds the node's image for linux/amd64 and linux/arm64 from the
+   static tarballs (`packaging/node/Dockerfile`, job `node-image`), and,
+   once the Release is out, pushes it as
+   `ghcr.io/quazardous/helios-node:X.Y.Z` and `:latest`; a dry run builds
+   it without pushing;
+10. opens the winget-pkgs pull request for the new installer (see
+    "winget" below), when the `WINGET_TOKEN` secret is set.
 
 Nothing else is needed at run time: the catalogues, templates, module
 declarations and the shipped plugins' manifests are compiled into the

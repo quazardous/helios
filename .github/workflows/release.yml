@@ -151,6 +151,140 @@ jobs:
           "$app" helios --version | tee cli.txt
           grep -q '^helios [0-9]' cli.txt
 
+  # The headless node alone (helios-node and the helios command line),
+  # static, for x86_64 and aarch64 Linux: built for the musl targets, it
+  # links no library at all, so it runs where the glibc builds above
+  # cannot: appliance NASes (Synology, QNAP, Unraid...) with a glibc older
+  # than 2.35, Alpine. Cross-built with cargo-zigbuild (MIT or Apache-2.0)
+  # and zig (MIT) as the C compiler and linker of the C it carries (bundled
+  # SQLite, ring, BLAKE3): build tools, nothing of theirs is linked in.
+  # Smoke-tested in Alpine and Debian 10 (glibc 2.28) containers, the
+  # aarch64 build under QEMU (packaging/node/smoke-musl.sh). Like the
+  # macOS image, a red job does not hold the Release back: it then ships
+  # without these tarballs, and without the node-image job's image.
+  node-musl:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ env.PUBLISH == 'true' && env.TAG || '' }}
+      - name: version
+        id: version
+        run: echo "version=${TAG#v}" >> "$GITHUB_OUTPUT"
+      - uses: dtolnay/rust-toolchain@1.95
+        with:
+          targets: x86_64-unknown-linux-musl,aarch64-unknown-linux-musl
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: release-node-musl
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-deny,cargo-zigbuild@0.24.1
+      - name: zig
+        run: |
+          pip3 install --user ziglang==0.17.1
+          python3 -m ziglang version
+      - name: build
+        env:
+          # The same compiled-in OAuth client as the other builds
+          # (docs/google-photos.md): helios-node runs the connectors.
+          HELIOS_GOOGLE_PHOTOS_CLIENT_ID: ${{ secrets.HELIOS_GOOGLE_PHOTOS_CLIENT_ID }}
+          HELIOS_GOOGLE_PHOTOS_CLIENT_SECRET: ${{ secrets.HELIOS_GOOGLE_PHOTOS_CLIENT_SECRET }}
+          # No host `strip` knows aarch64: the linker strips instead.
+          CARGO_PROFILE_RELEASE_STRIP: symbols
+        run: |
+          for arch in x86_64 aarch64; do
+            cargo zigbuild --release --locked -p helios-node --bin helios-node --bin helios \
+              --target "$arch-unknown-linux-musl"
+          done
+      - name: package
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          for arch in x86_64 aarch64; do
+            packaging/node/tarball.sh "$VERSION" "$arch" "target/$arch-unknown-linux-musl/release" dist
+          done
+          cat dist/SHA256SUMS-musl
+      - uses: docker/setup-qemu-action@v3
+        with:
+          platforms: arm64
+      - name: smoke, Alpine and Debian 10
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          pictures=(crates/helios-plugin/tests/fixtures/rated-photos/{a,b,c}.jpg)
+          packaging/node/smoke-musl.sh "dist/helios-node-$VERSION-linux-x86_64-musl.tar.gz" "${pictures[@]}"
+          SMOKE_PLATFORM=linux/arm64 \
+            packaging/node/smoke-musl.sh "dist/helios-node-$VERSION-linux-aarch64-musl.tar.gz" "${pictures[@]}"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: helios-${{ steps.version.outputs.version }}-node-musl
+          path: dist/
+          if-no-files-found: error
+
+  # The node's multi-arch image (linux/amd64, linux/arm64) from the
+  # node-musl tarballs (packaging/node/Dockerfile): built on every run, so
+  # a dry run tests it too; pushed to ghcr.io/quazardous/helios-node as
+  # X.Y.Z and latest only once the Release is out. A failure here never
+  # fails the release.
+  node-image:
+    needs: [node-musl, publish]
+    if: >-
+      ${{ !cancelled() && needs.node-musl.result == 'success'
+      && (needs.publish.result == 'success'
+      || !((github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')) || inputs.publish == true)) }}
+    runs-on: ubuntu-24.04
+    continue-on-error: true
+    permissions:
+      contents: read
+      packages: write
+    env:
+      VERSION: ${{ needs.node-musl.outputs.version }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ env.PUBLISH == 'true' && env.TAG || '' }}
+      - uses: actions/download-artifact@v4
+        with:
+          name: helios-${{ needs.node-musl.outputs.version }}-node-musl
+          path: dist
+      # The build context: the binaries per Docker architecture.
+      - name: context
+        run: |
+          (cd dist && sha256sum -c SHA256SUMS-musl)
+          for pair in amd64:x86_64 arm64:aarch64; do
+            docker_arch="${pair%%:*}" arch="${pair#*:}"
+            mkdir -p "ctx/$docker_arch"
+            tar -C "ctx/$docker_arch" --strip-components=2 -xzf \
+              "dist/helios-node-$VERSION-linux-$arch-musl.tar.gz" \
+              "helios-node-$VERSION-linux-$arch-musl/bin/helios-node" \
+              "helios-node-$VERSION-linux-$arch-musl/bin/helios"
+          done
+          ls -lR ctx
+      - uses: docker/setup-qemu-action@v3
+        with:
+          platforms: arm64
+      - uses: docker/setup-buildx-action@v3
+      - uses: docker/login-action@v3
+        if: env.PUBLISH == 'true'
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ github.token }}
+      - uses: docker/build-push-action@v6
+        with:
+          context: ctx
+          file: packaging/node/Dockerfile
+          platforms: linux/amd64,linux/arm64
+          build-args: VERSION=${{ env.VERSION }}
+          push: ${{ env.PUBLISH == 'true' }}
+          tags: |
+            ghcr.io/quazardous/helios-node:${{ env.VERSION }}
+            ghcr.io/quazardous/helios-node:latest
+
   # The Flatpak, built from source with no network inside the build
   # (packaging/flatpak/build.sh), as a single-file bundle, then installed
   # and smoke-tested as a user gets it. It runs in Flathub's builder image
@@ -400,10 +534,10 @@ jobs:
           security delete-keychain "$RUNNER_TEMP/signing.keychain-db" 2>/dev/null || true
           rm -f "$RUNNER_TEMP/notary.p8"
 
-  # Publishes when every Linux and Windows job passed; the macOS image is
-  # attached when its job passed too.
+  # Publishes when every Linux and Windows job passed; the macOS image and
+  # the static node's tarballs are attached when their jobs passed too.
   publish:
-    needs: [build-linux, smoke-linux, flatpak, build-windows, smoke-windows, macos]
+    needs: [build-linux, smoke-linux, flatpak, build-windows, smoke-windows, macos, node-musl]
     if: >-
       ${{ !cancelled()
       && needs.build-linux.result == 'success' && needs.smoke-linux.result == 'success'
@@ -433,6 +567,11 @@ jobs:
         with:
           name: helios-${{ needs.build-linux.outputs.version }}-macos-arm64
           path: dist-macos
+      - uses: actions/download-artifact@v4
+        if: needs.node-musl.result == 'success'
+        with:
+          name: helios-${{ needs.build-linux.outputs.version }}-node-musl
+          path: dist-musl
       # One SHA256SUMS for every file attached.
       - name: checksums
         run: |
@@ -446,6 +585,12 @@ jobs:
             cat dist-macos/SHA256SUMS-macos >> dist/SHA256SUMS
           else
             echo "::warning::no macOS disk image: the macos job did not pass"
+          fi
+          if [ -f dist-musl/SHA256SUMS-musl ]; then
+            mv dist-musl/helios-node-"$VERSION"-linux-*-musl.tar.gz dist/
+            cat dist-musl/SHA256SUMS-musl >> dist/SHA256SUMS
+          else
+            echo "::warning::no static node tarballs: the node-musl job did not pass"
           fi
           (cd dist && sha256sum -c SHA256SUMS)
       - name: GitHub Release
@@ -462,6 +607,10 @@ jobs:
           )
           dmg=dist/helios-"$VERSION"-macos-arm64.dmg
           if [ -f "$dmg" ]; then files+=("$dmg"); fi
+          for arch in x86_64 aarch64; do
+            musl=dist/helios-node-"$VERSION"-linux-"$arch"-musl.tar.gz
+            if [ -f "$musl" ]; then files+=("$musl"); fi
+          done
           gh release create "$TAG" --repo "$GITHUB_REPOSITORY" --verify-tag \
             --title "Helios $VERSION" --notes-file dist/release-notes.md "${files[@]}"
 
