@@ -35,9 +35,7 @@ fn backlit() -> Image {
         if c == 3 {
             return 1.0;
         }
-        #[allow(clippy::cast_precision_loss)]
         let t = x as f32 / (W - 1) as f32;
-        #[allow(clippy::cast_sign_loss)]
         if (y as u32) < SKY_ROWS {
             0.5 + 0.4 * t
         } else {
@@ -159,7 +157,6 @@ fn a_good_draft_is_kept_as_it_is_and_says_so() {
     );
     assert!(slider(&c, "sky").semantic);
     assert!(c.zones.iter().all(|z| z.verdict == ZoneVerdict::Ok));
-    #[allow(clippy::cast_precision_loss)]
     let sky_share = f64::from(SKY_ROWS) * 100.0 / f64::from(H);
     assert!((c.zones[0].share - sky_share).abs() < 1e-9, "{:?}", c.zones);
     assert_eq!(c.notes.len(), 1, "{:?}", c.notes);
@@ -251,7 +248,6 @@ fn a_clipping_range_is_narrowed_until_it_does_not_clip() {
     file.exposed.remove(0);
     file.workshop.as_mut().unwrap().targets.clear();
     let out = render_file(&file);
-    #[allow(clippy::cast_precision_loss)]
     let clipped = out
         .chunks_exact(4)
         .filter(|p| p[..3].iter().any(|v| *v > 1.0))

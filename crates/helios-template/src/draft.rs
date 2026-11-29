@@ -550,7 +550,6 @@ fn drop_slider(
 }
 
 /// A number parameter's default.
-#[allow(clippy::cast_precision_loss)]
 fn number_default(spec: &ParamSpec) -> Option<f64> {
     match spec.kind {
         ParamKind::Float { default, .. } => Some(default),
@@ -653,13 +652,7 @@ fn mean_channel_stops(a: &Image, b: &Image, zone: Option<&Image>) -> f64 {
         sum += f64::from(d);
         count += 1;
     }
-    if count == 0 {
-        0.0
-    } else {
-        #[allow(clippy::cast_precision_loss)]
-        let mean = sum / count as f64;
-        mean
-    }
+    if count == 0 { 0.0 } else { sum / count as f64 }
 }
 
 /// A number for a sentence: three decimals at most.

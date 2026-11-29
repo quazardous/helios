@@ -567,6 +567,7 @@ fn gvfs_shares(dir: &Path, seen: &mut HashSet<String>) -> Vec<Volume> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(unix)]
     use crate::{Card, Role, Volumes};
 
     const MOUNTS: &str = "\
@@ -587,6 +588,7 @@ me@box:/srv/pics /home/david/box fuse.sshfs rw 0 0
 gvfsd-fuse /run/user/1000/gvfs fuse.gvfsd-fuse rw 0 0
 ";
 
+    #[cfg(unix)]
     fn scratch(name: &str) -> PathBuf {
         let dir = std::env::temp_dir().join(format!(
             "helios-storage-detect-{name}-{}",

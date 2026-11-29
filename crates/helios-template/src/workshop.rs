@@ -102,7 +102,6 @@ pub fn measure_in(
 }
 
 /// The share of `mask`'s pixels in its zone (at least one half), in %.
-#[allow(clippy::cast_precision_loss)]
 pub fn zone_share(mask: &Image) -> f64 {
     let n = mask.channels() as usize;
     let all = mask.data().len() / n.max(1);
@@ -229,7 +228,6 @@ impl Range {
 /// Each exposed number parameter's [`Range`]: its (narrowed) hard range
 /// from `params`, its fine step and unit from `hints`. A module's or a
 /// macro's manifest and hints, as the graph holds them.
-#[allow(clippy::cast_precision_loss)]
 pub fn ranges_of(params: &[ParamSpec], hints: &[ParamHint]) -> BTreeMap<String, Range> {
     params
         .iter()

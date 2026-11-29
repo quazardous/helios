@@ -57,7 +57,10 @@ impl Snaps {
     }
 
     /// The viewport's `before_handle` hook on these rules.
-    #[allow(clippy::type_complexity)]
+    #[allow(
+        clippy::type_complexity,
+        reason = "the viewport's before_handle hook type, spelled out where it is made"
+    )]
     pub fn hook(&self) -> Box<dyn FnMut(&HandleMove, &Mapping) -> Verdict<[f64; 2]>> {
         let snaps = self.clone();
         Box::new(move |mv: &HandleMove, _m: &Mapping| {

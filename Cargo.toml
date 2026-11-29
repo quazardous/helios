@@ -129,6 +129,9 @@ unsafe_code = "deny"
 
 [workspace.lints.clippy]
 pedantic = { level = "warn", priority = -1 }
+# Every lint exception says why, in its `reason`: a bare `allow` or
+# `expect` fails the build under `-D warnings`.
+allow_attributes_without_reason = "warn"
 # Pixel code converts between integer coordinates, sample counts and float
 # values all the time; the ranges are known, so the casts are deliberate.
 cast_possible_truncation = "allow"

@@ -14,7 +14,10 @@
 
 // The rows and groups are built from the link's maps, always the
 // standard hasher: generic hashers would only widen the API.
-#![allow(clippy::implicit_hasher)]
+#![allow(
+    clippy::implicit_hasher,
+    reason = "rows are built from the link's maps, always the standard hasher"
+)]
 
 pub mod admin;
 pub mod backup_end;

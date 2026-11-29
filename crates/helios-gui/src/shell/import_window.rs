@@ -259,7 +259,10 @@ struct ShellWords {
 /// content (see the module's docs).
 // Its flags (open, touched, custom, camera_looks) are independent states of
 // the window, not one mode spread over several bools.
-#[allow(clippy::struct_excessive_bools)]
+#[allow(
+    clippy::struct_excessive_bools,
+    reason = "open, touched, custom and camera_looks are independent states of the window, not one mode"
+)]
 #[derive(Default)]
 pub(crate) struct ImportWindow {
     pub(super) open: bool,

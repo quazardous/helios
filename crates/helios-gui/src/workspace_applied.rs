@@ -86,7 +86,10 @@ pub const ORDER: &[(&str, &str, Option<&str>, Wants)] = &[
 
 /// What changed in the state applied: everything when it opened.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-#[allow(clippy::struct_excessive_bools)]
+#[allow(
+    clippy::struct_excessive_bools,
+    reason = "one independent flag per part of the applied state"
+)]
 pub struct Changed {
     /// Its tools: keys, toolboxes.
     pub tools: bool,

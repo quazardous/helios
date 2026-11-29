@@ -254,7 +254,10 @@ fn pick<'a, K: PartialEq>(
     picked
 }
 
-#[allow(clippy::too_many_arguments)]
+#[allow(
+    clippy::too_many_arguments,
+    reason = "a recursive row: the node, its path, the faults, albums and words it shows, and the asked value it fills"
+)]
 fn node(
     ui: &mut egui::Ui,
     n: &Node,
@@ -362,7 +365,10 @@ fn node(
 }
 
 /// The value's boxes by the field's kind.
-#[allow(clippy::too_many_arguments)]
+#[allow(
+    clippy::too_many_arguments,
+    reason = "the field's kind, the draft, the value's path, the albums and words it shows, and the asked value it fills"
+)]
 fn value(
     ui: &mut egui::Ui,
     kind: RuleKind,

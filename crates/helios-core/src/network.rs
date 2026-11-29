@@ -747,7 +747,6 @@ impl Drive {
     fn value(&self, x: f64) -> Value {
         let y = self.curve.eval(x);
         if self.whole {
-            #[allow(clippy::cast_possible_truncation)]
             Value::Int(y.round() as i64)
         } else {
             Value::Float(y)
@@ -756,7 +755,6 @@ impl Drive {
 }
 
 /// The hard range of a number or a list of numbers.
-#[allow(clippy::cast_precision_loss)]
 fn hard(kind: &crate::manifest::ParamKind) -> Option<(f64, f64)> {
     use crate::manifest::ParamKind as K;
     match kind {
@@ -822,7 +820,6 @@ fn narrow(kind: &mut crate::manifest::ParamKind, how: &Exposure) -> Result<(), S
 /// clamping its default.
 fn set_range(kind: &mut crate::manifest::ParamKind, lo: f64, hi: f64) -> Result<(), String> {
     use crate::manifest::ParamKind as K;
-    #[allow(clippy::cast_possible_truncation)]
     let whole = |x: f64| {
         if x.fract() == 0.0 {
             Ok(x as i64)
@@ -933,7 +930,6 @@ impl Composite for Macro {
             };
             let x = match value {
                 Value::Float(v) => Some(*v),
-                #[allow(clippy::cast_precision_loss)]
                 Value::Int(v) => Some(*v as f64),
                 _ => None,
             };

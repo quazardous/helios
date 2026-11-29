@@ -103,7 +103,6 @@ fn toneequal() -> StandIn {
         },
         gain: |bands, lum| {
             let s = f64::from(lum.max(1e-6)).log2().clamp(-8.0, 0.0) + 8.0;
-            #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
             let i = (s.floor() as usize).min(7);
             let t = s - i as f64;
             let ev = bands[i] * (1.0 - t) + bands[i + 1] * t;
@@ -251,7 +250,6 @@ fn backlit() -> Image {
         if c == 3 {
             return 1.0;
         }
-        #[allow(clippy::cast_precision_loss)]
         let t = x as f32 / 31.0;
         if y < 12 {
             0.5 + 0.4 * t

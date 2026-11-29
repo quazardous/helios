@@ -9,7 +9,7 @@ use std::sync::{Arc, Mutex};
 
 use helios_compute::{
     Adapters, Budget, CPU, Calibration, Device, DeviceKind, Job, Limits, Manager, OpenedGpu,
-    RemoteSettings, RemoteState, Role, Settings, WgpuAdapters, commands,
+    RemoteSettings, Role, Settings, WgpuAdapters, commands,
 };
 use helios_core::{
     Accelerator, Bus, Describe, DeviceImage, GpuJob, Graph, Image, ModuleRef, Params, Region,
@@ -632,6 +632,7 @@ fn the_commands_drive_the_manager() {
 #[cfg(unix)]
 #[test]
 fn a_remote_unit_is_probed_over_its_socket() {
+    use helios_compute::RemoteState;
     use helios_inspect::Inspector;
 
     struct Modules;

@@ -70,7 +70,6 @@ fn catalogue() -> Catalogue {
 
 /// Photo `i`'s backlight: its light from half to twice the middle one's.
 fn light(i: usize) -> f32 {
-    #[allow(clippy::cast_precision_loss)]
     let t = i as f32 / (PHOTOS - 1) as f32;
     (2f32).powf(2.0 * t - 1.0)
 }
@@ -83,7 +82,6 @@ fn photo(i: usize) -> Image {
         if c == 3 {
             return 1.0;
         }
-        #[allow(clippy::cast_precision_loss)]
         let t = x as f32 / 31.0;
         if y < 12 {
             (0.5 + 0.4 * t) * k

@@ -13,7 +13,10 @@
 
 // The constants keep vkdt's spelling, digits beyond f32's included, so
 // they can be compared with its sources.
-#![allow(clippy::excessive_precision)]
+#![allow(
+    clippy::excessive_precision,
+    reason = "vkdt's constants keep their spelling, digits beyond f32 included"
+)]
 
 /// A 3 x 3 matrix, row by row.
 pub type Mat3 = [[f64; 3]; 3];

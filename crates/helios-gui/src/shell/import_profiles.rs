@@ -219,7 +219,6 @@ pub(super) fn include_ui(ui: &mut egui::Ui, w: &mut ImportWindow, words: &Profil
                 ] {
                     ui.text_role(TextRole::Body, label);
                     // Whole megabytes, as a count: the cast back is exact.
-                    #[allow(clippy::cast_precision_loss)]
                     let mut mb = megabytes(*size) as f64;
                     if NumberInput::new(&mut mb, label, 0.0..=f64::MAX)
                         .integer()
@@ -227,7 +226,6 @@ pub(super) fn include_ui(ui: &mut egui::Ui, w: &mut ImportWindow, words: &Profil
                         .show(ui)
                         .changed()
                     {
-                        #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
                         let whole = mb.max(0.0).round() as u64;
                         *size = bytes(whole);
                     }

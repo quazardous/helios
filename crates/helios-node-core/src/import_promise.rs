@@ -556,7 +556,10 @@ fn ended<S: Store + Send + 'static>(
 /// (`helios_library::fetch::import_remote`), each item a step of the
 /// promise's progress with its name: the report and the items that
 /// failed, with their reasons.
-#[allow(clippy::too_many_arguments)]
+#[allow(
+    clippy::too_many_arguments,
+    reason = "the vault, jobs, handle, request, pick, options, rule and watch the download needs"
+)]
 fn fetched<S: Store + Send + 'static>(
     vault: &Arc<Vault<S>>,
     jobs: &Jobs,

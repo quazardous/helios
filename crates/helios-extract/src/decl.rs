@@ -202,7 +202,10 @@ impl KeyDecl {
 }
 
 // The manifest's flags, one per declared property.
-#[allow(clippy::struct_excessive_bools)]
+#[allow(
+    clippy::struct_excessive_bools,
+    reason = "one flag per property the manifest declares"
+)]
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct RawKey {
@@ -227,7 +230,10 @@ struct RawKey {
     unit: Option<String>,
 }
 
-#[allow(clippy::trivially_copy_pass_by_ref)] // serde's skip_serializing_if
+#[allow(
+    clippy::trivially_copy_pass_by_ref,
+    reason = "serde's skip_serializing_if passes the field by reference"
+)]
 fn is_false(b: &bool) -> bool {
     !*b
 }
@@ -405,7 +411,10 @@ pub struct ExtractorDef {
     pub keys: Vec<KeyDecl>,
 }
 
-#[allow(clippy::trivially_copy_pass_by_ref)] // serde's skip_serializing_if
+#[allow(
+    clippy::trivially_copy_pass_by_ref,
+    reason = "serde's skip_serializing_if passes the field by reference"
+)]
 fn is_zero(x: &f64) -> bool {
     *x == 0.0
 }

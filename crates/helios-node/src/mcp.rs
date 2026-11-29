@@ -2886,7 +2886,10 @@ fn confine(roots: &Roots, tool: &Tool, request: &Value) -> Result<(), String> {
         let value = &request[param.name];
         // One key per arm, each said on its own, even where two give the
         // same access.
-        #[allow(clippy::match_same_arms)]
+        #[allow(
+            clippy::match_same_arms,
+            reason = "one key per arm, each said on its own, even where two give the same access"
+        )]
         let access = match param.name {
             "path" if cmd == "export" => Access::Write,
             // A template's id or a workspace's folder; elsewhere a node or
@@ -4698,10 +4701,12 @@ mod tests {
         }
     }
 
-    /// Counts the commands it runs.
+    /// Counts the commands it runs (its test serves a Unix socket).
+    #[cfg(unix)]
     #[derive(Default)]
     struct Runs(std::sync::atomic::AtomicU32);
 
+    #[cfg(unix)]
     impl helios_inspect::rpc::Service for Runs {
         fn call(
             &self,

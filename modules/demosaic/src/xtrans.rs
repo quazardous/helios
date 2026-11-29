@@ -11,7 +11,10 @@
 //! parity of "one row" rather than taken from this tile's width.
 
 // Indexed loops, as in darktable's code, so the port reads against it.
-#![allow(clippy::needless_range_loop)]
+#![allow(
+    clippy::needless_range_loop,
+    reason = "indexed loops as in darktable's code, so the port reads against it"
+)]
 
 use helios_photo::Cfa;
 use helios_photo::cfa::Channel;

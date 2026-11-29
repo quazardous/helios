@@ -270,7 +270,10 @@ impl Runner {
 
     /// The photo's graph with its edit, its head, the workshop's values
     /// on it now, and its file's name.
-    #[allow(clippy::type_complexity)]
+    #[allow(
+        clippy::type_complexity,
+        reason = "one tuple returned to a single caller, which destructures it at once"
+    )]
     pub(super) fn opened(
         &self,
         ask: &RunAsk,
@@ -307,7 +310,10 @@ impl Runner {
 
     /// Writes `values` (by exposed name) on the photo as a version
     /// continuing its head; the photo's change.
-    #[allow(clippy::too_many_arguments)]
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "the photo, its document and image, the values, and the version's metadata, how and who"
+    )]
     fn write(
         &self,
         ask: &RunAsk,

@@ -689,9 +689,10 @@ struct Request {
     stepped: bool,
 }
 
-// Its flags (replayed, amend, open_gesture, amended) are independent
-// states of the history, not one mode spread over several bools.
-#[allow(clippy::struct_excessive_bools)]
+#[allow(
+    clippy::struct_excessive_bools,
+    reason = "its flags (replayed, amend, open_gesture, amended) are independent states of the history, not one mode spread over several bools"
+)]
 #[derive(Default)]
 pub struct Store {
     entries: BTreeMap<String, Entry>,

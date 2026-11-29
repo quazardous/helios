@@ -29,7 +29,7 @@
 
 use std::collections::VecDeque;
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Sender, channel};
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant, SystemTime};
@@ -88,8 +88,9 @@ pub(super) struct Live {
     shared: Arc<Shared>,
 }
 
-/// Each endpoint of this process gets its own name.
-static ENDPOINTS: AtomicU32 = AtomicU32::new(0);
+/// Each endpoint of this process gets its own name (a Unix socket's).
+#[cfg(unix)]
+static ENDPOINTS: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
 
 /// Where a Unix endpoint goes: the user's runtime directory, else the
 /// temporary one.

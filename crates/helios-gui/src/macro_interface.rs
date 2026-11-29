@@ -126,7 +126,6 @@ impl Editor {
         self.inner
             .iter()
             .filter_map(|p| {
-                #[allow(clippy::cast_precision_loss)]
                 let v = match p.value {
                     Value::Float(v) => v,
                     Value::Int(v) => v as f64,
@@ -436,7 +435,6 @@ impl Editor {
         common_ui(ui, x);
         match &inner.spec.kind {
             ParamKind::Float { min, max, .. } => number_ui(ui, x, &inner, *min, *max, false),
-            #[allow(clippy::cast_precision_loss)]
             ParamKind::Int { min, max, .. } => {
                 number_ui(ui, x, &inner, *min as f64, *max as f64, true);
             }
@@ -651,7 +649,6 @@ fn curve_ui(ui: &mut Ui, curve: &[[f64; 2]]) {
     };
     let (x0, x1) = bounds(0);
     let (y0, y1) = bounds(1);
-    #[allow(clippy::cast_possible_truncation)]
     let at = |p: &[f64; 2]| {
         let fx = if x1 > x0 {
             (p[0] - x0) / (x1 - x0)
@@ -740,7 +737,6 @@ fn number_ui(ui: &mut Ui, x: &mut Exposed, inner: &InnerParam, lo: f64, hi: f64,
             Value::Float(f) => {
                 Slider::new(f, &label, low..=high).show(ui);
             }
-            #[allow(clippy::cast_precision_loss, clippy::cast_possible_truncation)]
             Value::Int(n) => {
                 let mut f = *n as f64;
                 Slider::new(&mut f, &label, low..=high).show(ui);

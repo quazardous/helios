@@ -236,7 +236,10 @@ pub struct MaskRow {
 /// history hash darktable keeps (`current_hash`) and the time darktable
 /// last wrote its sidecar (`write_timestamp`, seconds), as darktable
 /// stores them.
-#[allow(clippy::too_many_arguments)]
+#[allow(
+    clippy::too_many_arguments,
+    reason = "one argument per darktable column the fixture writes"
+)]
 pub fn add_edit(
     library: &Path,
     filename: &str,

@@ -474,11 +474,6 @@ struct Px {
 }
 
 fn quantile(sorted: &[f32], q: f64) -> Option<f32> {
-    #[allow(
-        clippy::cast_possible_truncation,
-        clippy::cast_sign_loss,
-        clippy::cast_precision_loss
-    )]
     let i = ((sorted.len().checked_sub(1)? as f64) * q).round() as usize;
     sorted.get(i).copied()
 }
@@ -587,10 +582,8 @@ pub fn generalise_zones(cases: &[Case], ai: &[String]) -> Result<Vec<ZoneRow>, S
                 if hi < lo {
                     continue;
                 }
-                #[allow(clippy::cast_possible_truncation)]
                 let l = Band::new(lo as f32, hi as f32, 0.0, 0.0, span as f32, false);
                 for band in &bands {
-                    #[allow(clippy::cast_possible_truncation)]
                     let h = band.map(|(a, b)| {
                         Band::new(a as f32, b as f32, 0.0, 0.0, Channel::Hue.span(), false)
                     });
@@ -604,7 +597,6 @@ pub fn generalise_zones(cases: &[Case], ai: &[String]) -> Result<Vec<ZoneRow>, S
                                 both += usize::from(drawn && p.inside);
                                 either += usize::from(drawn || p.inside);
                             }
-                            #[allow(clippy::cast_precision_loss)]
                             if either == 0 {
                                 1.0
                             } else {

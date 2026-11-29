@@ -6,7 +6,10 @@
 //! is needed; it needs `python3`).
 #![cfg(unix)]
 // Setting HELIOS_SSH, once, for the tunnels this process opens.
-#![allow(unsafe_code)]
+#![allow(
+    unsafe_code,
+    reason = "sets HELIOS_SSH once, for the tunnels this process opens"
+)]
 
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU32, Ordering};

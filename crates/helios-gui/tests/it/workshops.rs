@@ -81,13 +81,7 @@ fn window(root: &Path, on: bool) -> Harness<'static, Shell> {
     shell.load_layout().unwrap();
     shell.open_workspace(&config, &dir).unwrap();
     let image = Image::from_fn(Region::sized(16, 12), 4, |x, _, c| {
-        if c == 3 {
-            1.0
-        } else {
-            #[allow(clippy::cast_precision_loss)]
-            let v = 0.05 + x as f32 / 40.0;
-            v
-        }
+        if c == 3 { 1.0 } else { 0.05 + x as f32 / 40.0 }
     });
     let built = shell
         .workspace_bundle()

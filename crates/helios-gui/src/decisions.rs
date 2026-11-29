@@ -571,7 +571,6 @@ impl Decisions {
                         .with("percent", percent(c)),
                 );
                 ui.text_role(TextRole::Body, &sure);
-                #[allow(clippy::cast_possible_truncation)]
                 helios_ui::progress(ui, Progress::Row, &sure, Some(c as f32));
             }
             if !p.rationale.is_empty() {
@@ -763,7 +762,6 @@ fn field(
             let changed = out.response.changed().then_some(Value::Float(x));
             (out.response, changed)
         }
-        #[allow(clippy::cast_precision_loss, clippy::cast_possible_truncation)]
         (ParamKind::Int { min, max, .. }, Value::Int(n)) => {
             let mut x = n as f64;
             let out = Slider::new(&mut x, label, *min as f64..=*max as f64)

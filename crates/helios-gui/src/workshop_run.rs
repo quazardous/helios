@@ -228,7 +228,10 @@ impl Runner {
     /// What enters the workshop on `image` (a proxy), the values it holds
     /// there, and the graph with the photo's edit; with its head version
     /// and its file's name.
-    #[allow(clippy::type_complexity)]
+    #[allow(
+        clippy::type_complexity,
+        reason = "one tuple returned to a single caller, which destructures it at once"
+    )]
     fn input(
         &self,
         ask: &RunAsk,

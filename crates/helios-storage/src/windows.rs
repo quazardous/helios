@@ -121,7 +121,10 @@ pub fn volume_of(drive: &Drive, node: &str) -> Option<Volume> {
 pub(crate) use system::{scan, space};
 
 #[cfg(windows)]
-#[allow(unsafe_code)] // the Win32 volume API: plain values and buffers this module owns
+#[allow(
+    unsafe_code,
+    reason = "the Win32 volume API: plain values and buffers this module owns"
+)]
 mod system {
     use std::ffi::OsString;
     use std::os::windows::ffi::{OsStrExt, OsStringExt};
