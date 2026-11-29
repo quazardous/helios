@@ -196,6 +196,7 @@ egui-pop in the lock: 0.21.1.
 | a curve editor | `CurveEditor` (egui-pop)<br>`egui_pop::viewport::curve::CurveEditor` | The curve editor. |
 | a grid of thumbnails | `ThumbnailGrid` (egui-pop)<br>`egui_pop::core::thumbnail::ThumbnailGrid` | `thumbnail_grid` with its options: where it keeps its scrolling, how high it gets, and a cell to bring into view, drawn or not. |
 | a histogram | `Histogram` (egui-pop)<br>`egui_pop::viewport::histogram::Histogram` | The histogram widget. |
+| a place shown by its picture (a camera's photo) in a places list | `.image(..)` (egui-pop)<br>`egui_pop::api::files::places::PlaceItem::image` | An image in the icon's place: a texture the application loaded (`egui::load::SizedTexture`), or a URI egui's image loaders read (`file://`, `bytes://`, `https://`). |
 | a zoom control | `ZoomControl` (egui-pop)<br>`egui_pop::viewport::navigator::ZoomControl` | The zoom control: zoom out, the zoom, zoom in, fit, 100 %. |
 | an application's logo in its own title bar, beside its name | `.logo(..)` (egui-pop)<br>`egui_pop::api::frame::FramePlugin::logo` | The application's logo, drawn after the system menu button and before its name, a toolbar icon's size (`size.icon.toolbar`), so the application keeps the frame's menu block instead of replacing it. |
 | an image navigator (overview with the visible area) | `Navigator` (egui-pop)<br>`egui_pop::viewport::navigator::Navigator` | The navigator: the whole image and the part in view. |
