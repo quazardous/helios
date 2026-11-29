@@ -1150,8 +1150,9 @@ impl Store {
     /// it is that module's and the same origin's, and stays open itself;
     /// a step of several modules, or of a group, is sealed at once. A
     /// gesture's step (`gesture`: a drag, an aim) amends only a step of
-    /// the same gesture (same label and aim), and a plain write only a
-    /// plain write: each keeps its own label, so a drag after a write is
+    /// the same gesture (same label), and a plain write only a plain
+    /// write; and only a step with the same aim (the why it was given).
+    /// Each keeps its own label and reason, so a drag after a write is
     /// still "drag exposure" and undoes alone.
     fn push_on_line(&mut self, mut step: Step, amends: bool, gesture: bool) {
         let module = if amends && step.group.is_none() {
@@ -1179,7 +1180,8 @@ impl Store {
                     && last.origin == step.origin
                     && last.module() == module.as_deref()
                     && open_gesture == gesture
-                    && (!gesture || (last.label == step.label && last.aim == step.aim)) =>
+                    && last.aim == step.aim
+                    && (!gesture || last.label == step.label) =>
             {
                 last.changes.append(&mut step.changes);
                 self.amended = true;

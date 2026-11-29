@@ -144,3 +144,13 @@ fn a_drag_keeps_its_label_and_amends_only_the_same_drag() {
         "the drags undone together, the write kept"
     );
 }
+
+#[test]
+fn a_write_given_another_reason_is_its_own_step() {
+    let mut s = store();
+    s.set(Set::new(EV, Change::To(Value::Float(1.0)), Origin::User).aim("too dark"))
+        .unwrap();
+    set(&mut s, BLACK, 0.2);
+    assert_eq!(s.undo_steps().len(), 2, "the reason stays on its step");
+    assert_eq!(s.undo_steps()[0].aim.as_deref(), Some("too dark"));
+}
