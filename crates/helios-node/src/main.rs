@@ -2546,7 +2546,10 @@ fn serve(args: &Args, stopper: &Stopper) -> ExitCode {
     }
     // The photos' bytes, for the nodes paired with this one, on a socket
     // beside the batch one (`objects::socket_of`).
-    let _objects = match (&node.importer, &batch_address) {
+    let batch_socket = batch_address
+        .as_deref()
+        .and_then(|a| helios_inspect::transport::Address::parse(a, None).ok());
+    let _objects = match (&node.importer, &batch_socket) {
         (Some(importer), Some(helios_inspect::transport::Address::Unix(batch))) => {
             let path = helios_node::objects::socket_of(batch);
             let options = helios_node::objects::Options {

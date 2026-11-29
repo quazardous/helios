@@ -73,6 +73,8 @@ pub const MAX_OBJECT: u64 = 1 << 40;
 pub const IDLE: Duration = Duration::from_secs(60);
 /// Room a put leaves free on its support.
 pub const RESERVE: u64 = 64 << 20;
+/// How often the accept loop looks for a stop.
+const ACCEPT_POLL: Duration = Duration::from_millis(50);
 /// The part files' folder, under `Helios Backup/`.
 pub const PART_FOLDER: &str = ".helios-part";
 
@@ -135,8 +137,6 @@ pub struct Server {
 impl Drop for Server {
     fn drop(&mut self) {
         self.stop.store(true, Ordering::SeqCst);
-        // Wake the accept.
-        let _ = UnixStream::connect(&self.path);
         if let Some(thread) = self.thread.take() {
             let _ = thread.join();
         }
@@ -163,6 +163,7 @@ pub fn serve<S: Store + Send + 'static>(
 ) -> io::Result<Server> {
     let _ = std::fs::remove_file(path);
     let listener = UnixListener::bind(path)?;
+    listener.set_nonblocking(true)?;
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
@@ -179,15 +180,23 @@ pub fn serve<S: Store + Send + 'static>(
         std::thread::Builder::new()
             .name("helios-objects".into())
             .spawn(move || {
-                for stream in listener.incoming() {
-                    if stop.load(Ordering::SeqCst) {
-                        return;
+                // Polled, so a drop stops it even once the socket file is gone.
+                while !stop.load(Ordering::SeqCst) {
+                    match listener.accept() {
+                        Ok((stream, _)) => {
+                            if stream.set_nonblocking(false).is_err() {
+                                continue;
+                            }
+                            let shared = shared.clone();
+                            let _ = std::thread::Builder::new()
+                                .name("helios-object".into())
+                                .spawn(move || shared.connection(stream));
+                        }
+                        Err(e) if e.kind() == io::ErrorKind::WouldBlock => {
+                            std::thread::sleep(ACCEPT_POLL);
+                        }
+                        Err(_) => std::thread::sleep(ACCEPT_POLL),
                     }
-                    let Ok(stream) = stream else { continue };
-                    let shared = shared.clone();
-                    let _ = std::thread::Builder::new()
-                        .name("helios-object".into())
-                        .spawn(move || shared.connection(stream));
                 }
             })?
     };
@@ -351,7 +360,12 @@ impl<S: Store> Shared<S> {
         let volume = known
             .into_iter()
             .find(|v| v.id.as_str() == support)
-            .ok_or_else(|| Refused::new("support", format!("no support `{support}`")))?;
+            .ok_or_else(|| {
+                Refused::new(
+                    "support",
+                    format!("`{support}` is plugged in but not known to this node's vault"),
+                )
+            })?;
         strategy::may_back_up_to(&volume).map_err(|e| Refused::new("read-only", e))?;
         if volume.identified_by == Identity::Weak {
             return Err(Refused::new(
@@ -548,6 +562,9 @@ impl<S: Store> Shared<S> {
             rel_path: Some(rel.clone()),
             presence: Presence::Present,
         };
+        self.vault
+            .know_image(&placed, id)
+            .map_err(|e| Refused::new("vault", e))?;
         self.vault
             .update_locations(&[(id, placed, location.clone())])
             .map_err(|e| Refused::new("vault", e))?;

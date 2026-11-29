@@ -132,10 +132,15 @@ impl Pair {
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         let nas = Arc::new(Vault::new(MemoryStore::default()));
-        let volumes: Arc<dyn helios_storage::Volumes> = Arc::new(vec![
+        let disks = vec![
             disk(SUPPORT, &dir.join("disk"), 1 << 30),
             disk(SMALL, &dir.join("small"), 70 << 20),
-        ]);
+        ];
+        // The NAS's vault knows its supports (and the roles set on them).
+        for disk in &disks {
+            helios_storage::registry::remember(&nas, disk, 1).unwrap();
+        }
+        let volumes: Arc<dyn helios_storage::Volumes> = Arc::new(disks);
         let command = dir.join("nas.sock");
         let server = objects::serve(
             nas.clone(),

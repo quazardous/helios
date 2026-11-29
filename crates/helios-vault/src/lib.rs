@@ -1903,6 +1903,17 @@ impl<S: Store> Vault<S> {
         self.read(Store::all_locations)
     }
 
+    /// Makes the image of the file at `path` (its content hash `id`, just
+    /// checked by the caller) known, without putting it in the Library: a
+    /// copy this vault keeps for another node. Whether it was new.
+    pub fn know_image(&self, path: &Path, id: ImageId) -> Result<bool, String> {
+        let size = std::fs::metadata(path)
+            .map_err(|e| format!("{}: {e}", path.display()))?
+            .len();
+        let partial = partial_hash(path, size)?;
+        self.transaction(|store| store.add_image(&Image { id, size, partial }))
+    }
+
     /// Writes locations a scan changed (their volume, path inside it,
     /// presence, or the absolute path a moved mount point gives), in one
     /// transaction. Each is `(image, the path it was stored at, the
