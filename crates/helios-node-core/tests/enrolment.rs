@@ -3,6 +3,7 @@
 //! enrol with it through `nodes.add {enrol}`, and each refusal says why.
 #![cfg(unix)]
 
+use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU32, Ordering};
@@ -88,11 +89,15 @@ fn token_of(file: &Path) -> String {
 }
 
 fn hex(bytes: &[u8]) -> String {
-    bytes.iter().map(|b| format!("{b:02x}")).collect()
+    bytes.iter().fold(String::new(), |mut out, b| {
+        let _ = write!(out, "{b:02x}");
+        out
+    })
 }
 
 #[test]
 fn a_pc_enrols_with_the_file_and_the_node_joins_its_library() {
+    use std::os::unix::fs::PermissionsExt as _;
     let nas = Nas::new();
     let (file, made) = nas.file(1);
     // What the command answers, and the file: private, with the token.
@@ -102,7 +107,6 @@ fn a_pc_enrols_with_the_file_and_the_node_joins_its_library() {
         made["addresses"],
         json!([format!("tls://{}", nas.tls.addr())])
     );
-    use std::os::unix::fs::PermissionsExt as _;
     let mode = std::fs::metadata(&file).unwrap().permissions().mode();
     assert_eq!(mode & 0o777, 0o600);
     let token = token_of(&file);
