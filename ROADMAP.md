@@ -725,6 +725,16 @@ counts toward the levels. An
 alternative may require its copies on distinct nodes
 (`{normal: 2, distinct_nodes: 2}`), so that it survives the loss of one
 machine; it is slice S1b, after S1.
+(2026-11-29, analysis, not decided) **A federated bus across nodes:**
+[docs/design/federated-bus.md](docs/design/federated-bus.md) keeps the
+bus local (orchestration, never data) and studies a crossing between
+nodes: facts marked crossable, then a short list of addressed requests
+under per-node grants, over the node link's transports. State stays in
+the library exchange, bytes in the object channel, the handshake in the
+control channel. Designed for many nodes: a mesh of direct links, one hop
+for facts and requests, state transitive; a node joins the library once.
+It recommends facts first (F1), membership (F2), then the first requests
+(F3); the questions for the owner are in its section 9.
 
 (2026-10-11) **Photos are not code.** No semantic merge: two concurrent edits
 simply coexist as two versions, and the user keeps one or both.
