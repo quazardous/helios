@@ -133,8 +133,8 @@ impl Item {
 pub struct BatchRequest {
     /// [`FORMAT`] when written.
     pub format: u32,
-    /// The graph node rendered, by name: each export names it, so that
-    /// node's queue lists them.
+    /// The graph node rendered, by name: the batch and each export name
+    /// it, so that node's queue lists the batch (its promise).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub node: Option<String>,
     pub settings: Settings,
@@ -268,13 +268,15 @@ pub fn run(
     request.check()?;
     let total = request.items.len() as u64;
     let id = format!("batch-export-{}", NEXT.fetch_add(1, Ordering::Relaxed));
-    let report = Arc::new(
-        jobs.start(
-            Start::new(&id, &format!("Export {total} photos"), "batch")
-                .total(total)
-                .images(request.items.iter().map(|i| i.image.clone())),
-        ),
-    );
+    // The batch names the graph node rendered, as its exports do: its
+    // promise stands for them in that node's queue.
+    let mut start = Start::new(&id, &format!("Export {total} photos"), "batch")
+        .total(total)
+        .images(request.items.iter().map(|i| i.image.clone()));
+    if let Some(node) = &request.node {
+        start = start.node(node);
+    }
+    let report = Arc::new(jobs.start(start));
     let said: Arc<dyn Fn(Line) + Send + Sync> = Arc::new(said);
     let todo: Vec<&Item> = request
         .items

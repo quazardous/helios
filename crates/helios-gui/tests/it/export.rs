@@ -82,6 +82,9 @@ fn field_keys(form: &Value) -> Vec<String> {
 struct Desk {
     h: Harness<'static, Shell>,
     exporter: Exporter,
+    /// The desktop's jobs mirrored as the node's promises, as the
+    /// desktop does: the Queue panel lists a batch by its promise.
+    _mirror: Arc<helios_node_core::job_promises::JobPromises>,
     /// The exports asked, heard on `export.start`, for the test to run.
     kept: Rc<RefCell<Vec<export_start::Asked>>>,
 }
@@ -101,6 +104,8 @@ fn desk(dir: &Path, names: &[&str], workers: usize) -> Desk {
     }
     let mut shell = Shell::new(helios_panels(), None);
     persist.fill_library(&mut shell).unwrap();
+    let mirror = persist.library().mirror_jobs(&shell.jobs());
+    shell.follow_activity(persist.node().clone());
     // On the viewport's engine, as the desktop does.
     let exporter = Exporter::with_engine(
         persist.node().clone(),
@@ -113,7 +118,12 @@ fn desk(dir: &Path, names: &[&str], workers: usize) -> Desk {
     let kept = export_start::keep(&*shell.app().handle().bus()).unwrap();
     let mut h = headless::harness(shell, vec2(1280.0, 800.0));
     h.run();
-    Desk { h, exporter, kept }
+    Desk {
+        h,
+        exporter,
+        _mirror: mirror,
+        kept,
+    }
 }
 
 impl Desk {
@@ -298,19 +308,51 @@ fn an_export_is_a_batch_with_an_export_per_image_and_a_failure_in_the_log() {
         .collect();
     assert_eq!(children.len(), 3);
 
-    // The Queue panel of the node exported (selected for it): an item
-    // per image.
+    // Its exports: two done, one failed.
+    let states: Vec<JobState> = children.iter().map(|j| j.state).collect();
+    let done = states.iter().filter(|s| **s == JobState::Done).count();
+    let failed = states.iter().filter(|s| **s == JobState::Failed).count();
+    assert_eq!((done, failed), (2, 1), "{states:?}");
+
+    // The Queue panel of the node exported (selected for it): the batch,
+    // as its promise (every long job is one; its exports are its
+    // progress), failed with the count of its failures.
     run(&mut d.h, "helios.queue.focus", json!(null));
     assert_eq!(d.h.state().queue_panel().node(), Some("blend"));
-    let states: Vec<ItemState> =
+    let deadline = std::time::Instant::now() + LONG;
+    let batch_item = loop {
+        d.h.run();
+        let item = d.h.state().queue_panel().queue().and_then(|q| {
+            q.items
+                .iter()
+                .find(|i| i.title == "Export 3 photos" && i.state == ItemState::Failed)
+                .cloned()
+        });
+        if let Some(item) = item {
+            break item;
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "the batch in the Queue panel: {:?}",
+            d.h.state().queue_panel().queue().map(|q| q
+                .items
+                .iter()
+                .map(|i| (i.title.clone(), i.state))
+                .collect::<Vec<_>>())
+        );
+        std::thread::sleep(Duration::from_millis(20));
+    };
+    assert_eq!(
+        batch_item.error.as_deref(),
+        Some("1 of 3 photos failed"),
+        "{batch_item:?}"
+    );
+    let items =
         d.h.state()
             .queue_panel()
             .queue()
-            .map(|q| q.items.iter().map(|i| i.state).collect())
-            .unwrap_or_default();
-    let done = states.iter().filter(|s| **s == ItemState::Done).count();
-    let failed = states.iter().filter(|s| **s == ItemState::Failed).count();
-    assert_eq!((done, failed), (2, 1), "{states:?}");
+            .map_or(0, |q| q.items.len());
+    assert_eq!(items, 1, "the batch alone, its exports under its promise");
 
     // The failure in the Log panel with its reason; the end said, with
     // the folder offered.
