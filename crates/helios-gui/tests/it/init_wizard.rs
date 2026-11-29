@@ -246,3 +246,46 @@ fn the_setup_is_a_focus_screen_and_the_library_comes_back_after_it() {
     assert!(egui_pop::api::admin::in_window(&app), "the setting holds");
     let _ = std::fs::remove_dir_all(&chosen);
 }
+
+/// The first-run setup open, an agent's `init.libraryFolder` with a
+/// `path` completes it: the wizard closes, so its Finish cannot write the
+/// draft over the folder the command set.
+#[test]
+fn a_path_given_by_command_closes_the_open_setup() {
+    let (shell, folder) = fresh(true);
+    let mut h = headless::harness(shell, vec2(1280.0, 900.0));
+    until(&mut h, "the setup opened on the first run", |h| {
+        setup(h).is_some()
+    });
+    until(&mut h, "the folder step drawn", |h| {
+        h.query_by_label("Choose…").is_some()
+    });
+    // A draft value the wizard would write on Finish.
+    let draft = scratch("draft");
+    run(
+        &mut h,
+        "admin.wizard.set",
+        json!({ "key": "library.folder", "value": draft.display().to_string() }),
+    )
+    .unwrap();
+
+    let chosen = scratch("command");
+    let out = h.state_mut().run(
+        helios_library::health::CHOOSE_LIBRARY_FOLDER,
+        json!({ "path": chosen.display().to_string() }),
+        Origin::Agent("script".into()),
+    );
+    out.unwrap();
+    h.run();
+    until(&mut h, "the setup closed", |h| {
+        setup(h).is_none() && h.query_by_label("Choose…").is_none()
+    });
+    assert!(
+        run(&mut h, "admin.wizard.finish", json!({})).is_err(),
+        "no wizard left to finish"
+    );
+    h.run();
+    assert_eq!(folder.lock().unwrap().as_deref(), Some(chosen.as_path()));
+    assert!(!draft.exists(), "the draft was never written");
+    let _ = std::fs::remove_dir_all(&chosen);
+}
