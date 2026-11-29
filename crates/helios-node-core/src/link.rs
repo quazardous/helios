@@ -18,6 +18,7 @@
 
 use std::collections::HashMap;
 use std::io::{self, BufRead, BufReader, Read, Write};
+#[cfg(unix)]
 use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, OnceLock, PoisonError};
@@ -253,7 +254,25 @@ impl States {
     }
 }
 
+/// Where there are no Unix sockets: the `local` and `ssh` drivers are
+/// refused, TLS is the transport between nodes.
+#[cfg(not(unix))]
+fn unix(path: &Path, channel: Channel) -> Result<Opened, LinkError> {
+    let _ = (path, channel);
+    Err(unsupported())
+}
+
+/// The refusal of a Unix-socket driver where there are none.
+#[cfg(not(unix))]
+fn unsupported() -> LinkError {
+    LinkError::refused(format!(
+        "unsupported: {}; reach the node over tls://",
+        objects::NO_UNIX_SOCKET
+    ))
+}
+
 /// A Unix socket stream, its timeouts set.
+#[cfg(unix)]
 fn unix(path: &Path, channel: Channel) -> Result<Opened, LinkError> {
     let stream = UnixStream::connect(path)
         .map_err(|e| LinkError::down(format!("{}: {e}", path.display())))?;
@@ -312,6 +331,7 @@ impl Transport for Local {
 /// opened again once it ended.
 pub struct Ssh {
     tunnels: Mutex<HashMap<(String, Channel), Tunnel>>,
+    #[cfg_attr(not(unix), allow(dead_code, reason = "no tunnel is opened there"))]
     dir: PathBuf,
     states: States,
 }
@@ -326,6 +346,7 @@ impl Ssh {
         }
     }
 
+    #[cfg(unix)]
     fn here(&self, peer: &Peer<'_>, channel: Channel) -> Result<PathBuf, LinkError> {
         let Reach::Ssh {
             user,
@@ -369,6 +390,13 @@ impl Transport for Ssh {
     }
 
     fn open(&self, peer: &Peer<'_>, channel: Channel) -> Result<Opened, LinkError> {
+        // No tunnel is opened where there are no Unix sockets to forward.
+        #[cfg(not(unix))]
+        let opened = {
+            let _ = channel;
+            Err(unsupported())
+        };
+        #[cfg(unix)]
         let opened = self.here(peer, channel).and_then(|here| {
             unix(&here, channel).inspect_err(|_| {
                 // A tunnel whose socket does not answer is opened again.
@@ -394,6 +422,7 @@ impl Transport for Ssh {
 }
 
 /// Makes `dir`, readable by this user only.
+#[cfg(unix)]
 fn private_dir(dir: &Path) -> io::Result<()> {
     std::fs::create_dir_all(dir)?;
     use std::os::unix::fs::PermissionsExt;

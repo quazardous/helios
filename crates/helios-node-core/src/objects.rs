@@ -222,7 +222,22 @@ impl<S: Store> Service<S> {
 /// Serves `service` on the Unix socket `path`, one thread per connection.
 ///
 /// # Errors
+/// Always where there are no Unix sockets ([`NO_UNIX_SOCKET`]): the TLS
+/// transport serves the objects there.
+#[cfg(not(unix))]
+pub fn serve_service<S: Store + Send + 'static>(
+    service: Service<S>,
+    path: &Path,
+) -> io::Result<Server> {
+    let _ = (service, path);
+    Err(io::Error::new(io::ErrorKind::Unsupported, NO_UNIX_SOCKET))
+}
+
+/// Serves `service` on the Unix socket `path`, one thread per connection.
+///
+/// # Errors
 /// The socket cannot be bound.
+#[cfg(unix)]
 pub fn serve_service<S: Store + Send + 'static>(
     service: Service<S>,
     path: &Path,
