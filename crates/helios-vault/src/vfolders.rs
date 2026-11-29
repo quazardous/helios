@@ -273,7 +273,7 @@ pub(crate) fn current<S: Store + ?Sized>(
     Ok(store
         .vfolder_links()?
         .contains(&(f, p))
-        .then(|| json!(true)))
+        .then_some(json!(true)))
 }
 
 /// Writes a change of [`FOLDERS_NS`] or [`LINKS_NS`].
@@ -392,8 +392,8 @@ fn link<S: Store + ?Sized>(
         changes.documents.push(DocumentChange {
             ns: LINKS_NS.into(),
             key: link_key(folder, photo),
-            before: (!on).then(|| json!(true)),
-            after: on.then(|| json!(true)),
+            before: (!on).then_some(json!(true)),
+            after: on.then_some(json!(true)),
         });
     }
     Ok(changed)
@@ -408,22 +408,21 @@ fn ensure_path<S: Store + ?Sized>(
 ) -> Result<FolderId, String> {
     let mut at = ROOT;
     for name in names {
-        at = match tree.child(at, name) {
-            Some(c) => c,
-            None => {
-                let f = VFolder {
-                    id: tree.next_id(),
-                    parent: Some(at),
-                    name: folder_name(name)?,
-                    position: tree.next_position(at),
-                };
-                let id = f.id;
-                put(store, changes, None, Some(f.clone()))?;
-                let mut all: Vec<VFolder> = tree.folders.values().cloned().collect();
-                all.push(f);
-                *tree = Tree::new(all);
-                id
-            }
+        at = if let Some(c) = tree.child(at, name) {
+            c
+        } else {
+            let f = VFolder {
+                id: tree.next_id(),
+                parent: Some(at),
+                name: folder_name(name)?,
+                position: tree.next_position(at),
+            };
+            let id = f.id;
+            put(store, changes, None, Some(f.clone()))?;
+            let mut all: Vec<VFolder> = tree.folders.values().cloned().collect();
+            all.push(f);
+            *tree = Tree::new(all);
+            id
         };
     }
     Ok(at)
@@ -670,7 +669,7 @@ impl<S: Store> Vault<S> {
             return Ok(0);
         }
         let linked: BTreeSet<ImageId> = self
-            .read(|store| store.vfolder_links())?
+            .read(super::Store::vfolder_links)?
             .into_iter()
             .map(|(_, p)| p)
             .collect();
