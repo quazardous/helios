@@ -1440,6 +1440,17 @@ since egui-pop's MCP bridge reads it back from there; a unit test fails
 when a command whose title names a `path`, `folder`, `source`,
 `account` or `item` argument is not in the list.
 
+Settings › Developer › Agents' private data holds one switch,
+`agents.private_without_grant` ("Agents may read private data (people,
+places, paths) without a grant"), off by default (2026-11-29). On, Helios's
+own agent answers stop asking the grant: `helios.library.photos` gives the
+photos' names, paths, titles and tags unmasked and runs a `query` naming
+people or places, `helios.workflow.list` gives the items' file names. Both
+the masking and the query refusal ask one function
+(`privacy::agent_reads_private`), read at each request, so they never
+disagree. egui-pop's own refusal of the commands declared private, and its
+redaction of the journal, still follow the grant.
+
 **Destructive commands and argument schemas (2026-11-19).** The commands
 that delete or forget data (photos to the trash, albums, keywords,
 versions, nodes), overwrite marks or settings, sign an account out or reset

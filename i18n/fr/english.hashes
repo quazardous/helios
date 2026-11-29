@@ -1716,6 +1716,7 @@ gui-settings-accounts-clients bfffdea791b20316
 gui-settings-accounts-list 6e795dedbac8a516
 gui-settings-accounts-no-service a0b4fd38a98e1a09
 gui-settings-accounts-none ef8676b55e98a031
+gui-settings-agent-privacy b0ec980df561d141
 gui-settings-automatic-imports c1f97c7a8a7e5b1c
 gui-settings-backup 20d776af0fba6d57
 gui-settings-caches 1b946a0b41934ec0
@@ -2603,6 +2604,8 @@ plugin-helios.title 28daeae8a505789f
 resolve-failed 5e58276302ccbd1f
 resolve-not-asked 13de0758c1aa2baf
 resolve-refused 11afaa678654baf0
+setting-agents-private-without-grant.description eb178fecc1d5da4f
+setting-agents-private-without-grant.label ee3f386ba94327f8
 setting-catalogue-snapshotEvery.description 153c95ec7de57a22
 setting-catalogue-snapshotEvery.label bd86acc356de6a5b
 setting-catalogue-snapshotsKept.description 4caaba635236af39

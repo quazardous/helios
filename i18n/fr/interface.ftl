@@ -306,3 +306,7 @@ setting-library-double-click-choice-same-window = la même fenêtre
 setting-library-double-click-choice-always-new = un nouveau Comparer
 
 setting-library-double-click-choice-ask = demander
+
+setting-agents-private-without-grant =
+    .description = Désactivé par défaut : un agent dont l’autorisation retient les données privées lit masqués les noms, chemins, titres, descriptions, auteurs et mots-clés des photos, et se voit refuser une recherche qui nomme des personnes ou des lieux (mots-clés, dossiers, albums). Activé : tout agent les lit en clair et les recherche, quelle que soit son autorisation. Lu à chaque demande, sans redémarrage.
+    .label = Les agents peuvent lire les données privées (personnes, lieux, chemins) sans autorisation

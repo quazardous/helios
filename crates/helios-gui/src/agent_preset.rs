@@ -706,6 +706,42 @@ pub(crate) mod tests {
             assert_eq!(result["photos"][0]["title"], "Grandma at the lake");
         }
 
+        /// With the agents' privacy check switched off in Settings
+        /// ([`crate::privacy::AGENTS_UNGUARDED`]), the runner withheld
+        /// private data by its grant searches a tag and reads the names.
+        #[test]
+        fn the_privacy_switch_off_lets_an_agent_search_and_read_private_data() {
+            use crate::agent_state::PHOTOS;
+            use egui_pop::model::commands::Origin;
+            use egui_pop::model::ids::OwnerId;
+            use egui_pop::model::values::{Change, Descriptor, Set, Value};
+            let (mut h, socket, _) = app("photos-unguarded");
+            let key = format!("settings/{}", crate::privacy::AGENTS_UNGUARDED);
+            {
+                let store = h.state().handle().store();
+                let mut store = store.lock().unwrap();
+                store
+                    .declare(
+                        &OwnerId::from_static("test.settings"),
+                        &key,
+                        Descriptor::bool("Agents may read private data", false),
+                    )
+                    .unwrap();
+                store
+                    .set(Set::new(&key, Change::To(Value::Bool(true)), Origin::User).untracked())
+                    .unwrap();
+            }
+            let client = std::thread::spawn(move || {
+                Client::connect(&socket).run(PHOTOS, json!({ "query": "tag:family" }))
+            });
+            let page = finish(&mut h, client);
+            assert_eq!(page["result"]["ok"], true, "{page}");
+            let result = &done_of(&mut h, PHOTOS, 1)[0];
+            assert_eq!(result["total"], 1, "{result}");
+            assert_eq!(result["photos"][0]["name"], "b2.jpg", "{result}");
+            assert_eq!(result["photos"][0]["title"], "Grandma at the lake");
+        }
+
         /// Submitting names a folder written to: an agent withheld private
         /// data is refused it with the reason, one allowed passes the
         /// grants (and fails at the node: none is followed).

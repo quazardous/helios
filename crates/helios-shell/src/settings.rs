@@ -90,6 +90,17 @@ pub const SETTINGS: &[Setting] = &[
         },
     },
     Setting {
+        key: "agents.private_without_grant",
+        concern: Concern::User,
+        label: "Agents may read private data (people, places, paths) without a grant",
+        about: "Off by default: an agent whose grant withholds private data reads photo names, paths, titles, descriptions, creators and tags masked, and is refused a photo search naming people or places (tags, keywords, folders, albums). On: every agent reads them unmasked and searches them, whatever its grant. Read at each request, no restart.",
+        kind: Kind::Toggle {
+            default: false,
+            on: "on",
+            off: "off",
+        },
+    },
+    Setting {
         key: "library.double_click",
         concern: Concern::User,
         label: "Double click shows the photo in",

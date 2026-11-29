@@ -3431,3 +3431,5 @@ gui-surface-target-tip = Un double clic dans une galerie montre la photo ici (R�
 
 gui-zen-panel = Zen : { $panel }
 gui-zen-centre = Zen : centre
+
+gui-settings-agent-privacy = Données privées des agents

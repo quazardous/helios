@@ -166,6 +166,10 @@ plugin-helios-workbench =
 plugin-helios-workflow =
     .title = Helios workflow queues
 
+setting-agents-private-without-grant =
+    .description = Off by default: an agent whose grant withholds private data reads photo names, paths, titles, descriptions, creators and tags masked, and is refused a photo search naming people or places (tags, keywords, folders, albums). On: every agent reads them unmasked and searches them, whatever its grant. Read at each request, no restart.
+    .label = Agents may read private data (people, places, paths) without a grant
+
 setting-catalogue-snapshotEvery =
     .description = Helios takes a verified snapshot of the catalogue this often, keeps it next to the catalogue and copies it to the backup disks plugged in.
     .label = Catalogue snapshot every (hours)

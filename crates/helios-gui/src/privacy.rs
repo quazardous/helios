@@ -99,6 +99,36 @@ pub const PRIVATE: &[&str] = &[
     "library.quick.saveAs",
 ];
 
+/// The setting that lets every agent read private data without a grant
+/// (`helios_shell::settings`), off by default: protection on.
+pub const AGENTS_UNGUARDED: &str = "agents.private_without_grant";
+
+/// Whether the user switched the agents' privacy check off
+/// ([`AGENTS_UNGUARDED`], off by default), as the Settings app keeps it.
+pub fn agents_unguarded(app: &egui_pop::api::AppHandle) -> bool {
+    let store = app.store();
+    let store = store
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    store
+        .get(&format!("settings/{AGENTS_UNGUARDED}"))
+        .and_then(|e| e.value.as_bool())
+        .unwrap_or(false)
+}
+
+/// Whether `origin` reads private data in Helios's own agent answers:
+/// the photos' masked fields and the private terms of a photo search
+/// (`agent_state`), the queue's file names (`workflow_queue`). Its grant
+/// says so (`egui_pop_agent::grants::reads_private`), unless the user
+/// switched the check off ([`agents_unguarded`]): the one place both the
+/// masking and the refusal ask, so they never disagree.
+pub fn agent_reads_private(
+    app: &egui_pop::api::AppHandle,
+    origin: &egui_pop::model::commands::Origin,
+) -> bool {
+    agents_unguarded(app) || egui_pop_agent::grants::reads_private(app, origin)
+}
+
 /// Whether `command` carries private data ([`PRIVATE`]).
 pub fn is_private(command: &str) -> bool {
     PRIVATE.contains(&command)

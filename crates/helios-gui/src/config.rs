@@ -522,6 +522,11 @@ pub const PLACES: &[(&str, &[&str])] = &[
     ),
 ];
 
+/// The agents' privacy switch, on its own section of the Developer
+/// page beside egui-pop's Agents: read at each agent request
+/// ([`crate::privacy::agents_unguarded`]), no restart.
+pub const AGENT_PRIVACY: &[&str] = &[crate::privacy::AGENTS_UNGUARDED];
+
 /// The automatic imports' safeguards, on their own section of the
 /// Library page ([`helios_library::auto_import`]).
 pub const AUTOMATIC_IMPORTS: &[&str] = &[
@@ -562,6 +567,9 @@ pub fn title(path: &str) -> Message {
         "hardware/display" => Message::new("gui-settings-display", "Display"),
         "backup/strategy" => Message::new("gui-settings-strategy", "Strategy"),
         "backup/destinations" => Message::new("gui-settings-destinations", "Destinations"),
+        "developer/agent-privacy" => {
+            Message::new("gui-settings-agent-privacy", "Agents' private data")
+        }
         "danger" => Message::new("gui-settings-danger", "Danger zone"),
         "danger/reset" => Message::new("gui-settings-reset", "Reset Helios"),
         other => Message::from(other.to_string()),
@@ -619,6 +627,17 @@ pub fn manifest(
         &tt("library/automatic-imports"),
         |s| {
             for key in AUTOMATIC_IMPORTS {
+                if let Some(setting) = schema.get(key) {
+                    s.field(Field::setting(key).scopes(scopes(setting.concern)));
+                }
+            }
+        },
+    );
+    m = m.section(
+        "developer/agent-privacy",
+        &tt("developer/agent-privacy"),
+        |s| {
+            for key in AGENT_PRIVACY {
                 if let Some(setting) = schema.get(key) {
                     s.field(Field::setting(key).scopes(scopes(setting.concern)));
                 }

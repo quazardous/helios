@@ -179,7 +179,7 @@ impl Plugin for AgentState {
                 let library = library
                     .try_borrow()
                     .map_err(|_| "the library is busy: ask again".to_string())?;
-                let private = egui_pop_agent::grants::reads_private(call.app, call.origin);
+                let private = crate::privacy::agent_reads_private(call.app, call.origin);
                 let matches = match call.args["query"].as_str() {
                     Some(text) => {
                         let search = late
@@ -546,6 +546,59 @@ pub(crate) mod tests {
             photos_answer(&Library::default(), &json!({}), false, None)["total"],
             0
         );
+    }
+
+    /// With the agents' privacy check switched off
+    /// ([`crate::privacy::AGENTS_UNGUARDED`]), an agent reads private data
+    /// whatever its grant: a search naming a tag is answered, the fields
+    /// come unmasked. Off by default.
+    #[test]
+    fn the_privacy_switch_lets_agents_search_and_read_private_data() {
+        use egui_pop::model::commands::Origin;
+        use egui_pop::model::ids::OwnerId;
+        use egui_pop::model::values::{Change, Descriptor, Set, Value};
+        let app = egui_pop::api::App::builder()
+            .build(&egui::Context::default())
+            .unwrap();
+        let handle = app.handle();
+        let key = format!("settings/{}", crate::privacy::AGENTS_UNGUARDED);
+        {
+            let store = handle.store();
+            let mut store = store.lock().unwrap();
+            store
+                .declare(
+                    &OwnerId::from_static("test.settings"),
+                    &key,
+                    Descriptor::bool("Agents may read private data", false),
+                )
+                .unwrap();
+        }
+        assert!(
+            !crate::privacy::agents_unguarded(handle),
+            "protected by default"
+        );
+        handle
+            .store()
+            .lock()
+            .unwrap()
+            .set(Set::new(&key, Change::To(Value::Bool(true)), Origin::User).untracked())
+            .unwrap();
+        let private = crate::privacy::agent_reads_private(handle, &Origin::Agent("a1".into()));
+        assert!(private);
+
+        let dir =
+            std::env::temp_dir().join(format!("helios-photos-unguarded-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let search = three_photos_search(&dir);
+        let lib = three_photos();
+        let family = query_matches(&lib, "tag:family", private, &*search).unwrap();
+        assert_eq!(family, ["b2"]);
+        let answer = photos_answer(&lib, &json!({}), private, Some(&family));
+        assert_eq!(answer["photos"][0]["name"], "b2.jpg");
+        assert_eq!(answer["photos"][0]["title"], "Grandma at the lake");
+        assert_eq!(answer["private"], true);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
