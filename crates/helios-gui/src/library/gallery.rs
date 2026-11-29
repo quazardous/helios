@@ -391,6 +391,8 @@ pub struct Gallery {
     /// How many thumbnails the grid's last pass showed per row: what the
     /// view menu names as the current zoom, the zoom itself being a size.
     pub(super) shown_per_row: Option<u32>,
+    /// What the sources' panel shows: one mode at a time.
+    pub(super) explorer: super::explorer::Explorer,
 }
 
 impl Gallery {
@@ -419,6 +421,7 @@ impl Gallery {
             table_store: None,
             results_changed: false,
             shown_per_row: None,
+            explorer: super::explorer::Explorer::default(),
         }
     }
 

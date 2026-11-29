@@ -81,6 +81,7 @@ use serde_json::{Value, json};
 mod advanced;
 mod batch;
 mod details;
+pub mod explorer;
 mod gallery;
 mod grouping;
 mod keywords;
@@ -2022,6 +2023,13 @@ pub struct Library {
     /// with a copy in each folder or below, for the whole Library, as the
     /// vault last counted them; none until the Folders section is open.
     folders: FolderCounts,
+    /// The virtual folders with their counts (`library.vfolder.list`,
+    /// every folder), as far as they are read: asked once the Folders
+    /// mode shows.
+    vfolders: explorer::VFolderCounts,
+    /// The window's virtual folder changes seen
+    /// ([`crate::library_vfolders::changed_since`]).
+    vfolders_seen: u64,
     /// The vault's albums (`docs/design/library.md`, L6), as last read;
     /// none until the host reads them.
     albums: Option<Vec<helios_vault::collections::Album>>,
@@ -2216,6 +2224,8 @@ impl Default for Library {
             shown: 0,
             backup_rule: helios_vault::Backups::default(),
             folders: FolderCounts::Unread,
+            vfolders: explorer::VFolderCounts::Unread,
+            vfolders_seen: 0,
             albums: None,
             albums_wanted: Wanted::Yes,
             imports: Vec::new(),
@@ -3345,6 +3355,7 @@ impl Library {
         self.reindex();
         // Photos came or went: the folders are counted again when shown.
         self.folders = FolderCounts::Unread;
+        self.vfolders = explorer::VFolderCounts::Unread;
         // Photos came or went: the vault answers the filter again.
         self.ask_query();
         self.reorder();

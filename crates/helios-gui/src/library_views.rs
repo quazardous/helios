@@ -113,6 +113,9 @@ pub struct ViewState {
     /// Laid out in one row: the culling strip.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub strip: bool,
+    /// What its left panel shows, when not the virtual folders.
+    #[serde(skip_serializing_if = "crate::library::explorer::Explorer::is_default")]
+    pub explorer: crate::library::explorer::Explorer,
 }
 
 impl ViewState {
@@ -436,6 +439,7 @@ impl Views {
         let payload = app.instance_payload(id);
         if self.main_seen.as_ref() != Some(&payload) {
             let state: ViewState = serde_json::from_value(payload.clone()).unwrap_or_default();
+            library.with_gallery(main, |lib| lib.set_explorer(state.explorer));
             self.main_pending =
                 (state.cursor.is_some() || !state.selection.is_empty()).then_some(Kept {
                     selection: state.selection,
@@ -452,9 +456,11 @@ impl Views {
             Some(k) => k.clone(),
             None => library.with_gallery(main, |lib| Kept::of(lib)),
         };
+        let explorer = library.with_gallery(main, |lib| lib.explorer());
         let now = ViewState {
             selection: kept.selection_kept(),
             cursor: kept.cursor,
+            explorer,
             ..ViewState::default()
         };
         let now = serde_json::to_value(&now).unwrap_or(Value::Null);
@@ -501,6 +507,7 @@ impl Views {
             if let Some(results) = &state.results {
                 lib.set_results(results);
             }
+            lib.set_explorer(state.explorer);
         });
         if state.cursor.is_some() || !state.selection.is_empty() {
             self.pending.insert(
@@ -535,6 +542,7 @@ impl Views {
                 quick,
                 link: None,
                 strip,
+                explorer: lib.explorer(),
             }
         })
     }
@@ -777,6 +785,7 @@ mod tests {
             quick: None,
             link: Some(LINKED_TO.into()),
             strip: true,
+            explorer: crate::library::explorer::Explorer::Dates,
         };
         let back: ViewState =
             serde_json::from_value(serde_json::to_value(&state).unwrap()).unwrap();

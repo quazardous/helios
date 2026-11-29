@@ -1011,6 +1011,20 @@ by `position` (the column is there, and new folders go last), deleting a
 folder with its subfolders, and the GUI wiring of the commands into the
 shell and its history.
 
+**V2, the explorer (2026-11-29).** The Library's left panel shows one
+mode at a time, chosen in a switch at its top and kept with each
+window's state (`explorer` in a view's state): **Folders** (the virtual
+tree from the root, the default), **Physical** (volume, then folders on
+disk), **Albums**, **Keywords**, **Dates** (year, month, day of capture,
+built from the photos' capture days with their counts) and **Imports**.
+In Folders, each folder shows its recursive count (`library.vfolder.list`
+with `all`: the whole tree in one read), and a click browses it through
+`vfolder:` (recursive; the toggle is V3); in Dates, a click puts a
+`captured:` term. The window registers `library.vfolder.*` through the
+node, each change one step of the Library's history. Still to come: a
+folder greyed when all its photos are on offline volumes, drag and drop,
+and the tree read again after an undo of a folder change.
+
 ## Sources
 
 - darktable sources (the fork): `src/common/collection.h`,
