@@ -59,7 +59,7 @@ if [ "$refused" = yes ]; then
     fail "the package installed on a system below its glibc floor"
   fi
   cat /tmp/install.log
-  grep -qi 'GLIBC_2\.35\|libc6' /tmp/install.log || fail "refused, but not for glibc"
+  grep -qi 'glibc\|libc6' /tmp/install.log || fail "refused, but not for glibc"
   ! installed || fail "helios-node is installed"
   [ ! -e /usr/bin/helios-node ] || fail "/usr/bin/helios-node was left behind"
   echo "package refused as expected ($kind): glibc below the floor"

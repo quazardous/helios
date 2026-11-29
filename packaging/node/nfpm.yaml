@@ -14,8 +14,9 @@
 #
 # The glibc floor is 2.35 for both formats: Fedora 36+, RHEL / Rocky /
 # Alma 10, Debian 12, Ubuntu 22.04. RHEL 9 (glibc 2.34) refuses the .rpm
-# with a dependency error. The programs must be built where they use no
-# newer symbol: packages.sh checks it (glibc-floor.sh).
+# with a dependency error on the glibc package's version. The programs
+# must be built where they use no newer symbol: packages.sh checks it
+# (glibc-floor.sh).
 #
 # Conflicts with the desktop package `helios`, which ships its own
 # /usr/bin/helios.
@@ -74,6 +75,9 @@ overrides:
       - libgcc-s1
   rpm:
     depends:
+      # By the glibc package's version: RHEL 9's glibc 2.34 exports
+      # GLIBC_2.35 symbols it backported, so the soname alone lets it in.
+      - "glibc >= @GLIBC@"
       - "libc.so.6(GLIBC_@GLIBC@)(64bit)"
       - "libgcc_s.so.1()(64bit)"
 
