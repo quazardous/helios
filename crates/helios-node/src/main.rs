@@ -99,6 +99,7 @@ use helios_core::{
 };
 use helios_decision::Book;
 use helios_inspect::control::ControlRequest;
+use helios_inspect::rpc::Service;
 use helios_inspect::{Inspector, Listen, new_token, serve_inspector, write_token};
 use helios_node::ExportDesc;
 use helios_node::node_config::{Flags as NodeFlags, Folder, ListenAt, NodeConfig, Support};
@@ -1779,6 +1780,103 @@ fn serve_batch_control(
     Ok(bound.address)
 }
 
+/// Whether the listen socket also serves the command endpoint: a headless
+/// node's (`--config`, a library root) when no `--batch-control` is
+/// given, so `helios run ID --node <listen>` reaches it. Not a TCP
+/// address where Unix sockets exist: the batch endpoint is never TCP there.
+fn commands_on_listen(args: &Args, socket: &Listen) -> bool {
+    args.batch_control.is_none()
+        && args
+            .node
+            .as_ref()
+            .is_some_and(helios_node::node_config::NodeConfig::is_headless)
+        && !(matches!(socket, Listen::Tcp(_)) && cfg!(unix))
+}
+
+/// The inspect endpoint's own calls (the events, the state, the waits):
+/// on a listen socket serving both, these go to the inspector.
+const INSPECT_CALLS: &[&str] = &[
+    "events.subscribe",
+    "subscribe",
+    "events.unsubscribe",
+    "state",
+    "describe",
+    "events",
+    "wait_event",
+    "wait_idle",
+];
+
+/// A headless node's listen socket: the inspect endpoint's calls answered
+/// by the inspector, every other call by the batch endpoint, with its
+/// grants, as `--batch-control` answers it ([`serve_batch_control`]).
+struct ListenService {
+    inspect: Inspector,
+    batch: control::Rpc,
+}
+
+impl Service for ListenService {
+    fn call(
+        &self,
+        method: &str,
+        params: serde_json::Value,
+        call: &helios_inspect::rpc::Call,
+    ) -> Result<serde_json::Value, helios_inspect::rpc::Error> {
+        if INSPECT_CALLS.contains(&method) {
+            Service::call(&self.inspect, method, params, call)
+        } else {
+            Service::call(&self.batch, method, params, call)
+        }
+    }
+
+    fn cancellable(&self, method: &str) -> bool {
+        if INSPECT_CALLS.contains(&method) {
+            Service::cancellable(&self.inspect, method)
+        } else {
+            Service::cancellable(&self.batch, method)
+        }
+    }
+
+    fn group(&self, params: &serde_json::Value) -> Option<helios_inspect::rpc::Group> {
+        Service::group(&self.batch, params)
+    }
+}
+
+/// Serves a headless node's listen socket ([`ListenService`]): the older
+/// line form is the inspector's. A Unix socket is readable and writable by
+/// this user alone, as the batch endpoint's.
+fn serve_listen(
+    inspector: Inspector,
+    node: &Arc<Node>,
+    instance: &str,
+    listen: &Listen,
+    token: Option<&str>,
+) -> Result<helios_inspect::Bound, String> {
+    let service = Arc::new(ListenService {
+        inspect: inspector.clone(),
+        batch: control::Rpc {
+            node: node.clone(),
+            scope: control::Scope::Batch,
+            instance: instance.to_string(),
+        },
+    });
+    let bound = helios_inspect::serve_rpc_at(
+        listen,
+        token,
+        move |request: helios_inspect::Request, connection: &mut helios_inspect::Connection<'_>| {
+            inspector.serve_request(&request, connection)
+        },
+        service,
+    )
+    .map_err(|e| e.to_string())?;
+    #[cfg(unix)]
+    if let Listen::Unix(path) = listen {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600))
+            .map_err(|e| format!("{}: {e}", path.display()))?;
+    }
+    Ok(bound)
+}
+
 /// Serves the control endpoint, if this build and environment allow it.
 fn serve_control(
     node: &Arc<Node>,
@@ -2656,7 +2754,13 @@ fn serve(args: &Args, stopper: &Stopper) -> ExitCode {
         }
     }
     let instance = inspector.instance().to_string();
-    let address = match serve_inspector(inspector, socket, token.as_deref()) {
+    let commands_here = commands_on_listen(args, socket);
+    let served = if commands_here {
+        serve_listen(inspector, &node, &instance, socket, token.as_deref())
+    } else {
+        serve_inspector(inspector, socket, token.as_deref()).map_err(|e| e.to_string())
+    };
+    let address = match served {
         Ok(bound) => bound.address,
         Err(e) => {
             eprintln!("helios-node: cannot serve on {socket:?}: {e}");
@@ -2684,6 +2788,8 @@ fn serve(args: &Args, stopper: &Stopper) -> ExitCode {
         },
     };
     let batch_address = match &args.batch_control {
+        // A headless node's command endpoint is its listen socket.
+        None if commands_here => Some(address.clone()),
         None => None,
         Some(listen) => match serve_batch_control(&node, &instance, listen, token.as_deref()) {
             Ok(address) => Some(address),

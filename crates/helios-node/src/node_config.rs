@@ -530,6 +530,15 @@ pub struct NodeConfig {
     pub settings: Option<String>,
 }
 
+impl NodeConfig {
+    /// A headless node's setup: from a config file or a library root, not
+    /// the bare `--socket` a client gives the node it starts for a while.
+    /// Its `listen` socket serves the command endpoint too.
+    pub fn is_headless(&self) -> bool {
+        self.file.is_some() || self.library_root.value.is_some()
+    }
+}
+
 /// `path` made absolute: against `base` (the file's folder), else the
 /// working folder; `.` and `..` folded.
 fn absolute(path: &Path, base: Option<&Path>) -> PathBuf {
