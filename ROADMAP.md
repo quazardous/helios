@@ -695,6 +695,22 @@ value, the other kept in the history; only backup and archive roles count
 as backups; the laptop keeps its imports until safe, its pins and the
 previews; no developing without the original in v1; 30 days before
 reclaim. Building is parked until sync is needed.
+(2026-11-29, decided by the owner) **Network backup:** the design note
+[docs/design/network-backup.md](docs/design/network-backup.md) makes the
+backup strategy global to the network of nodes (a PC node knows a NAS
+node; not a share mounted on the desktop). Each node declares its
+supports (role, quota, durability score), library-wide and counted while
+the node is offline; a photo's score is the sum of its verified copies'
+supports, the original included; the strategy is an ordered list of
+rules (a Library query, a minimum and a target score). Copies go toward
+the most durable support with room; space pressure frees surplus copies,
+then degrades (JPEG twin, low-res rendition), then deletes photos marked
+expendable, always through the trash and journaled. A support or node is
+lost only when the user declares it. Background jobs never pop up: what
+needs the user waits in a Decisions panel. A headless NAS node takes one
+config file; the first link is an SSH tunnel to its socket. It replaces
+sync.md's "only backup and archive roles count" with scores. Slices S0
+to S5 and B0 to B7 are in the note.
 
 (2026-10-11) **Photos are not code.** No semantic merge: two concurrent edits
 simply coexist as two versions, and the user keeps one or both.
