@@ -329,6 +329,7 @@ mod tests {
             missing: 0,
             want: 1,
             short,
+            waiting: 0,
             safe_to_format: short == 0,
             root: dir.join("Library"),
             files: Vec::new(),
