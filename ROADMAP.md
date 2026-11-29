@@ -716,9 +716,15 @@ Slices S0 to S5 and B0 to B7 are in the note. (2026-11-29, decided by the
 owner) Levels as conditions replace the first draft's durability scores;
 the note records the technical decisions (migration of `copies: n` to
 `(1+n) × normal`, `backup:` against each photo's rule, one support
-identity across nodes, `rendition:low`). Not decided: whether an
-alternative may require distinct machines, and whether a PC copy may be
-deleted while the NAS is offline.
+identity across nodes, `rendition:low`). (2026-11-29, decided by the
+owner) A copy may be deleted on the strength of an offline node's copy
+only if that copy was verified within `backup.offline_copy.max_age_days`
+(30 by default), and never silently: it waits in the Decisions panel,
+naming the node and the copy's last verification; an older record still
+counts toward the levels. An
+alternative may require its copies on distinct nodes
+(`{normal: 2, distinct_nodes: 2}`), so that it survives the loss of one
+machine; it is slice S1b, after S1.
 
 (2026-10-11) **Photos are not code.** No semantic merge: two concurrent edits
 simply coexist as two versions, and the user keeps one or both.
