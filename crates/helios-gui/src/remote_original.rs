@@ -188,7 +188,7 @@ impl Fetch {
             )
         });
         let (tx, said) = std::sync::mpsc::channel();
-        let photo = image.clone();
+        let photo = image;
         let spawned = std::thread::Builder::new()
             .name("helios-remote-original".into())
             .spawn({

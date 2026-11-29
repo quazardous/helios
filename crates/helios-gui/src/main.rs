@@ -1260,7 +1260,7 @@ impl App {
             // Said over the greyed thumbnail; kept until another opening.
             Step::Offline => false,
             Step::Ready(path) => {
-                let (id, image) = (fetch.id.clone(), fetch.image.clone());
+                let (id, image) = (fetch.id.clone(), fetch.image);
                 self.fetching = None;
                 let bundle = self.bundle();
                 self.open_library_file(&id, image, path, bundle);
