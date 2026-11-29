@@ -143,7 +143,14 @@ in, first out):
    the batch red. The others are merged on a temporary branch `gate/<n>-…`
    made from `next`, and the union of their manifests runs on the bench
    box on that branch (one build, the jobs side by side; the box runs
-   `check` and clippy first).
+   `check` and clippy first). The union is deduplicated: a job named by
+   several manifests (`i18n-extract`, a guard filter such as
+   `plugins::tests`) runs once, and the `test-crate` lines of one crate
+   become at most two runs, the targets asked whole and the filtered
+   targets with all their filters. The report names, for each run, the
+   pull requests that asked for each filter; a red run points at those
+   whose filters select the failing tests, or marks every pull request of
+   the run as a suspect when the log names no failing test.
 3. **Green:** `next` fast-forwards to the tested commit (only pull
    requests whose `pr-lint` was green are in it), GitHub marks the
    pull requests merged, their branches and the temporary one are deleted;

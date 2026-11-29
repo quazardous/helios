@@ -14,9 +14,15 @@
 //! 2. A temporary branch `gate/<n>` is made from `origin/next` and each
 //!    pull request's branch merged into it (`--no-ff`, "Merge pull request
 //!    #N from …"). A branch that does not merge cleanly is left out.
-//! 3. The temporary branch is pushed and every job of the merged manifests
-//!    runs on it with an `ext_job_id` of `gate-<pr>-<n>`, side by side (one
-//!    build on the box).
+//! 3. The temporary branch is pushed and the union of the manifests runs on
+//!    it, side by side (one build on the box), with ids `gate-<batch>-<n>`.
+//!    The union is deduplicated and merged ([`merge`]): each other job once,
+//!    and the `test-crate` lines one run per crate's targets with all their
+//!    filters, so a guard every manifest lists runs once. The report says,
+//!    for each run, which pull request asked for each filter; a red run
+//!    points at the pull requests whose filters select the failing tests
+//!    the log names, or at every pull request of the run, said suspect,
+//!    when it names none ([`culprits`]).
 //! 4. All green: `next` fast-forwards to the tested commit (refused if
 //!    `next` moved meanwhile: run the gate again), GitHub marks the pull
 //!    requests merged, and their branches and the temporary one are
@@ -31,6 +37,7 @@
 //! The parts that need no network (the plan) are pure and tested; the
 //! rest drives git, gh and `cargo xtask bench-remote`.
 
+use std::collections::BTreeSet;
 use std::fmt::Write as _;
 use std::path::Path;
 use std::process::{Command, ExitCode};
@@ -49,41 +56,436 @@ pub struct Pr {
     pub body: String,
 }
 
-/// One box run the gate starts.
+/// One box run the gate starts: a job of the batch's merged manifests.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Run {
-    pub pr: u64,
     pub ext_job_id: String,
     /// `bench-remote` arguments: the job, its parameters, `branch=`, the id.
     pub args: Vec<String>,
+    /// What each pull request asked of this run, so a red points at one.
+    pub asks: Vec<Ask>,
+}
+
+/// One thing pull requests asked of a run: for a `test-crate` run, a test
+/// target (`None`: every target of the crate) and a filter (`None`: the
+/// whole target); for any other job, the job itself (both `None`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Ask {
+    pub target: Option<String>,
+    pub filter: Option<String>,
+    pub prs: BTreeSet<u64>,
+}
+
+impl Run {
+    /// Every pull request that asked something of this run.
+    pub fn prs(&self) -> BTreeSet<u64> {
+        self.asks
+            .iter()
+            .flat_map(|a| a.prs.iter().copied())
+            .collect()
+    }
 }
 
 /// What the gate does with a batch, decided before anything moves: the
-/// pull requests it takes with their runs, and the ones it leaves out with
-/// why.
+/// pull requests it takes with their manifests' jobs, and the ones it
+/// leaves out with why. [`Plan::runs`] merges the jobs once the batch is
+/// final.
 #[derive(Debug, Default, PartialEq, Eq)]
 pub struct Plan {
     pub take: Vec<u64>,
-    pub runs: Vec<Run>,
+    pub jobs: Vec<(u64, Vec<manifest::Job>)>,
     pub left_out: Vec<(u64, String)>,
 }
 
-/// The box name of a batch's desktop build. It carries the batch, so two
-/// gates running at once (two testers) do not replace each other's build:
-/// a job submitted under a name the box holds cancels the one there.
-pub fn build_ext_job_id(temp: &str) -> String {
-    crate::remote::clean_ext_job_id(&format!("gate-build-{}", temp.trim_start_matches("gate/")))
+impl Plan {
+    /// Leaves `number` out of the batch, with why.
+    pub fn leave_out(&mut self, number: u64, why: String) {
+        self.take.retain(|n| *n != number);
+        self.jobs.retain(|(n, _)| *n != number);
+        self.left_out.push((number, why));
+    }
+
+    /// The box runs of the pull requests taken, tested on `branch`
+    /// ([`merge`]).
+    pub fn runs(&self, branch: &str) -> Vec<Run> {
+        let jobs: Vec<(u64, &[manifest::Job])> = self
+            .jobs
+            .iter()
+            .filter(|(n, _)| self.take.contains(n))
+            .map(|(n, j)| (*n, j.as_slice()))
+            .collect();
+        merge(&jobs, branch)
+    }
 }
 
-/// The temporary branch a batch is tested on.
-pub fn temp_branch(numbers: &[u64]) -> String {
-    let ids: Vec<String> = numbers.iter().map(u64::to_string).collect();
-    format!("gate/{}", ids.join("-"))
+/// The `test-crate` asks of one crate (and its other parameters, `src=`…):
+/// per test target, who asked for the whole target, and each filter with
+/// who asked for it.
+#[derive(Default)]
+struct CrateAsks {
+    targets: Vec<TargetAsks>,
 }
 
-/// The plan for `prs`, tested on `branch` (`benchfile` for the manifests'
-/// jobs).
-pub fn plan(prs: &[Pr], benchfile: &str, branch: &str) -> Plan {
+/// A test target (`None`: every target), who asked for it whole, and each
+/// filter on it with who asked for it.
+type TargetAsks = (Option<String>, BTreeSet<u64>, Vec<(String, BTreeSet<u64>)>);
+
+/// A crate and its other `test-crate` parameters.
+type CrateKey = (String, Vec<(String, String)>);
+
+impl CrateAsks {
+    fn target(&mut self, t: Option<String>) -> &mut TargetAsks {
+        let i = match self.targets.iter().position(|e| e.0 == t) {
+            Some(i) => i,
+            None => {
+                self.targets.push((t, BTreeSet::new(), Vec::new()));
+                self.targets.len() - 1
+            }
+        };
+        &mut self.targets[i]
+    }
+}
+
+/// The union of a batch's manifests as box runs on `branch`.
+///
+/// - A job other than `test-crate` (`check`, `lint`, `journey`,
+///   `build-gui`, `i18n-extract`…) runs once per set of parameters, however
+///   many manifests list it.
+/// - `test-crate` lines are split into (crate, test target, filter) and
+///   deduplicated (`@` and `::` are the same filter), so a guard every
+///   manifest lists (`plugins::tests`) runs once. Then per crate at most
+///   two runs: the targets asked whole (`test=a+b`, no filter: exactly
+///   those targets), and the filtered targets with all their filters
+///   (`test=a+b filter=x+y`: the Benchfile applies every filter to every
+///   target given, a superset of what was asked, never less). A filter on a
+///   target also asked whole is dropped: the whole run covers it. A line
+///   without `test=` asked whole means the whole crate: one run.
+/// - Ids are `gate-<batch>-<n>`, the batch from the branch (`gate/1-4`):
+///   `gate-<pr>-<n>` for a batch of one, as before.
+pub fn merge(jobs: &[(u64, &[manifest::Job])], branch: &str) -> Vec<Run> {
+    // (crate, its other parameters) in first-seen order
+    let mut crates: Vec<(CrateKey, CrateAsks)> = Vec::new();
+    // other jobs: their arguments and who asked
+    let mut others: Vec<(Vec<String>, BTreeSet<u64>)> = Vec::new();
+    // the order runs come out in: a crate or another job, by first sight
+    let mut order: Vec<(bool, usize)> = Vec::new();
+    for (pr, list) in jobs {
+        for job in *list {
+            let param = |k: &str| {
+                job.params
+                    .iter()
+                    .find(|(key, _)| key == k)
+                    .map(|(_, v)| v.clone())
+            };
+            if job.name != "test-crate" {
+                let mut args = vec![job.name.clone()];
+                let mut params = job.params.clone();
+                params.sort();
+                args.extend(params.iter().map(|(k, v)| format!("{k}={v}")));
+                match others.iter().position(|(a, _)| *a == args) {
+                    Some(i) => {
+                        others[i].1.insert(*pr);
+                    }
+                    None => {
+                        others.push((args, BTreeSet::from([*pr])));
+                        order.push((false, others.len() - 1));
+                    }
+                }
+                continue;
+            }
+            let mut rest: Vec<(String, String)> = job
+                .params
+                .iter()
+                .filter(|(k, _)| !["crate", "test", "filter"].contains(&k.as_str()))
+                .cloned()
+                .collect();
+            rest.sort();
+            let key = (param("crate").unwrap_or_default(), rest);
+            let i = match crates.iter().position(|(k, _)| *k == key) {
+                Some(i) => i,
+                None => {
+                    crates.push((key, CrateAsks::default()));
+                    order.push((true, crates.len() - 1));
+                    crates.len() - 1
+                }
+            };
+            let targets: Vec<Option<String>> = match param("test") {
+                Some(t) => t.split('+').map(|t| Some(t.to_string())).collect(),
+                None => vec![None],
+            };
+            let filters: Vec<String> = param("filter")
+                .map(|f| {
+                    f.split('+')
+                        .filter(|f| !f.is_empty())
+                        .map(|f| f.replace('@', "::"))
+                        .collect()
+                })
+                .unwrap_or_default();
+            for t in targets {
+                let entry = crates[i].1.target(t);
+                if filters.is_empty() {
+                    entry.1.insert(*pr);
+                }
+                for f in &filters {
+                    match entry.2.iter_mut().find(|(g, _)| g == f) {
+                        Some((_, prs)) => {
+                            prs.insert(*pr);
+                        }
+                        None => entry.2.push((f.clone(), BTreeSet::from([*pr]))),
+                    }
+                }
+            }
+        }
+    }
+
+    let mut out: Vec<(Vec<String>, Vec<Ask>)> = Vec::new();
+    for (is_crate, i) in order {
+        if !is_crate {
+            let (args, prs) = &others[i];
+            out.push((
+                args.clone(),
+                vec![Ask {
+                    target: None,
+                    filter: None,
+                    prs: prs.clone(),
+                }],
+            ));
+            continue;
+        }
+        let ((krate, rest), asks) = &crates[i];
+        let base = |test: Option<String>, filter: Option<String>| {
+            let mut args = vec!["test-crate".to_string(), format!("crate={krate}")];
+            args.extend(test.map(|t| format!("test={t}")));
+            args.extend(filter.map(|f| format!("filter={f}")));
+            args.extend(rest.iter().map(|(k, v)| format!("{k}={v}")));
+            args
+        };
+        // every ask of the crate, for the report and a red's culprit
+        let all_asks = |only: &dyn Fn(&Option<String>) -> bool| -> Vec<Ask> {
+            let mut v = Vec::new();
+            for (t, whole, filters) in asks.targets.iter().filter(|(t, ..)| only(t)) {
+                if !whole.is_empty() {
+                    v.push(Ask {
+                        target: t.clone(),
+                        filter: None,
+                        prs: whole.clone(),
+                    });
+                }
+                for (f, prs) in filters {
+                    v.push(Ask {
+                        target: t.clone(),
+                        filter: Some(f.clone()),
+                        prs: prs.clone(),
+                    });
+                }
+            }
+            v
+        };
+        let whole_crate = asks
+            .targets
+            .iter()
+            .any(|(t, whole, _)| t.is_none() && !whole.is_empty());
+        if whole_crate {
+            out.push((base(None, None), all_asks(&|_| true)));
+            continue;
+        }
+        let whole: Vec<String> = asks
+            .targets
+            .iter()
+            .filter(|(_, w, _)| !w.is_empty())
+            .filter_map(|(t, ..)| t.clone())
+            .collect();
+        let filtered: Vec<&Option<String>> = asks
+            .targets
+            .iter()
+            .filter(|(t, w, f)| w.is_empty() && !f.is_empty() && t.is_some())
+            .map(|(t, ..)| t)
+            .collect();
+        let every_target_filtered = asks
+            .targets
+            .iter()
+            .any(|(t, _, f)| t.is_none() && !f.is_empty());
+        if !whole.is_empty() {
+            let names = whole.clone();
+            out.push((
+                base(Some(whole.join("+")), None),
+                all_asks(&|t| t.as_ref().is_some_and(|t| names.contains(t))),
+            ));
+        }
+        if every_target_filtered || !filtered.is_empty() {
+            // a target asked whole is covered by the run above
+            let keep = |t: &Option<String>| {
+                t.is_none() || (filtered.contains(&t) && !whole.contains(t.as_ref().unwrap()))
+            };
+            let mut filters: Vec<String> = Vec::new();
+            for (t, _, fs) in &asks.targets {
+                if keep(t) {
+                    for (f, _) in fs {
+                        if !filters.contains(f) {
+                            filters.push(f.clone());
+                        }
+                    }
+                }
+            }
+            let test = (!every_target_filtered).then(|| {
+                filtered
+                    .iter()
+                    .filter_map(|t| (*t).clone())
+                    .collect::<Vec<_>>()
+                    .join("+")
+            });
+            out.push((base(test, Some(filters.join("+"))), all_asks(&keep)));
+        }
+    }
+
+    let batch = branch.trim_start_matches("gate/");
+    out.into_iter()
+        .enumerate()
+        .map(|(n, (mut args, asks))| {
+            let ext = format!("gate-{batch}-{}", n + 1);
+            args.push(format!("branch={branch}"));
+            args.push(format!("ext_job_id={ext}"));
+            Run {
+                ext_job_id: ext,
+                args,
+                asks,
+            }
+        })
+        .collect()
+}
+
+/// The tests a nextest log reports failed, as `(binary id, test name)`:
+/// `FAIL [ 0.01s] helios-gui plugins::tests::x` (a library), `helios-gui::it
+/// import::y` (a test binary); a crash or a timeout counts as a failure.
+pub fn failed_tests(log: &str) -> Vec<(String, String)> {
+    let mut out = Vec::new();
+    for line in log.lines() {
+        let Some(at) = [
+            "FAIL [",
+            "SIGSEGV [",
+            "SIGABRT [",
+            "SIGKILL [",
+            "TIMEOUT [",
+            "ABORT [",
+        ]
+        .iter()
+        .find_map(|k| line.find(k)) else {
+            continue;
+        };
+        let Some(close) = line[at..].find(']') else {
+            continue;
+        };
+        let mut rest = line[at + close + 1..].trim_start();
+        // the counter newer nextest prints: `(  3/120)`
+        if rest.starts_with('(')
+            && let Some(end) = rest.find(')')
+        {
+            rest = rest[end + 1..].trim_start();
+        }
+        let mut words = rest.split_whitespace();
+        if let (Some(binary), Some(test)) = (words.next(), words.next()) {
+            let pair = (binary.to_string(), test.to_string());
+            if !out.contains(&pair) {
+                out.push(pair);
+            }
+        }
+    }
+    out
+}
+
+/// Whether `ask` (on `krate`) selects the test `name` of `binary`.
+fn asked_for(ask: &Ask, krate: &str, binary: &str, name: &str) -> bool {
+    let target_ok = match ask.target.as_deref() {
+        None => true,
+        Some("lib") => binary == krate,
+        // the desktop's suites are modules of one `it` binary
+        Some(t) => {
+            binary == format!("{krate}::{t}")
+                || (binary == format!("{krate}::it") && name.starts_with(&format!("{t}::")))
+        }
+    };
+    target_ok && ask.filter.as_deref().is_none_or(|f| name.contains(f))
+}
+
+/// Who a red run points at: `(pull requests, why)`. The failing tests the
+/// log names are mapped to the asks that select them; when the log names
+/// none (a build error, a timeout) or names one no ask selects, every pull
+/// request of the run is a suspect, and the reason says so.
+pub fn culprits(run: &Run, log: &str) -> (BTreeSet<u64>, String) {
+    let krate = run
+        .args
+        .iter()
+        .find_map(|a| a.strip_prefix("crate="))
+        .unwrap_or("");
+    let failed = if run.args[0] == "test-crate" {
+        failed_tests(log)
+    } else {
+        Vec::new()
+    };
+    let mut prs = BTreeSet::new();
+    let mut lines = Vec::new();
+    let mut unmatched = false;
+    for (binary, name) in &failed {
+        let who: BTreeSet<u64> = run
+            .asks
+            .iter()
+            .filter(|a| asked_for(a, krate, binary, name))
+            .flat_map(|a| a.prs.iter().copied())
+            .collect();
+        if who.is_empty() {
+            unmatched = true;
+        }
+        lines.push(format!("{binary} {name} → {}", list(&who)));
+        prs.extend(who);
+    }
+    if failed.is_empty() || unmatched {
+        let all = run.prs();
+        let why = if failed.is_empty() {
+            "the log names no failing test".to_string()
+        } else {
+            format!("a failing test no filter selects ({})", lines.join("; "))
+        };
+        return (
+            all.clone(),
+            format!(
+                "{why}: every pull request of this run is a suspect: {}",
+                list(&all)
+            ),
+        );
+    }
+    (prs, lines.join("; "))
+}
+
+fn list(prs: &BTreeSet<u64>) -> String {
+    if prs.is_empty() {
+        return "none".into();
+    }
+    prs.iter()
+        .map(|n| format!("#{n}"))
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
+/// The report lines saying who asked what of `run`.
+pub fn asks_report(run: &Run) -> Vec<String> {
+    run.asks
+        .iter()
+        .map(|a| {
+            let what = match (&a.target, &a.filter) {
+                (None, None) if run.args[0] != "test-crate" => "the job".to_string(),
+                (t, f) => format!(
+                    "{} {}",
+                    t.as_deref().unwrap_or("every target"),
+                    f.as_deref().unwrap_or("(whole)")
+                ),
+            };
+            format!("{what}: {}", list(&a.prs))
+        })
+        .collect()
+}
+
+/// The plan for `prs` (`benchfile` for the manifests' jobs).
+pub fn plan(prs: &[Pr], benchfile: &str) -> Plan {
     let mut plan = Plan::default();
     for pr in prs {
         if pr.base != "next" {
@@ -98,22 +500,24 @@ pub fn plan(prs: &[Pr], benchfile: &str, branch: &str) -> Plan {
             Ok(Manifest::Nothing { .. }) => plan.take.push(pr.number),
             Ok(Manifest::Jobs { jobs, .. }) => {
                 plan.take.push(pr.number);
-                for (n, job) in jobs.iter().enumerate() {
-                    let ext = format!("gate-{}-{}", pr.number, n + 1);
-                    let mut args = vec![job.name.clone()];
-                    args.extend(job.params.iter().map(|(k, v)| format!("{k}={v}")));
-                    args.push(format!("branch={branch}"));
-                    args.push(format!("ext_job_id={ext}"));
-                    plan.runs.push(Run {
-                        pr: pr.number,
-                        ext_job_id: ext,
-                        args,
-                    });
-                }
+                plan.jobs.push((pr.number, jobs));
             }
         }
     }
     plan
+}
+
+/// The box name of a batch's desktop build. It carries the batch, so two
+/// gates running at once (two testers) do not replace each other's build:
+/// a job submitted under a name the box holds cancels the one there.
+pub fn build_ext_job_id(temp: &str) -> String {
+    crate::remote::clean_ext_job_id(&format!("gate-build-{}", temp.trim_start_matches("gate/")))
+}
+
+/// The temporary branch a batch is tested on.
+pub fn temp_branch(numbers: &[u64]) -> String {
+    let ids: Vec<String> = numbers.iter().map(u64::to_string).collect();
+    format!("gate/{}", ids.join("-"))
 }
 
 /// The GitHub workflow whose jobs must all be green before a merge
@@ -163,9 +567,7 @@ pub fn leave_out_red_pr_lint(plan: &mut Plan, checks: impl Fn(u64) -> Result<Str
             Err(e) => Some(format!("`{PR_LINT}` checks not read: {e}")),
         };
         if let Some(why) = why {
-            plan.take.retain(|n| *n != number);
-            plan.runs.retain(|r| r.pr != number);
-            plan.left_out.push((number, why));
+            plan.leave_out(number, why);
         }
     }
 }
@@ -315,7 +717,7 @@ fn gate(root: &Path, numbers: &[u64]) -> Result<String, String> {
     let mut report = String::new();
 
     let prs: Vec<Pr> = numbers.iter().map(|n| pr(*n)).collect::<Result<_, _>>()?;
-    let mut plan = plan(&prs, &benchfile, &temp);
+    let mut plan = plan(&prs, &benchfile);
     // A red or pending `pr-lint` (the English catalogue, the linters) is
     // never merged: leave it out before the box spends a build on it.
     leave_out_red_pr_lint(&mut plan, gh_checks);
@@ -371,10 +773,7 @@ fn gate(root: &Path, numbers: &[u64]) -> Result<String, String> {
             Err(e) => Some(format!("not started: {e}")),
         };
         if let Some(why) = failed {
-            plan.take.retain(|n| *n != number);
-            plan.runs.retain(|r| r.pr != number);
-            plan.left_out
-                .push((number, format!("its own check failed:\n    {why}")));
+            plan.leave_out(number, format!("its own check failed:\n    {why}"));
         }
     }
 
@@ -395,7 +794,10 @@ fn gate(root: &Path, numbers: &[u64]) -> Result<String, String> {
         }
     }
     plan.take.retain(|n| merged.contains(n));
-    plan.runs.retain(|r| merged.contains(&r.pr));
+    plan.jobs.retain(|(n, _)| merged.contains(n));
+    // The union of the manifests, deduplicated and one run per crate's
+    // test binary (`merge`), once the batch is final.
+    let runs = plan.runs(&temp);
     for (n, why) in &plan.left_out {
         let _ = writeln!(report, "left out #{n}: {why}");
     }
@@ -446,8 +848,7 @@ fn gate(root: &Path, numbers: &[u64]) -> Result<String, String> {
         .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::piped())
         .spawn();
-    let children: Vec<_> = plan
-        .runs
+    let children: Vec<_> = runs
         .iter()
         .enumerate()
         .map(|(i, r)| {
@@ -468,9 +869,9 @@ fn gate(root: &Path, numbers: &[u64]) -> Result<String, String> {
         .into_iter()
         .map(|c| c.and_then(std::process::Child::wait_with_output))
         .collect();
-    let mut red = Vec::new();
-    for (r, out) in plan.runs.iter().zip(children) {
-        let (ok, line) = match out {
+    let mut red = BTreeSet::new();
+    for (r, out) in runs.iter().zip(children) {
+        let (ok, line, text) = match out {
             Ok(o) => {
                 let text = String::from_utf8_lossy(&o.stdout).to_string()
                     + &String::from_utf8_lossy(&o.stderr);
@@ -482,19 +883,24 @@ fn gate(root: &Path, numbers: &[u64]) -> Result<String, String> {
                     .or_else(|| text.lines().rev().find(|l| !l.trim().is_empty()))
                     .unwrap_or("no output")
                     .to_string();
-                (o.status.success() && !line.contains(" exit "), line)
+                (o.status.success() && !line.contains(" exit "), line, text)
             }
-            Err(e) => (false, e.to_string()),
+            Err(e) => (false, e.to_string(), String::new()),
         };
         let _ = writeln!(
             report,
-            "#{} {}: {}",
-            r.pr,
+            "{} {}: {}",
+            list(&r.prs()),
             if ok { "ok" } else { "RED" },
             line
         );
+        for ask in asks_report(r) {
+            let _ = writeln!(report, "    {ask}");
+        }
         if !ok {
-            red.push(r.pr);
+            let (who, why) = culprits(r, &text);
+            let _ = writeln!(report, "    red points at {}: {why}", list(&who));
+            red.extend(who);
         }
     }
 
@@ -535,7 +941,6 @@ fn gate(root: &Path, numbers: &[u64]) -> Result<String, String> {
     }
 
     if !red.is_empty() {
-        red.dedup();
         drop_temp();
         let _ = writeln!(
             report,
@@ -609,23 +1014,26 @@ mod tests {
             pr(3, "next", "no manifest"),
             pr(4, "next", "Tests: none — docs\n"),
         ];
-        let p = plan(&prs, BF, "gate/1-4");
+        let p = plan(&prs, BF);
         assert_eq!(p.take, [1, 4]);
         assert_eq!(p.left_out.len(), 2);
         assert!(p.left_out[0].1.contains("not `next`"));
         assert!(p.left_out[1].1.contains("manifest"));
-        assert_eq!(p.runs.len(), 2);
+        let runs = p.runs("gate/1-4");
+        assert_eq!(runs.len(), 2);
         assert_eq!(
-            p.runs[0].args,
+            runs[0].args,
             [
                 "test-crate",
                 "crate=a",
                 "test=lib",
                 "branch=gate/1-4",
-                "ext_job_id=gate-1-1"
+                "ext_job_id=gate-1-4-1"
             ]
         );
-        assert_eq!(p.runs[1].ext_job_id, "gate-1-2");
+        assert_eq!(runs[1].ext_job_id, "gate-1-4-2");
+        // a batch of one keeps its ids
+        assert_eq!(plan(&prs[..1], BF).runs("gate/1")[0].ext_job_id, "gate-1-1");
     }
 
     fn checks(catalogue: &str, linters: &str) -> String {
@@ -657,7 +1065,7 @@ mod tests {
             pr(3, "next", body),
             pr(4, "next", body),
         ];
-        let mut p = plan(&prs, BF, "gate/1-4");
+        let mut p = plan(&prs, BF);
         leave_out_red_pr_lint(&mut p, |n| match n {
             1 => Ok(checks("pass", "pass")),
             2 => Ok(checks("fail", "pass")),
@@ -665,7 +1073,11 @@ mod tests {
             _ => Err("gh: offline".into()),
         });
         assert_eq!(p.take, [1]);
-        assert_eq!(p.runs.iter().map(|r| r.pr).collect::<Vec<_>>(), [1]);
+        let runs = p.runs("gate/1-4");
+        assert_eq!(
+            runs.iter().map(Run::prs).collect::<Vec<_>>(),
+            [BTreeSet::from([1])]
+        );
         let why: Vec<(u64, &str)> = p.left_out.iter().map(|(n, w)| (*n, w.as_str())).collect();
         assert_eq!(why[0].0, 2);
         assert!(why[0].1.contains("red: `catalogue`"));
@@ -673,6 +1085,204 @@ mod tests {
         assert!(why[1].1.contains("linters"));
         assert_eq!(why[2].0, 4);
         assert!(why[2].1.contains("offline"));
+    }
+
+    /// Batch 2 of 2026-11-27, its five manifests as their bodies gave them.
+    fn batch_two() -> Vec<Pr> {
+        let t = |lines: &str| format!("Tests:\n{lines}Coverage: x.\n");
+        vec![
+            pr(
+                695,
+                "next",
+                &t(
+                    "- test-crate crate=helios-gui test=lib filter=plugins::tests\n- test-crate crate=helios-gui test=lib filter=agent_preset::tests+agent_state::tests+privacy::tests+workflow_queue::tests+schemas::tests\n",
+                ),
+            ),
+            pr(
+                696,
+                "next",
+                &t(
+                    "- test-crate crate=helios-node test=lib filter=workflow::\n- test-crate crate=helios-node test=lib filter=commands::tests\n- test-crate crate=helios-node test=workflow\n",
+                ),
+            ),
+            pr(
+                701,
+                "next",
+                &t(
+                    "- test-crate crate=helios-connect test=lib filter=camera\n- test-crate crate=helios-node-core test=lib filter=settings\n- test-crate crate=helios-gui test=lib filter=config::tests+camera_icons::tests\n- test-crate crate=helios-gui test=it filter=import_camera::\n- test-crate crate=helios-gui test=lib filter=plugins::tests\n- test-crate crate=helios-node test=lib filter=commands@tests\n",
+                ),
+            ),
+            pr(
+                706,
+                "next",
+                &t(
+                    "- test-crate crate=helios-gui test=lib filter=shell::activity_focus::tests+plugins::tests\n- test-crate crate=helios-gui test=activity_focus\n",
+                ),
+            ),
+            pr(
+                709,
+                "next",
+                &t("- test-crate crate=xtask filter=hud_bench\n"),
+            ),
+        ]
+    }
+
+    fn real_benchfile() -> String {
+        std::fs::read_to_string(crate::root().join("tools/bench/Benchfile")).expect("the Benchfile")
+    }
+
+    fn args(run: &Run) -> String {
+        run.args
+            .iter()
+            .filter(|a| !a.starts_with("branch=") && !a.starts_with("ext_job_id="))
+            .cloned()
+            .collect::<Vec<_>>()
+            .join(" ")
+    }
+
+    #[test]
+    fn a_batch_runs_each_crate_binary_once_and_each_guard_once() {
+        let prs = batch_two();
+        let p = plan(&prs, &real_benchfile());
+        assert_eq!(p.take.len(), 5, "{:?}", p.left_out);
+        let lines: usize = p.jobs.iter().map(|(_, j)| j.len()).sum();
+        assert_eq!(lines, 14, "one job per line before");
+        let runs = p.runs("gate/695-696-701-706-709");
+        let got: Vec<String> = runs.iter().map(args).collect();
+        assert_eq!(
+            got,
+            [
+                "test-crate crate=helios-gui test=activity_focus",
+                "test-crate crate=helios-gui test=lib+it filter=plugins::tests+agent_preset::tests+agent_state::tests+privacy::tests+workflow_queue::tests+schemas::tests+config::tests+camera_icons::tests+shell::activity_focus::tests+import_camera::",
+                "test-crate crate=helios-node test=workflow",
+                "test-crate crate=helios-node test=lib filter=workflow::+commands::tests",
+                "test-crate crate=helios-connect test=lib filter=camera",
+                "test-crate crate=helios-node-core test=lib filter=settings",
+                "test-crate crate=xtask filter=hud_bench",
+            ]
+        );
+        // the guards, asked three times and twice, run once each
+        for guard in ["plugins::tests", "commands::tests"] {
+            let n: usize = runs
+                .iter()
+                .map(|r| {
+                    args(r).matches(&format!("={guard}")).count()
+                        + args(r).matches(&format!("+{guard}")).count()
+                })
+                .sum();
+            assert_eq!(n, 1, "{guard}");
+        }
+        assert_eq!(runs[0].ext_job_id, "gate-695-696-701-706-709-1");
+        // each filter names who asked for it
+        let gui = &runs[1];
+        let plugins = gui
+            .asks
+            .iter()
+            .find(|a| a.filter.as_deref() == Some("plugins::tests"))
+            .unwrap();
+        assert_eq!(plugins.prs, BTreeSet::from([695, 701, 706]));
+        let commands = runs[3]
+            .asks
+            .iter()
+            .find(|a| a.filter.as_deref() == Some("commands::tests"))
+            .unwrap();
+        assert_eq!(commands.prs, BTreeSet::from([696, 701]));
+        assert_eq!(gui.prs(), BTreeSet::from([695, 701, 706]));
+        assert!(
+            asks_report(gui).contains(&"lib plugins::tests: #695, #701, #706".to_string()),
+            "{:?}",
+            asks_report(gui)
+        );
+    }
+
+    #[test]
+    fn a_whole_target_covers_its_filters_and_other_jobs_run_once() {
+        let bf = format!("{BF}[jobs.check]\ncommand = \"\"\"x\"\"\"\n");
+        let prs = [
+            pr(
+                1,
+                "next",
+                "Tests:\n- test-crate crate=a test=lib filter=x\n- test-crate crate=a test=it filter=y\n- i18n-extract\n- check crate=a\nCoverage: x.\n",
+            ),
+            pr(
+                2,
+                "next",
+                "Tests:\n- test-crate crate=a test=it\n- i18n-extract\n- check crate=a\n- test-crate crate=b test=lib filter=z\nCoverage: x.\n",
+            ),
+            pr(
+                3,
+                "next",
+                "Tests:\n- test-crate crate=b\n- test-crate crate=c test=lib+t filter=w\nCoverage: x.\n",
+            ),
+        ];
+        let runs = plan(&prs, &bf).runs("gate/1-2-3");
+        let got: Vec<String> = runs.iter().map(args).collect();
+        assert_eq!(
+            got,
+            [
+                // `it` asked whole by #2: #1's `y` is in it, `x` stays on lib
+                "test-crate crate=a test=it",
+                "test-crate crate=a test=lib filter=x",
+                "i18n-extract",
+                "check crate=a",
+                // #3 asked the whole crate: one run, no filter
+                "test-crate crate=b",
+                "test-crate crate=c test=lib+t filter=w",
+            ]
+        );
+        assert_eq!(runs[2].prs(), BTreeSet::from([1, 2]));
+        assert_eq!(runs[4].prs(), BTreeSet::from([2, 3]));
+        assert_eq!(runs[0].prs(), BTreeSet::from([1, 2]));
+    }
+
+    #[test]
+    fn a_red_merged_run_points_at_the_filter_that_failed_or_says_suspect() {
+        let runs = plan(&batch_two(), &real_benchfile()).runs("gate/x");
+        let gui = &runs[1];
+        let log = "    Starting 40 tests across 2 binaries\n        PASS [   0.010s] helios-gui config::tests::a\n        FAIL [   0.012s] (  3/40) helios-gui plugins::tests::every_command_has_an_icon\n        FAIL [   0.500s] helios-gui::it import_camera::shows_the_drawing\n     Summary [   1.0s] 40 tests run: 38 passed, 2 failed\n        FAIL [   0.012s] helios-gui plugins::tests::every_command_has_an_icon\nbench-remote: test-crate (job 1): exit 100\n";
+        assert_eq!(
+            failed_tests(log),
+            [
+                (
+                    "helios-gui".to_string(),
+                    "plugins::tests::every_command_has_an_icon".to_string()
+                ),
+                (
+                    "helios-gui::it".to_string(),
+                    "import_camera::shows_the_drawing".to_string()
+                ),
+            ]
+        );
+        let (who, why) = culprits(gui, log);
+        assert_eq!(who, BTreeSet::from([695, 701, 706]));
+        assert!(
+            why.contains("import_camera::shows_the_drawing → #701"),
+            "{why}"
+        );
+        assert!(!why.contains("suspect"), "{why}");
+        // only #701's filter failed
+        let (who, _) = culprits(gui, "FAIL [ 0.1s] helios-gui::it import_camera::x\n");
+        assert_eq!(who, BTreeSet::from([701]));
+        // a module of the desktop's `it` binary, asked whole
+        let (who, _) = culprits(
+            &runs[0],
+            "FAIL [ 0.1s] helios-gui::it activity_focus::zone\n",
+        );
+        assert_eq!(who, BTreeSet::from([706]));
+        // a build error names no test: every pull request is a suspect
+        let (who, why) = culprits(
+            gui,
+            "error[E0308]: mismatched types\nbench-remote: exit 101\n",
+        );
+        assert_eq!(who, BTreeSet::from([695, 701, 706]));
+        assert!(
+            why.contains("suspect") && why.contains("no failing test"),
+            "{why}"
+        );
+        // a failing test no filter selects (a filter's superset): suspects too
+        let (who, why) = culprits(gui, "FAIL [ 0.1s] helios-gui::it other::plugins_x\n");
+        assert_eq!(who, BTreeSet::from([695, 701, 706]));
+        assert!(why.contains("suspect"), "{why}");
     }
 
     #[test]
