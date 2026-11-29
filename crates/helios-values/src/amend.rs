@@ -112,3 +112,35 @@ fn off_by_default() {
     set(&mut s, EV, 2.0);
     assert_eq!(s.undo_steps().len(), 2);
 }
+
+fn drag(s: &mut Store, to: f64) {
+    let g = s.begin_gesture(Origin::User, "drag exposure");
+    s.set(Set::new(EV, Change::To(Value::Float(to)), Origin::User).gesture(g))
+        .unwrap();
+    s.end(g);
+}
+
+#[test]
+fn a_drag_keeps_its_label_and_amends_only_the_same_drag() {
+    let mut s = store();
+    set(&mut s, EV, 1.0);
+    // A drag after a plain write is its own step, under its own label.
+    drag(&mut s, 1.5);
+    assert_eq!(s.undo_steps().len(), 2);
+    assert_eq!(s.undo_steps()[1].label, "drag exposure");
+    // The same drag again amends it: one Ctrl+Z for both.
+    drag(&mut s, 2.0);
+    assert_eq!(s.undo_steps().len(), 2);
+    assert!(s.last_amended());
+    assert_eq!(s.undo_steps()[1].label, "drag exposure");
+    // A plain write after it does not amend the drag.
+    set(&mut s, EV, 2.5);
+    assert_eq!(s.undo_steps().len(), 3);
+    s.undo(&Origin::User).unwrap();
+    s.undo(&Origin::User).unwrap();
+    assert_eq!(
+        value(&s, EV),
+        1.0,
+        "the drags undone together, the write kept"
+    );
+}

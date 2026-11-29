@@ -748,6 +748,9 @@ pub struct Store {
     /// The image's step still open to amends, by id: the last one, made
     /// by one module and not sealed since ([`Store::seal`]).
     open_step: Option<u64>,
+    /// The open step came from a gesture or a group (a drag, held
+    /// arrows, an aim), not from a plain write.
+    open_gesture: bool,
     /// The last committed step amended the open one.
     amended: bool,
     /// The committed count when the open step was made.
@@ -1099,15 +1102,18 @@ impl Store {
                 }
             }
             None if transient => {}
-            None => self.push_step(Step {
-                id: 0,
-                label: format!("set {}", set.path),
-                origin: set.origin,
-                changes: vec![change],
-                place: self.place.clone(),
-                group: None,
-                aim: set.aim,
-            }),
+            None => self.push_step(
+                Step {
+                    id: 0,
+                    label: format!("set {}", set.path),
+                    origin: set.origin,
+                    changes: vec![change],
+                    place: self.place.clone(),
+                    group: None,
+                    aim: set.aim,
+                },
+                false,
+            ),
         }
         self.announce();
         Ok(Applied {
@@ -1118,7 +1124,8 @@ impl Store {
         })
     }
 
-    fn push_step(&mut self, mut step: Step) {
+    /// Pushes `step`, made by a gesture or a group when `gesture` is set.
+    fn push_step(&mut self, mut step: Step, gesture: bool) {
         if let Some(r) = self.request.as_mut().filter(|r| r.origin == step.origin) {
             r.stepped = true;
             step.group = Some(r.group);
@@ -1135,20 +1142,25 @@ impl Store {
         // graph edit, the image's for the rest).
         let scope = step.history_scope();
         let amends = self.amend && scope == HistoryScope::Image;
-        self.in_history(scope, |s| s.push_on_line(step, amends));
+        self.in_history(scope, |s| s.push_on_line(step, amends, gesture));
     }
 
     /// Pushes `step` on the line held now. With `amends` (the image's
     /// line, amends on), a step of one module amends the open step when
     /// it is that module's and the same origin's, and stays open itself;
-    /// a step of several modules, or of a group, is sealed at once.
-    fn push_on_line(&mut self, mut step: Step, amends: bool) {
+    /// a step of several modules, or of a group, is sealed at once. A
+    /// gesture's step (`gesture`: a drag, an aim) amends only a step of
+    /// the same gesture (same label and aim), and a plain write only a
+    /// plain write: each keeps its own label, so a drag after a write is
+    /// still "drag exposure" and undoes alone.
+    fn push_on_line(&mut self, mut step: Step, amends: bool, gesture: bool) {
         let module = if amends && step.group.is_none() {
             step.module().map(String::from)
         } else {
             None
         };
         let open = self.open_step;
+        let open_gesture = self.open_gesture;
         self.commit(step.label.clone(), &step.origin);
         self.drop_redo();
         match self.undo.last_mut() {
@@ -1165,17 +1177,21 @@ impl Store {
                 if module.is_some()
                     && open == Some(last.id)
                     && last.origin == step.origin
-                    && last.module() == module.as_deref() =>
+                    && last.module() == module.as_deref()
+                    && open_gesture == gesture
+                    && (!gesture || (last.label == step.label && last.aim == step.aim)) =>
             {
                 last.changes.append(&mut step.changes);
                 self.amended = true;
                 self.open_step = open;
+                self.open_gesture = open_gesture;
             }
             _ => {
                 self.next_step += 1;
                 step.id = self.next_step;
                 if module.is_some() {
                     self.open_step = Some(step.id);
+                    self.open_gesture = gesture;
                     self.open_since = self.committed;
                 }
                 self.undo.push(step);
@@ -1422,15 +1438,18 @@ impl Store {
             return;
         };
         if !g.changes.is_empty() {
-            self.push_step(Step {
-                id: 0,
-                label: g.label,
-                origin: g.origin,
-                changes: g.changes,
-                place: g.place,
-                group: None,
-                aim: g.aim,
-            });
+            self.push_step(
+                Step {
+                    id: 0,
+                    label: g.label,
+                    origin: g.origin,
+                    changes: g.changes,
+                    place: g.place,
+                    group: None,
+                    aim: g.aim,
+                },
+                true,
+            );
             // Its writes were heard one by one; the step it became is
             // heard now.
             self.announce();

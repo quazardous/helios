@@ -368,7 +368,10 @@ masks panel's edits) is one step whatever it touches. Since R7
 values or its bypass) stays open: the next step of the same module and
 the same origin amends it instead of making one, so dragging the
 exposure three times is one Ctrl+Z (`Store::set_amend`, on in the
-desktop). The open step is sealed by a step of another module, a step
+desktop). A gesture's or a group's step (a drag, an aim) amends only a
+step of the same gesture (same label and aim), and a plain write only a
+plain write, so each keeps its label: a drag after a write is its own
+"drag exposure" step. The open step is sealed by a step of another module, a step
 of several modules (sealed at once), a step on another line (the
 workspace's), an undo, a redo or a jump, the photo leaving, and the
 Commit command (`photo.commit`, `Store::seal`). A value typed into a
