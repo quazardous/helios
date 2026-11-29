@@ -663,13 +663,15 @@ fn run_plan<S: Store>(
     cancel: Option<Arc<AtomicBool>>,
 ) -> Result<Vec<Report>, String> {
     let short = (plan.shortfall != Shortfall::default()).then_some(plan.shortfall);
-    if plan.minimum.is_empty() && plan.target.is_empty() && by_hand {
-        if let Some(s) = short {
-            return Err(format!(
-                "{} photos below their minimum: no safe support has room ({} bytes missing)",
-                s.photos, s.bytes
-            ));
-        }
+    if plan.minimum.is_empty()
+        && plan.target.is_empty()
+        && by_hand
+        && let Some(s) = short
+    {
+        return Err(format!(
+            "{} photos below their minimum: no safe support has room ({} bytes missing)",
+            s.photos, s.bytes
+        ));
     }
     let mut reports = Vec::new();
     for (dest, todo) in plan.minimum.iter().chain(&plan.target) {
