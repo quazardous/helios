@@ -47,6 +47,12 @@ section 1 are now cited.
 
 ## 0. Where the code stands (2026-11-30, `next`)
 
+> **Correction (2026-11-30):** before slice 6a, the backup did not see a pair's
+> JPEG at all: `Vault::images()` and `all_locations()` list Library images only,
+> so the JPEG was never measured, placed, re-tied to its volume or freed from
+> temp. Slices 6a/6b fix this (each file takes its photo's rule; the photo is
+> the placement unit).
+
 | Part | State |
 |---|---|
 | Storage: `photo_files`, `FileRole`, `attach_file`, `detach_file`, `holds`, `photo_files_of` (`helios_vault::files`, SQLite migration, contract tests) | built |
