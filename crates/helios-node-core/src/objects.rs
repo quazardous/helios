@@ -22,7 +22,14 @@
 //!   then, once the bytes are in, `{verified, location}` or a refusal.
 //! - `objects.get` `{hash, offset}` → `{size, offset, length}` + bytes.
 //!   Besides the photos' copies, it serves the thumbnail objects this
-//!   node publishes (`crate::shared`).
+//!   node publishes (`crate::shared`). With `{library_id, support, path}`
+//!   instead of a hash, it serves a catalogue snapshot this node holds
+//!   for that library (`Helios Backup/.catalogue/<library id>/…` on one
+//!   of its supports), its hash in the answer: only to a paired node of
+//!   the same library.
+//! - `objects.catalogue` `{library_id}` → `{snapshots}`: the catalogue
+//!   snapshots of that library on this node's supports plugged in
+//!   (`crate::catalogue`), for a paired node of the same library.
 //! - `library.exchange` `{library_id, from, seen, changes}` →
 //!   `{library_id, vault_id, seen, changes, more}`: the shared library's
 //!   documents ([`crate::shared`]), both ways, in one line each.
@@ -70,8 +77,11 @@ pub const PUT: &str = "objects.put";
 /// Reads an object's bytes from a node, from an offset.
 pub const GET: &str = "objects.get";
 
+/// Lists the catalogue snapshots a node holds for a library.
+pub const CATALOGUE: &str = "objects.catalogue";
+
 /// The node-to-node verbs of the object socket.
-pub const IDS: &[&str] = &[HAVE, PUT, GET];
+pub const IDS: &[&str] = &[HAVE, PUT, GET, CATALOGUE];
 
 /// The longest header line taken.
 pub const MAX_HEADER: u64 = 64 * 1024;
@@ -139,6 +149,10 @@ pub struct Options {
     /// Folders a put never writes under, besides the library folder: the
     /// read-only folders the node maps.
     pub map_dirs: Vec<PathBuf>,
+    /// The catalogue snapshots a support keeps per node
+    /// (`catalogue.snapshotsKeptPerSupport`): a snapshot received beyond
+    /// them removes the oldest.
+    pub catalogue_kept: usize,
 }
 
 /// The object socket being served; stopped and removed when dropped.
@@ -409,7 +423,9 @@ impl<S: Store> Shared<S> {
         match header["op"].as_str().unwrap_or_default() {
             HAVE => self.have(header).map(Some),
             PUT => self.put(header, io),
+            GET if header.get("path").is_some() => self.get_catalogue(header, io.get_mut()),
             GET => self.get(header, io.get_mut()),
+            CATALOGUE => self.catalogue(header).map(Some),
             crate::shared::EXCHANGE => crate::shared::answer(&self.vault, header).map(Some),
             other => Err(Refused::new("op", format!("no object verb `{other}`"))),
         }
@@ -662,7 +678,8 @@ impl<S: Store> Shared<S> {
         if catalogue {
             // A catalogue snapshot is no photo: checked as a database,
             // kept by count, never recorded as a copy.
-            crate::catalogue::received(&placed).map_err(|e| Refused::new("mismatch", e))?;
+            crate::catalogue::received(&placed, self.options.catalogue_kept)
+                .map_err(|e| Refused::new("mismatch", e))?;
             return Ok(Some(json!({
                 "ok": true,
                 "verified": true,
@@ -698,6 +715,75 @@ impl<S: Store> Shared<S> {
             "verified": true,
             "location": location_answer(&location),
         })))
+    }
+
+    /// This node's library, which `header` must name: catalogue
+    /// snapshots go only to nodes of the same library.
+    fn same_library(&self, header: &Value) -> Result<String, Refused> {
+        let own = crate::shared::library_id(&self.vault).map_err(|e| Refused::new("vault", e))?;
+        let theirs = header["library_id"].as_str().unwrap_or_default();
+        if own.is_empty() || theirs != own {
+            return Err(Refused::new(
+                "library",
+                format!("this node holds library {own}, not library {theirs}: another library"),
+            ));
+        }
+        Ok(own)
+    }
+
+    /// `objects.catalogue`: the snapshots of this library on the supports
+    /// plugged in here.
+    fn catalogue(&self, header: &Value) -> Result<Value, Refused> {
+        let library = self.same_library(header)?;
+        let volumes = self.options.volumes.volumes();
+        let found = crate::catalogue::held(&volumes, &library);
+        Ok(json!({ "ok": true, "snapshots": found }))
+    }
+
+    /// `objects.get` of a catalogue snapshot by its place: a file under
+    /// this library's `Helios Backup/.catalogue/<library id>/` on a
+    /// support plugged in, never elsewhere.
+    fn get_catalogue(
+        &self,
+        header: &Value,
+        writer: &mut impl Write,
+    ) -> Result<Option<Value>, Refused> {
+        let library = self.same_library(header)?;
+        let rel = Path::new(header["path"].as_str().unwrap_or_default());
+        if !crate::catalogue::is_snapshot_of(rel, &library) {
+            return Err(Refused::new(
+                "path",
+                format!("{} is no catalogue snapshot of this library", rel.display()),
+            ));
+        }
+        let support = header["support"].as_str().unwrap_or_default();
+        let mount = self
+            .options
+            .volumes
+            .volumes()
+            .into_iter()
+            .find(|v| v.id.as_str() == support)
+            .and_then(|v| v.mount)
+            .ok_or_else(|| Refused::new("support", format!("no support `{support}` plugged in")))?;
+        let path = mount.join(rel);
+        let hash =
+            helios_library::import::hash_file(&path).map_err(|e| Refused::new("unknown", e))?;
+        let offset = header["offset"].as_u64().unwrap_or(0);
+        let mut file = File::open(&path)?;
+        let size = file.metadata()?.len();
+        if offset > size {
+            return Err(Refused::new("offset", "the offset is past the size"));
+        }
+        file.seek(SeekFrom::Start(offset))?;
+        let length = size - offset;
+        write_line(
+            writer,
+            &json!({ "ok": true, "size": size, "offset": offset, "length": length,
+                     "hash": hash.hex() }),
+        )?;
+        io::copy(&mut file.take(length), writer)?;
+        writer.flush()?;
+        Ok(None)
     }
 
     fn get(&self, header: &Value, writer: &mut impl Write) -> Result<Option<Value>, Refused> {
@@ -922,6 +1008,53 @@ pub fn get(
         ));
     }
     Ok(head["size"].as_u64().unwrap_or(0))
+}
+
+/// `objects.catalogue` over `link`: the snapshots of `library` the node
+/// holds on its supports.
+///
+/// # Errors
+/// The node cannot be reached, or refused (code `library` for another
+/// library, `unpaired` for a wrong token).
+pub fn catalogue(link: &dyn Link, token: &str, library: &str) -> Result<Value, Refused> {
+    let mut io = connect(link)?;
+    write_line(
+        io.get_mut(),
+        &json!({ "op": CATALOGUE, "token": token, "library_id": library }),
+    )?;
+    answer(&mut io)
+}
+
+/// `objects.get` of the catalogue snapshot at `path` on the node's
+/// `support`, the bytes written to `to`: the hash the node announced.
+///
+/// # Errors
+/// The node cannot be reached, refused, or the link was cut.
+pub fn get_catalogue(
+    link: &dyn Link,
+    token: &str,
+    library: &str,
+    support: &str,
+    path: &str,
+    to: &mut impl Write,
+) -> Result<ImageId, Refused> {
+    let mut io = connect(link)?;
+    write_line(
+        io.get_mut(),
+        &json!({ "op": GET, "token": token, "library_id": library,
+                 "support": support, "path": path, "offset": 0 }),
+    )?;
+    let head = answer(&mut io)?;
+    let length = head["length"].as_u64().unwrap_or(0);
+    let copied = io::copy(&mut (&mut io).take(length), to)?;
+    if copied != length {
+        return Err(Refused::new(
+            "cut",
+            format!("the link was cut after {copied} of {length} bytes"),
+        ));
+    }
+    ImageId::from_hex(head["hash"].as_str().unwrap_or_default())
+        .map_err(|e| Refused::new("hash", format!("no hash announced: {e}")))
 }
 
 #[cfg(test)]

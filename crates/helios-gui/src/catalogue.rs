@@ -32,6 +32,14 @@ pub const SETTING_EVERY: SettingId = SettingId::from_static(node::SETTING_EVERY)
 /// `settings/catalogue.snapshotsKept`.
 pub const SETTING_KEPT: SettingId = SettingId::from_static(node::SETTING_KEPT);
 
+/// Snapshots kept per node on each backup support, at
+/// `settings/catalogue.snapshotsKeptPerSupport`.
+pub const SETTING_KEPT_PER_SUPPORT: SettingId =
+    SettingId::from_static(node::SETTING_KEPT_PER_SUPPORT);
+
+/// Snapshots kept per support by default.
+pub const KEPT_PER_SUPPORT: usize = node::KEPT_PER_SUPPORT;
+
 /// Hours between scheduled snapshots by default: daily.
 pub const EVERY_HOURS: u64 = node::EVERY_HOURS;
 
@@ -67,6 +75,40 @@ pub fn kept(store: &SharedStore) -> usize {
         .and_then(|k| usize::try_from(k).ok())
         .unwrap_or(KEPT)
         .max(1)
+}
+
+/// Snapshots kept on each backup support, from the settings' `store`.
+pub fn kept_per_support(store: &SharedStore) -> usize {
+    setting(store, SETTING_KEPT_PER_SUPPORT)
+        .and_then(|k| usize::try_from(k).ok())
+        .unwrap_or(KEPT_PER_SUPPORT)
+        .max(1)
+}
+
+/// How many snapshots are kept: next to the catalogue, and on each
+/// backup support.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Keep {
+    pub beside: usize,
+    pub per_support: usize,
+}
+
+impl From<usize> for Keep {
+    /// The same count in both places.
+    fn from(n: usize) -> Self {
+        Self {
+            beside: n,
+            per_support: n,
+        }
+    }
+}
+
+/// Both retentions, from the settings' `store`.
+pub fn keep(store: &SharedStore) -> Keep {
+    Keep {
+        beside: kept(store),
+        per_support: kept_per_support(store),
+    }
 }
 
 /// The catalogue's name on backup disks: its file's stem.
@@ -156,17 +198,19 @@ pub fn copy_to_backups(
 }
 
 /// Takes a snapshot of the catalogue at `file` now (`reason`: `daily`,
-/// `by-hand`), keeping `keep`, and copies it to the backup disks
-/// ([`copy_to_backups`]); a failing copy is logged, the snapshot stands.
+/// `by-hand`), keeping `keep` next to it, and copies it to the backup
+/// disks, keeping `keep.per_support` there ([`copy_to_backups`]); a
+/// failing copy is logged, the snapshot stands.
 pub fn take(
     node: &Client,
     mounted: &[Volume],
     file: &Path,
     reason: &str,
-    keep: usize,
+    keep: impl Into<Keep>,
 ) -> Result<(PathBuf, Vec<PathBuf>), String> {
-    let taken = node::take(file, reason, keep)?;
-    let (copies, errors) = copy_to_backups(node, mounted, file, &taken, keep);
+    let keep = keep.into();
+    let taken = node::take(file, reason, keep.beside)?;
+    let (copies, errors) = copy_to_backups(node, mounted, file, &taken, keep.per_support);
     for e in errors {
         log::warn!("catalogue snapshot copy: {e}");
     }
@@ -189,7 +233,7 @@ pub fn take_reported(
     mounted: &[Volume],
     file: &Path,
     reason: &str,
-    keep: usize,
+    keep: Keep,
 ) -> Result<(PathBuf, Vec<PathBuf>), String> {
     static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
     let job = jobs.map(|jobs| {
@@ -229,10 +273,10 @@ pub fn take_by_hand(
     jobs: Option<helios_core::jobs::Jobs>,
     node: &std::sync::Arc<Client>,
     file: &Path,
-    keep: usize,
+    keep: impl Into<Keep>,
     done: impl FnOnce(Result<(PathBuf, Vec<PathBuf>), String>) + Send + 'static,
 ) -> Result<(), String> {
-    let (node, file) = (node.clone(), file.to_path_buf());
+    let (node, file, keep) = (node.clone(), file.to_path_buf(), keep.into());
     std::thread::Builder::new()
         .name("catalogue-snapshot".into())
         .spawn(move || {

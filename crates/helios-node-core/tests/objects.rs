@@ -132,6 +132,12 @@ struct Pair {
 
 impl Pair {
     fn new() -> Self {
+        Self::keeping(helios_node_core::catalogue::KEPT_PER_SUPPORT)
+    }
+
+    /// The pair, the NAS keeping `kept` catalogue snapshots per node on
+    /// each support (`catalogue.snapshotsKeptPerSupport`).
+    fn keeping(kept: usize) -> Self {
         static N: AtomicU32 = AtomicU32::new(0);
         fake_ssh();
         // Short: Unix socket paths are limited to about 100 bytes.
@@ -162,6 +168,7 @@ impl Pair {
                         .join(strategy::BACKUP_FOLDER)
                         .join("mapped"),
                 ],
+                catalogue_kept: kept,
             },
             &objects::socket_of(&command),
         )
@@ -614,6 +621,194 @@ mod catalogue_snapshots {
         let fix = found.fix.unwrap();
         assert_eq!(fix.command, RESTORE);
         assert_eq!(fix.args["snapshot"], json!(snapshot));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The PC joined to the NAS's library, as a paired node of it.
+    fn same_library(pair: &Pair) -> String {
+        let library = helios_node_core::shared::library_id(&*pair.nas).unwrap();
+        helios_node_core::shared::join(&pair.pc, &library).unwrap();
+        assert_eq!(
+            helios_node_core::shared::library_id(&pair.pc).unwrap(),
+            library
+        );
+        library
+    }
+
+    /// A snapshot of the NAS's catalogue (marked `nas`) on its support, at
+    /// its place: what the NAS holds for the library.
+    fn nas_snapshot(pair: &Pair, library: &str, taken: u64) -> PathBuf {
+        let file = pair.dir.join("nas-cat").join("catalogue.sqlite");
+        if !file.exists() {
+            catalogue_of(&file, "nas");
+        }
+        let snapshot = catalogue::take(&file, "daily", 5).unwrap();
+        let rel = catalogue::remote_rel(library, "nas", taken);
+        let at = pair.mount().join(&rel);
+        std::fs::create_dir_all(at.parent().unwrap()).unwrap();
+        std::fs::copy(&snapshot, &at).unwrap();
+        rel
+    }
+
+    #[test]
+    fn a_peer_snapshot_is_listed_fetched_verified_and_restored_library_wide_keeping_local_data() {
+        let pair = Pair::new();
+        let library = same_library(&pair);
+        let rel = nas_snapshot(&pair, &library, 5_000);
+
+        let (listed, errors) = catalogue::peers(&pair.pc);
+        assert!(errors.is_empty(), "{errors:?}");
+        assert_eq!(listed.len(), 1, "{listed:?}");
+        assert_eq!(listed[0].peer.as_deref(), Some(pair.remote.as_str()));
+        assert_eq!(listed[0].support.as_deref(), Some(SUPPORT));
+        assert_eq!(listed[0].file, rel);
+        assert_eq!(listed[0].taken, 5_000);
+
+        // Fetched over the link, checked on receipt.
+        let into = pair.dir.join("pc").join("from-peers");
+        let fetched = catalogue::fetch(&pair.pc, &pair.remote, SUPPORT, &rel, &into).unwrap();
+        helios_vault_sqlite::snapshot::verify(&fetched).unwrap();
+        assert!(catalogue::list_in(&into).is_empty() || fetched.is_file());
+        assert!(
+            !into
+                .join(format!(
+                    "{}.partial",
+                    fetched.file_stem().unwrap().to_string_lossy()
+                ))
+                .exists()
+        );
+
+        // Restored library-wide: the NAS's collections, the PC's own
+        // settings and secrets.
+        let file = pair.dir.join("pc").join("catalogue.sqlite");
+        catalogue_of(&file, "pc");
+        catalogue::request_restore(&file, &fetched).unwrap();
+        let merged = catalogue::apply_pending(&file, 9).unwrap().unwrap();
+        assert!(merged.restored.iter().any(|n| n == "library/collections"));
+        assert_eq!(who(&file, "library/collections"), Some(json!("nas")));
+        assert_eq!(who(&file, "library/settings"), Some(json!("pc")));
+        assert_eq!(who(&file, "nodes/secrets"), Some(json!("pc")));
+    }
+
+    #[test]
+    fn a_snapshot_is_served_only_to_a_paired_node_of_the_same_library_and_only_from_its_place() {
+        let pair = Pair::new();
+        let library = same_library(&pair);
+        let rel = nas_snapshot(&pair, &library, 5_000);
+        let path = rel.to_string_lossy().into_owned();
+        let get = |token: &str, library: &str, path: &str| {
+            let mut sink = Vec::new();
+            objects::get_catalogue(&pair.link(), token, library, SUPPORT, path, &mut sink)
+                .map(|_| sink.len())
+        };
+
+        // The paired node of the same library gets it.
+        assert!(get(&pair.token, &library, &path).unwrap() > 0);
+        // An unpaired node: refused, nothing sent, nothing listed.
+        let unpaired = get("not-the-token", &library, &path).unwrap_err();
+        assert_eq!(unpaired.code, "unpaired", "{unpaired}");
+        let listed = objects::catalogue(&pair.link(), "not-the-token", &library).unwrap_err();
+        assert_eq!(listed.code, "unpaired", "{listed}");
+        // A paired node of another library: refused.
+        let other = get(&pair.token, "another-library", &path).unwrap_err();
+        assert_eq!(other.code, "library", "{other}");
+        let listed = objects::catalogue(&pair.link(), &pair.token, "another-library").unwrap_err();
+        assert_eq!(listed.code, "library", "{listed}");
+        // Only a snapshot's place: no photo, no climbing out.
+        std::fs::create_dir_all(pair.mount().join("Helios Backup/2026")).unwrap();
+        std::fs::write(pair.mount().join("Helios Backup/2026/a.nef"), b"raw").unwrap();
+        for outside in [
+            "Helios Backup/2026/a.nef".to_string(),
+            format!("Helios Backup/.catalogue/{library}/nas/../../../2026/a.nef"),
+            format!("Helios Backup/.catalogue/{library}/nas/notastamp.helios"),
+            format!("/Helios Backup/.catalogue/{library}/nas/19700101T012320Z.helios"),
+        ] {
+            let refused = get(&pair.token, &library, &outside).unwrap_err();
+            assert_eq!(refused.code, "path", "{outside}: {refused}");
+        }
+        // A fresh node that never paired cannot fetch through the command
+        // side either.
+        let stranger = Vault::new(MemoryStore::default());
+        helios_node_core::shared::join(&stranger, &library).unwrap();
+        let err = catalogue::fetch(
+            &stranger,
+            &pair.remote,
+            SUPPORT,
+            &rel,
+            &pair.dir.join("stranger"),
+        )
+        .unwrap_err();
+        assert!(err.contains("no known node"), "{err}");
+    }
+
+    #[test]
+    fn each_support_keeps_the_snapshots_per_support_setting() {
+        let pair = Pair::keeping(2);
+        let file = pair.dir.join("pc").join("catalogue.sqlite");
+        catalogue_of(&file, "pc");
+        let taken = catalogue::take(&file, "daily", 3).unwrap();
+        let net = nas_support(&pair);
+        let strategy = strategy::Strategy::default();
+        for t in 1..=4 {
+            let (_, errors) =
+                catalogue::place(&pair.pc, &taken, t * 1_000, dest(&strategy, &net), "pc", 9);
+            assert!(errors.is_empty(), "{errors:?}");
+        }
+        let library = helios_node_core::shared::library_id(&pair.pc).unwrap();
+        let dir = pair.mount().join(catalogue::folder_rel(&library, "pc"));
+        let kept = catalogue::list_in(&dir);
+        assert_eq!(kept.len(), 2, "{kept:?}");
+        assert_eq!(
+            kept.last().unwrap(),
+            &pair
+                .mount()
+                .join(catalogue::remote_rel(&library, "pc", 4_000))
+        );
+    }
+
+    #[test]
+    fn the_snapshot_service_takes_on_schedule_and_answers_its_commands() {
+        let dir = std::env::temp_dir().join(format!("hl-catsched-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let file = dir.join("catalogue.sqlite");
+        catalogue_of(&file, "pc");
+        let vault = Arc::new(Vault::new(MemoryStore::default()));
+        let volumes: Arc<dyn helios_storage::Volumes> = Arc::new(Vec::<Volume>::new());
+        let service = catalogue::Snapshots::new(
+            vault,
+            &file,
+            volumes,
+            catalogue::Terms {
+                every: Some(Duration::from_secs(1)),
+                kept: 2,
+                kept_per_support: 2,
+            },
+        );
+        let stop = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let thread = service.schedule(stop.clone()).unwrap();
+        let beside = helios_vault_sqlite::snapshot::dir(&file);
+        let end = Instant::now() + Duration::from_secs(20);
+        while helios_vault_sqlite::snapshot::list_in(&beside).is_empty() {
+            assert!(Instant::now() < end, "no scheduled snapshot in 20 s");
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        stop.store(true, Ordering::SeqCst);
+        thread.join().unwrap();
+        assert!(!service.busy());
+
+        let listed = service.run(catalogue::LIST_COMMAND, &json!({})).unwrap();
+        let first = listed["snapshots"][0]["file"].as_str().unwrap().to_string();
+        let taken = service
+            .run(catalogue::SNAPSHOT_COMMAND, &json!({}))
+            .unwrap();
+        assert!(taken["path"].as_str().is_some(), "{taken}");
+        let asked = service
+            .run(catalogue::RESTORE_COMMAND, &json!({ "snapshot": first }))
+            .unwrap();
+        assert_eq!(asked["requested"], true, "{asked}");
+        assert!(service.run(catalogue::RESTORE_COMMAND, &json!({})).is_err());
+        assert!(catalogue::specs().iter().all(|s| catalogue::handles(&s.id)));
+        assert!(helios_vault_sqlite::snapshot::list_in(&beside).len() <= 2);
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

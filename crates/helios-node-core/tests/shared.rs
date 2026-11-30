@@ -187,6 +187,7 @@ impl Pair {
                 objects::Options {
                     volumes,
                     map_dirs: Vec::new(),
+                    catalogue_kept: helios_node_core::catalogue::KEPT_PER_SUPPORT,
                 },
                 &objects::socket_of(&self.command),
             )

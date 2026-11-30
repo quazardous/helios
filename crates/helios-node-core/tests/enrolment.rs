@@ -41,6 +41,7 @@ impl Nas {
             objects::Options {
                 volumes: Arc::new(Vec::<helios_storage::Volume>::new()),
                 map_dirs: Vec::new(),
+                catalogue_kept: helios_node_core::catalogue::KEPT_PER_SUPPORT,
             },
         );
         let tls = tls::serve(vault.clone(), service, "127.0.0.1:0".parse().unwrap()).unwrap();

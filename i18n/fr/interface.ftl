@@ -256,8 +256,12 @@ setting-catalogue-snapshotEvery =
     .label = Instantané du catalogue toutes les (heures)
 
 setting-catalogue-snapshotsKept =
-    .description = Combien d'instantanés du catalogue sont gardés à côté du catalogue et sur chaque disque de sauvegarde ; les plus anciens partent d'abord.
+    .description = Combien d'instantanés du catalogue sont gardés à côté du catalogue ; les plus anciens partent d'abord.
     .label = Instantanés du catalogue gardés
+
+setting-catalogue-snapshotsKeptPerSupport =
+    .description = Combien d'instantanés du catalogue de chaque ordinateur un disque de sauvegarde ou le support d'un autre nœud garde ; les plus anciens partent d'abord.
+    .label = Instantanés du catalogue gardés par disque de sauvegarde
 
 setting-import-automatic-ask-files =
     .description = Un import automatique de plus de photos que cela demande d’abord, dans une notification qui ouvre la fenêtre d’import. 0 : ne demande jamais.

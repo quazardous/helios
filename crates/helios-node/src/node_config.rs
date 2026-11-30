@@ -25,6 +25,11 @@
 //! [power]
 //! busy_flag = "/run/helios/busy"
 //!
+//! [catalogue]
+//! snapshot_every = "24h"            # catalogue.snapshotEvery, or "off"
+//! snapshots_kept = 5                # catalogue.snapshotsKept
+//! snapshots_kept_per_support = 5    # catalogue.snapshotsKeptPerSupport
+//!
 //! [settings]
 //! "import.automatic.paused" = false
 //! ```
@@ -469,6 +474,8 @@ struct File {
     listen: Option<FileListen>,
     #[serde(default)]
     power: Option<FilePower>,
+    #[serde(default)]
+    catalogue: Option<FileCatalogue>,
     settings: Option<toml::Table>,
 }
 
@@ -485,6 +492,20 @@ enum FileListen {
 #[serde(deny_unknown_fields)]
 struct FilePower {
     busy_flag: Option<PathBuf>,
+}
+
+/// `[catalogue]`: the node's catalogue snapshots
+/// (`helios_node_core::catalogue`), the desktop's settings of the same
+/// names.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct FileCatalogue {
+    #[serde(default)]
+    snapshot_every: Option<String>,
+    #[serde(default)]
+    snapshots_kept: Option<usize>,
+    #[serde(default)]
+    snapshots_kept_per_support: Option<usize>,
 }
 
 #[derive(Deserialize)]
@@ -548,6 +569,8 @@ pub struct NodeConfig {
     /// The file kept while the node does real work (`[power]
     /// busy_flag`); none by default.
     pub busy_flag: Sourced<Option<PathBuf>>,
+    /// The catalogue snapshots' schedule and retention (`[catalogue]`).
+    pub catalogue: Sourced<helios_node_core::catalogue::Terms>,
     /// The file's `[settings]` table, as TOML text.
     pub settings: Option<String>,
 }
@@ -754,6 +777,35 @@ impl NodeConfig {
                 .and_then(|p| p.busy_flag.as_ref())
                 .map(in_file),
         );
+        let catalogue = match &file.catalogue {
+            None => Sourced::new(
+                helios_node_core::catalogue::Terms::default(),
+                Origin::Default,
+            ),
+            Some(c) => {
+                let mut terms = helios_node_core::catalogue::Terms::default();
+                if let Some(every) = &c.snapshot_every {
+                    terms.every = parse_every_or_off(every)
+                        .map_err(|e| format!("[catalogue] snapshot_every: {e}"))?;
+                }
+                for (key, given, to) in [
+                    ("snapshots_kept", c.snapshots_kept, &mut terms.kept),
+                    (
+                        "snapshots_kept_per_support",
+                        c.snapshots_kept_per_support,
+                        &mut terms.kept_per_support,
+                    ),
+                ] {
+                    if let Some(n) = given {
+                        if n == 0 {
+                            return Err(format!("[catalogue] {key}: at least 1"));
+                        }
+                        *to = n;
+                    }
+                }
+                Sourced::new(terms, Origin::File)
+            }
+        };
         let settings = match file.settings {
             None => None,
             Some(table) => Some(toml::to_string(&table).map_err(|e| format!("[settings]: {e}"))?),
@@ -769,6 +821,7 @@ impl NodeConfig {
             listen,
             tls,
             busy_flag,
+            catalogue,
             settings,
         })
     }
@@ -884,6 +937,16 @@ impl NodeConfig {
         for f in &self.folders.value {
             let _ = writeln!(out, "  {} import={}", f.path.display(), f.import.name());
         }
+        let c = &self.catalogue.value;
+        let _ = writeln!(
+            out,
+            "catalogue = snapshot_every={} kept={} kept_per_support={}  ({})",
+            c.every
+                .map_or_else(|| "off".to_string(), |e| format!("{}s", e.as_secs())),
+            c.kept,
+            c.kept_per_support,
+            self.catalogue.origin.name()
+        );
         let _ = writeln!(
             out,
             "scan = every={} workers={} watch={}  ({})",

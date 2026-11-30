@@ -652,6 +652,9 @@ pub fn manifest(
         )));
         s.field(Field::setting(crate::catalogue::SETTING_EVERY.as_str()));
         s.field(Field::setting(crate::catalogue::SETTING_KEPT.as_str()));
+        s.field(Field::setting(
+            crate::catalogue::SETTING_KEPT_PER_SUPPORT.as_str(),
+        ));
         snapshots_section(s, t);
     })
     .section("hardware/display", &tt("hardware/display"), |s| {

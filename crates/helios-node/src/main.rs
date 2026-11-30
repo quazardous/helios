@@ -323,6 +323,9 @@ struct Node {
     importer: Option<helios_node::vault_node::Importer>,
     /// The declared folders' scans (`[[folders]]`), when it has some.
     scans: Option<helios_node::folder_scan::FolderScans>,
+    /// The catalogue's snapshots (`library.catalogue.*`), with a vault.
+    snapshots:
+        Option<Arc<helios_node_core::catalogue::Snapshots<helios_vault_sqlite::SqliteStore>>>,
     /// The cursors its clients hold on the vault.
     cursors: helios_node::cursor::Cursors,
     /// The settings layers the node keeps in that vault (`user`,
@@ -881,6 +884,7 @@ mod control {
                 || helios_node::calibrate::handles(verb)
                 || helios_node::nodes::handles(verb)
                 || helios_node::folder_scan::handles(verb)
+                || helios_node_core::catalogue::handles(verb)
         }
     }
 
@@ -1074,6 +1078,30 @@ mod control {
                     answer
                 }
                 Err(e) => refused(None, &Message::plain(e)),
+            };
+            answer["command"] = json!(id);
+            answer["origin"] = json!(origin);
+            return answer;
+        }
+        if helios_node_core::catalogue::handles(id) {
+            if !spec.read_only {
+                node.bus.publish(SOURCE, None, &CommandRan { id, origin });
+            }
+            let mut answer = match &node.snapshots {
+                None => refused(
+                    None,
+                    &Message::new(
+                        "node-command-needs-vault",
+                        "the node keeps no vault: start it with --vault",
+                    ),
+                ),
+                Some(snapshots) => match snapshots.run(id, params) {
+                    Ok(mut answer) => {
+                        answer["ok"] = json!(true);
+                        answer
+                    }
+                    Err(e) => refused(None, &Message::plain(e)),
+                },
             };
             answer["command"] = json!(id);
             answer["origin"] = json!(origin);
@@ -2703,7 +2731,22 @@ fn serve(args: &Args, stopper: &Stopper) -> ExitCode {
         if let Some(setup) = &args.node {
             seed_vault(setup, &vault, &*options.volumes);
         }
+        let volumes = options.volumes.clone();
         let mut node = VaultNode::start(vault, file, bus.clone(), &jobs, options);
+        // The catalogue's snapshots: its commands, and its schedule on a
+        // node that serves on its own (a client's node leaves it to the
+        // client).
+        let terms = args
+            .node
+            .as_ref()
+            .map(|setup| setup.catalogue.value.clone())
+            .unwrap_or_default();
+        let snapshots =
+            helios_node_core::catalogue::Snapshots::new(node.vault().clone(), file, volumes, terms);
+        if args.idle_exit.is_none() {
+            // It ends with the node: it holds the snapshots weakly.
+            let _ = snapshots.schedule(Arc::new(AtomicBool::new(false)));
+        }
         // The config's declared folders, scanned and imported on their
         // own; not by a node a client started for a while.
         let scans = match &args.node {
@@ -2726,15 +2769,20 @@ fn serve(args: &Args, stopper: &Stopper) -> ExitCode {
             node.importer().clone(),
             node.settings(),
             scans,
+            snapshots,
         );
         stopper.hold(node);
         held
     });
-    let (vault, importer, settings, scans) = match held {
-        Some((vault, importer, settings, scans)) => {
-            (Some(vault), Some(importer), Some(settings), scans)
-        }
-        None => (None, None, None, None),
+    let (vault, importer, settings, scans, snapshots) = match held {
+        Some((vault, importer, settings, scans, snapshots)) => (
+            Some(vault),
+            Some(importer),
+            Some(settings),
+            scans,
+            Some(snapshots),
+        ),
+        None => (None, None, None, None, None),
     };
     let edit = match (&vault, &loaded.frame_file) {
         (Some(vault), Some(file)) => match open_edit(
@@ -2843,6 +2891,7 @@ fn serve(args: &Args, stopper: &Stopper) -> ExitCode {
         first_export: loaded.exports.first().map(|e| e.node.clone()),
         importer,
         scans,
+        snapshots,
         cursors: helios_node::cursor::Cursors::default(),
         settings,
     });
@@ -2864,7 +2913,8 @@ fn serve(args: &Args, stopper: &Stopper) -> ExitCode {
     let work = helios_node::power::Work::new(
         node.jobs.clone(),
         node.importer.as_ref().map(|i| i.promises().clone()),
-    );
+    )
+    .with_snapshots(node.snapshots.clone());
     if let Some(flag) = args.node.as_ref().and_then(|n| n.busy_flag.value.clone()) {
         helios_node::power::keep_flag(work.clone(), flag.clone());
         stopper.busy_flag(flag);
@@ -3011,6 +3061,12 @@ fn serve(args: &Args, stopper: &Stopper) -> ExitCode {
             helios_node::objects::Options {
                 volumes: helios_storage::system(),
                 map_dirs: Vec::new(),
+                catalogue_kept: node
+                    .snapshots
+                    .as_ref()
+                    .map_or(helios_node_core::catalogue::KEPT_PER_SUPPORT, |s| {
+                        s.terms().kept_per_support
+                    }),
             },
         )
     });

@@ -632,3 +632,99 @@ fn a_config_node_answers_commands_on_its_listen_socket_and_starts_clean() {
         .collect();
     assert!(warnings.is_empty(), "the node warned at start:\n{log}");
 }
+
+/// A config-file node takes its catalogue snapshots on its own schedule
+/// (`[catalogue] snapshot_every`, a short one here), and answers the
+/// snapshot commands on its batch endpoint: list, take one by hand, and
+/// ask a restore for its next start.
+#[cfg(unix)]
+#[test]
+fn a_config_file_node_snapshots_its_catalogue_on_schedule_and_answers_the_commands() {
+    use std::io::{BufRead, BufReader};
+    use std::process::Stdio;
+    use std::time::{Duration, Instant};
+
+    let p = Place::new("snapshots");
+    let root = p.0.join("library");
+    let config = p.file(
+        "node.toml",
+        r#"
+library_root = "library"
+
+[catalogue]
+snapshot_every = "2s"
+snapshots_kept = 3
+snapshots_kept_per_support = 2
+"#,
+    );
+    let printed = node(&["--config", text(&config), "--print-config"]);
+    let printed = String::from_utf8_lossy(&printed.stdout).into_owned();
+    assert!(
+        printed.contains("catalogue = snapshot_every=2s kept=3 kept_per_support=2  (file)"),
+        "{printed}"
+    );
+    let batch = p.0.join("b.sock");
+    let mut child = Command::new(env!("CARGO_BIN_EXE_helios-node"))
+        .arg("--config")
+        .arg(&config)
+        .arg("--batch-control")
+        .arg(&batch)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+    let mut ready = String::new();
+    BufReader::new(child.stdout.take().unwrap())
+        .read_line(&mut ready)
+        .unwrap();
+    assert!(ready.starts_with("ready "), "{ready}");
+    let file = root.join("library.helios");
+    let dir = helios_vault_sqlite::snapshot::dir(&file);
+    let call = |args: &[&str]| -> serde_json::Value {
+        let out = Command::new(env!("CARGO_BIN_EXE_helios"))
+            .arg("control")
+            .arg("--socket")
+            .arg(&batch)
+            .args(args)
+            .output()
+            .unwrap();
+        serde_json::from_slice(&out.stdout).unwrap_or(serde_json::Value::Null)
+    };
+
+    // The schedule: a first snapshot soon after start, then more.
+    let end = Instant::now() + Duration::from_secs(30);
+    let taken = loop {
+        let n = helios_vault_sqlite::snapshot::list_in(&dir).len();
+        if n >= 2 {
+            break n;
+        }
+        assert!(Instant::now() < end, "no scheduled snapshots in 30 s ({n})");
+        std::thread::sleep(Duration::from_millis(100));
+    };
+    assert!(taken >= 2);
+
+    let listed = call(&["run", "library.catalogue.snapshots"]);
+    assert_eq!(listed["ok"], true, "{listed}");
+    let first = listed["snapshots"][0]["file"]
+        .as_str()
+        .unwrap_or_else(|| panic!("no snapshot listed: {listed}"))
+        .to_string();
+    let by_hand = call(&["run", "library.catalogue.snapshot"]);
+    assert_eq!(by_hand["ok"], true, "{by_hand}");
+    assert!(by_hand["path"].as_str().is_some(), "{by_hand}");
+    let restore = call(&[
+        "run",
+        "library.catalogue.restore",
+        &serde_json::json!({ "file": first }).to_string(),
+    ]);
+    assert_eq!(restore["ok"], true, "{restore}");
+    assert!(helios_node_core::catalogue::pending_file(&file).is_file());
+    let missing = call(&["run", "library.catalogue.restore", "{}"]);
+    assert_eq!(missing["ok"], false, "{missing}");
+
+    let _ = child.kill();
+    let _ = child.wait();
+    // Kept next to the catalogue: `snapshots_kept`, the oldest gone.
+    assert!(helios_vault_sqlite::snapshot::list_in(&dir).len() <= 3);
+}

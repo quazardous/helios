@@ -538,7 +538,19 @@ impl Plugin for Platform {
                 i64::try_from(crate::catalogue::KEPT).unwrap_or(5),
             )
             .description(
-                "How many catalogue snapshots are kept next to the catalogue and on each backup disk; the oldest go first.",
+                "How many catalogue snapshots are kept next to the catalogue; the oldest go first.",
+            ),
+        )?;
+        ctx.setting(
+            crate::catalogue::SETTING_KEPT_PER_SUPPORT,
+            Descriptor::int(
+                "Catalogue snapshots kept per backup disk",
+                1,
+                100,
+                i64::try_from(crate::catalogue::KEPT_PER_SUPPORT).unwrap_or(5),
+            )
+            .description(
+                "How many catalogue snapshots of each computer a backup disk or another node's support keeps; the oldest go first.",
             ),
         )?;
         // Without a single instance (tests, pictures, tools) there are
