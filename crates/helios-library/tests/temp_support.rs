@@ -376,3 +376,104 @@ fn below_the_temp_floor_the_import_pauses_and_can_be_cancelled() {
     assert_eq!((report.files, report.temp), (0, 0), "{report:?}");
     assert!(files_under(&l.spool).is_empty());
 }
+
+/// A stand-in raw of `IMG_<n>.NEF` and its JPEG `IMG_<n>.JPG` in `dir`,
+/// about 10 kB each, the raw dated `raw_at` and the JPEG `jpeg_at`
+/// (seconds since the epoch, by modification time: neither has a
+/// capture time Helios can read).
+fn pair(dir: &Path, n: u8, raw_at: u64, jpeg_at: u64) {
+    let raw = dir.join(format!("IMG_{n}.NEF"));
+    std::fs::create_dir_all(dir).unwrap();
+    std::fs::write(
+        &raw,
+        (0..10_000u32)
+            .map(|i| (i as u8).wrapping_mul(n) ^ 0x5a)
+            .collect::<Vec<u8>>(),
+    )
+    .unwrap();
+    let jpeg = dir.join(format!("IMG_{n}.JPG"));
+    photo(&jpeg, 100 + n, 1);
+    for (path, at) in [(raw, raw_at), (jpeg, jpeg_at)] {
+        std::fs::File::options()
+            .write(true)
+            .open(path)
+            .unwrap()
+            .set_modified(SystemTime::UNIX_EPOCH + Duration::from_secs(at))
+            .unwrap();
+    }
+}
+
+/// 2024-06-01 23:59:59 UTC.
+const BEFORE_MIDNIGHT: u64 = 1_717_286_399;
+
+/// A RAW+JPEG pair shot just before midnight, its JPEG written just
+/// after: one photo, so one folder, its raw's.
+#[test]
+fn a_pair_shot_around_midnight_lands_in_one_folder() {
+    let l = laptop("midnight", 1_000_000, 0);
+    let card = l.p.join("CARD");
+    pair(
+        &card.join("DCIM/100NIKON"),
+        1,
+        BEFORE_MIDNIGHT,
+        BEFORE_MIDNIGHT + 1,
+    );
+    let report = import::import(
+        &l.vault,
+        &l.jobs,
+        std::slice::from_ref(&card),
+        &l.options(None),
+        100,
+        &mut |_: &Value| {},
+    )
+    .unwrap();
+    assert_eq!((report.added, report.paired), (2, 1), "{report:?}");
+    assert_eq!(
+        files_under(&l.library()),
+        ["2024/2024-06-01/IMG_1.JPG", "2024/2024-06-01/IMG_1.NEF"]
+    );
+}
+
+/// Over quota with `keep_folders_together` off, the import splits photo
+/// by photo: room for three files takes the first pair whole, and the
+/// next pairs go whole to temp, never a raw local and its JPEG on temp.
+#[test]
+fn an_overflow_import_without_whole_folders_keeps_each_pair_whole() {
+    let l = laptop("pairs-overflow", 35_000, 0);
+    let card = l.p.join("CARD");
+    for n in 1..=3 {
+        pair(
+            &card.join("DCIM/100NIKON"),
+            n,
+            BEFORE_MIDNIGHT - 3_600,
+            BEFORE_MIDNIGHT - 3_600,
+        );
+    }
+    let options = Options {
+        keep_folders_together: false,
+        ..l.options(None)
+    };
+    let report = import::import(
+        &l.vault,
+        &l.jobs,
+        std::slice::from_ref(&card),
+        &options,
+        100,
+        &mut |_: &Value| {},
+    )
+    .unwrap();
+    assert_eq!((report.added, report.paired), (6, 3), "{report:?}");
+    assert_eq!(
+        files_under(&l.library()),
+        ["2024/2024-06-01/IMG_1.JPG", "2024/2024-06-01/IMG_1.NEF"]
+    );
+    assert_eq!(
+        files_under(&l.spool),
+        [
+            "2024/2024-06-01/IMG_2.JPG",
+            "2024/2024-06-01/IMG_2.NEF",
+            "2024/2024-06-01/IMG_3.JPG",
+            "2024/2024-06-01/IMG_3.NEF",
+        ]
+    );
+}

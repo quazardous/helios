@@ -152,6 +152,40 @@ pub fn find(candidates: &[Candidate]) -> Vec<(ImageId, ImageId)> {
     pairs
 }
 
+/// The pairs among an import's `files`, found by name before anything is
+/// read (same folder, same name but the extension): each camera file
+/// (JPEG or HEIF) with its raw. The import's placement keeps a pair
+/// whole with it (`docs/design/raw-jpeg-pairs.md`, section 6.3): one
+/// virtual folder, the raw's, and one place, the library folder or temp.
+/// Pairs renamed apart are found by their capture time after the copy,
+/// as before.
+pub fn by_name(files: &[PathBuf]) -> BTreeMap<PathBuf, PathBuf> {
+    // By folder and name (case ignored): the raws and the camera files,
+    // in the order they come; one lookup per file.
+    type Sides<'a> = (Vec<&'a PathBuf>, Vec<&'a PathBuf>);
+    let mut by: BTreeMap<(&Path, String), Sides> = BTreeMap::new();
+    for path in files {
+        let Some(side) = side_of(path) else { continue };
+        let folder = path.parent().unwrap_or_else(|| Path::new(""));
+        let stem = path
+            .file_stem()
+            .map(|s| s.to_string_lossy().to_lowercase())
+            .unwrap_or_default();
+        let entry = by.entry((folder, stem)).or_default();
+        match side {
+            Side::Raw => entry.0.push(path),
+            Side::Camera => entry.1.push(path),
+        }
+    }
+    by.into_values()
+        .flat_map(|(raws, cameras)| {
+            raws.into_iter()
+                .zip(cameras)
+                .map(|(raw, camera)| (camera.clone(), raw.clone()))
+        })
+        .collect()
+}
+
 /// The candidates of `images`: each file the vault knows of each, with
 /// its signals. Images that are a photo's file, or have files of their
 /// own, are left out: they are paired already.

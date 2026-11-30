@@ -785,3 +785,169 @@ fn below_minimum_photos_are_placed_before_any_goes_toward_its_target() {
         "{counts:?}"
     );
 }
+
+/// A world with a RAW+JPEG pair (`IMG_1.NEF` and `IMG_1.JPG`, made one
+/// photo at import) and a lone JPEG (`IMG_2.JPG`), both rated 5, under a
+/// favourites rule (`rating:>=4`, the original and one more copy at
+/// least) ahead of a default rule asking for the original only. The
+/// pair's raw, its JPEG and the lone JPEG.
+fn pair_world(name: &str, extra: &[Volume]) -> (World, [ImageId; 3]) {
+    use helios_storage::SupportClass::Normal;
+    let w = world(name, 0);
+    let roll = w.p.join("roll");
+    photo(&roll.join("IMG_1.NEF"), 1);
+    photo(&roll.join("IMG_1.JPG"), 2);
+    photo(&roll.join("IMG_2.JPG"), 3);
+    let report = import_into(&w.vault, &w.jobs, &[roll], &w.p.join("libdisk/Library"));
+    assert_eq!((report.added, report.paired), (3, 1), "{report:?}");
+    let at = |name: &str| {
+        w.vault
+            .images()
+            .unwrap()
+            .into_iter()
+            .map(|i| i.id)
+            .find(|id| {
+                w.vault
+                    .locations(id)
+                    .unwrap()
+                    .iter()
+                    .any(|l| l.path.ends_with(name))
+            })
+            .unwrap_or_else(|| {
+                let all: Vec<_> = w.vault.all_locations().unwrap();
+                panic!("no {name}: {all:?}")
+            })
+    };
+    let raw = at("IMG_1.NEF");
+    let files = w.vault.files(&raw).unwrap();
+    assert_eq!(files.len(), 2, "{files:?}");
+    let ids = [raw, files[1].image, at("IMG_2.JPG")];
+    let jpeg_at = w.vault.locations(&ids[1]).unwrap();
+    assert!(
+        jpeg_at.iter().any(|l| l.path.ends_with("IMG_1.JPG")),
+        "{jpeg_at:?}"
+    );
+    for id in [ids[0], ids[2]] {
+        w.vault
+            .apply(
+                &[helios_vault::Command::set(
+                    id,
+                    "rating",
+                    serde_json::json!(5),
+                )],
+                "user",
+                None,
+                1,
+            )
+            .unwrap();
+    }
+    let favourites = levels::Rule {
+        name: "Favourites".into(),
+        query: "rating:>=4".into(),
+        minimum: vec![levels::Alternative::of(&[(Normal, 2)])],
+        target: vec![levels::Alternative::of(&[(Normal, 2)])],
+    };
+    let original = levels::Rule {
+        name: "Default".into(),
+        query: String::new(),
+        minimum: vec![levels::Alternative::of(&[(Normal, 1)])],
+        target: vec![levels::Alternative::of(&[(Normal, 1)])],
+    };
+    rules_strategy(&w, vec![favourites, original], extra);
+    (w, ids)
+}
+
+/// A pair's JPEG is not in the Library on its own, so no rule's query
+/// takes it: it takes its photo's rule, and the photo's level is the
+/// lowest of its files' (copies counted per file). A JPEG-only photo's
+/// JPEG is its master, measured and copied like any photo.
+#[test]
+fn a_pair_s_jpeg_is_measured_by_its_photo_s_rule_and_the_lowest_file_wins() {
+    let (w, [raw, jpeg, lone]) = pair_world("pairs-rule", &[]);
+    let s = strategy::load(&w.vault, &Scope::Library).unwrap().unwrap();
+    let known = registry::known(&w.vault).unwrap();
+    let levels = strategy::photo_levels(&w.vault, &known, &s).unwrap();
+    assert_eq!(levels[&jpeg].rule, 0, "the JPEG takes its photo's rule");
+    assert_eq!(levels[&jpeg].photo, raw);
+    assert_eq!(levels[&lone].rule, 0);
+    // Two photos, both favourites: the pair's JPEG is no photo of its own.
+    let counts = levels_now(&w);
+    assert_eq!((counts[0].photos, counts[1].photos), (2, 0), "{counts:?}");
+
+    // Every file backed up, then the JPEG's copy lost: the raw meets the
+    // minimum, the JPEG does not, and so neither does the photo.
+    let reports = backup::run(&w.vault, &w.jobs, &w.plugged, Trigger::ByHand, 500, None).unwrap();
+    assert_eq!(reports[0].copied, 3, "{reports:?}");
+    let counts = levels_now(&w);
+    assert_eq!(counts[0].at_target, 2, "{counts:?}");
+    let lost: Vec<_> = w
+        .vault
+        .locations(&jpeg)
+        .unwrap()
+        .into_iter()
+        .filter(|l| l.path.starts_with(w.p.join("A")))
+        .map(|l| {
+            (
+                jpeg,
+                l.path.clone(),
+                helios_vault::Location {
+                    presence: Presence::Missing,
+                    ..l
+                },
+            )
+        })
+        .collect();
+    assert_eq!(lost.len(), 1);
+    w.vault.update_locations(&lost).unwrap();
+    let known = registry::known(&w.vault).unwrap();
+    let levels = strategy::photo_levels(&w.vault, &known, &s).unwrap();
+    assert_eq!(levels[&jpeg].state, levels::LevelState::BelowMinimum);
+    assert_eq!(levels[&raw].state, levels::LevelState::BelowMinimum);
+    assert_eq!(
+        levels[&raw].copies.len(),
+        2,
+        "the raw itself has its copies"
+    );
+    let counts = levels_now(&w);
+    assert_eq!(
+        (counts[0].below_minimum, counts[0].at_target),
+        (1, 1),
+        "{counts:?}"
+    );
+}
+
+/// Placement puts a photo's files on one support: disk A, preferred, has
+/// room for one file only, so the pair goes whole to disk B, never its
+/// raw to A and its JPEG to B. The lone JPEG, a photo of one file, takes
+/// A.
+#[test]
+fn backup_placement_puts_a_pair_s_files_on_one_support() {
+    let p = Place::new("pairs-place-b");
+    // An archive disk: not one of the strategy's preferred destinations.
+    let b = disk("uuid:b", &p.join("B"), &[Role::Archive]);
+    let (w, [raw, jpeg, lone]) = pair_world("pairs-place", std::slice::from_ref(&b));
+    let small_a = Volume {
+        support: Some(SupportTerms {
+            quota: Some(30_000),
+            ..SupportTerms::default()
+        }),
+        ..w.backup.clone()
+    };
+    registry::save(&w.vault, &small_a).unwrap();
+    w.plugged.pull("uuid:a");
+    w.plugged.plug(small_a);
+    let known = registry::merged(&w.vault, &w.plugged.volumes()).unwrap();
+    let s = strategy::load(&w.vault, &Scope::Library).unwrap().unwrap();
+    let plan = backup::plan(&w.vault, &known, &s).unwrap();
+    let on = |id: &ImageId| -> Vec<&str> {
+        plan.minimum
+            .iter()
+            .filter(|(_, ids)| ids.contains(id))
+            .map(|(v, _)| v.as_str())
+            .collect()
+    };
+    assert_eq!(on(&raw), ["uuid:b"], "{plan:?}");
+    assert_eq!(on(&jpeg), ["uuid:b"], "{plan:?}");
+    assert_eq!(on(&lone), ["uuid:a"], "{plan:?}");
+    assert_eq!(plan.shortfall, backup::Shortfall::default());
+}

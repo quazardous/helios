@@ -236,10 +236,14 @@ pub struct Plan {
     pub stale_offline: BTreeMap<String, u64>,
 }
 
-/// A photo as placement sees it.
+/// A file of a photo as placement sees it: a one-file photo, or one of
+/// a RAW+JPEG pair's files.
 #[derive(Clone, Debug)]
 pub struct Photo {
     pub id: ImageId,
+    /// The photo it is a file of: its own id for a master or a one-file
+    /// photo. Files of one photo are placed together.
+    pub photo: ImageId,
     pub size: u64,
     pub rule: levels::Rule,
     pub copies: Vec<levels::Copy>,
@@ -256,8 +260,34 @@ pub struct Photo {
 /// the unmet alternative needing the fewest new copies that the supports
 /// can take ([`levels::needs`]), protected copies first, never a second
 /// copy on one drive, never past a support's room. No copy is removed.
+///
+/// **The photo is the unit** (`docs/design/raw-jpeg-pairs.md`, section
+/// 6.3): the files of one photo ([`Photo::photo`]) go to the same
+/// support in the same pass, and a support without room for all of the
+/// files it would take is skipped for that photo. Copies are still
+/// counted per file, so a pair split by an older copy is counted right.
 pub fn place(photos: Vec<Photo>, supports: Vec<Support>) -> Plan {
     place_all(photos, supports, |_| None)
+}
+
+/// Whether `support` can take a copy of `file` toward `level`: one of
+/// its needs asks for that class (off site when asked), and the file has
+/// no copy on that drive yet.
+fn fits(file: &Photo, level: &[levels::Alternative], support: &Support) -> bool {
+    let drive = strategy::drive_of(&support.volume);
+    !file.copies.iter().any(|c| c.drive == drive)
+        && levels::needs(level, &file.copies).iter().any(|need| {
+            need.next_class() == Some(support.class) && (!need.off_site || support.volume.off_site)
+        })
+}
+
+/// The level a placement phase aims at: the minimum, else the target.
+fn level_of(p: &Photo, minimum: bool) -> &[levels::Alternative] {
+    if minimum {
+        &p.rule.minimum
+    } else {
+        &p.rule.target
+    }
 }
 
 /// [`place`], then `relies(photo)` names, for each photo placed, the
@@ -267,19 +297,49 @@ fn place_all(
     mut supports: Vec<Support>,
     relies: impl Fn(&Photo) -> Option<String>,
 ) -> Plan {
+    // The files of each photo, in the order the photos first come.
+    let mut groups: Vec<Vec<usize>> = Vec::new();
+    let mut group_of: BTreeMap<ImageId, usize> = BTreeMap::new();
+    for (i, p) in photos.iter().enumerate() {
+        let g = *group_of.entry(p.photo).or_insert_with(|| {
+            groups.push(Vec::new());
+            groups.len() - 1
+        });
+        groups[g].push(i);
+    }
     let mut plan = Plan::default();
     for phase in [true, false] {
         let mut by: BTreeMap<usize, Vec<ImageId>> = BTreeMap::new();
-        for photo in photos.iter_mut().filter(|p| p.source) {
-            let level = if phase {
-                &photo.rule.minimum
-            } else {
-                &photo.rule.target
-            };
+        for group in &groups {
+            let waiting = group.iter().any(|&i| photos[i].waiting);
             // A copy per pass; a level asks for a few at most.
             for _ in 0..16 {
-                let needs = levels::needs(level, &photo.copies);
-                let drives: Vec<String> = photo.copies.iter().map(|c| c.drive.clone()).collect();
+                let needing: Vec<usize> = group
+                    .iter()
+                    .copied()
+                    .filter(|&i| {
+                        let p = &photos[i];
+                        p.source && !levels::needs(level_of(p, phase), &p.copies).is_empty()
+                    })
+                    .collect();
+                let Some(&lead) = needing.first() else { break };
+                // The files of the photo a support would take, and their
+                // bytes: all of them must fit.
+                let taken = |s: &Support| -> (Vec<usize>, u64) {
+                    let files: Vec<usize> = needing
+                        .iter()
+                        .copied()
+                        .filter(|&i| fits(&photos[i], level_of(&photos[i], phase), s))
+                        .collect();
+                    let bytes = files.iter().map(|&i| photos[i].size).sum();
+                    (files, bytes)
+                };
+                let needs = levels::needs(level_of(&photos[lead], phase), &photos[lead].copies);
+                let drives: Vec<String> = photos[lead]
+                    .copies
+                    .iter()
+                    .map(|c| c.drive.clone())
+                    .collect();
                 // An `avoid` node only when nothing else meets the minimum.
                 let pick_with = |avoid: bool| {
                     needs.iter().find_map(|need| {
@@ -287,30 +347,31 @@ fn place_all(
                         supports.iter().position(|s| {
                             s.class == class
                                 && (s.node_placement == NodePlacement::Avoid) == avoid
-                                && s.takes(photo.size)
                                 && (!need.off_site || s.volume.off_site)
                                 && !drives.contains(&strategy::drive_of(&s.volume))
+                                && s.takes(taken(s).1)
                         })
                     })
                 };
                 let pick = pick_with(false).or_else(|| {
-                    if phase || photo.waiting {
+                    if phase || waiting {
                         pick_with(true)
                     } else {
                         None
                     }
                 });
                 let Some(at) = pick else { break };
+                let (files, bytes) = taken(&supports[at]);
                 let s = &mut supports[at];
                 if let Some(room) = &mut s.room {
-                    *room = room.saturating_sub(photo.size);
+                    *room = room.saturating_sub(bytes);
                 }
-                photo.copies.push(levels::Copy::new(
-                    &strategy::drive_of(&s.volume),
-                    s.class,
-                    s.volume.off_site,
-                ));
-                by.entry(at).or_default().push(photo.id);
+                let copy =
+                    levels::Copy::new(&strategy::drive_of(&s.volume), s.class, s.volume.off_site);
+                for i in files {
+                    photos[i].copies.push(copy.clone());
+                    by.entry(at).or_default().push(photos[i].id);
+                }
             }
         }
         let list: Vec<(VolumeId, Vec<ImageId>)> = by
@@ -323,12 +384,20 @@ fn place_all(
             plan.target = list;
         }
     }
-    for photo in &photos {
-        if let Some(need) = levels::needs(&photo.rule.minimum, &photo.copies).first() {
-            plan.shortfall.photos += 1;
-            plan.shortfall.bytes += photo.size * u64::from(need.total());
+    // A photo short counts once, with the bytes all its files need.
+    for group in &groups {
+        let mut short = false;
+        for &i in group {
+            let photo = &photos[i];
+            if let Some(need) = levels::needs(&photo.rule.minimum, &photo.copies).first() {
+                short = true;
+                plan.shortfall.bytes += photo.size * u64::from(need.total());
+            }
         }
-        if let Some(node) = relies(photo) {
+        if short {
+            plan.shortfall.photos += 1;
+        }
+        if let Some(node) = group.iter().find_map(|&i| relies(&photos[i])) {
             *plan.relies_offline.entry(node).or_insert(0) += 1;
         }
     }
@@ -529,6 +598,7 @@ pub fn plan_across<S: Store>(
                 on_temp && crate::temp::is_waiting(&p.locations, &spool, root.as_deref(), volumes);
             Photo {
                 id,
+                photo: p.photo,
                 size: p.size,
                 source: library_copy(&p.locations, root.as_deref(), &spool, volumes).is_some()
                     && !net.placed_elsewhere.contains(&id),
@@ -1328,8 +1398,10 @@ mod tests {
     }
 
     fn photo(byte: u8) -> Photo {
+        let id = ImageId::from_hex(&format!("{byte:02x}").repeat(32)).unwrap();
         Photo {
-            id: ImageId::from_hex(&format!("{byte:02x}").repeat(32)).unwrap(),
+            id,
+            photo: id,
             size: 10,
             rule: levels::Rule {
                 name: "Default".into(),
