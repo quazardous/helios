@@ -37,21 +37,27 @@ its changelog. For Linux on x86_64:
 - `helios-<version>-linux-x86_64.tar.gz`: a folder that runs where it is
   unpacked: `bin/helios-gui` (the window), `bin/helios` (the command line),
   with a desktop entry and icons under `share/`.
-- `helios_<version>_amd64.deb` (Debian, Ubuntu) and
-  `helios-<version>-1.x86_64.rpm` (Fedora, RHEL, Rocky, Alma): the same
-  folder installed in `/opt/helios`, with `helios` and `helios-gui` on the
-  PATH and Helios in the desktop's menu. Install with
-  `sudo apt install ./helios_<version>_amd64.deb` or
-  `sudo dnf install ./helios-<version>-1.x86_64.rpm`, which brings the
-  libraries the window needs; see
-  [docs/releases.md](./docs/releases.md#the-deb-and-the-rpm).
-- `helios-node-<version>-1.x86_64.rpm` and `helios-node_<version>_amd64.deb`:
-  the headless node alone (`helios-node` and the command line, a systemd
-  service) for a NAS or a server, with no window; see
-  [docs/nas.md](./docs/nas.md). It conflicts with the desktop package
-  above, which holds the node too. `helios-node-<version>-linux-x86_64-musl.tar.gz`
-  and `-aarch64-musl.tar.gz` are the same programs, static, for systems
-  with an older glibc or none.
+- `.deb` (Debian 12, Ubuntu 22.04 and later) and `.rpm` (Fedora, RHEL /
+  Rocky / Alma 10) packages, in three that install side by side:
+  - `helios-cli_<version>_amd64.deb` and `helios-cli-<version>-1.x86_64.rpm`:
+    the command line, `helios` on the PATH; the two below need it, at the
+    same version;
+  - `helios_<version>_amd64.deb` and `helios-<version>-1.x86_64.rpm`: the
+    desktop, the tarball's folder installed in `/opt/helios`, with
+    `helios-gui` on the PATH and Helios in the desktop's menu;
+  - `helios-node_<version>_amd64.deb` and `helios-node-<version>-1.x86_64.rpm`:
+    the headless node alone (a systemd service) for a NAS or a server,
+    with no window; see [docs/nas.md](./docs/nas.md).
+
+  Install a package with the command line in one go, which also brings
+  the libraries it needs:
+  `sudo apt install ./helios_<version>_amd64.deb ./helios-cli_<version>_amd64.deb`
+  or `sudo dnf install ./helios-<version>-1.x86_64.rpm ./helios-cli-<version>-1.x86_64.rpm`;
+  see [docs/releases.md](./docs/releases.md#the-deb-and-the-rpm).
+- `helios-node-<version>-linux-x86_64-musl.tar.gz` and
+  `helios-node-<version>-linux-aarch64-musl.tar.gz`: the node and the
+  command line, static, for systems with an older glibc or none; the
+  same as the image `ghcr.io/quazardous/helios-node`.
 - `io.github.quazardous.Helios-<version>-x86_64.flatpak`: a Flatpak
   bundle, sandboxed: `flatpak install --user` it, then
   `flatpak run io.github.quazardous.Helios`. It sees the Pictures folder

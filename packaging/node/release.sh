@@ -11,7 +11,7 @@
 # version and SHA-256, the desktop packages' pin) and runs packages.sh, which refuses programs that need a glibc
 # above the floor. OUT_DIR receives helios-node_VERSION_amd64.deb,
 # helios-node-VERSION-1.x86_64.rpm and SHA256SUMS-node.
-# packaging/node/smoke-containers.sh then installs them in clean containers.
+# packaging/linux/smoke-containers.sh then installs them in clean containers.
 set -euo pipefail
 
 version="$1"

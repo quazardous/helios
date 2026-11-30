@@ -1,17 +1,20 @@
 # The .deb and .rpm packages of Helios, built by nfpm
 # (https://nfpm.goreleaser.com) from the Linux tarball's tree. A template:
 # packaging/linux/packages.sh fills @VERSION@, @TREE@ (the unpacked
-# tarball's folder) and @GLIBC@ (the glibc floor, 2.35, which the
-# programs must not pass), then runs nfpm for each format. The same
+# tarball's folder), @GLIBC@ (the glibc floor, 2.35, which the programs
+# must not pass) and @PKGVERSION@ (the version-release of the helios-cli
+# package it depends on, packaging/linux/pkg-version.sh), then runs nfpm
+# for each format. The same
 # approach as the node's packages (packaging/node), with the same nfpm.
 #
 # Layout: the tarball's folder as it is in /opt/helios (programs in
-# bin/, licences beside them), the two programs a user starts linked from
-# /usr/bin, and the desktop entry, icons and AppStream metainfo in
-# /usr/share where desktops look for them. The package is named helios
-# and installs beside the Flatpak and the AppImage. It conflicts with the
-# node's package helios-node, which ships its own /usr/bin/helios (this
-# one holds helios-node too, in /opt/helios/bin).
+# bin/, licences beside them), the window's program linked from
+# /usr/bin/helios-gui, and the desktop entry, icons and AppStream metainfo
+# in /usr/share where desktops look for them. The command line on the
+# PATH, /usr/bin/helios, comes from the helios-cli package (packaging/cli)
+# this one depends on at the same version, as the node's package
+# helios-node does: the three install side by side. The package is named
+# helios and installs beside the Flatpak and the AppImage.
 #
 # The glibc floor is 2.35, the node's: Fedora 36+, RHEL / Rocky / Alma 10,
 # Debian 12, Ubuntu 22.04. RHEL 9 (glibc 2.34) refuses the .rpm with a
@@ -24,7 +27,7 @@
 # and RHEL, whatever package provides them). The desktop portal (file
 # dialogs) and a Vulkan driver are recommended, not required: the command
 # line runs without them, the processing then on the CPU. The smoke test
-# (packaging/linux/smoke-package.sh) checks each loaded library is there
+# (packaging/linux/smoke-desktop.sh) checks each loaded library is there
 # once the package is installed in a clean container.
 name: helios
 arch: amd64
@@ -41,16 +44,11 @@ description: |-
   Edit raw photos with darktable's processing
   Helios is an image processing framework: photo editing where darktable
   and vkdt meet. It ships a window (helios-gui) and a command line (helios).
-conflicts:
-  - helios-node
 
 contents:
   - src: "@TREE@"
     dst: /opt/helios
     type: tree
-  - src: /opt/helios/bin/helios
-    dst: /usr/bin/helios
-    type: symlink
   - src: /opt/helios/bin/helios-gui
     dst: /usr/bin/helios-gui
     type: symlink
@@ -80,6 +78,7 @@ contents:
 overrides:
   deb:
     depends:
+      - "helios-cli (= @PKGVERSION@)"
       - "libc6 (>= @GLIBC@)"
       - libgcc-s1
       - libvulkan1
@@ -100,6 +99,7 @@ overrides:
     depends:
       # By the glibc package's version: RHEL 9's glibc 2.34 exports
       # GLIBC_2.35 symbols it backported, so the soname alone lets it in.
+      - "helios-cli = @PKGVERSION@"
       - "glibc >= @GLIBC@"
       - "libc.so.6(GLIBC_@GLIBC@)(64bit)"
       - "libgcc_s.so.1()(64bit)"

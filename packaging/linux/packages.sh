@@ -1,11 +1,12 @@
 #!/usr/bin/env bash
 # Builds the .deb and .rpm packages of a Linux release from its tarball, as
-# the release workflow does (.github/workflows/release.yml, linux-packages):
+# the release workflow does (.github/workflows/release.yml, build-linux):
 #
 #   packaging/linux/packages.sh VERSION TARBALL OUT_DIR
 #
 # TARBALL is helios-VERSION-linux-x86_64.tar.gz (packaging/linux/release.sh);
-# its folder is what the packages install in /opt/helios (nfpm.yaml). OUT_DIR
+# its folder is what the packages install in /opt/helios (nfpm.yaml); they
+# depend on the helios-cli package of the same version (packaging/cli). OUT_DIR
 # receives helios_VERSION_amd64.deb, helios-VERSION-1.x86_64.rpm and
 # SHA256SUMS-packages. nfpm is $NFPM, else downloaded (nfpm.sh).
 # packaging/linux/smoke-containers.sh then installs them in clean containers.
@@ -46,6 +47,7 @@ echo "glibc: the programs need $used, the packages declare $floor"
 nfpm="${NFPM:-$("$here/nfpm.sh" "$work/nfpm")}"
 
 sed -e "s|@VERSION@|$version|g" -e "s|@TREE@|$tree|g" -e "s|@GLIBC@|$floor|g" \
+  -e "s|@PKGVERSION@|$(sh "$here/pkg-version.sh" "$version")|g" \
   "$here/nfpm.yaml" >"$work/nfpm.yaml"
 
 deb="helios_${version}_amd64.deb"

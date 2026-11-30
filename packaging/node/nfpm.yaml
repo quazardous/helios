@@ -3,11 +3,13 @@
 # the release workflow builds on Ubuntu 22.04 (packaging/node/release.sh).
 # A template:
 # packaging/node/packages.sh fills @VERSION@, @BIN@ (the folder holding
-# helios-node and helios), @HERE@ (this folder) and @GLIBC@ (the glibc
-# floor below), then runs nfpm for each format. The same approach as the
-# desktop's packages (packaging/linux), as a package of its own.
+# helios-node), @HERE@ (this folder), @GLIBC@ (the glibc floor below) and
+# @PKGVERSION@ (the version-release of the helios-cli package it depends
+# on, packaging/linux/pkg-version.sh), then runs nfpm for each format.
+# The same approach as the desktop's packages (packaging/linux), as a
+# package of its own.
 #
-# Contents: the headless node and the command line in /usr/bin, a systemd
+# Contents: the headless node and its setup helper in /usr/bin, a systemd
 # unit installed disabled, the helios user (sysusers.d, created by the
 # post-install script), an example /etc/helios/node.toml (root, 0640,
 # group helios, kept on upgrade), the licence. The programs link only the
@@ -19,8 +21,10 @@
 # must be built where they use no newer symbol: packages.sh checks it
 # (glibc-floor.sh).
 #
-# Conflicts with the desktop package `helios`, which ships its own
-# /usr/bin/helios.
+# The command line, /usr/bin/helios, comes from the helios-cli package
+# (packaging/cli), required at the same version, as the desktop package
+# `helios` does: the three install side by side. 0.94.0's helios-node
+# shipped /usr/bin/helios itself; an upgrade hands it to helios-cli.
 name: helios-node
 arch: amd64
 platform: linux
@@ -37,15 +41,10 @@ description: |-
   The Helios node with no window: it holds a photo library, imports
   folders, keeps backup copies on its supports and serves the library to
   Helios desktops. Runs as the helios-node systemd service.
-conflicts:
-  - helios
 
 contents:
   - src: "@BIN@/helios-node"
     dst: /usr/bin/helios-node
-    file_info: { mode: 0755 }
-  - src: "@BIN@/helios"
-    dst: /usr/bin/helios
     file_info: { mode: 0755 }
   - src: "@HERE@/helios-node-setup.sh"
     dst: /usr/bin/helios-node-setup
@@ -75,12 +74,14 @@ scripts:
 overrides:
   deb:
     depends:
+      - "helios-cli (= @PKGVERSION@)"
       - "libc6 (>= @GLIBC@)"
       - libgcc-s1
   rpm:
     depends:
       # By the glibc package's version: RHEL 9's glibc 2.34 exports
       # GLIBC_2.35 symbols it backported, so the soname alone lets it in.
+      - "helios-cli = @PKGVERSION@"
       - "glibc >= @GLIBC@"
       - "libc.so.6(GLIBC_@GLIBC@)(64bit)"
       - "libgcc_s.so.1()(64bit)"

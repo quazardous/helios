@@ -15,7 +15,7 @@ Ubuntu 22.04 and later) are built from one nfpm config
 | Path | What |
 |---|---|
 | `/usr/bin/helios-node` | the headless node |
-| `/usr/bin/helios` | the command line (see [cli.md](cli.md)) |
+| `/usr/bin/helios-node-setup` | the setup helper |
 | `/usr/lib/systemd/system/helios-node.service` | the service, installed **disabled** |
 | `/usr/lib/sysusers.d/helios-node.conf` | the `helios` system user the service runs as |
 | `/etc/helios/node.toml` | the example config, `root:helios`, mode `0640`, kept on upgrade |
@@ -25,18 +25,26 @@ Ubuntu 22.04 and later) are built from one nfpm config
   display library. The processing modules run on the CPU.
 - They need glibc 2.35 or newer. RHEL 9 and its rebuilds (glibc 2.34)
   refuse the `.rpm` with a dependency error.
-- The package conflicts with the desktop package `helios`, which ships
-  its own `/usr/bin/helios` and `helios-node`.
+- The command line, `/usr/bin/helios` (see [cli.md](cli.md)), comes from
+  the `helios-cli` package, which `helios-node` requires at the same
+  version and the package manager installs with it. The desktop package
+  `helios` requires it too: the node and the desktop install side by
+  side.
+- Upgrading from 0.94.0, whose `helios-node` shipped `/usr/bin/helios`
+  itself, hands the file to `helios-cli` (the `.deb` replaces and breaks
+  the older `helios-node`; the `.rpm` moves it in the upgrade's
+  transaction).
 - Removing it stops and disables the service; the library, the config and
   the `helios` user stay.
 
 ## Install
 
-Both packages are attached to each GitHub Release.
+The packages are attached to each GitHub Release. Install `helios-node`
+with `helios-cli` of the same version, in one command:
 
 ```bash
-sudo dnf install ./helios-node-VERSION-1.x86_64.rpm     # Fedora, Rocky, Alma
-sudo apt install ./helios-node_VERSION_amd64.deb        # Debian, Ubuntu
+sudo dnf install ./helios-node-VERSION-1.x86_64.rpm ./helios-cli-VERSION-1.x86_64.rpm  # Fedora, Rocky, Alma
+sudo apt install ./helios-node_VERSION_amd64.deb ./helios-cli_VERSION_amd64.deb        # Debian, Ubuntu
 ```
 
 ## Edit the config
@@ -122,9 +130,23 @@ address only.
 
 ## Docker
 
-No image is published yet. The programs need only glibc 2.35: a
-`debian:12-slim` base with the `.deb` installed, the library root and the
-supports mounted as volumes, runs the same node.
+Each release publishes the node's image, for linux/amd64 and linux/arm64,
+as `ghcr.io/quazardous/helios-node:X.Y.Z` and `:latest`
+(`packaging/node/Dockerfile`): the static (musl) `helios-node` and
+`helios` on a distroless base, running as a non-root user. The library,
+the node's socket and the supports are volumes (`/library`,
+`/run/helios`, `/supports`); the config is read from
+`/etc/helios/node.toml`, mounted read-only:
+
+```bash
+docker run -d --name helios-node \
+  -v /srv/helios/node.toml:/etc/helios/node.toml:ro \
+  -v /srv/helios/library:/library -v /srv/helios/run:/run/helios \
+  -v /srv/photos:/photos:ro \
+  ghcr.io/quazardous/helios-node:latest
+```
+
+Its health check runs `helios inspect state` on the node's socket.
 
 ## Not in this release yet
 
@@ -139,15 +161,21 @@ supports mounted as volumes, runs the same node.
   (glibc 2.35, the packages' floor), and `packaging/node/release.sh`
   makes the `.rpm` and `.deb` from them: stripped, refused if either links
   a GPU or display library, then `packages.sh`, which refuses programs
-  needing a glibc above the floor.
-- `packaging/node/smoke-containers.sh VERSION PKG_DIR LOG_DIR`, in the
-  release's smoke job (docker and network), first checks the `.rpm`
-  requires `glibc >= 2.35` and `libc.so.6(GLIBC_2.35)(64bit)`, then
-  installs each in a clean container: the `.rpm` on Fedora 42
-  and Rocky Linux 10, the `.deb` on Debian 12, where the layout is
-  checked, the example config printed, and a node started as `helios` on
-  a fresh library root imports a folder of three pictures and stops on
-  SIGTERM; and the `.rpm` on Rocky Linux 9, which must refuse it.
+  needing a glibc above the floor. `packaging/cli/packages.sh` makes
+  `helios-cli` from the same `helios`.
+- `packaging/linux/smoke-containers.sh VERSION PKG_DIR LOG_DIR`, in the
+  release's smoke job (docker and network), puts the packages in a local
+  repository in clean containers and installs them by name
+  (`packaging/linux/smoke-install.sh`), so `helios-cli` must come in as a
+  dependency. Each `.rpm` must first require `glibc >= 2.35` and
+  `libc.so.6(GLIBC_2.35)(64bit)`. The node alone on Debian 12, Fedora 42
+  and Rocky Linux 10, and with the desktop on Fedora 44 and Debian 13:
+  the layout is checked, the example config printed, and a node started
+  as `helios` on a fresh library root imports a folder of three pictures
+  and stops on SIGTERM (`packaging/node/smoke-node.sh`), then the
+  packages are removed. `helios-node` 0.94.0 is upgraded on Debian 12 and
+  Fedora 42 (`helios-cli` takes `/usr/bin/helios` over); Rocky Linux 9
+  must refuse the packages.
 - The bench box's `node-files` job checks the package's own files on any
   branch without building a package: the unit, the sysusers file,
   `nfpm.yaml`, and the example config read by the branch's `helios-node`

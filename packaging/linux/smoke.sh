@@ -6,7 +6,7 @@
 #   packaging/linux/smoke.sh /opt/helios PICTURE.jpg
 #
 # Unpacks it (or takes the folder the .deb and .rpm install, see
-# packaging/linux/smoke-package.sh), says what each program links to, then
+# packaging/linux/smoke-desktop.sh), says what each program links to, then
 # runs the command line: its version, an import of the picture into a new vault, and a batch that
 # exports it as a JPEG through a network with one module (the processing
 # runs on the CPU, as there is no GPU).
