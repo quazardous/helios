@@ -675,7 +675,7 @@ driver, not a rewrite.
   camera's JPEG or HEIF is its rendering); marks, albums and edits
   belong to the photo; delete, backups and "safe to format" count every
   file. Slices pending the owner's go.
-  (2026-11-30, analysis, not decided) **RAW+JPEG pairs in the network
+  (2026-11-30, decided by the owner: every recommendation of the note) **RAW+JPEG pairs in the network
   backup** (docs/design/raw-jpeg-pairs.md, section 6): copies counted
   per file, a photo's level the lowest among the files its rule's
   contents ask for, a camera file measured against its photo's rule;

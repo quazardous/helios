@@ -537,7 +537,7 @@ The last case is the one re-key that can come from the network rather
 than from the user. Its merge is the same pure function as Pair
 (section 3), so a node needs nothing new to do it, only to offer it.
 
-## 12. Decision table (recommended answers, 2026-11-30)
+## 12. Decision table (decided by the owner, 2026-11-30)
 
 | Question | Options | Recommended |
 |---|---|---|
@@ -554,39 +554,25 @@ than from the user. Its merge is the same pure function as Pair
 | Placement and whole folders | A the photo is the unit, one folder, one support; B files placed on their own | **A** (6.3) |
 | Duplicates | per file, plus the merge offered for half-known pairs | as in section 11 |
 
-## 13. Open questions (not decided)
+## 13. Decided by the owner (2026-11-30)
 
-Kept from 2026-11-14:
+The owner took every recommendation of this note:
 
-1. Lightroom's "treat as separate photos" as a fourth profile choice
-   (two photos, nothing linked). Recommended: not offered at first; Unpair
-   covers the need.
-2. The one-time merge of existing pairs: offered by the health check
-   (recommended, built that way), or run on its own at the upgrade.
-3. The JPEG's hidden versions after a merge: kept for Unpair
-   (recommended), or offered as heads of the photo.
-4. Variants (several JPEGs per RAW) in the grid: only in the files list
-   (recommended), or as heads.
-5. Metadata written back (sidecars, L14): to the RAW's sidecar only, or
-   also into the JPEG.
-
-Added 2026-11-30, for the backup:
-
-6. **Where copy contents live:** A per rule, as the backup note says;
-   B per level, the minimum and the target each with their own
-   (recommended, it is what makes degrading measurable).
-7. **The original camera JPEG when space runs short:** A never touched
-   by the backup, only the user deletes it; B proposed as a batch
-   decision in the Decisions panel, never `auto` (recommended); C
-   deleted `auto` when the rule's minimum asks for raw only.
-8. **Counting a pair's copies:** A per file, the lowest wins
-   (recommended); B a support counts only when it holds every asked file.
-9. **A JPEG-only photo under `raw_only`:** A its JPEG master is copied,
-   because it is the only original (recommended); B it counts as backed
-   up with no copy.
-10. **The display order for an offline master:** A the low-res rendition
-    (it shows the edit) before the camera JPEG (recommended); B the
-    camera JPEG first (sharper, but without the edit).
+1. Lightroom's "treat as separate photos" is not offered as a profile
+   choice; Unpair covers the need.
+2. The one-time merge of existing pairs is offered by the health check.
+3. The JPEG's hidden versions after a merge are kept for Unpair.
+4. Variants (several JPEGs per RAW) show only in the files list.
+5. Metadata is written back to the RAW's sidecar only.
+6. Copy contents live **per level**: the minimum and the target each
+   have their own (`full` / `full` by default).
+7. The original camera JPEG under space pressure is **proposed as a
+   batch decision** in the Decisions panel, never deleted `auto`.
+8. A pair's copies are counted **per file, the lowest wins**.
+9. A JPEG-only photo under `raw_only` gets its JPEG master copied: it is
+   the only original.
+10. An offline master shows the **low-res rendition first** (it carries
+    the edit), then the camera JPEG.
 
 ## 14. Slices
 
