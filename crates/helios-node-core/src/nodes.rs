@@ -999,7 +999,8 @@ mod tests {
             json!({}),
             json!({ "id": "node-1" }),
             json!({ "token": "t", "vault_id": "v" }),
-            json!({ "out": "/tmp/nas.enrol", "valid_s": 3600, "uses": 2 }),
+            json!({ "id": "node-1", "private": true }),
+            json!({ "out":"/tmp/nas.enrol", "valid_s": 3600, "uses": 2 }),
             json!({ "token": "t", "library_id": "lib", "vault_id": "v" }),
             json!({ "node": "self", "on": true }),
         ];
