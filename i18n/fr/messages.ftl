@@ -3314,6 +3314,7 @@ gui-history-vfolder-delete = Supprimer un dossier
 gui-history-vfolder-add = Ajouter des photos au dossier « { $name } »
 gui-history-vfolder-remove = Retirer des photos du dossier « { $name } »
 
+gui-library-fit-camera-look = Ajuster le rendu boîtier
 gui-library-run-workshop = Lancer l’atelier…
 
 gui-rule-field-import = importation

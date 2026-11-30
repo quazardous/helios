@@ -1599,6 +1599,8 @@ gui-library-facet-type = Type
 
 gui-library-file = { $size } · modified { $day }
 
+gui-library-fit-camera-look = Fit Camera Look
+
 gui-library-flag-pick-tip = Flag as pick
 
 gui-library-flag-reject-tip = Reject

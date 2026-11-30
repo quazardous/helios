@@ -5676,7 +5676,10 @@ impl Library {
         items.extend(vec![
             crate::dialogs::MenuItem::command("library.export"),
             crate::dialogs::MenuItem::command("library.copyFiles"),
-            crate::dialogs::MenuItem::command("library.fitCameraLook"),
+            crate::dialogs::MenuItem::command("library.fitCameraLook").labeled(crate::i18n::text(
+                ctx,
+                Message::new("gui-library-fit-camera-look", "Fit Camera Look"),
+            )),
             crate::dialogs::MenuItem::command(RUN_WORKSHOP_COMMAND).labeled(crate::i18n::text(
                 ctx,
                 Message::new("gui-library-run-workshop", "Run Workshop…"),
