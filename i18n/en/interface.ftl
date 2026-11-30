@@ -175,8 +175,12 @@ setting-catalogue-snapshotEvery =
     .label = Catalogue snapshot every (hours)
 
 setting-catalogue-snapshotsKept =
-    .description = How many catalogue snapshots are kept next to the catalogue and on each backup disk; the oldest go first.
+    .description = How many catalogue snapshots are kept next to the catalogue; the oldest go first.
     .label = Catalogue snapshots kept
+
+setting-catalogue-snapshotsKeptPerSupport =
+    .description = How many catalogue snapshots of each computer a backup disk or another node's support keeps; the oldest go first.
+    .label = Catalogue snapshots kept per backup disk
 
 setting-display-wide-gamut-preview =
     .description = Shows the image in Rec.2020 where the window can carry it (Wayland with colour management), so colours outside sRGB are not clipped. Elsewhere the image stays sRGB.

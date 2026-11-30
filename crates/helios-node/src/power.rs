@@ -5,7 +5,9 @@
 //! - **Busy** ([`Work::busy`]): the node does real work, a job running
 //!   (a backup received or verified, a scan, an import, a health run), a
 //!   promise at work, or an object transfer, served or sent
-//!   ([`helios_node_core::objects::transfers`]). Clients connected and
+//!   ([`helios_node_core::objects::transfers`]), or a catalogue snapshot
+//!   taken or placed ([`helios_node_core::catalogue::Snapshots::busy`]).
+//!   Clients connected and
 //!   pings are not work.
 //! - **`helios-node status --busy`** ([`ask_busy`]) asks the running node
 //!   through its local socket (the inspect entity [`ENTITY`]): exit 0
@@ -25,6 +27,7 @@ use std::time::Duration;
 use helios_core::Describe;
 use helios_core::jobs::Jobs;
 use helios_inspect::transport::{Address, request_within};
+use helios_node_core::catalogue::Snapshots;
 use helios_node_core::promises::Promises;
 use helios_vault_sqlite::SqliteStore;
 use serde_json::{Value, json};
@@ -43,38 +46,52 @@ pub const ASK_WITHIN: Duration = Duration::from_secs(5);
 pub struct Work {
     jobs: Jobs,
     promises: Option<Arc<Promises<SqliteStore>>>,
+    snapshots: Option<Arc<Snapshots<SqliteStore>>>,
 }
 
 impl Work {
     pub fn new(jobs: Jobs, promises: Option<Arc<Promises<SqliteStore>>>) -> Self {
-        Self { jobs, promises }
+        Self {
+            jobs,
+            promises,
+            snapshots: None,
+        }
     }
 
-    /// The running jobs' ids, the object transfers, and whether a promise
-    /// is at work.
-    fn now(&self) -> (Vec<String>, usize, bool) {
+    /// Counts the catalogue's snapshots, taken or placed, as work.
+    #[must_use]
+    pub fn with_snapshots(mut self, snapshots: Option<Arc<Snapshots<SqliteStore>>>) -> Self {
+        self.snapshots = snapshots;
+        self
+    }
+
+    /// The running jobs' ids, the object transfers, whether a promise is
+    /// at work, and whether a catalogue snapshot is taken or placed.
+    fn now(&self) -> (Vec<String>, usize, bool, bool) {
         (
             self.jobs.running(),
             helios_node_core::objects::transfers(),
             self.promises.as_ref().is_some_and(|p| p.working()),
+            self.snapshots.as_ref().is_some_and(|s| s.busy()),
         )
     }
 
     /// Whether the node does real work now.
     pub fn busy(&self) -> bool {
-        let (jobs, transfers, promises) = self.now();
-        !jobs.is_empty() || transfers > 0 || promises
+        let (jobs, transfers, promises, snapshot) = self.now();
+        !jobs.is_empty() || transfers > 0 || promises || snapshot
     }
 }
 
 impl Describe for Work {
     fn describe(&self) -> Value {
-        let (jobs, transfers, promises) = self.now();
+        let (jobs, transfers, promises, snapshot) = self.now();
         json!({
-            "busy": !jobs.is_empty() || transfers > 0 || promises,
+            "busy": !jobs.is_empty() || transfers > 0 || promises || snapshot,
             "jobs": jobs,
             "transfers": transfers,
             "promises": promises,
+            "snapshot": snapshot,
         })
     }
 }

@@ -2631,8 +2631,10 @@ setting-agents-private-without-grant.description eb178fecc1d5da4f
 setting-agents-private-without-grant.label ee3f386ba94327f8
 setting-catalogue-snapshotEvery.description 153c95ec7de57a22
 setting-catalogue-snapshotEvery.label bd86acc356de6a5b
-setting-catalogue-snapshotsKept.description 4caaba635236af39
+setting-catalogue-snapshotsKept.description e1e18f0582345451
 setting-catalogue-snapshotsKept.label 5939b61c81170981
+setting-catalogue-snapshotsKeptPerSupport.description a6f3b5d811cf42a5
+setting-catalogue-snapshotsKeptPerSupport.label ebc5a65015cb1885
 setting-display-wide-gamut-preview.description f0e0b6e09b6c09be
 setting-display-wide-gamut-preview.label 449f4dab4606e33d
 setting-health-destinationDays.description e15083cbcd7b1713

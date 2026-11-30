@@ -447,7 +447,7 @@ fn catalogue_commands(
         move |_, _| {
             // Taken off the frame: the copy waits for a writer holding
             // the catalogue.
-            catalogue::take_by_hand(Some(by_hand.clone()), &node, &at, catalogue::kept(&store), |taken| {
+            catalogue::take_by_hand(Some(by_hand.clone()), &node, &at, catalogue::keep(&store), |taken| {
                 if let Err(e) = taken {
                     warn(&format!("catalogue snapshot: {e}"));
                 }
@@ -476,7 +476,7 @@ fn catalogue_commands(
     let at = file.clone();
     shell.on_quit_abandoned(move || {
         RESTART.store(false, Ordering::Relaxed);
-        let marker = helios_vault_sqlite::snapshot::pending_file(&at);
+        let marker = helios_node_core::catalogue::pending_file(&at);
         if !marker.exists() {
             return None;
         }
@@ -494,15 +494,16 @@ fn catalogue_commands(
     shell.register(
         CommandSpec::new(
             catalogue::RESTORE_COMMAND,
-            "Restore the catalogue from a snapshot (`file`): Helios closes and starts again, the current catalogue kept aside",
+            "Restore the catalogue's library-wide data from a snapshot (`file`): Helios closes and starts again, this computer's own data kept and the catalogue as it was kept aside",
             "Library",
         ),
         move |args, _| {
             let from = args
                 .get("file")
+                .or_else(|| args.get("snapshot"))
                 .and_then(Value::as_str)
                 .ok_or("`file` is missing")?;
-            helios_vault_sqlite::snapshot::request_restore(&at, Path::new(from))?;
+            helios_node_core::catalogue::request_restore(&at, Path::new(from))?;
             RESTART.store(true, Ordering::Relaxed);
             QUIT_ASKED.store(true, Ordering::SeqCst);
             egui.request_repaint();
@@ -527,7 +528,7 @@ fn catalogue_commands(
                         &mounted,
                         &file,
                         "daily",
-                        catalogue::kept(&settings),
+                        catalogue::keep(&settings),
                     ) {
                         warn(&format!("catalogue snapshot: {e}"));
                     }

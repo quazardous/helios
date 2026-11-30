@@ -50,9 +50,12 @@ pub const FLUSH_EVERY: Duration = Duration::from_secs(5);
 /// Opens the library (vault file) at `path` for a node to own, its
 /// folder made first (the default library's, on the first launch). A
 /// catalogue snapshot whose restore was asked for
-/// (`library.catalogue.restore`) is put in place first, the catalogue it
-/// replaces kept aside; a restore that fails leaves the catalogue as it
-/// was, and says why in the log.
+/// (`library.catalogue.restore`) is applied first, library-wide
+/// (`crate::catalogue::apply_pending`): its library-wide data comes back,
+/// this node's own data stays, and the catalogue as it was is kept
+/// aside. A restore that fails leaves the catalogue as it was, and says
+/// why in the log. A whole-file request left by an older version is
+/// applied library-wide too.
 pub fn open_library(path: &std::path::Path) -> Result<helios_vault_sqlite::SqliteStore, String> {
     let _step = crate::phases::boot().begin(Message::new("node-boot-vault", "Opening the library"));
     if let Some(dir) = path.parent().filter(|d| !d.as_os_str().is_empty()) {
@@ -61,9 +64,15 @@ pub fn open_library(path: &std::path::Path) -> Result<helios_vault_sqlite::Sqlit
     let now = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |d| d.as_secs());
-    match helios_vault_sqlite::snapshot::apply_pending(path, now) {
+    if let Some(older) = helios_vault_sqlite::snapshot::pending(path) {
+        let _ = std::fs::remove_file(helios_vault_sqlite::snapshot::pending_file(path));
+        if let Err(e) = crate::catalogue::request_restore(path, &older) {
+            log::error!("catalogue restore refused: {e}");
+        }
+    }
+    match crate::catalogue::apply_pending(path, now) {
         Ok(Some(r)) => log::info!(
-            "catalogue restored from {}; the one it replaced is kept as {}",
+            "catalogue's library-wide data restored from {}; the catalogue as it was is kept as {}",
             r.from.display(),
             r.aside.display()
         ),
