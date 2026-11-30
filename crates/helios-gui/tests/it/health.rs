@@ -772,6 +772,7 @@ fn without_catalogue_snapshots_one_line_says_none_yet() {
                 verified: Some(FIRST),
                 restorable: true,
             }],
+            damaged: None,
             now: FIRST + 30 * day,
             max_age_days: helios_node_core::health::snapshots::MAX_AGE_DAYS,
         }),

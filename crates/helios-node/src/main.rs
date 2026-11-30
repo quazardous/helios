@@ -2619,6 +2619,22 @@ fn serve(args: &Args, stopper: &Stopper) -> ExitCode {
             return ExitCode::from(1);
         }
     };
+    // A library-wide restore asked for (`library.catalogue.restore`) is
+    // applied before the vault opens; a failing one is logged and dropped.
+    if let Some(path) = &args.vault {
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_secs());
+        match helios_node_core::catalogue::apply_pending(path, now) {
+            Ok(Some(done)) => eprintln!(
+                "helios-node: catalogue restored from {} (the previous one kept as {})",
+                done.from.display(),
+                done.aside.display()
+            ),
+            Ok(None) => {}
+            Err(e) => eprintln!("helios-node: catalogue restore: {e}"),
+        }
+    }
     // The vault is opened once: read for the settings first, then owned by
     // the node, which the other users borrow it from.
     let vault = match args.vault.as_ref().map(|path| {

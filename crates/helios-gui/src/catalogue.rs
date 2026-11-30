@@ -1,5 +1,7 @@
-//! Catalogue snapshots on the desktop: verified copies of the library's
-//! vault database (`helios_vault_sqlite::snapshot`), taken on a schedule
+//! Catalogue snapshots on the desktop, over the node's
+//! (`helios_node_core::catalogue`, which every node runs, the headless
+//! one included): the desktop keeps its settings and its jobs. They are
+//! verified copies of the library's vault database (`helios_vault_sqlite::snapshot`), taken on a schedule
 //! (`catalogue.snapshotEvery`, in hours, daily by default), before a
 //! migration (the vault does it) and by hand (`library.catalogue.snapshot`),
 //! kept next to the catalogue (`catalogue.snapshotsKept`, five by
@@ -17,32 +19,33 @@ use std::sync::PoisonError;
 use egui_pop::core::binding::SharedStore;
 use egui_pop::model::ids::SettingId;
 use helios_inspect::client::Client;
+use helios_node_core::catalogue as node;
 use helios_storage::strategy::{self, Strategy};
 use helios_storage::{Volume, registry};
 use helios_vault_sqlite::snapshot;
 use serde::Serialize;
 
 /// Hours between scheduled snapshots, at `settings/catalogue.snapshotEvery`.
-pub const SETTING_EVERY: SettingId = SettingId::from_static("catalogue.snapshotEvery");
+pub const SETTING_EVERY: SettingId = SettingId::from_static(node::SETTING_EVERY);
 
 /// Snapshots kept next to the catalogue and on each backup disk, at
 /// `settings/catalogue.snapshotsKept`.
-pub const SETTING_KEPT: SettingId = SettingId::from_static("catalogue.snapshotsKept");
+pub const SETTING_KEPT: SettingId = SettingId::from_static(node::SETTING_KEPT);
 
 /// Hours between scheduled snapshots by default: daily.
-pub const EVERY_HOURS: u64 = 24;
+pub const EVERY_HOURS: u64 = node::EVERY_HOURS;
 
 /// Snapshots kept by default.
-pub const KEPT: usize = 5;
+pub const KEPT: usize = node::KEPT;
 
 /// Takes a snapshot now.
-pub const SNAPSHOT_COMMAND: &str = "library.catalogue.snapshot";
+pub const SNAPSHOT_COMMAND: &str = node::SNAPSHOT_COMMAND;
 
 /// Lists the snapshots, here and on the backup disks plugged in.
-pub const LIST_COMMAND: &str = "library.catalogue.snapshots";
+pub const LIST_COMMAND: &str = node::LIST_COMMAND;
 
 /// Restores one (`file`), Helios starting again.
-pub const RESTORE_COMMAND: &str = "library.catalogue.restore";
+pub const RESTORE_COMMAND: &str = node::RESTORE_COMMAND;
 
 fn setting(store: &SharedStore, id: SettingId) -> Option<u64> {
     store
@@ -68,8 +71,7 @@ pub fn kept(store: &SharedStore) -> usize {
 
 /// The catalogue's name on backup disks: its file's stem.
 pub fn library_name(file: &Path) -> String {
-    file.file_stem()
-        .map_or_else(|| "library".into(), |s| s.to_string_lossy().into_owned())
+    node::library_name(file)
 }
 
 /// One snapshot, where it is.
@@ -163,11 +165,7 @@ pub fn take(
     reason: &str,
     keep: usize,
 ) -> Result<(PathBuf, Vec<PathBuf>), String> {
-    let options = helios_vault_sqlite::Options {
-        keep_snapshots: keep,
-        ..helios_vault_sqlite::Options::default()
-    };
-    let taken = snapshot::take_file(file, reason, &options)?;
+    let taken = node::take(file, reason, keep)?;
     let (copies, errors) = copy_to_backups(node, mounted, file, &taken, keep);
     for e in errors {
         log::warn!("catalogue snapshot copy: {e}");
@@ -177,7 +175,7 @@ pub fn take(
 
 /// The kind of a snapshot's job (and of its promise, in the Activity
 /// focus).
-pub const JOB_KIND: &str = "snapshot";
+pub const JOB_KIND: &str = node::JOB_KIND;
 
 /// [`take`], reported as a job on `jobs` when given (kind [`JOB_KIND`],
 /// finished with the snapshot's `folder`): the node's promise of it shows
@@ -276,5 +274,6 @@ pub fn health(
         list,
         now,
         max_age_days: helios_node_core::health::snapshots::MAX_AGE_DAYS,
+        damaged: node::damaged(file),
     }
 }

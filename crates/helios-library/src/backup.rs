@@ -656,6 +656,44 @@ pub fn plan_across<S: Store>(
     Ok(plan)
 }
 
+/// Where a catalogue snapshot (`id`, `size` bytes) goes: placed like a
+/// photo, against the strategy's catalogue rule
+/// ([`Strategy::catalogue_rule`]), on the local supports plugged in and
+/// the reached nodes' ones (`net`), in one order (protected first). The
+/// snapshot beside the catalogue counts for nothing: it shares the
+/// catalogue's disk.
+pub fn plan_catalogue(
+    strategy: &Strategy,
+    volumes: &[Volume],
+    used: &BTreeMap<VolumeId, u64>,
+    net: &Network,
+    id: ImageId,
+    size: u64,
+) -> Plan {
+    let mut targets = supports(strategy, volumes, used);
+    for t in &mut targets {
+        t.node_placement = net.own_placement;
+    }
+    targets.extend(net.supports.iter().cloned());
+    order(&mut targets);
+    let nodes: BTreeMap<VolumeId, String> = targets
+        .iter()
+        .filter_map(|s| Some((s.volume.id.clone(), s.node.clone()?)))
+        .collect();
+    let snapshot = Photo {
+        id,
+        photo: id,
+        size,
+        rule: strategy.catalogue_rule(),
+        copies: Vec::new(),
+        source: true,
+        waiting: false,
+    };
+    let mut plan = place(vec![snapshot], targets);
+    plan.nodes = nodes;
+    plan
+}
+
 /// Keeps one backup run at a time: a run asked while one goes on is
 /// dropped (the one going on catches up).
 #[derive(Default)]

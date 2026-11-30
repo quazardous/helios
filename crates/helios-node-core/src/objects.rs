@@ -37,7 +37,10 @@
 //! hash is checked once the part is complete and read back, then the part
 //! is placed with no overwrite (`import::place`: `name-1.ext` when the
 //! name is taken). A part whose hash differs is deleted. The copy is
-//! recorded in this node's vault as a location and a verified copy.
+//! recorded in this node's vault as a location and a verified copy. A
+//! catalogue snapshot (a path under `Helios Backup/.catalogue/`) is
+//! checked as a database instead, kept by count and never recorded
+//! (`crate::catalogue`).
 //!
 //! **Safety.** A put never overwrites, never writes outside
 //! `Helios Backup/`, and refuses a hash this node already holds ("already
@@ -563,7 +566,9 @@ impl<S: Store> Shared<S> {
         }
         let (volume, mount) = self.support(header["support"].as_str().unwrap_or_default())?;
         let target = self.target(&volume, &mount, header["path"].as_str().unwrap_or_default())?;
-        if let Some(location) = self.held(&id)? {
+        let catalogue =
+            crate::catalogue::is_catalogue(Path::new(header["path"].as_str().unwrap_or_default()));
+        if !catalogue && let Some(location) = self.held(&id)? {
             return Ok(Some(json!({
                 "ok": true,
                 "already": true,
@@ -654,6 +659,16 @@ impl<S: Store> Shared<S> {
             .strip_prefix(&mount)
             .map_err(|_| Refused::new("io", "the copy landed outside its support"))?
             .to_path_buf();
+        if catalogue {
+            // A catalogue snapshot is no photo: checked as a database,
+            // kept by count, never recorded as a copy.
+            crate::catalogue::received(&placed).map_err(|e| Refused::new("mismatch", e))?;
+            return Ok(Some(json!({
+                "ok": true,
+                "verified": true,
+                "location": { "support": volume.id.as_str(), "path": rel },
+            })));
+        }
         let meta = std::fs::metadata(&placed)?;
         let modified = meta
             .modified()
