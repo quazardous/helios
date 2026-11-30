@@ -4,7 +4,7 @@
 # against the node that reads them, without building a package (the bench
 # box's `node-files` job; the packages themselves are built and installed
 # by the release workflow on its glibc 2.35 runner, packaging/node/release.sh
-# and smoke-containers.sh):
+# and packaging/linux/smoke-containers.sh):
 #
 #   packaging/node/check-files.sh HELIOS_NODE
 #

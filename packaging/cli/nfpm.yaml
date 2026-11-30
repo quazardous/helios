@@ -1,0 +1,64 @@
+# The helios-cli package: the command line alone, `/usr/bin/helios`, .deb
+# and .rpm, built by nfpm (https://nfpm.goreleaser.com). A template:
+# packaging/cli/packages.sh fills @VERSION@, @BIN@ (the folder holding the
+# stripped helios), @ROOT@ (the repository) and @GLIBC@ (the glibc floor,
+# 2.35), then runs nfpm for each format.
+#
+# The desktop package `helios` (packaging/linux) and the node's
+# `helios-node` (packaging/node) both depend on it, at the same version,
+# and ship no /usr/bin/helios of their own: the three install side by side.
+#
+# Upgrade from 0.94.0, whose helios-node shipped /usr/bin/helios: the .deb
+# replaces and breaks the helios-node packages before 0.95, so apt moves
+# the file over; in the .rpm, the new helios-node no longer owns it and the
+# upgrade moves it in one transaction.
+#
+# The program links only the C library and libgcc_s; glibc floor 2.35, as
+# the other packages (RHEL 9's 2.34 refused).
+name: helios-cli
+arch: amd64
+platform: linux
+version: "@VERSION@"
+release: "1"
+section: graphics
+priority: optional
+maintainer: "quazardous <https://github.com/quazardous/helios>"
+vendor: quazardous
+homepage: https://github.com/quazardous/helios
+license: GPL-3.0-or-later
+description: |-
+  Helios command line
+  The helios command: imports photos into a library, runs processing
+  networks in batch, drives a Helios node. Used by the Helios desktop
+  (package helios) and the headless node (package helios-node).
+
+contents:
+  - src: "@BIN@/helios"
+    dst: /usr/bin/helios
+    file_info: { mode: 0755 }
+  - src: "@ROOT@/LICENSE"
+    dst: /usr/share/licenses/helios-cli/LICENSE
+    file_info: { mode: 0644 }
+
+overrides:
+  deb:
+    depends:
+      - "libc6 (>= @GLIBC@)"
+      - libgcc-s1
+    replaces:
+      - "helios-node (<< 0.95)"
+  rpm:
+    depends:
+      # By the glibc package's version: RHEL 9's glibc 2.34 exports
+      # GLIBC_2.35 symbols it backported, so the soname alone lets it in.
+      - "glibc >= @GLIBC@"
+      - "libc.so.6(GLIBC_@GLIBC@)(64bit)"
+      - "libgcc_s.so.1()(64bit)"
+
+deb:
+  breaks:
+    - "helios-node (<< 0.95)"
+
+rpm:
+  group: Applications/Multimedia
+  summary: Helios command line

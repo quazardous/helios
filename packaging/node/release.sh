@@ -7,11 +7,11 @@
 #
 # BUILD_DIR holds helios-node and helios (`cargo build --release`). Copies
 # them stripped, refuses them if either links a GPU or display library,
-# downloads nfpm (pinned by version and SHA-256, as the desktop's packaging
-# tools are) and runs packages.sh, which refuses programs that need a glibc
+# takes nfpm from $NFPM or downloads it (packaging/linux/nfpm.sh, pinned by
+# version and SHA-256, the desktop packages' pin) and runs packages.sh, which refuses programs that need a glibc
 # above the floor. OUT_DIR receives helios-node_VERSION_amd64.deb,
 # helios-node-VERSION-1.x86_64.rpm and SHA256SUMS-node.
-# packaging/node/smoke-containers.sh then installs them in clean containers.
+# packaging/linux/smoke-containers.sh then installs them in clean containers.
 set -euo pipefail
 
 version="$1"
@@ -19,8 +19,6 @@ build="$(cd "$2" && pwd)"
 mkdir -p "$3"
 out="$(cd "$3" && pwd)"
 here="$(cd "$(dirname "$0")" && pwd)"
-nfpm_version=2.48.0
-nfpm_sha256=6d7f9a28b2f397934403950fcbba83f598b08d02edbe79a0815b3b4897341750
 
 work="$(mktemp -d)"
 trap 'rm -rf "$work"' EXIT
@@ -34,10 +32,6 @@ for p in helios-node helios; do
   fi
 done
 
-archive="nfpm_${nfpm_version}_Linux_x86_64.tar.gz"
-curl -fsSL --retry 3 -o "$work/$archive" \
-  "https://github.com/goreleaser/nfpm/releases/download/v$nfpm_version/$archive"
-echo "$nfpm_sha256  $work/$archive" | sha256sum -c -
-tar -C "$work" -xzf "$work/$archive" nfpm
+nfpm="${NFPM:-$("$here/../linux/nfpm.sh" "$work/nfpm")}"
 
-NFPM="$work/nfpm" "$here/packages.sh" "$version" "$work/bin" "$out"
+NFPM="$nfpm" "$here/packages.sh" "$version" "$work/bin" "$out"

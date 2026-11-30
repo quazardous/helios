@@ -93,6 +93,26 @@ jobs:
         env:
           VERSION: ${{ steps.version.outputs.version }}
         run: packaging/linux/release.sh "$VERSION" target/release dist
+      # nfpm, which builds the .deb and .rpm packages (desktop and node),
+      # from its GitHub release, pinned by version and SHA-256, once.
+      - name: nfpm
+        run: |
+          nfpm="$(packaging/linux/nfpm.sh "$RUNNER_TEMP/nfpm")"
+          echo "NFPM=$nfpm" >> "$GITHUB_ENV"
+      # The command line alone, /usr/bin/helios, as helios-cli: the desktop
+      # and the node packages below both depend on it at this version.
+      - name: helios-cli packages
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+        run: packaging/cli/packages.sh "$VERSION" target/release dist
+      # The desktop's .deb and .rpm (docs/releases.md, "The .deb and the
+      # .rpm"): the tarball's folder in /opt/helios, helios-gui linked in
+      # /usr/bin, the desktop entry, icons and metainfo in /usr/share; the
+      # same glibc floor (2.35) as the node's packages.
+      - name: desktop packages
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+        run: packaging/linux/packages.sh "$VERSION" "dist/helios-$VERSION-linux-x86_64.tar.gz" dist
       # The headless node for a NAS (docs/nas.md): helios-node and helios,
       # stripped, as an .rpm and a .deb whose glibc floor (2.35) is this
       # runner's; packages.sh refuses programs that need a newer one.
@@ -125,7 +145,8 @@ jobs:
   # The packages as a user gets them: in a bare Ubuntu 22.04 container (no
   # Vulkan loader, no GPU, no desktop libraries), the tarball's command line
   # imports a picture and exports it; the AppImage starts and says its
-  # version on the runner.
+  # version on the runner; the .deb and .rpm (helios-cli, the desktop's,
+  # the node's) install in clean distribution containers.
   smoke-linux:
     needs: build-linux
     runs-on: ubuntu-22.04
@@ -141,7 +162,7 @@ jobs:
           path: dist
       - name: checksums
         working-directory: dist
-        run: sha256sum -c SHA256SUMS SHA256SUMS-node
+        run: sha256sum -c SHA256SUMS SHA256SUMS-cli SHA256SUMS-packages SHA256SUMS-node
       - name: tarball, command line, no Vulkan
         run: |
           docker run --rm -v "$PWD:/work:ro" -e VERSION ubuntu:22.04 \
@@ -157,13 +178,18 @@ jobs:
           grep -q '^helios-gui [0-9]' gui.txt
           "$app" helios --version | tee cli.txt
           grep -q '^helios [0-9]' cli.txt
-      # The node's packages installed as a NAS gets them, each in a clean
-      # container: the .rpm on Fedora 42 and Rocky Linux 10, the .deb on
-      # Debian 12 (layout, the example config, a node importing a folder
-      # and stopping on SIGTERM), and the .rpm refused by Rocky Linux 9
-      # (glibc 2.34); the .rpm must require glibc >= 2.35 and its soname.
-      - name: node packages, Fedora 42, Rocky 10, Debian 12, Rocky 9 refused
-        run: packaging/node/smoke-containers.sh "$VERSION" dist "$RUNNER_TEMP/node-smoke"
+      # The packages installed as users get them, by name from a local
+      # repository with the distribution's apt or dnf, each run in a clean
+      # container (packaging/linux/smoke-containers.sh): helios-cli,
+      # helios and helios-node together on Fedora 44 and Debian 13; the
+      # desktop alone, pulling in helios-cli, on Ubuntu 22.04 and 24.04 and
+      # Rocky Linux 10; the node alone on Debian 12, Fedora 42 and Rocky
+      # Linux 10; helios-node 0.94.0 upgraded on Debian 12 and Fedora 42;
+      # all refused by Rocky Linux 9 (glibc 2.34). Each checks its layout,
+      # the desktop its loaded libraries and the tarball's smoke test, the
+      # node an import, then removal with nothing left behind.
+      - name: Linux packages in containers
+        run: packaging/linux/smoke-containers.sh "$VERSION" dist "$RUNNER_TEMP/package-smoke"
 
   # The headless node alone (helios-node and the helios command line),
   # static, for x86_64 and aarch64 Linux: built for the musl targets, it
@@ -595,6 +621,8 @@ jobs:
         run: |
           mv dist-windows/helios-"$VERSION"-windows-x86_64.zip dist/
           mv dist-windows/helios-"$VERSION"-windows-x86_64-setup.exe dist/
+          cat dist/SHA256SUMS-cli >> dist/SHA256SUMS
+          cat dist/SHA256SUMS-packages >> dist/SHA256SUMS
           cat dist/SHA256SUMS-node >> dist/SHA256SUMS
           cat dist-windows/SHA256SUMS-windows >> dist/SHA256SUMS
           mv dist-flatpak/io.github.quazardous.Helios-"$VERSION"-x86_64.flatpak dist/
@@ -619,6 +647,10 @@ jobs:
           files=(
             dist/helios-"$VERSION"-linux-x86_64.tar.gz
             dist/Helios-"$VERSION"-x86_64.AppImage
+            dist/helios-cli_"$VERSION"_amd64.deb
+            dist/helios-cli-"$VERSION"-1.x86_64.rpm
+            dist/helios_"$VERSION"_amd64.deb
+            dist/helios-"$VERSION"-1.x86_64.rpm
             dist/helios-node-"$VERSION"-1.x86_64.rpm
             dist/helios-node_"$VERSION"_amd64.deb
             dist/helios-"$VERSION"-windows-x86_64.zip

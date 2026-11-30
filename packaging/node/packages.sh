@@ -6,7 +6,9 @@
 #
 #   packaging/node/packages.sh VERSION BIN_DIR OUT_DIR
 #
-# BIN_DIR holds helios-node and helios. OUT_DIR receives
+# BIN_DIR holds helios-node and helios (the command line, packaged apart as
+# helios-cli by packaging/cli/packages.sh; checked here for the glibc
+# floor only). OUT_DIR receives
 # helios-node_VERSION_amd64.deb, helios-node-VERSION-1.x86_64.rpm and
 # SHA256SUMS-node. nfpm must be on the PATH (or named by $NFPM).
 set -euo pipefail
@@ -33,12 +35,15 @@ echo "glibc: the programs need $used, the packages declare $floor"
   exit 1
 }
 
+# The helios-cli package's version-release, which helios-node requires.
+pkgversion="$(sh "$root/packaging/linux/pkg-version.sh" "$version")"
+
 mkdir -p "$out"
 out="$(cd "$out" && pwd)"
 work="$(mktemp -d)"
 trap 'rm -rf "$work"' EXIT
 sed -e "s|@VERSION@|$version|g" -e "s|@BIN@|$bin|g" -e "s|@HERE@|$here|g" -e "s|@ROOT@|$root|g" \
-  -e "s|@GLIBC@|$floor|g" "$here/nfpm.yaml" >"$work/nfpm.yaml"
+  -e "s|@GLIBC@|$floor|g" -e "s|@PKGVERSION@|$pkgversion|g" "$here/nfpm.yaml" >"$work/nfpm.yaml"
 
 deb="helios-node_${version}_amd64.deb"
 rpm="helios-node-${version}-1.x86_64.rpm"

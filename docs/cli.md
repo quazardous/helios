@@ -811,9 +811,10 @@ The NAS runs Fedora. Its photos are under `/data/photos`, owned by the
 admin's own account, `admin` (uid 1000). The library goes on the same
 disk, and the backups go on a mirrored volume mounted at `/backup`.
 
-1. Install the `helios-node` package, with `sudo dnf install
-   ./helios-node-*.rpm`. It brings the unit, the `helios` user and
-   `helios-node-setup`.
+1. Install the `helios-node` package with the `helios-cli` package of
+   the same version, with `sudo dnf install ./helios-node-*.rpm
+   ./helios-cli-*.rpm`. It brings the unit, the `helios` user,
+   `helios-node-setup` and the `helios` command.
 2. Look before writing:
 
    ```sh
