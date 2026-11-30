@@ -151,6 +151,18 @@ pub const SCOPES: &[Entry] = &[
         "which files make a photo (RAW+JPEG pairs, attachments)",
     ),
     table(
+        "vfolders",
+        Library,
+        SQLITE,
+        "the Library's virtual folder tree (explorer view), apart from the folders on disk",
+    ),
+    table(
+        "vfolder_photos",
+        Library,
+        SQLITE,
+        "which photos each virtual folder holds",
+    ),
+    table(
         "sightings",
         Library,
         SQLITE,
@@ -351,6 +363,12 @@ pub const SCOPES: &[Entry] = &[
         Node,
         NODE,
         "a scan cache of this node's files by absolute path; the next scan rebuilds it",
+    ),
+    ns(
+        "library/vfolders/state",
+        Library,
+        VAULT,
+        "whether the virtual folder tree was seeded with the photos held before it",
     ),
     // The namespaces made at run time.
     family(

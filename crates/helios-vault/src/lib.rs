@@ -68,6 +68,7 @@ pub mod stacks;
 pub mod storage;
 pub mod undo;
 pub mod versions;
+pub mod vfolders;
 pub mod workflow;
 pub mod workshops;
 
@@ -386,6 +387,29 @@ pub trait Store: Send {
     /// What is known of a folder.
     fn folder(&self, volume: Option<&VolumeId>, rel_dir: &Path) -> Result<Option<Folder>, String>;
 
+    /// Every virtual folder of the Library ([`vfolders`]), the root
+    /// ([`vfolders::ROOT`]) included, by id.
+    fn vfolders(&self) -> Result<Vec<vfolders::VFolder>, String>;
+    /// Records a virtual folder, replacing its row; its parent must be
+    /// there. The root's row is never replaced.
+    fn put_vfolder(&mut self, folder: &vfolders::VFolder) -> Result<(), String>;
+    /// Forgets a virtual folder; false if it was not there. Refused for
+    /// the root, and while it holds a folder or a photo.
+    fn remove_vfolder(&mut self, id: vfolders::FolderId) -> Result<bool, String>;
+    /// Every link of a photo in the Library to a virtual folder, by
+    /// folder then photo.
+    fn vfolder_links(&self) -> Result<Vec<(vfolders::FolderId, ImageId)>, String>;
+    /// Links a photo to a virtual folder (both must be there); false if
+    /// it was linked already.
+    fn link_vfolder(&mut self, folder: vfolders::FolderId, photo: &ImageId)
+    -> Result<bool, String>;
+    /// Unlinks a photo from a virtual folder; false if it was not linked.
+    fn unlink_vfolder(
+        &mut self,
+        folder: vfolders::FolderId,
+        photo: &ImageId,
+    ) -> Result<bool, String>;
+
     /// One field of an image.
     fn field(&self, id: &ImageId, name: &str) -> Result<Option<serde_json::Value>, String>;
     /// Sets (or with `None` clears) a field; the image must exist.
@@ -524,6 +548,10 @@ pub struct MemoryStore {
     audit: Vec<AuditEntry>,
     /// Photo-file rows, by file.
     photo_files: BTreeMap<ImageId, PhotoFile>,
+    /// Virtual folders by id, the root apart (always there).
+    vfolders: BTreeMap<vfolders::FolderId, vfolders::VFolder>,
+    /// Links of photos to virtual folders.
+    vfolder_links: std::collections::BTreeSet<(vfolders::FolderId, ImageId)>,
 }
 
 impl MemoryStore {
@@ -793,6 +821,10 @@ impl MemoryStore {
                 .and_then(|d| d.get("images"))
                 .and_then(serde_json::Value::as_array)
                 .is_some_and(|a| a.iter().any(|i| i.as_str() == Some(id.hex().as_str()))),
+            RuleKind::VFolder => {
+                vfolders::photos_at(self, c.text(), matches!(c.op, "in" | "not_in"))
+                    .is_ok_and(|set| set.contains(id))
+            }
             RuleKind::Presence => self.presence_of(id).as_str() == c.text(),
             RuleKind::Backup => {
                 let rule = query.backup_rule.clone().unwrap_or_default();
@@ -1038,6 +1070,7 @@ impl Store for MemoryStore {
             ));
         }
         self.fields.retain(|(i, _), _| i != id);
+        self.vfolder_links.retain(|(_, p)| p != id);
         self.photo_files
             .retain(|image, row| image != id && row.photo != *id);
         self.images.remove(id);
@@ -1262,6 +1295,73 @@ impl Store for MemoryStore {
             .iter()
             .find(|f| f.volume.as_ref() == volume && f.rel_dir == rel_dir)
             .cloned())
+    }
+
+    fn vfolders(&self) -> Result<Vec<vfolders::VFolder>, String> {
+        let mut all = vec![vfolders::VFolder::root()];
+        all.extend(self.vfolders.values().cloned());
+        Ok(all)
+    }
+
+    fn put_vfolder(&mut self, folder: &vfolders::VFolder) -> Result<(), String> {
+        if folder.id == vfolders::ROOT {
+            return Err("the virtual root's row is never replaced".into());
+        }
+        let parent = folder
+            .parent
+            .ok_or_else(|| "a virtual folder has a parent".to_string())?;
+        if parent != vfolders::ROOT && !self.vfolders.contains_key(&parent) {
+            return Err(format!("no virtual folder {parent}"));
+        }
+        self.vfolders.insert(folder.id, folder.clone());
+        Ok(())
+    }
+
+    fn remove_vfolder(&mut self, id: vfolders::FolderId) -> Result<bool, String> {
+        if id == vfolders::ROOT {
+            return Err("the virtual root is never removed".into());
+        }
+        if !self.vfolders.contains_key(&id) {
+            return Ok(false);
+        }
+        if self.vfolders.values().any(|f| f.parent == Some(id))
+            || self.vfolder_links.iter().any(|(f, _)| *f == id)
+        {
+            return Err(format!("virtual folder {id} still holds folders or photos"));
+        }
+        self.vfolders.remove(&id);
+        Ok(true)
+    }
+
+    fn vfolder_links(&self) -> Result<Vec<(vfolders::FolderId, ImageId)>, String> {
+        Ok(self
+            .vfolder_links
+            .iter()
+            .filter(|(_, p)| self.in_library(p))
+            .copied()
+            .collect())
+    }
+
+    fn link_vfolder(
+        &mut self,
+        folder: vfolders::FolderId,
+        photo: &ImageId,
+    ) -> Result<bool, String> {
+        if folder != vfolders::ROOT && !self.vfolders.contains_key(&folder) {
+            return Err(format!("no virtual folder {folder}"));
+        }
+        if !self.images.contains_key(photo) {
+            return Err(format!("no image {}", photo.hex()));
+        }
+        Ok(self.vfolder_links.insert((folder, *photo)))
+    }
+
+    fn unlink_vfolder(
+        &mut self,
+        folder: vfolders::FolderId,
+        photo: &ImageId,
+    ) -> Result<bool, String> {
+        Ok(self.vfolder_links.remove(&(folder, *photo)))
     }
 
     fn field(&self, id: &ImageId, name: &str) -> Result<Option<serde_json::Value>, String> {

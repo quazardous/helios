@@ -2587,6 +2587,8 @@ gui-rule-field-text = name or tag
 
 gui-rule-field-title = title
 
+gui-rule-field-vfolder = virtual folder
+
 gui-rule-high-name = Second value
 
 gui-rule-match-all = All

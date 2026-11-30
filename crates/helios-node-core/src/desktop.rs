@@ -201,8 +201,10 @@ impl<S: Store + 'static> Library<S> {
     }
 
     /// Fills, in `jobs`, the capture fields of the photos imported before
-    /// Helios kept them, then their culling signals; each says why it
-    /// stopped to `warn`. Runs on the caller's thread.
+    /// Helios kept them, then their culling signals, then builds once the
+    /// virtual folder tree of a library made before it
+    /// (`helios_library::vfolders::seed`); each says why it stopped to
+    /// `warn`. Runs on the caller's thread.
     pub fn backfill(&self, jobs: &Jobs, warn: impl Fn(String)) {
         if let Err(e) = helios_library::capture::backfill(
             &self.vault,
@@ -216,6 +218,9 @@ impl<S: Store + 'static> Library<S> {
             helios_library::cull::backfill(&self.vault, jobs, &helios_library::cull::Files, None)
         {
             warn(format!("cull backfill: {e}"));
+        }
+        if let Err(e) = helios_library::vfolders::seed(&self.vault) {
+            warn(format!("virtual folders: {e}"));
         }
     }
 

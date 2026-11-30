@@ -45,6 +45,7 @@ use helios_vault::fields::{
 use helios_vault::rules::{Condition, Match, Rule, RuleKind};
 use helios_vault::storage::VERIFIED;
 use helios_vault::storage::VolumeId;
+use helios_vault::vfolders::{self, VFolder};
 use helios_vault::{
     FileRole, Folder, FolderState, Image, ImageId, LibraryFlag, Location, PhotoFile, Presence,
     Sighting, Store, ToRead, Version, VersionId, parse_hash,
@@ -1231,6 +1232,27 @@ fn condition_sql(c: &Condition, backups: &Backups, args: &mut Vec<Sql>) -> Strin
                 helios_vault::collections::COLLECTIONS
             )
         }
+        RuleKind::VFolder => {
+            // The folder at the path, one name after the other from the
+            // root, then (`in`) every folder below it.
+            let mut at = format!("{}", helios_vault::vfolders::ROOT);
+            for name in helios_vault::vfolders::path_names(c.text()) {
+                args.push(Sql::Text(helios_vault::fields::fold_case(&name)));
+                at = format!(
+                    "(SELECT v.id FROM vfolders v WHERE v.parent = {at} AND {FOLD}(v.name) = ?)"
+                );
+            }
+            let below = if matches!(c.op, "in" | "not_in") {
+                " UNION SELECT v.id FROM vfolders v JOIN under u ON v.parent = u.id"
+            } else {
+                ""
+            };
+            format!(
+                "EXISTS (WITH RECURSIVE under(id) AS (SELECT {at}{below})
+                         SELECT 1 FROM vfolder_photos l JOIN under u ON l.folder = u.id
+                         WHERE l.photo = i.id)"
+            )
+        }
         RuleKind::Presence => {
             args.push(Sql::Text(c.text().to_string()));
             format!("({PRESENCE} = ?)")
@@ -1787,6 +1809,139 @@ impl Store for SqliteStore {
             })
     }
 
+    fn vfolders(&self) -> Result<Vec<VFolder>, String> {
+        let mut statement = self
+            .db
+            .prepare_cached("SELECT id, parent, name, position FROM vfolders ORDER BY id")
+            .map_err(err)?;
+        statement
+            .query_map([], |r| {
+                Ok(VFolder {
+                    id: r.get::<_, i64>(0)? as u64,
+                    parent: r.get::<_, Option<i64>>(1)?.map(|p| p as u64),
+                    name: r.get(2)?,
+                    position: r.get(3)?,
+                })
+            })
+            .map_err(err)?
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(err)
+    }
+
+    fn put_vfolder(&mut self, f: &VFolder) -> Result<(), String> {
+        if f.id == vfolders::ROOT {
+            return Err("the virtual root's row is never replaced".into());
+        }
+        let parent = f
+            .parent
+            .ok_or_else(|| "a virtual folder has a parent".to_string())?;
+        self.write(|db| {
+            let known: Option<i64> = db
+                .query_row(
+                    "SELECT id FROM vfolders WHERE id = ?1",
+                    params![parent as i64],
+                    |r| r.get(0),
+                )
+                .optional()
+                .map_err(err)?;
+            if known.is_none() {
+                return Err(format!("no virtual folder {parent}"));
+            }
+            db.execute(
+                "INSERT INTO vfolders (id, parent, name, position) VALUES (?1, ?2, ?3, ?4)
+                 ON CONFLICT (id) DO UPDATE SET parent = ?2, name = ?3, position = ?4",
+                params![f.id as i64, parent as i64, f.name, f.position],
+            )
+            .map(|_| ())
+            .map_err(err)
+        })
+    }
+
+    fn remove_vfolder(&mut self, id: vfolders::FolderId) -> Result<bool, String> {
+        if id == vfolders::ROOT {
+            return Err("the virtual root is never removed".into());
+        }
+        self.write(|db| {
+            let held: bool = db
+                .query_row(
+                    "SELECT EXISTS (SELECT 1 FROM vfolders WHERE parent = ?1)
+                         OR EXISTS (SELECT 1 FROM vfolder_photos WHERE folder = ?1)",
+                    params![id as i64],
+                    |r| r.get(0),
+                )
+                .map_err(err)?;
+            if held {
+                return Err(format!("virtual folder {id} still holds folders or photos"));
+            }
+            db.execute("DELETE FROM vfolders WHERE id = ?1", params![id as i64])
+                .map(|n| n == 1)
+                .map_err(err)
+        })
+    }
+
+    fn vfolder_links(&self) -> Result<Vec<(vfolders::FolderId, ImageId)>, String> {
+        let mut statement = self
+            .db
+            .prepare_cached(
+                "SELECT l.folder, l.photo FROM vfolder_photos l
+                 JOIN images i ON i.id = l.photo AND i.in_library
+                 ORDER BY l.folder, l.photo",
+            )
+            .map_err(err)?;
+        let rows = statement
+            .query_map([], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?)))
+            .map_err(err)?
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(err)?;
+        rows.into_iter()
+            .map(|(f, p)| Ok((f as u64, ImageId::from_hex(&p)?)))
+            .collect()
+    }
+
+    fn link_vfolder(
+        &mut self,
+        folder: vfolders::FolderId,
+        photo: &ImageId,
+    ) -> Result<bool, String> {
+        self.write(|db| {
+            let known: Option<i64> = db
+                .query_row(
+                    "SELECT id FROM vfolders WHERE id = ?1",
+                    params![folder as i64],
+                    |r| r.get(0),
+                )
+                .optional()
+                .map_err(err)?;
+            if known.is_none() {
+                return Err(format!("no virtual folder {folder}"));
+            }
+            if image_known(db, photo)?.is_none() {
+                return Err(format!("no image {}", photo.hex()));
+            }
+            db.execute(
+                "INSERT OR IGNORE INTO vfolder_photos (folder, photo) VALUES (?1, ?2)",
+                params![folder as i64, photo.hex()],
+            )
+            .map(|n| n == 1)
+            .map_err(err)
+        })
+    }
+
+    fn unlink_vfolder(
+        &mut self,
+        folder: vfolders::FolderId,
+        photo: &ImageId,
+    ) -> Result<bool, String> {
+        self.write(|db| {
+            db.execute(
+                "DELETE FROM vfolder_photos WHERE folder = ?1 AND photo = ?2",
+                params![folder as i64, photo.hex()],
+            )
+            .map(|n| n == 1)
+            .map_err(err)
+        })
+    }
+
     fn remove_image(&mut self, id: &ImageId) -> Result<bool, String> {
         self.write(|db| {
             let named = |table: &str| {
@@ -1806,6 +1961,11 @@ impl Store for SqliteStore {
             }
             db.execute("DELETE FROM fields WHERE image = ?1", params![id.hex()])
                 .map_err(err)?;
+            db.execute(
+                "DELETE FROM vfolder_photos WHERE photo = ?1",
+                params![id.hex()],
+            )
+            .map_err(err)?;
             db.execute(
                 "DELETE FROM photo_files WHERE image = ?1 OR photo = ?1",
                 params![id.hex()],

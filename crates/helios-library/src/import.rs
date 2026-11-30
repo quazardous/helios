@@ -1718,6 +1718,8 @@ fn run_import<S: Store>(
     if let Some(root) = run.root.clone() {
         run.plan_overflow(&root, &files, &job, &id);
     }
+    // The photos brought in, by the virtual folder mirroring theirs.
+    let mut placed: BTreeMap<Vec<String>, Vec<ImageId>> = BTreeMap::new();
     for (done, (source, path)) in files.iter().enumerate() {
         if run.stopped() {
             break;
@@ -1769,6 +1771,8 @@ fn run_import<S: Store>(
             && let Some(id) = line["id"].as_str().and_then(|h| ImageId::from_hex(h).ok())
         {
             run.brought.push(id);
+            let names = crate::vfolders::import_names(path, &source.base());
+            placed.entry(names).or_default().push(id);
         }
         match status {
             Status::Failed => job.item_failed(&name, line["error"].as_str().unwrap_or("failed")),
@@ -1835,6 +1839,14 @@ fn run_import<S: Store>(
     // back.
     run.report.changes = run.changes();
     run.report.changes.documents.extend(documents);
+    // Each photo in the virtual folder mirroring the one it came from,
+    // in the same step: its undo unlinks them.
+    for (names, photos) in &placed {
+        match vault.place_in_vfolder(names, photos) {
+            Ok(changes) => run.report.changes.documents.extend(changes.documents),
+            Err(e) => job.log(format!("virtual folder {}: {e}", names.join("/"))),
+        }
+    }
     if run.stopped() && run.report.files < total {
         run.report.cancelled = true;
         job.log(format!(
@@ -2169,6 +2181,20 @@ impl Source {
             "card" => format!("Reinsert {} to go on", self.label()),
             _ => format!("{} is gone: bring it back to go on", self.path.display()),
         }
+    }
+}
+
+impl Source {
+    /// What its files' virtual folders are relative to: a folder's
+    /// parent, so the folder itself is the first name; a card's `DCIM`;
+    /// a file's own folder (the root).
+    fn base(&self) -> PathBuf {
+        if self.kind == "card" {
+            return self.root.clone();
+        }
+        self.path
+            .parent()
+            .map_or_else(|| self.path.clone(), Path::to_path_buf)
     }
 }
 

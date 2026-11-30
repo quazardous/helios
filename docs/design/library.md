@@ -948,6 +948,69 @@ it a library people recognise; L7 to L11 are housekeeping; L12 to L15
 serve the captioning trades and interoperability; L16 waits on the
 windows work, but nothing before it blocks on it.
 
+## 7. Virtual folders
+
+Decided by the owner (2026-11-29). The Library has a tree of folders of
+its own, apart from the disks. It starts at the Library's root, which
+holds every photo. Below it, folders are the user's to make, rename, move
+and delete, and a photo can be in any number of them, as an alias: the
+link is many to many, and no file is ever copied or moved. Moving,
+renaming or creating a virtual folder, or moving photos between them,
+changes only the Library. The physical tree (node › volume › folders on
+disk) exists beside it, from the volumes and the image map; V2 shows both
+trees side by side.
+
+**Slice V1, the model (core, no GUI):**
+
+- **Vault.** Two tables in both drivers (SQLite schema 9, and the
+  memory store): `vfolders (id, parent, name, position)`, the root being
+  id 1, and `vfolder_photos (folder, photo)`, the link. The names are
+  `vfolders`, not `folders`, because `folders` already holds what the
+  image map knows of the folders on disk. A name is unique among its
+  siblings, whatever the case. The model is
+  `helios_vault::vfolders`; its rules are in the store contract
+  (`contract::check_vfolders`).
+- **At import.** A photo brought into the Library is linked to the
+  folder mirroring the one it came from, relative to what was imported:
+  importing a folder `Japan` holding `2019/Kyoto/a.nef` places the photo
+  in `Japan/2019/Kyoto`, the folders made as needed. A card's files go by
+  their folders under `DCIM`, and a file imported alone goes to the root.
+  The links are part of the import's step: undoing the import unlinks the
+  photos and takes back the folders it made.
+- **A library made before.** When the Library opens, a library with no
+  tree yet gets one, once (`helios_library::vfolders::seed`, from the
+  desktop's backfill). Each photo goes to its first copy's folder,
+  relative to the library folder when the copy is in it, else to its
+  volume, else from the disk's root. A mark (`library/vfolders/state`)
+  keeps a second opening from doing it again, and a photo already linked
+  is left alone.
+- **Commands** (`library.vfolder.*`): `list` (a folder's children with
+  their `direct` and `recursive` photo counts, a photo counted once),
+  `create`, `rename`, `move` (refusing to move a folder into itself or a
+  folder below it), `delete` (a folder holding no folder; a folder
+  holding photos only with `photos: "unlink"`), `add` and `remove` (link
+  and unlink photos), and `photos` (paged, `recursive` by default). A
+  folder is named by its id or its path. Every change is one step of the
+  Library's history, as an album's: its rows travel in `Changes` as
+  document changes of two namespaces of their own, which the undo writes
+  to the tables. A folder that has gained a folder or a photo since is
+  not removed by an undo: it is kept. The namespace is `library.vfolder`,
+  not `library.folder`, because `library.folder` already shows a folder
+  on disk.
+- **Search.** The key `vfolder:` (alias `in:`) takes a virtual path and
+  holds the photos of that folder and the folders below it
+  (`vfolder:Japan/2019`). With `=`, it holds the folder's own photos only
+  (`vfolder:=Japan/2019`), and `-` negates it. `folder:` was taken: it
+  is a folder on disk, by its absolute path. The rule field is `vfolder`
+  (`in`, `not_in` recursive; `is`, `is_not` direct), read by both stores
+  in the same query.
+
+**Not in V1:** the browse tree and drag and drop (V2, beside the
+physical tree), smart folders built on the key (V3), reordering siblings
+by `position` (the column is there, and new folders go last), deleting a
+folder with its subfolders, and the GUI wiring of the commands into the
+shell and its history.
+
 ## Sources
 
 - darktable sources (the fork): `src/common/collection.h`,

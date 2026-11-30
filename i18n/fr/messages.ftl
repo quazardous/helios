@@ -1917,6 +1917,7 @@ gui-rule-field-backup = sauvegarde
 gui-rule-field-cull = qualité
 gui-rule-field-text = nom ou mot-clé
 gui-rule-field-keyword = branche de mots-clés
+gui-rule-field-vfolder = dossier virtuel
 gui-rule-op-eq = est
 gui-rule-op-ne = n’est pas
 gui-rule-op-lt = est inférieure à

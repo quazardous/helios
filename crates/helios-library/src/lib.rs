@@ -63,6 +63,7 @@ pub mod stacks;
 pub mod temp;
 pub mod thumb_check;
 pub mod trash;
+pub mod vfolders;
 
 /// The fact kinds this crate publishes.
 pub const FACTS: &[helios_core::FactDecl] =

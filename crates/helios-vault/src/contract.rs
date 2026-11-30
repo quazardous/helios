@@ -17,8 +17,20 @@ use crate::fields::{Command, LABELS, Op, Order, PICKED, Query, RATING, REJECTED,
 use crate::storage::VolumeId;
 use crate::{Image, ImageId, Location, Presence, Store, ToRead, Vault};
 
+/// Runs the virtual folder scenarios ([`crate::vfolders`]) against fresh
+/// stores made by `make`; [`check`] runs them too.
+pub fn check_vfolders<S: Store>(make: impl Fn() -> S) {
+    vfolders_link_photos_many_to_many_and_count_them_once(make());
+    a_vfolder_moves_renames_and_deletes_only_as_the_rules_say(make());
+    vfolder_changes_are_undone_and_redone(make());
+    placing_in_a_vfolder_makes_its_path_once(make());
+    seeding_vfolders_runs_once(make());
+    the_vfolder_key_selects_by_virtual_path(make());
+}
+
 /// Runs every scenario against fresh stores made by `make`.
 pub fn check<S: Store>(make: impl Fn() -> S) {
+    check_vfolders(&make);
     images_are_added_once(make());
     locations_belong_to_one_image_and_round_trip(make());
     import_reads_only_what_changed(make(), &scratch("import"));
@@ -1128,6 +1140,32 @@ impl<S: Store> Store for FailingAudit<S> {
     }
     fn put_folder(&mut self, folder: &crate::Folder) -> Result<(), String> {
         self.0.put_folder(folder)
+    }
+    fn vfolders(&self) -> Result<Vec<crate::vfolders::VFolder>, String> {
+        self.0.vfolders()
+    }
+    fn put_vfolder(&mut self, folder: &crate::vfolders::VFolder) -> Result<(), String> {
+        self.0.put_vfolder(folder)
+    }
+    fn remove_vfolder(&mut self, id: crate::vfolders::FolderId) -> Result<bool, String> {
+        self.0.remove_vfolder(id)
+    }
+    fn vfolder_links(&self) -> Result<Vec<(crate::vfolders::FolderId, ImageId)>, String> {
+        self.0.vfolder_links()
+    }
+    fn link_vfolder(
+        &mut self,
+        folder: crate::vfolders::FolderId,
+        photo: &ImageId,
+    ) -> Result<bool, String> {
+        self.0.link_vfolder(folder, photo)
+    }
+    fn unlink_vfolder(
+        &mut self,
+        folder: crate::vfolders::FolderId,
+        photo: &ImageId,
+    ) -> Result<bool, String> {
+        self.0.unlink_vfolder(folder, photo)
     }
     fn folder(
         &self,
@@ -4312,4 +4350,243 @@ fn pairing_refuses_what_is_no_pair<S: Store>(mut s: S) {
     assert_eq!(v.photo_of(&d).unwrap(), None);
     assert!(v.in_library(&d).unwrap());
     assert!(v.unpair(&[c], "user", 3).is_err(), "no file to unpair");
+}
+
+fn names(path: &str) -> Vec<String> {
+    crate::vfolders::path_names(path)
+}
+
+fn vfolder_ids<S: Store>(v: &Vault<S>, path: &str, recursive: bool) -> Vec<ImageId> {
+    let id = v.vfolder_tree().unwrap().at(path).unwrap();
+    v.vfolder_photos(id, recursive, 0, 100).unwrap().0
+}
+
+/// Virtual folders: a photo is linked to several folders as aliases; a
+/// folder counts its own photos and, recursively, those below it, each
+/// once; unlinking keeps the photo in the Library and its other folders.
+fn vfolders_link_photos_many_to_many_and_count_them_once<S: Store>(s: S) {
+    use crate::vfolders::ROOT;
+    let v = Vault::new(with_images(s, 3));
+    let id = |n: u8| image(n).id;
+    let (japan, _) = v.create_vfolder(ROOT, "Japan").unwrap();
+    let (kyoto, _) = v.create_vfolder(japan.id, "Kyoto").unwrap();
+    let (best, _) = v.create_vfolder(ROOT, "Best").unwrap();
+    assert!(
+        v.create_vfolder(ROOT, "japan")
+            .unwrap_err()
+            .contains("already"),
+        "a sibling's name, whatever the case"
+    );
+    v.add_to_vfolder(japan.id, &[id(1)]).unwrap();
+    v.add_to_vfolder(kyoto.id, &[id(1), id(2)]).unwrap();
+    v.add_to_vfolder(best.id, &[id(2)]).unwrap();
+    let again = v.add_to_vfolder(best.id, &[id(2)]).unwrap();
+    assert!(again.is_empty(), "linked twice changes nothing");
+    assert_eq!(v.vfolders_of(&id(2)).unwrap(), vec![kyoto.id, best.id]);
+    let top = v.vfolder_list(ROOT).unwrap();
+    let counts: Vec<(&str, usize, usize)> = top
+        .iter()
+        .map(|e| (e.folder.name.as_str(), e.direct, e.recursive))
+        .collect();
+    assert_eq!(counts, vec![("Japan", 1, 2), ("Best", 1, 1)]);
+    assert_eq!(v.vfolder_entry(ROOT).unwrap().recursive, 2);
+    assert_eq!(top[0].children, 1);
+    assert_eq!(v.vfolder_list(japan.id).unwrap()[0].path, "Japan/Kyoto");
+    assert_eq!(vfolder_ids(&v, "Japan", true), vec![id(1), id(2)]);
+    assert_eq!(vfolder_ids(&v, "japan", false), vec![id(1)]);
+    let (page, total) = v.vfolder_photos(japan.id, true, 1, 1).unwrap();
+    assert_eq!((page, total), (vec![id(2)], 2));
+    assert!(
+        v.add_to_vfolder(99, &[id(1)])
+            .unwrap_err()
+            .contains("no virtual folder")
+    );
+    v.remove_from_vfolder(kyoto.id, &[id(2)]).unwrap();
+    assert_eq!(v.vfolders_of(&id(2)).unwrap(), vec![best.id]);
+    assert_eq!(
+        v.images().unwrap().len(),
+        3,
+        "unlinked, still in the Library"
+    );
+}
+
+/// A folder moves with what it holds, never into itself or below it; the
+/// root is never moved, renamed or deleted; a folder holding photos is
+/// deleted only when they are unlinked, one holding folders never.
+fn a_vfolder_moves_renames_and_deletes_only_as_the_rules_say<S: Store>(s: S) {
+    use crate::vfolders::ROOT;
+    let v = Vault::new(with_images(s, 2));
+    let id = |n: u8| image(n).id;
+    let (a, _) = v.create_vfolder(ROOT, "A").unwrap();
+    let (b, _) = v.create_vfolder(a.id, "B").unwrap();
+    let (c, _) = v.create_vfolder(b.id, "C").unwrap();
+    assert!(v.move_vfolder(a.id, c.id).unwrap_err().contains("below it"));
+    assert!(v.move_vfolder(a.id, a.id).unwrap_err().contains("itself"));
+    assert!(v.move_vfolder(ROOT, a.id).is_err());
+    assert!(v.rename_vfolder(ROOT, "X").is_err());
+    assert!(v.delete_vfolder(ROOT, true).is_err());
+    assert!(v.move_vfolder(c.id, b.id).unwrap().is_empty(), "same place");
+    v.move_vfolder(c.id, ROOT).unwrap();
+    assert_eq!(v.vfolder_tree().unwrap().path(c.id), "C");
+    v.rename_vfolder(c.id, "Kyoto").unwrap();
+    assert_eq!(v.vfolder_tree().unwrap().at("kyoto"), Some(c.id));
+    assert!(v.rename_vfolder(c.id, "a").unwrap_err().contains("already"));
+    assert!(v.rename_vfolder(c.id, "x/y").is_err());
+    v.add_to_vfolder(b.id, &[id(1), id(2)]).unwrap();
+    assert!(
+        v.delete_vfolder(a.id, true)
+            .unwrap_err()
+            .contains("holds folders")
+    );
+    assert!(
+        v.delete_vfolder(b.id, false)
+            .unwrap_err()
+            .contains("unlink")
+    );
+    let gone = v.delete_vfolder(b.id, true).unwrap();
+    assert_eq!(gone.documents.len(), 3, "two unlinks and the folder");
+    assert_eq!(v.vfolder_tree().unwrap().at("A/B"), None);
+    assert_eq!(v.images().unwrap().len(), 2, "its photos stay");
+}
+
+/// Every virtual folder change is one step the Library's undo takes back
+/// and puts again; a link changed since is kept.
+fn vfolder_changes_are_undone_and_redone<S: Store>(s: S) {
+    use crate::vfolders::ROOT;
+    let v = Vault::new(with_images(s, 2));
+    let id = |n: u8| image(n).id;
+    let (a, made) = v.create_vfolder(ROOT, "A").unwrap();
+    let (b, _) = v.create_vfolder(ROOT, "B").unwrap();
+    let added = v.add_to_vfolder(a.id, &[id(1), id(2)]).unwrap();
+    let moved = v.move_vfolder(a.id, b.id).unwrap();
+    // As the Library's history keeps them: in JSON.
+    let moved: crate::Changes =
+        serde_json::from_value(serde_json::to_value(&moved).unwrap()).unwrap();
+    v.revert(&moved).unwrap();
+    assert_eq!(v.vfolder_tree().unwrap().path(a.id), "A");
+    v.replay(&moved).unwrap();
+    assert_eq!(v.vfolder_tree().unwrap().path(a.id), "B/A");
+    let renamed = v.rename_vfolder(a.id, "Z").unwrap();
+    v.revert(&renamed).unwrap();
+    assert_eq!(v.vfolder_tree().unwrap().at("B/A"), Some(a.id));
+    v.revert(&added).unwrap();
+    assert!(vfolder_ids(&v, "B/A", false).is_empty());
+    v.replay(&added).unwrap();
+    assert_eq!(vfolder_ids(&v, "B/A", false), vec![id(1), id(2)]);
+    let gone = v.delete_vfolder(a.id, true).unwrap();
+    assert_eq!(v.vfolder_tree().unwrap().at("B/A"), None);
+    let back = v.revert(&gone).unwrap();
+    // Folder rows and links are not images: counted apart.
+    assert_eq!(
+        (back.changed, back.kept, back.folders, back.folders_kept),
+        (0, 0, 3, 0),
+        "two links and the folder: {back:?}"
+    );
+    assert_eq!(vfolder_ids(&v, "B/A", false), vec![id(1), id(2)]);
+    v.replay(&gone).unwrap();
+    v.revert(&gone).unwrap();
+    // A link taken out since stays out when the add is undone: kept.
+    v.remove_from_vfolder(a.id, &[id(2)]).unwrap();
+    let kept = v.revert(&added).unwrap();
+    assert_eq!(
+        (kept.changed, kept.kept, kept.folders, kept.folders_kept),
+        (0, 0, 1, 1),
+        "{kept:?}"
+    );
+    v.revert(&moved).unwrap();
+    let undone = v.revert(&made).unwrap();
+    assert_eq!(
+        (undone.changed, undone.folders, undone.folders_kept),
+        (0, 1, 0),
+        "{undone:?}"
+    );
+    assert_eq!(v.vfolder_tree().unwrap().at("A"), None);
+}
+
+/// Placing photos at a path makes the folders missing on the way, once;
+/// the empty path is the root.
+fn placing_in_a_vfolder_makes_its_path_once<S: Store>(s: S) {
+    let v = Vault::new(with_images(s, 3));
+    let id = |n: u8| image(n).id;
+    let first = v
+        .place_in_vfolder(&names("Japan/2019/Kyoto"), &[id(1)])
+        .unwrap();
+    assert_eq!(first.documents.len(), 4, "three folders and a link");
+    let second = v
+        .place_in_vfolder(&names("japan/2019/Nara"), &[id(2)])
+        .unwrap();
+    assert_eq!(second.documents.len(), 2, "one folder and a link");
+    v.place_in_vfolder(&[], &[id(3)]).unwrap();
+    let tree = v.vfolder_tree().unwrap();
+    assert_eq!(tree.folders.len(), 5, "the root and four");
+    assert_eq!(vfolder_ids(&v, "Japan", true), vec![id(1), id(2)]);
+    assert_eq!(vfolder_ids(&v, "", false), vec![id(3)]);
+    assert_eq!(v.vfolder_entry(crate::vfolders::ROOT).unwrap().recursive, 3);
+    v.revert(&first).unwrap();
+    assert_eq!(v.vfolder_tree().unwrap().at("Japan/2019/Kyoto"), None);
+    assert!(v.vfolder_tree().unwrap().at("Japan/2019/Nara").is_some());
+}
+
+/// The tree of a library made before virtual folders is built once:
+/// photos already linked are left, a second run does nothing.
+fn seeding_vfolders_runs_once<S: Store>(s: S) {
+    let v = Vault::new(with_images(s, 3));
+    let id = |n: u8| image(n).id;
+    v.place_in_vfolder(&names("Mine"), &[id(3)]).unwrap();
+    let place = |i: &ImageId| {
+        Ok(Some(if *i == id(1) {
+            names("Japan/Kyoto")
+        } else {
+            names("Japan")
+        }))
+    };
+    assert_eq!(v.seed_vfolders(place).unwrap(), 2);
+    assert_eq!(vfolder_ids(&v, "Japan", true), vec![id(1), id(2)]);
+    assert_eq!(vfolder_ids(&v, "Mine", true), vec![id(3)], "left as it was");
+    let folders = v.vfolder_tree().unwrap().folders.len();
+    assert_eq!(v.seed_vfolders(place).unwrap(), 0, "once");
+    assert_eq!(v.vfolder_tree().unwrap().folders.len(), folders);
+    assert_eq!(v.vfolders_of(&id(1)).unwrap().len(), 1);
+}
+
+/// The search key `vfolder:` (alias `in:`) holds a virtual folder's
+/// photos and those below it; `vfolder:=` its own only; `-` the others.
+/// It reads back as it was written.
+fn the_vfolder_key_selects_by_virtual_path<S: Store>(s: S) {
+    let v = Vault::new(with_images(s, 3));
+    let id = |n: u8| image(n).id;
+    v.place_in_vfolder(&names("Japan"), &[id(1)]).unwrap();
+    v.place_in_vfolder(&names("Japan/Kyoto"), &[id(2)]).unwrap();
+    v.place_in_vfolder(&names("Best"), &[id(2), id(3)]).unwrap();
+    let text = |t: &str| {
+        let rules = crate::rules::parse_text(t).unwrap();
+        assert_eq!(
+            crate::rules::parse_text(&crate::rules::to_text(&rules)).unwrap(),
+            rules,
+            "{t} reads back"
+        );
+        let cursor = v
+            .open_cursor(Query {
+                rules: Some(rules),
+                ..Query::default()
+            })
+            .unwrap();
+        let got = v.cursor_ids(cursor.id, 0, 99).unwrap();
+        v.close_cursor(cursor.id);
+        let mut got = got;
+        got.sort();
+        got
+    };
+    assert_eq!(text("vfolder:Japan"), vec![id(1), id(2)]);
+    assert_eq!(text("in:japan"), vec![id(1), id(2)], "the alias, any case");
+    assert_eq!(text("vfolder:=Japan"), vec![id(1)]);
+    assert_eq!(text("vfolder:Japan/Kyoto"), vec![id(2)]);
+    assert_eq!(text("-vfolder:Japan"), vec![id(3)]);
+    assert_eq!(
+        text("vfolder:Japan vfolder:Best"),
+        vec![id(1), id(2), id(3)]
+    );
+    assert_eq!(text("+vfolder:Japan +vfolder:Best"), vec![id(2)]);
+    assert_eq!(text("vfolder:Nowhere"), Vec::<ImageId>::new());
+    assert_eq!(text("vfolder:\"Japan/Kyoto\""), vec![id(2)]);
 }

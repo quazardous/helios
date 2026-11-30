@@ -77,6 +77,11 @@ pub enum RuleKind {
     Flag,
     /// A folder (an absolute path): a copy `in` it or below, or `not_in`.
     Folder,
+    /// A virtual folder of the Library ([`crate::vfolders`]), by its path
+    /// from the root (`Japan/2019`): linked to it or a folder below it,
+    /// `in` or `not_in`; linked to it alone, `is` or `is_not`. An unknown
+    /// path holds no photo.
+    VFolder,
     /// An album (its id): `in`, `not_in`. A smart album or a set is
     /// written out as its rules when the query runs
     /// ([`crate::collections::expand_sets`]).
@@ -161,6 +166,7 @@ impl RuleKind {
             }
             RuleKind::Words => &["contains"],
             RuleKind::Folder | RuleKind::Album | RuleKind::Import => &["in", "not_in"],
+            RuleKind::VFolder => &["in", "not_in", "is", "is_not"],
         }
     }
 }
@@ -186,6 +192,7 @@ pub const RULE_FIELDS: &[RuleField] = &[
     f("flag", "", RuleKind::Flag),
     f("folder", "", RuleKind::Folder),
     f("album", "", RuleKind::Album),
+    f("vfolder", "", RuleKind::VFolder),
     f("captured", capture::CAPTURED, RuleKind::Date),
     f("import", "", RuleKind::Import),
     f("imported", "", RuleKind::Imported),
@@ -329,6 +336,7 @@ fn check_value(spec: &RuleField, op: &str, value: Value) -> Result<Value, String
         }
         RuleKind::Text
         | RuleKind::Album
+        | RuleKind::VFolder
         | RuleKind::Import
         | RuleKind::Words
         | RuleKind::Keyword => Ok(Value::from(text(&value)?)),

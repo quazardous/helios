@@ -27,6 +27,10 @@
 //!   relative period (`captured:today`, `this-year`, `last:30d`); a text
 //!   exact by default, `~` for contains (`camera:~Z`); `title` and
 //!   `description` contain by default, `=` for exact.
+//! - `vfolder:` (or `in:`) takes a virtual folder's path from the
+//!   Library's root and holds its photos and those of the folders below
+//!   it (`vfolder:Japan/2019`); `=` for the folder's own photos only
+//!   (`vfolder:=Japan/2019`). `folder:` stays a folder on disk.
 //! - Aliases ([`ALIASES`]): `stars` for `rating`, `collection` for
 //!   `album`, `date` for `captured`, `f` for `aperture`, `file_type` for
 //!   `type`, `text` for a word; `from:` and `to:` take a day.
@@ -73,6 +77,7 @@ pub const KEYS: &[(&str, &str)] = &[
     ("type", "file_type"),
     ("folder", "folder"),
     ("album", "album"),
+    ("vfolder", "vfolder"),
     ("import", "import"),
     ("imported", "imported"),
     ("captured", "captured"),
@@ -99,6 +104,7 @@ pub const ALIASES: &[(&str, &str)] = &[
     ("f", "aperture"),
     ("file_type", "type"),
     ("focal_length", "focal"),
+    ("in", "vfolder"),
 ];
 
 /// The rule fields whose plain terms, repeated, mean any of them.
@@ -111,6 +117,7 @@ pub const ANY_KEYS: &[&str] = &[
     "file_type",
     "folder",
     "album",
+    "vfolder",
     "import",
     "presence",
     "cull",
@@ -609,6 +616,12 @@ fn condition(
         RuleKind::Folder | RuleKind::Album | RuleKind::Import if op.is_none() => {
             c("in", json!(value))
         }
+        RuleKind::VFolder => match op {
+            None => c("in", json!(value)),
+            Some("=") => c("is", json!(value)),
+            Some("!=") => c("is_not", json!(value)),
+            Some(_) => None,
+        },
         RuleKind::Words if op.is_none() => c("contains", json!(value)),
         _ => None,
     }
@@ -877,6 +890,14 @@ fn condition_text(c: &crate::rules::Condition) -> String {
                 ("contains", true) | ("is" | "is_not", false) => "",
                 ("contains", false) => "~",
                 _ => "=",
+            };
+            format!("{minus}{key}:{op}{}", value_text(c.text()))
+        }
+        RuleKind::VFolder => {
+            let op = if matches!(c.op, "is" | "is_not") {
+                "="
+            } else {
+                ""
             };
             format!("{minus}{key}:{op}{}", value_text(c.text()))
         }

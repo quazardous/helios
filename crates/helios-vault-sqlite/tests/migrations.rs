@@ -468,7 +468,7 @@ fn schema_5_gains_the_text_index_and_keeps_its_rows() {
     {
         let db = Connection::open(&path).unwrap();
         db.execute_batch(
-            "DROP TABLE photo_files; DROP INDEX fields_name_text; ALTER TABLE versions DROP COLUMN meta; PRAGMA user_version = 5;",
+            "DROP TABLE vfolder_photos; DROP TABLE vfolders; DROP TABLE photo_files; DROP INDEX fields_name_text; ALTER TABLE versions DROP COLUMN meta; PRAGMA user_version = 5;",
         )
             .unwrap();
     }
@@ -536,7 +536,9 @@ fn schema_7_gains_the_photo_file_table_with_no_row() {
     // Back to schema 7 as an older Helios left it.
     {
         let db = Connection::open(&path).unwrap();
-        db.execute_batch("DROP TABLE photo_files; PRAGMA user_version = 7;")
+        db.execute_batch(
+            "DROP TABLE vfolder_photos; DROP TABLE vfolders; DROP TABLE photo_files; PRAGMA user_version = 7;",
+        )
             .unwrap();
     }
     let mut store = SqliteStore::open(&path).unwrap();
@@ -569,6 +571,65 @@ fn schema_7_gains_the_photo_file_table_with_no_row() {
     let store = SqliteStore::open(&path).unwrap();
     assert!(store.report().migrated.is_none());
     assert_eq!(store.photo_of(&jpeg).unwrap(), Some(row));
+    drop(store);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Schema 9 adds the virtual folder tables: a vault at schema 8 keeps
+/// every row and gains the root alone, with no link (the tree of its
+/// photos is built when the Library opens, not by the step); folders and
+/// links are kept across reopening.
+#[test]
+fn schema_8_gains_the_virtual_folder_tables_with_the_root_alone() {
+    use helios_vault::vfolders::{ROOT, VFolder};
+    let dir = scratch("vfolders");
+    let path = dir.join("vault.db");
+    let photo = ImageId::from_hex(&"01".repeat(32)).unwrap();
+    {
+        let mut store = SqliteStore::open(&path).unwrap();
+        store
+            .add_image(&helios_vault::Image {
+                id: photo,
+                size: 100,
+                partial: photo.0,
+            })
+            .unwrap();
+        store
+            .set_library_flag(&photo, &LibraryFlag::added())
+            .unwrap();
+    }
+    // Back to schema 8 as an older Helios left it.
+    {
+        let db = Connection::open(&path).unwrap();
+        db.execute_batch(
+            "DROP TABLE vfolder_photos; DROP TABLE vfolders; PRAGMA user_version = 8;",
+        )
+        .unwrap();
+    }
+    let mut store = SqliteStore::open(&path).unwrap();
+    let migrated = store.report().migrated.clone().unwrap();
+    assert_eq!((migrated.from, migrated.to), (8, SCHEMA_VERSION));
+    assert!(migrated.snapshot.is_some(), "a snapshot first");
+    assert!(migrated.orphans.is_empty(), "{:?}", migrated.orphans);
+    assert_eq!(store.images().unwrap().len(), 1);
+    assert_eq!(store.vfolders().unwrap(), vec![VFolder::root()]);
+    assert!(
+        store.vfolder_links().unwrap().is_empty(),
+        "no link backfilled"
+    );
+    let japan = VFolder {
+        id: 2,
+        parent: Some(ROOT),
+        name: "Japan".into(),
+        position: 0,
+    };
+    store.put_vfolder(&japan).unwrap();
+    assert!(store.link_vfolder(2, &photo).unwrap());
+    drop(store);
+    let store = SqliteStore::open(&path).unwrap();
+    assert!(store.report().migrated.is_none());
+    assert_eq!(store.vfolders().unwrap(), vec![VFolder::root(), japan]);
+    assert_eq!(store.vfolder_links().unwrap(), vec![(2, photo)]);
     drop(store);
     let _ = std::fs::remove_dir_all(&dir);
 }
