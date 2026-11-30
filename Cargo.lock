@@ -250,7 +250,7 @@ dependencies = [
  "objc2-foundation 0.3.2",
  "parking_lot",
  "percent-encoding",
- "windows-sys 0.52.0",
+ "windows-sys 0.61.2",
  "wl-clipboard-rs",
  "x11rb",
 ]
@@ -684,9 +684,9 @@ checksum = "72f5acc6cb2ba439de613abc23857ec3d78374d8ed5ac84e9d11336e87da8649"
 
 [[package]]
 name = "bus-bridge"
-version = "0.2.1"
+version = "0.3.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "ad28109d2b411946b53ef3ca6b5d7a59e9e769b1b24e0f47fb197c8a3f5092ba"
+checksum = "477344adf354b2573d35c9d1a686aa1c2dcfd6c73de1951f74be102aec13ae30"
 dependencies = [
  "bus-contract",
  "bus-contract-crossing",
@@ -697,15 +697,15 @@ dependencies = [
 
 [[package]]
 name = "bus-contract"
-version = "0.5.0"
+version = "1.0.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "ba445cf665b95f93e2c9d33e10556d9efad68b8719e286fe2b96e5f829ad7566"
+checksum = "fd8944c20f8375b9665063a540b57fc24dfe5263d0f5684398c088e34821d551"
 
 [[package]]
 name = "bus-contract-crossing"
-version = "0.2.0"
+version = "0.3.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "0e2fd12a6e93df12de5360efcd21187a664f6e6f3448098e652c69f0db8ebca4"
+checksum = "c96996366baf33817f0a9b965b165982a26c58e1115990e2fd791e1ba369ddcf"
 dependencies = [
  "bus-contract",
  "bus-contract-journal",
@@ -713,36 +713,36 @@ dependencies = [
 
 [[package]]
 name = "bus-contract-defer"
-version = "0.2.0"
+version = "0.3.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "3c26252cd230e17ffcfa7d51bed9c2a58759d8daafd29156c832a50bc57975dd"
+checksum = "4aa3895233620ef9acb4b6c0fbaed5c5d7544d616f4d3d22f920d90a166c3273"
 dependencies = [
  "bus-contract",
 ]
 
 [[package]]
 name = "bus-contract-journal"
-version = "0.2.0"
+version = "0.3.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "f622fa481c98f00b77a24a8f2b20d4f9054e6a85789d0e1ef85eedef77d10e87"
+checksum = "c6670084e457390417a3f2bcad37ba0ec1ba6645075b3450717b5d685a45a9eb"
 dependencies = [
  "bus-contract",
 ]
 
 [[package]]
 name = "bus-contract-timings"
-version = "0.2.0"
+version = "0.3.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "66a3f6b43a67c181bc725a0629db2d049fa7cff23e240e1c7b627efd6e33ab7d"
+checksum = "2e9b3b79fdffb77089ae7ac5616b2d06e4cc3113f558f53e811b7ff5c61d64fe"
 dependencies = [
  "bus-contract",
 ]
 
 [[package]]
 name = "bus-kernel"
-version = "0.3.1"
+version = "0.4.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "668e9d5a127d4a412c13dd358d955895e0c687c2ecf494f357d6f26fad2f2cc5"
+checksum = "d1b82a37aef8444edc20b2624beb728f4eb9d6767e94c7e662484fb71815ce7b"
 dependencies = [
  "bus-contract",
  "bus-contract-crossing",
@@ -922,7 +922,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "117725a109d387c937a1533ce01b450cbde6b88abceea8473c4d7a85853cda3c"
 dependencies = [
  "lazy_static",
- "windows-sys 0.52.0",
+ "windows-sys 0.59.0",
 ]
 
 [[package]]
@@ -1334,9 +1334,9 @@ dependencies = [
 
 [[package]]
 name = "egui-pop"
-version = "0.22.0"
+version = "0.23.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "e80dc8a74dca0a9b1122d07c742e64a70ccbbbb7ff5820aab7ec3961de8b5af4"
+checksum = "dc9c273993476f8cacdadf9282341a57688201f105c51ff492e0275b00d6f49c"
 dependencies = [
  "egui",
  "egui-pop-api",
@@ -1354,9 +1354,9 @@ dependencies = [
 
 [[package]]
 name = "egui-pop-agent"
-version = "0.15.0"
+version = "0.16.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "daf62a96e2a8f850c06ac9c9c4ab59682fecdceed4139b5d869b3b0c049740cc"
+checksum = "4087a1ccf7d25aedaed37fa1c0e8a12fb906a17ba2c25dee5c81a101fd5f3ec7"
 dependencies = [
  "base64 0.22.1",
  "egui",
@@ -1375,9 +1375,9 @@ dependencies = [
 
 [[package]]
 name = "egui-pop-api"
-version = "0.20.0"
+version = "0.21.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "5ddaeccdea449e393a86d1de4e6043d018d6576313284fc9ef90b35de697f03a"
+checksum = "a939460c3badd47254b3db322cae8aec1ee2203d0ef80ea4b44af2a580d5cdd7"
 dependencies = [
  "bus-contract",
  "bus-contract-crossing",
@@ -1404,9 +1404,9 @@ dependencies = [
 
 [[package]]
 name = "egui-pop-core"
-version = "0.18.2"
+version = "0.19.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "04622ab57745daea526c2128e7e94698580d24faaa573d93918f1abd261c3321"
+checksum = "c673ba966ea91eedd0bdf18a7387c7a727b26860ce6c7fca8a0558f7f533dde3"
 dependencies = [
  "egui",
  "egui-pop-model",
@@ -1422,9 +1422,9 @@ dependencies = [
 
 [[package]]
 name = "egui-pop-editors"
-version = "0.20.0"
+version = "0.21.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "1301051658d4b231c6600c56685a2395cacb6ac18f83c29bdcb3b3bb6d83e234"
+checksum = "4e827d396922f2b7be0e4637def791f56576e92baae172b9a6e0e0c4d98ce1d2"
 dependencies = [
  "egui",
  "egui-pop-api",
@@ -1449,18 +1449,18 @@ dependencies = [
 
 [[package]]
 name = "egui-pop-hooks"
-version = "0.4.0"
+version = "0.5.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "d85de0c9823c1b3fb601ac58a0b0d671b13b4f6f302d7bfd4b79c6ea0eddf10e"
+checksum = "a928f2141baa26aaef540765755fc19fb26021e27ff0eb5fbf6cfb74e5cf5ac4"
 dependencies = [
  "bus-kernel",
 ]
 
 [[package]]
 name = "egui-pop-i18n"
-version = "0.20.0"
+version = "0.21.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "5d48e208d56c857543e806ab32076a428aceb4cc1cc03221244cdc8dd91e7b49"
+checksum = "66e51505e4abe8f397a49948bca33b5064997cb4a1e78129232c67d43a57dfab"
 dependencies = [
  "egui",
  "egui-pop-api",
@@ -1479,9 +1479,9 @@ dependencies = [
 
 [[package]]
 name = "egui-pop-imaging"
-version = "0.20.0"
+version = "0.21.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "3e4cd435b7675efc9a5e708033b5c5654bc6ea297da407b8838d88f9e818acbc"
+checksum = "d35b16025431bd1a28161bb59757f2c4fdcd242cb963dcf04f8534302805d34f"
 dependencies = [
  "egui",
  "egui-pop-api",
@@ -1514,9 +1514,9 @@ dependencies = [
 
 [[package]]
 name = "egui-pop-platform"
-version = "0.20.0"
+version = "0.21.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "a424028eafb658fb33784fb009720d1d5d33bfc4bbc23c3dea4048517986a335"
+checksum = "4bee35c03862b275b16b2d73b5c3910863d8b0e4c34a6b3fc8aff61e7a5910ab"
 dependencies = [
  "ashpd",
  "async-io",
@@ -1537,9 +1537,9 @@ dependencies = [
 
 [[package]]
 name = "egui-pop-test"
-version = "0.21.0"
+version = "0.22.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "3ee1e38383022064615407d98b8a7b2b7e770ba0bef059d76086cdba367fab7a"
+checksum = "1a80dc6c3c80d61e3c913e2041fc4167c03c6ea8ba1366a82a924b69436616cd"
 dependencies = [
  "egui",
  "egui-pop-api",
@@ -1570,9 +1570,9 @@ dependencies = [
 
 [[package]]
 name = "egui-pop-viewport"
-version = "0.18.1"
+version = "0.19.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "ec3595fc83ee2a568ce9d2ec37305f43b8007c6efe0a61af2b47b01054ecb0d6"
+checksum = "7b9a1946a0b54cd027b879eed9995198dab0fd28833c04bdba6f8411b55cc8e2"
 dependencies = [
  "egui",
  "egui-pop-core",
@@ -1586,9 +1586,9 @@ dependencies = [
 
 [[package]]
 name = "egui-pop-views"
-version = "0.21.0"
+version = "0.22.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "9b409b7b7f1cf789bfe45582c93a80f56e7cb4d54b36562884dbebad2aa3d0d4"
+checksum = "ef9aba36546001d24cf3c32297e85a7a96e2b28d1d2b71006d8695f13bb0d78a"
 dependencies = [
  "egui",
  "egui-pop-api",
@@ -1692,9 +1692,9 @@ dependencies = [
 
 [[package]]
 name = "egui_hud"
-version = "0.16.0"
+version = "0.17.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "278ed849c3ce32709a1b625033df0611ca5c365efe783e80b65795cb0fe6890e"
+checksum = "d46e8cfba368e605bb390bfc93681eb8f7039cd9e818ce992e9dedb261d8a235"
 dependencies = [
  "egui-pop",
  "egui-pop-fit",
@@ -1752,9 +1752,9 @@ dependencies = [
 
 [[package]]
 name = "egui_stack"
-version = "0.31.1"
+version = "0.32.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "45f12e5e6a318376bc5e685e8f5dfa2f678399f747ee741a7caaacef5850df31"
+checksum = "5f0ab1c1c83487fd468568e652351fb2a6c64914ddfe9eb30f90580610ee7168"
 dependencies = [
  "bus-contract",
  "duplicate",
@@ -1898,7 +1898,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "39cab71617ae0d63f51a36d69f866391735b51691dbda63cf6f96d042b63efeb"
 dependencies = [
  "libc",
- "windows-sys 0.52.0",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -4962,7 +4962,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "7d8fae84b431384b68627d0f9b3b1245fcf9f46f6c0e3dc902e9dce64edd1967"
 dependencies = [
  "libc",
- "windows-sys 0.52.0",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -5646,7 +5646,7 @@ dependencies = [
  "errno",
  "libc",
  "linux-raw-sys 0.4.15",
- "windows-sys 0.52.0",
+ "windows-sys 0.59.0",
 ]
 
 [[package]]
@@ -5659,7 +5659,7 @@ dependencies = [
  "errno",
  "libc",
  "linux-raw-sys 0.12.1",
- "windows-sys 0.52.0",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -6185,7 +6185,7 @@ dependencies = [
  "getrandom 0.4.3",
  "once_cell",
  "rustix 1.1.6",
- "windows-sys 0.52.0",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -7181,7 +7181,7 @@ version = "0.1.11"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "c2a7b1c03c876122aa43f3020e6c3c3ee5c05081c9a00739faf7503aeba10d22"
 dependencies = [
- "windows-sys 0.52.0",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
