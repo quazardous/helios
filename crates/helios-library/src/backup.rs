@@ -380,24 +380,23 @@ fn units(groups: &[Vec<usize>], photos: &[Photo]) -> Unit {
             .find(|f| !f.is_empty());
         let mut at = &mut root;
         for name in folder.into_iter().flatten() {
-            let i = match at
+            let i = if let Some(i) = at
                 .children
                 .iter()
                 .position(|c| c.path.rsplit('/').next() == Some(name.as_str()))
             {
-                Some(i) => i,
-                None => {
-                    let path = if at.path.is_empty() {
-                        name.clone()
-                    } else {
-                        format!("{}/{name}", at.path)
-                    };
-                    at.children.push(Unit {
-                        path,
-                        ..Unit::default()
-                    });
-                    at.children.len() - 1
-                }
+                i
+            } else {
+                let path = if at.path.is_empty() {
+                    name.clone()
+                } else {
+                    format!("{}/{name}", at.path)
+                };
+                at.children.push(Unit {
+                    path,
+                    ..Unit::default()
+                });
+                at.children.len() - 1
             };
             at = &mut at.children[i];
         }
