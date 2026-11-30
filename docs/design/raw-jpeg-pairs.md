@@ -7,6 +7,15 @@ supersedes the Library note's L-C6 decision (B, a stack made at import,
 being built for it stops, and its reusable parts move here (section 4).
 The slices at the end wait for the owner's go.
 
+Updated 2026-11-30 (analysis, not decided): the network backup
+([network-backup.md](network-backup.md)) needs to know what a "copy of
+a photo" is when the photo is a pair. Section 6 now answers that,
+including the degrade step and whole-folder placement. Section 11
+covers duplicates, section 12 gathers one recommendation per question
+in a decision table, section 13 lists what the owner still has to
+choose, and section 0 records where the code stands. The sources for
+section 1 are now cited.
+
 ## In short
 
 - **A photo has files, each with a role:** the RAW is the **master**
@@ -30,23 +39,85 @@ The slices at the end wait for the owner's go.
 - **Export** renders the RAW by default, or copies the camera JPEG as is.
 - **Workflows:** the item is the photo; its files ride in its envelope;
   a node or an extractor says which file role it reads.
+- **Backup** (2026-11-30): copies are counted **per file**, and a
+  photo's level is the lowest level among the files its rule's contents
+  ask for. Degrading frees camera-file copies only where the rule no
+  longer needs them, and never touches an original on its own. A photo's
+  files are placed together: same folder, same support.
+
+## 0. Where the code stands (2026-11-30, `next`)
+
+| Part | State |
+|---|---|
+| Storage: `photo_files`, `FileRole`, `attach_file`, `detach_file`, `holds`, `photo_files_of` (`helios_vault::files`, SQLite migration, contract tests) | built |
+| Pair and Unpair with the merge rules (`helios_vault::pairs`), detection (`helios_library::pairs`, HEIF included), "Pair RAW+JPEG Files" (`library.files.pair`), one undo step each | built |
+| Health check `library.raw-jpeg-pairs`, offering to pair the pairs shown as two photos | built |
+| Pairing at every import (window, folder, node, automatic and rule imports), `Report::paired`; a file already a photo's file counts as known | built |
+| "Safe to format" asks `holds`: a card's JPEG of a paired photo counts as held, and is measured on its own copies | built |
+| Import window: one entry per pair with an "R+J" chip; "Raw only" / "JPEG only" as a type filter of the window (not a profile option) | built |
+| `pairs` profile option (`one_photo`, `raw_only`, `jpeg_only`), "left by choice" | not built |
+| Library badge, `roles` fact, `has:jpeg`, files list (slice 4) | not built |
+| Fast picture from the camera file, "Show Camera JPEG", the camera-look fit reading the camera file (slice 5) | not built |
+| Per-file trash, "Delete JPEG Files (Keep RAW)" (slice 7) | not built |
+| Export source `render` / `camera` (slice 8) | not built |
+| Files in the workflow envelope (slice 9) | not built (the envelope itself is pending) |
+
+Two gaps found in what is built, both for the backup:
+
+- **The camera file falls to the default rule.**
+  `helios_storage::strategy::photo_levels` measures every image of the
+  vault on its own. `rule_of_images` takes each image's rule from the
+  Library queries, and a camera file is not in the Library, so it gets
+  the last (default) rule, whatever rule its photo matches. A photo in
+  a "keep 3 copies" rule can have its JPEG measured against "keep 2".
+  The fix belongs to slice 6: a file's rule is its photo's rule.
+- **A pair can be split at import placement.** The import's overflow
+  to temp (`keep_folders_together`) guesses each file's virtual folder
+  on its own (`guess_folder`). The RAW is dated by its capture time,
+  and the JPEG by the signals a picture has, so near midnight the two
+  files can land in two folders. A folder that is too big is split
+  file by file, and so is every folder when `keep_folders_together` is
+  off: the RAW can go to the library folder and its JPEG to temp.
+  Pairing runs after the copy, so the photo is still one, but its files
+  sit in two places. The fix is in section 6, under "Whole folders".
 
 ## 1. What established applications do
 
 | Application | Model | Notes |
 |---|---|---|
 | Lightroom Classic | One photo, the JPEG a sidecar (default); a preference, "Treat JPEG files next to raw files as separate photos", makes two | The sidecar moves, renames and deletes with the raw; it cannot be edited or exported from the catalogue; the grid shows "CR3+JPG" |
-| Capture One | Two images; pairs can be stacked automatically at import, with a chosen file on top | Edits are per image; a stack is a grouping |
-| darktable | Two images, grouped at import when they share a base name; the import dialog can ignore JPEGs | Group leader shown collapsed; each image has its own history |
-| Photo Mechanic | One item for both files when "treat RAW+JPEG as a unit" is on | Tags, ratings, copies, renames and deletes apply to both files |
-| digiKam | Two items; "group by file name", by hand or at import | Grouping is a display relation |
-| Apple Photos | One asset with two resources; the JPEG is the original shown until "Use RAW as Original" | Delete removes both; exporting the unmodified original gives both files |
-| Google Photos | Keeps both uploads; how a pair shows varies by client | No editing model for the pair |
+| Capture One | Two images. "Pair RAWs and JPGs" in the import's naming only keeps one base name for both when renaming | Ratings, colour tags and keywords are not synchronised between the two; users hide JPEGs with a global filter. No native stacking of pairs found |
+| darktable | Two images, grouped at import when they share a base name; the import dialog can ignore JPEGs (all of them, lone ones included); a Lua filter "prefer raw over jpeg" ignores only paired JPEGs | Group leader shown collapsed; each image has its own history |
+| Photo Mechanic | One thumbnail for both files in its combined RAW+JPEG mode | Tags, ratings and deletes apply to both files (third-party description, not checked against the vendor's manual) |
+| digiKam | Two items; "Group Selected Files by Filename", by hand after import | No automatic grouping at import; the group puts the JPEG on top |
+| Apple Photos | One asset with two resources; the JPEG is the original until "Use RAW as Original" (Image menu, several photos at once since macOS 10.15.4) | One half cannot be deleted on its own; a file imported earlier is not paired with its twin later |
+| Google Photos | Keeps both uploads; how a pair shows varies by client | No editing model for the pair (not verified) |
+
+Sources (read 2026-11-30):
+[Lightroom Classic import preferences](https://helpx.adobe.com/si/lightroom-classic/help/file-import-formats-settings.html),
+[a JPEG imported in another session stays apart](https://community.adobe.com/t5/lightroom-classic/lr-classic-does-not-merge-raw-and-jpeg-while-importing/m-p/9915853),
+[Capture One, pairing RAW and JPG](https://support.captureone.com/hc/en-us/articles/30110560619165-Pairing-RAW-and-JPG-files-in-Capture-One)
+(refused to automated reading; summary from search excerpts),
+[Capture One users asking for a stack](https://support.captureone.com/hc/de/community/posts/7818395962653-any-way-to-stack-raw-jpg-pairs-or-filter-by-multiple-variables),
+[darktable import](https://docs.darktable.org/usermanual/4.6/en/module-reference/utility-modules/lighttable/import/),
+[darktable grouping](https://docs.darktable.org/usermanual/development/en/lighttable/digital-asset-management/grouping/),
+[darktable's import filters script](https://docs.darktable.org/lua/stable/lua.scripts.manual/scripts/official/import_filters),
+[Photo Mechanic's combined mode, described by a user](https://www.jmpeltier.com/raw-jpeg-workflow-solutions/),
+[digiKam: grouping by hand](https://mail.kde.org/pipermail/digikam-users/2023-May/034953.html),
+[digiKam: automatic grouping requested](https://bugs.kde.org/show_bug.cgi?id=510749),
+[Apple Photos: use a RAW file as the original](https://support.apple.com/en-kg/guide/photos/phtbb0eb4eb1/7.0/mac),
+[Apple Photos: pairs in Catalina, a user's note](https://discussions.apple.com/docs/DOC-250002461).
+Not verified: what Lightroom does with the sidecar on delete and
+export (the table repeats common knowledge), Photo Mechanic's own
+manual, and Google Photos. None of these applications has a backup
+model that knows about pairs: they copy files, so section 6 has no
+prior art to follow.
 
 Two families: **one object with several files** (Lightroom, Photo
 Mechanic, Apple Photos) and **two objects grouped** (Capture One,
 darktable, digiKam). The first is what users mean by "the photo"; the
-second keeps one file per object, which is Helios's identity model.
+second keeps one file per object (grouped, or not even that in Capture
+One), which is Helios's identity model.
 The design below takes the first while keeping the second's identity
 rule underneath: content ids stay per file, the photo groups them.
 
@@ -242,13 +313,146 @@ cloud service of JPEGs) does not show it.
 
 ## 6. Storage safety: backups and "safe to format"
 
-- A photo is **backed up** when every file is: the strategy's status for
-  a photo is the worst of its files' statuses; the per-photo badges and
-  `backup:` filters follow.
-- The backup job copies every file of each photo, not only the master.
-- "Safe to format": a card file counts as held when `holds` says so, so
-  a JPEG attached to a photo is held, and it must meet the strategy like
-  the RAW. Files left by the profile's choice are counted apart.
+Rewritten 2026-11-30 for the network backup (analysis, not decided).
+The network backup counts verified copies per class against a rule's
+levels, says what a rule's copies hold (full, raw only, JPEG only, low
+res), frees space by degrading (S4) and places whole folders (S7). Each
+of these has to say what it does with a photo that has two files.
+
+### 6.1 What a copy of a photo is
+
+**Copies are counted per file.** Each file of a photo (the master, the
+camera file, later variants and attachments) has its own locations,
+verified by its own content id, as every image has today. A rule's
+**contents** says which of a photo's files its levels ask for:
+
+| Contents | Files the level asks for | Other files |
+|---|---|---|
+| `full` (default) | every file of the photo | none |
+| `raw_only` | the master | the camera file and variants: no copy made, existing backup copies are surplus |
+| `jpeg_only` | the camera file; a photo with none, its master (a JPEG-only photo's master is its JPEG; a RAW-only photo has nothing else to copy) | the master of a pair: no copy made |
+| `low_res` | the `rendition:low` file | counts only toward a "kept for viewing" level (network-backup.md, section 6) |
+
+**A photo meets a level when every file the contents ask for meets
+it.** Its state is the lowest of those files' states. This is the
+earlier "worst of its files", limited to the files the rule asks for.
+The badges, the `backup:` filters and "safe to format" read that state.
+
+Options considered:
+
+- **A. Per file, the lowest wins (recommended).** Losing any one support
+  loses at most one copy of each file, so the photo's level drops by
+  one, exactly as for a one-file photo. Verification, `distinct_nodes`
+  and offline copies stay per image, as built.
+- **B. Per support: a support counts as one copy of the photo only when
+  it holds every asked file.** Stricter, and it makes restoring simple,
+  but a RAW on disks 1 and 2 with its JPEG on disks 3 and 4 counts as
+  zero copies, while it survives any one loss. It also needs a second
+  counting path beside the per-image one.
+- **C. The master only; the camera file follows if it can.** Simple,
+  but `full` would then mean nothing for the JPEG, and "safe to format"
+  could let a card go with a JPEG's only copy.
+
+**A file's rule is its photo's rule.** A camera file is not in the
+Library, so a Library query never matches it. `rule_of_images` has to
+map each file to its photo (`photo_of`) and take that photo's rule.
+Today the camera file falls to the default rule (section 0).
+
+**What a copy does not hold.** Edits, marks and versions are vault
+data, and the vault's own backup carries them across nodes
+(network-backup.md, section 7). A `raw_only` copy loses no edit. XMP
+sidecars travel with the file they sit beside, as today.
+
+**Restoring** a photo from a `raw_only` copy brings back its master.
+The camera-file row stays, and the files list shows that file as
+missing, so the photo is whole again once a copy of the JPEG turns up.
+
+### 6.2 Degrade: dropping the JPEG twin
+
+Network-backup.md's step (b) "drop the JPEG twin of a RAW+JPEG pair"
+needs a rule that says when the twin may go. If the contents are
+`full`, the camera file has to meet the minimum like the master, and
+dropping its extra copies is only step (a), surplus copies. Degrading
+means **asking for less than `full` under pressure**.
+
+- **A. Contents per level (recommended).** The minimum and the target
+  each carry their own contents, with `full` / `full` as the default. A
+  rule "target full, minimum raw only" lets step (b) free every backup
+  copy of the camera files, down to the minimum's contents, while the
+  target keeps asking for them when there is room. Nothing degrades
+  unless a rule says so, and the result is measured like every other
+  level.
+- **B. A per-rule switch `degrade: drop_camera`.** Under pressure, the
+  rule's contents fall to `raw_only`. This amounts to A with fewer
+  words, but the minimum the user sees is no longer the one applied.
+- **C. Always allowed.** Under pressure, any pair's camera copies may
+  go, whatever the rule. Simple, but `full` would stop being a promise.
+
+What degrade never does, whichever option is picked:
+
+- **It never deletes an original.** Degrading frees only Helios's own
+  copies under `Helios Backup/` (the backup note's deletion rule). It
+  never deletes the camera JPEG in the library folder. Deleting that
+  file is the user's "Delete JPEG Files (Keep RAW)…" (section 7). The
+  backup may at most *propose* it in the Decisions panel ("Free 41 GB:
+  delete the camera JPEGs of 6 200 photos whose rule asks for none"),
+  accepted as a batch and never `auto` (owner choice, section 13).
+- **It never removes the last copy of a file,** the same rule as "a
+  photo's last verified copy".
+- A JPEG-only or RAW-only photo has no twin, and step (b) passes it by.
+- Offline copies count as section 5 of the backup note says: an action
+  that relies on an offline node's copy waits in the Decisions panel.
+
+**The low-res rendition** (`rendition:low`, decided in the backup note,
+section 13) is a file of the photo with its own role. It is rendered
+from the master's current head. When the head changes, the rendition
+is out of date: it still counts for viewing, and the next backup run
+renders it again. When the master is offline, the display uses the
+rendition first, because it shows the edit, then the camera file, then
+the cached thumbnail.
+
+### 6.3 Placement and whole folders
+
+**The unit of placement is the photo, never a file.**
+
+- **At import (S7).** Pairs are found before placement: detection is
+  pure, over paths and EXIF. A pair gets one virtual folder, its
+  master's (the RAW's capture time), and `split` gets photos, not
+  files, as its units. Even with `keep_folders_together` off, a pair
+  then goes whole to the library folder or whole to temp. A folder too
+  big for any room is split between photos, never inside one.
+  Dual-slot cards in one import pair across sources, and the JPEG
+  follows the RAW's folder.
+- **Backup runs (S3).** The plan places a photo's asked files together:
+  the same support in the same run, under the same folder of
+  `Helios Backup/` (the master's library path; each file keeps its
+  name). A support short of room for the whole photo is skipped for
+  it, and the shortfall names the photo, never half of it. Counting
+  stays per file (6.1), so a pair that ended up split (an old copy, a
+  file restored by hand) is still counted right.
+- **Room** for a photo is the sum of the sizes of the files its
+  contents ask for.
+
+### 6.4 "Safe to format"
+
+A card file counts as held when `holds` says so (built). It is then
+measured against **what its photo's rule asks of its role**:
+
+- a file the contents ask for must meet the minimum, as today;
+- a file the contents do not ask for (the JPEG under `raw_only`) counts
+  as kept once its library copy is verified. The card's report adds "N
+  camera JPEGs kept in one copy only (rule: raw only)";
+- files left on the card by the import profile (`pairs: raw_only`) are
+  "left by choice": they never block, and are counted apart (section 4).
+
+### 6.5 What the backup needs from this note
+
+- `photo_of(file)` for the rule, and `files(photo)` for placement (both
+  built);
+- the contents enum in the rule, per level (S1's rule list gains a
+  field);
+- detection before the import's placement (`helios_library::pairs`
+  already is pure).
 
 ## 7. Delete, remove, trash
 
@@ -264,6 +468,15 @@ cloud service of JPEGs) does not show it.
 - **Delete RAW Files (Keep JPEG)…**: Unpair, then trash the RAWs; the
   question says the RAWs' edits go with them.
 - Trash is not a history step (as today); detaching through Unpair is.
+- **Backup copies of a deleted file** are not deleted with it. Once the
+  file belongs to no photo, its copies under `Helios Backup/` count for
+  no rule, so they are surplus, and the backup's step (a) frees them
+  under its own settings (`backup.surplus.delete`, `ask` by default).
+- **"Delete deletes both, or asks which"** (2026-11-30): Move to Trash
+  takes every file and does not ask which, as in Apple Photos and
+  Lightroom's sidecar model. Deleting one side has its own command, so
+  the common culling step ("drop the JPEGs") never goes through a
+  question on every delete.
 
 ## 8. Export
 
@@ -300,14 +513,56 @@ it is a JPEG with no edit, else rendered; the report counts each case.
   `library.import` takes `pairs`.
 - An agent addresses a photo by its id and a file by its role; a file's
   own id is there for reads, never needed to act.
+- As built, pairing is `library.files.pair` (with `exact` and `all`),
+  not `library.pairs.pair`; the names above are the plan's, and the
+  slices that remain follow the built name (`library.files.unpair`).
 
-## 11. Open questions (not decided)
+## 11. Duplicates
+
+Exact duplicates stay **per file**: a file whose content id the vault
+already has is a duplicate, whatever the photo (the import's `skip`,
+`keep`, `ask` policies and the Duplicates panel, as built). The pair
+adds these cases:
+
+| Case | Today | Recommended |
+|---|---|---|
+| A pair imported again, both files known | both counted known; the JPEG through `holds` (built) | as built; the Duplicates panel shows the pair as one line ("IMG_0003.CR2 + JPG") |
+| The RAW new, its JPEG known as a lone photo (imported alone earlier, a `jpeg_only` profile, a phone transfer) | two photos; the health check offers to pair them | as today: the merge chooses between marks, so it waits for the user's word (the health check now, the Decisions panel once it exists); never merged silently at import |
+| The JPEG new, its RAW known as a lone photo | same | same |
+| The camera JPEG and a later export of the photo | different contents, not duplicates | as today; a future look-alike finder must skip a photo's own files (a camera JPEG always looks like its RAW) |
+| One pair imported on two nodes | the same photo id on both (the master's content id), the same file ids | nothing to do: sync and the backup see one photo |
+| A pair on one node, its JPEG alone on another (`jpeg_only` profile there) | two photos (two masters) once the libraries meet | the cross-node duplicate step (backup note, B3 to B5) runs pair detection over what it brings together and offers the merge like the health check |
+
+The last case is the one re-key that can come from the network rather
+than from the user. Its merge is the same pure function as Pair
+(section 3), so a node needs nothing new to do it, only to offer it.
+
+## 12. Decision table (recommended answers, 2026-11-30)
+
+| Question | Options | Recommended |
+|---|---|---|
+| One photo or two | A one photo, several files; B two photos in a stack; C a choice per import profile | **A** (decided by the owner, 2026-11-14) |
+| Ratings, flags, labels, keywords | A on the photo, shared by construction; B per file, synchronised | **A** (decided with the model): nothing to sync |
+| Edits | A on the master, the JPEG read only (preview, camera view, look reference); B editable on either side | **A** (decided with the model) |
+| Delete | A Move to Trash takes every file, with separate commands for one side; B ask which on every delete | **A** (section 7) |
+| Export | A `render` (default) or `camera` as is; B render only; C also `original` (the master's bytes) | **A**; `original` later, when someone asks for it |
+| Diagram inputs | A the photo is the item and its files ride in the envelope; B one item per file, with split and join nodes | **A** (section 9): nodes and extractors declare the role they read |
+| What a copy of a photo is | A per file, the lowest of the asked files; B per support holding every file; C the master only | **A** (6.1), with the file's rule taken from its photo |
+| Copy contents | `full`, `raw_only`, `jpeg_only`, `low_res`, per rule (backup note) or per level | **per level**, `full` / `full` by default (6.2) |
+| Degrade: drop the JPEG twin | A down to the minimum's contents; B a per-rule switch; C always allowed | **A**; backup copies only, never an original |
+| The original JPEG under pressure | A never touched by the backup; B proposed in the Decisions panel; C deleted `auto` | **B**, never `auto` (owner choice) |
+| Placement and whole folders | A the photo is the unit, one folder, one support; B files placed on their own | **A** (6.3) |
+| Duplicates | per file, plus the merge offered for half-known pairs | as in section 11 |
+
+## 13. Open questions (not decided)
+
+Kept from 2026-11-14:
 
 1. Lightroom's "treat as separate photos" as a fourth profile choice
    (two photos, nothing linked). Recommended: not offered at first; Unpair
    covers the need.
 2. The one-time merge of existing pairs: offered by the health check
-   (recommended), or run on its own at the upgrade.
+   (recommended, built that way), or run on its own at the upgrade.
 3. The JPEG's hidden versions after a merge: kept for Unpair
    (recommended), or offered as heads of the photo.
 4. Variants (several JPEGs per RAW) in the grid: only in the files list
@@ -315,7 +570,25 @@ it is a JPEG with no edit, else rendered; the report counts each case.
 5. Metadata written back (sidecars, L14): to the RAW's sidecar only, or
    also into the JPEG.
 
-## 12. Slices
+Added 2026-11-30, for the backup:
+
+6. **Where copy contents live:** A per rule, as the backup note says;
+   B per level, the minimum and the target each with their own
+   (recommended, it is what makes degrading measurable).
+7. **The original camera JPEG when space runs short:** A never touched
+   by the backup, only the user deletes it; B proposed as a batch
+   decision in the Decisions panel, never `auto` (recommended); C
+   deleted `auto` when the rule's minimum asks for raw only.
+8. **Counting a pair's copies:** A per file, the lowest wins
+   (recommended); B a support counts only when it holds every asked file.
+9. **A JPEG-only photo under `raw_only`:** A its JPEG master is copied,
+   because it is the only original (recommended); B it counts as backed
+   up with no copy.
+10. **The display order for an offline master:** A the low-res rendition
+    (it shows the edit) before the camera JPEG (recommended); B the
+    camera JPEG first (sharper, but without the edit).
+
+## 14. Slices
 
 Each slice is one PR, with its node command and its tests.
 
@@ -358,10 +631,28 @@ Each slice is one PR, with its node command and its tests.
    the camera file, the offline case, "Show Camera JPEG", Compare's
    pair; the camera-look fit reads the camera file. Tests: the source
    choice as a unit test; a snapshot of the toggle; the fit's input pick.
-6. **Backups and "safe to format".** `holds` in card safety, per-photo
-   status as the worst file, the job copying every file. Tests: a card
-   fixture with a pair (JPEG short makes it unsafe), a profile choice
-   leaving JPEGs, the backup job's copied list.
+6. **Backups and "safe to format".** Split on 2026-11-30 to follow the
+   backup note's slices (section 6):
+   - **6a, a file's rule is its photo's** (a fix, no choice needed):
+     `rule_of_images` maps a camera file to its photo's rule; a photo's
+     state is the lowest among its files. Tests: a pair under a
+     stricter rule than the default, its JPEG measured against it; a
+     card with a pair whose JPEG is short stays unsafe. *`holds` in card
+     safety: built.*
+   - **6b, a pair placed whole at import** (a fix): detection before
+     the overflow split, one virtual folder per pair (the master's),
+     the photo as `split`'s unit. Tests: a pair across midnight, a
+     folder too big for any room, `keep_folders_together` off.
+   - **6c, copy contents** (with backup S1's rules, after question 6):
+     the contents enum, per level, in the rule; placement asking only
+     for the asked files, together on one support. Tests: `full`,
+     `raw_only`, `jpeg_only` on a pair, a JPEG-only and a RAW-only
+     photo; a support short for the whole photo skipped.
+   - **6d, degrade by the JPEG twin** (with backup S4, after questions 6
+     and 7): step (b) freeing camera copies down to the minimum's
+     contents; the batch proposal for originals once the Decisions
+     panel exists (S5). Tests: no degrade under `full` / `full`; never
+     the last copy; an offline copy asking.
 7. **Per-file trash.** `roles` on the trash job, the two commands, the
    restore re-attaching. Tests: the `Bin` folder fixture, the job
    replayed after a kill, refusals.
@@ -371,3 +662,8 @@ Each slice is one PR, with its node command and its tests.
    nodes and extractors, once the diagram-items envelope exists. Tests:
    a run over a pair reading each role; the extractor cache keyed by
    file.
+
+**Order (2026-11-30, recommended).** 6a and 6b first: they are fixes to
+what is built and wait for no answer. 6c goes with the backup's rule
+list (S1), and 6d with S4. Slices 3 (the profile option), 4, 5, 7 and 8
+follow in the Library's queue, and 9 waits for the diagram envelope.

@@ -675,6 +675,18 @@ driver, not a rewrite.
   camera's JPEG or HEIF is its rendering); marks, albums and edits
   belong to the photo; delete, backups and "safe to format" count every
   file. Slices pending the owner's go.
+  (2026-11-30, analysis, not decided) **RAW+JPEG pairs in the network
+  backup** (docs/design/raw-jpeg-pairs.md, section 6): copies counted
+  per file, a photo's level the lowest among the files its rule's
+  contents ask for, a camera file measured against its photo's rule;
+  copy contents (full, raw only, JPEG only, low res) per level, so
+  that degrading drops JPEG twins only down to the minimum's contents
+  and never an original; a pair placed whole (one folder, one support)
+  at import and in backup runs; duplicates per file, with the merge
+  offered for half-known pairs. Two fixes to what is built come first
+  (a camera file falls to the default rule; an import's overflow can
+  split a pair). The owner's choices are listed in the note's
+  section 13.
 
 **Sync model.** (2026-10-10) Take git's *model* rather than git itself:
 content-addressed objects, a DAG of versions, refs, offline replicas,
