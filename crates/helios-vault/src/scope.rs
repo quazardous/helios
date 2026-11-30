@@ -364,6 +364,12 @@ pub const SCOPES: &[Entry] = &[
         NODE,
         "a scan cache of this node's files by absolute path; the next scan rebuilds it",
     ),
+    ns(
+        "library/vfolders/state",
+        Library,
+        VAULT,
+        "whether the virtual folder tree was seeded with the photos held before it",
+    ),
     // The namespaces made at run time.
     family(
         "extract/",
