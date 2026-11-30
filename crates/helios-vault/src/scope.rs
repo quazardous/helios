@@ -238,6 +238,12 @@ pub const SCOPES: &[Entry] = &[
     ),
     ns("storage/strategies", Library, VAULT, "the backup rules"),
     ns(
+        "storage/node_placement",
+        Library,
+        VAULT,
+        "each node's placement preference for copies",
+    ),
+    ns(
         "import/accounts",
         Library,
         VAULT,
@@ -626,6 +632,8 @@ mod tests {
             "calibration/defaults",
             "look/defaults",
             "library/cull",
+            // Written through the library exchange's transaction (`tx.set`).
+            "storage/node_placement",
         ];
         let found = namespaces_in_code();
         // The guard reads something: a scan that finds nothing proves nothing.

@@ -454,6 +454,20 @@ pub trait Store: Send {
     /// Records a change; returns its sequence number.
     fn add_audit(&mut self, entry: &AuditEntry) -> Result<u64, String>;
     fn audit(&self, id: &ImageId) -> Result<Vec<AuditEntry>, String>;
+    /// At most `limit` recorded changes of every image whose sequence is
+    /// above `after`, in sequence order: what replication reads to publish
+    /// the fields changed since it last did. This default reads each
+    /// image's audit in turn; a store backed by a database answers in one
+    /// statement.
+    fn audit_after(&self, after: u64, limit: usize) -> Result<Vec<AuditEntry>, String> {
+        let mut out = Vec::new();
+        for image in self.images()? {
+            out.extend(self.audit(&image.id)?.into_iter().filter(|e| e.seq > after));
+        }
+        out.sort_by_key(|e| e.seq);
+        out.truncate(limit);
+        Ok(out)
+    }
 
     /// Keeps a version; false if it was already kept (same id).
     fn put_version(&mut self, version: &Version) -> Result<bool, String>;
@@ -1513,6 +1527,16 @@ impl Store for MemoryStore {
             .collect())
     }
 
+    fn audit_after(&self, after: u64, limit: usize) -> Result<Vec<AuditEntry>, String> {
+        Ok(self
+            .audit
+            .iter()
+            .filter(|e| e.seq > after)
+            .take(limit)
+            .cloned()
+            .collect())
+    }
+
     fn put_version(&mut self, version: &Version) -> Result<bool, String> {
         if self.versions.contains_key(&version.id) {
             return Ok(false);
@@ -1823,6 +1847,12 @@ impl<S: Store> Vault<S> {
 
     pub fn images(&self) -> Result<Vec<Image>, String> {
         self.read(Store::images)
+    }
+
+    /// At most `limit` recorded field changes above the sequence `after`,
+    /// in order ([`Store::audit_after`]).
+    pub fn audit_after(&self, after: u64, limit: usize) -> Result<Vec<AuditEntry>, String> {
+        self.read(|s| s.audit_after(after, limit))
     }
 
     /// An image's locations: one store query, counted in [`Vault::reads`].

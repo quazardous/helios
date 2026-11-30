@@ -2335,6 +2335,66 @@ impl Store for SqliteStore {
             .collect()
     }
 
+    fn audit_after(&self, after: u64, limit: usize) -> Result<Vec<AuditEntry>, String> {
+        type Raw = (
+            i64,
+            i64,
+            String,
+            Option<i64>,
+            String,
+            String,
+            Option<String>,
+            Option<String>,
+        );
+        let mut statement = self
+            .db
+            .prepare(
+                "SELECT seq, at, who, job, image, field, old, new FROM audit \
+                 WHERE seq > ?1 ORDER BY seq LIMIT ?2",
+            )
+            .map_err(err)?;
+        let rows = statement
+            .query_map(
+                params![
+                    i64::try_from(after).unwrap_or(i64::MAX),
+                    i64::try_from(limit).unwrap_or(i64::MAX)
+                ],
+                |r| {
+                    Ok((
+                        r.get(0)?,
+                        r.get(1)?,
+                        r.get(2)?,
+                        r.get(3)?,
+                        r.get(4)?,
+                        r.get(5)?,
+                        r.get(6)?,
+                        r.get(7)?,
+                    ))
+                },
+            )
+            .map_err(err)?
+            .collect::<Result<Vec<Raw>, _>>()
+            .map_err(err)?;
+        let json = |t: Option<String>| {
+            t.map(|t| serde_json::from_str(&t).map_err(|e: serde_json::Error| e.to_string()))
+                .transpose()
+        };
+        rows.into_iter()
+            .map(|(seq, at, who, job, image, field, old, new)| {
+                Ok(AuditEntry {
+                    seq: seq as u64,
+                    at: at as u64,
+                    who,
+                    job: job.map(|j| j as u64),
+                    image: ImageId::from_hex(&image)?,
+                    field,
+                    old: json(old)?,
+                    new: json(new)?,
+                })
+            })
+            .collect()
+    }
+
     fn put_version(&mut self, v: &Version) -> Result<bool, String> {
         self.writable()?;
         let parents: Vec<String> = v.parents.iter().map(VersionId::hex).collect();

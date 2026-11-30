@@ -42,6 +42,7 @@ pub fn check<S: Store>(make: impl Fn() -> S) {
     queries_sort_by_every_order_in_one_query(make());
     tags_are_a_free_set(make());
     commands_skip_unchanged_values_coalesce_and_audit(make());
+    the_audit_reads_after_a_sequence_in_order(make());
     cursors_cost_one_query_and_report_deltas(make());
     library_rows_come_with_their_locations_and_moves_show_in_deltas(make());
     versions_are_content_addressed_and_heads_follow_forks_and_merges(make());
@@ -1244,6 +1245,9 @@ impl<S: Store> Store for FailingAudit<S> {
     fn audit(&self, id: &ImageId) -> Result<Vec<crate::AuditEntry>, String> {
         self.0.audit(id)
     }
+    fn audit_after(&self, after: u64, limit: usize) -> Result<Vec<crate::AuditEntry>, String> {
+        self.0.audit_after(after, limit)
+    }
     fn put_version(&mut self, version: &crate::Version) -> Result<bool, String> {
         self.0.put_version(version)
     }
@@ -1279,6 +1283,31 @@ impl<S: Store> Store for FailingAudit<S> {
     fn rollback(&mut self) -> Result<(), String> {
         self.0.rollback()
     }
+}
+
+/// Replication reads the changes of every image above its cursor, in
+/// order and in pages (`Store::audit_after`).
+fn the_audit_reads_after_a_sequence_in_order<S: Store>(s: S) {
+    let v = Vault::new(with_images(s, 2));
+    let (a, b) = (image(1).id, image(2).id);
+    v.apply(&[Command::set(a, "rating", json!(1))], "user", None, 1)
+        .unwrap();
+    v.apply(&[Command::set(b, "rating", json!(2))], "user", None, 2)
+        .unwrap();
+    v.apply(&[Command::set(a, "rating", json!(3))], "user", None, 3)
+        .unwrap();
+    let all = v.audit_after(0, 10).unwrap();
+    assert_eq!(all.len(), 3);
+    assert!(all.windows(2).all(|w| w[0].seq < w[1].seq), "{all:?}");
+    assert_eq!(
+        all.iter().map(|e| e.image).collect::<Vec<_>>(),
+        vec![a, b, a]
+    );
+    let page = v.audit_after(all[0].seq, 1).unwrap();
+    assert_eq!(page.len(), 1);
+    assert_eq!(page[0].seq, all[1].seq);
+    assert_eq!(page[0].new, Some(json!(2)));
+    assert!(v.audit_after(all[2].seq, 10).unwrap().is_empty());
 }
 
 fn a_batch_failing_at_its_audit_row_leaves_nothing<S: Store>(s: S) {
