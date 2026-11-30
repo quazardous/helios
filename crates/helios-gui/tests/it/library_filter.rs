@@ -2939,7 +2939,9 @@ fn the_sources_fold_by_keyboard_and_keep_one_choice_per_section() {
     assert!(h.query_by_label("Dog, 1").is_none(), "folded again");
 
     // A folder and a keyword chosen together: both scopes hold, each
-    // row highlighted in its section.
+    // row highlighted in its mode. The explorer shows one mode at a time
+    // (#5593 V2, `docs/design/library.md`, "V2, the explorer"): the
+    // keyword is chosen once the switch is back on Keywords.
     h.get_by_label("Physical").click();
     settle(&mut h, &mut persist, 4.0);
     let top = root.to_string_lossy().into_owned();
@@ -2949,14 +2951,19 @@ fn the_sources_fold_by_keyboard_and_keep_one_choice_per_section() {
     // technology does, not at its centre, which may lie past the bar.
     h.get_by_label(&folder).click_accesskit();
     settle(&mut h, &mut persist, 5.0);
-    h.get_by_label("sea, 1").click();
+    h.get_by_label("Keywords").click();
     settle(&mut h, &mut persist, 6.0);
+    h.get_by_label("sea, 1").click();
+    settle(&mut h, &mut persist, 7.0);
     assert_eq!(h.state().library().folder(), Some(top.clone()));
     assert_eq!(h.state().library().keyword().as_deref(), Some("sea"));
     assert_eq!(grid(&h), ["a.jpg"]);
-    assert!(selected(&h, &folder), "the folder stays highlighted");
-    assert!(selected(&h, "sea, 1"), "beside the keyword");
+    assert!(selected(&h, "sea, 1"), "the keyword highlighted");
     assert!(!selected(&h, "Animals, 1"));
+    h.get_by_label("Physical").click();
+    settle(&mut h, &mut persist, 8.0);
+    assert!(selected(&h, &folder), "the folder stays highlighted");
+    assert_eq!(h.state().library().keyword().as_deref(), Some("sea"));
     drop((h, persist));
     let _ = std::fs::remove_dir_all(&root);
 }
