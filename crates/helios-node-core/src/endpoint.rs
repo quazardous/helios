@@ -151,6 +151,7 @@ pub fn specs() -> Vec<CommandSpec> {
         .chain(reads::specs())
         .chain(workshops::specs())
         .chain(nodes::specs())
+        .chain(crate::shared::original_specs())
         .collect()
 }
 
@@ -175,6 +176,7 @@ pub fn command<S: Store>(
         s.id == id
             && s.id != library::IMPORT
             && s.id != library::AGAIN
+            && s.id != crate::shared::ORIGINAL_FETCH
             && !cursor::handles(s.id.as_str())
             && !promises::handles(s.id.as_str())
     }) else {
@@ -258,6 +260,9 @@ pub struct VaultService<S: Store> {
     windows: Option<Arc<dyn WindowCommands>>,
     cursors: cursor::Cursors,
     promises: Arc<promises::Promises<S>>,
+    /// The folder of the originals fetched from other nodes
+    /// (`library.original.fetch`), when this node keeps them.
+    originals: Option<PathBuf>,
 }
 
 impl<S: Store + 'static> VaultService<S> {
@@ -276,7 +281,16 @@ impl<S: Store + 'static> VaultService<S> {
             instance: instance.into(),
             windows: None,
             cursors: cursor::Cursors::default(),
+            originals: None,
         }
+    }
+
+    /// Keeps the originals fetched from other nodes in `dir`
+    /// (`library.original.fetch`, `crate::shared::Originals`).
+    #[must_use]
+    pub fn with_originals(mut self, dir: PathBuf) -> Self {
+        self.originals = Some(dir);
+        self
     }
 
     /// Answers the promise commands with `promises`, the node's (with the
@@ -409,6 +423,15 @@ impl<S: Store + Send + 'static> VaultService<S> {
 
     fn run(&self, id: &str, params: &Value, call: &Call) -> Result<Value, String> {
         let origin = origin_of(params).to_string();
+        // A photo's original brought here, as a job of the node's.
+        if id == crate::shared::ORIGINAL_FETCH {
+            return crate::shared::fetch_original(
+                &self.vault,
+                &self.jobs,
+                self.originals.as_deref(),
+                params,
+            );
+        }
         // An import of the history run again is that import, as asked now.
         let (again, expanded);
         let params = if id == library::AGAIN {

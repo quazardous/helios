@@ -1594,6 +1594,9 @@ gui-recent-filters-smart 52b24d21f2b7d415
 gui-recent-filters-title 3ad85b9fbf46be65
 gui-recording-saved a76310c7e51efad9
 gui-recording-stopped 2162a30bfb25f825
+gui-remote-fetching 16edb089ca26812b
+gui-remote-fetching-percent 8d6c19eb333f3f43
+gui-remote-offline 754b1011de88354d
 gui-reset-about a8a87f824d25e725
 gui-reset-cancel 9ebf86135303b361
 gui-reset-cancel-verb 68010cc9002a2716
@@ -2644,6 +2647,8 @@ setting-library-double-click-choice-primary 7af42ffd6cdc6b01
 setting-library-double-click-choice-same-window b2aa172ccf182106
 setting-library-double-click.description 86dc3c13ac4fd444
 setting-library-double-click.label 492606fa9eed8b22
+setting-library-remote-cache-max.description 9348a385a5745ee7
+setting-library-remote-cache-max.label d45d2f13738b44c0
 setting-notifications-jobs.description 6cba8e76fe09f324
 setting-notifications-jobs.label fffc31760e483d40
 setting-project-decisions-mode-choice-ai-assisted d73d5e707a83f33c

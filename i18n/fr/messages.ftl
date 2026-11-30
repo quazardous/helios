@@ -3436,3 +3436,6 @@ gui-zen-panel = Zen : { $panel }
 gui-zen-centre = Zen : centre
 
 gui-settings-agent-privacy = Données privées des agents
+gui-remote-fetching = Récupération depuis { $node }…
+gui-remote-fetching-percent = Récupération depuis { $node }… { $percent } %
+gui-remote-offline = Sur { $node }, hors ligne

@@ -2445,6 +2445,12 @@ gui-recording-saved = recording saved to { $path }
 
 gui-recording-stopped = recording stopped: { $error }
 
+gui-remote-fetching = Fetching from { $node }…
+
+gui-remote-fetching-percent = Fetching from { $node }… { $percent }%
+
+gui-remote-offline = On { $node }, offline
+
 gui-reset-about = Reset Helios as on its first launch: its settings, workspaces, catalogue, caches and logs are put aside in a dated backup folder (the caches are removed). Photos and their sidecars are never touched, wherever they are.
 
 gui-reset-cancel = Leave the reset?

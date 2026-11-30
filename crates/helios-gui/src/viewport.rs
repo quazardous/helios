@@ -338,8 +338,30 @@ pub struct Viewport {
     /// An image being opened: drawn from its large thumbnail until its
     /// render lands.
     stand_in: Option<StandIn>,
+    /// What the image being opened waits on, drawn over its stand-in
+    /// ([`Viewport::set_notice`]): its original fetched from another
+    /// node, or that node offline.
+    notice: Option<Notice>,
     pub stats: Arc<Stats>,
 }
+
+/// A state of the image being opened, drawn over its large thumbnail as
+/// an icon of the registry, its words (`name`) its accessible name and
+/// tooltip: never a popup.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Notice {
+    /// An icon of egui-pop's registry (`phosphor:cloud-slash`).
+    pub icon: &'static str,
+    /// What it says, in words: "Fetching from cloudy… 42%".
+    pub name: String,
+    /// How far the work is, drawn as a bar under the icon; none: no bar.
+    pub fraction: Option<f32>,
+    /// The thumbnail behind it greyed (the photo cannot be opened now).
+    pub greyed: bool,
+}
+
+/// The name the viewport's notice is reached by (its icon's rect).
+pub const NOTICE_TARGET: &str = "viewport.notice";
 
 /// The large thumbnail (the cache's 1024 px entry) drawn for an image
 /// being opened, scaled to fit, until the render of what the viewport
@@ -410,6 +432,7 @@ impl Viewport {
             gpu,
             leave: false,
             stand_in: None,
+            notice: None,
             stats,
         }
     }
@@ -428,6 +451,7 @@ impl Viewport {
         if let Some(s) = &mut self.stand_in {
             s.sourced = true;
         }
+        self.notice = None;
         self.edited = Some(Edited {
             graph,
             node,
@@ -962,6 +986,19 @@ impl Viewport {
             texture: None,
             sourced: false,
         });
+        self.notice = None;
+    }
+
+    /// What the image being opened waits on, over its stand-in; `None`
+    /// takes it away. Given an image ([`Viewport::set_source`]) or another
+    /// opening ([`Viewport::await_stand_in`]), it goes.
+    pub fn set_notice(&mut self, notice: Option<Notice>) {
+        self.notice = notice;
+    }
+
+    /// The notice drawn over the image being opened, if any.
+    pub fn notice(&self) -> Option<&Notice> {
+        self.notice.as_ref()
     }
 
     /// Whether an image being opened is not shown yet: selected, its
@@ -1185,15 +1222,48 @@ impl Viewport {
         let at = egui::Rect::from_center_size(rect.center(), egui::vec2(w, h) * scale);
         let painter = ui.painter_at(rect);
         painter.rect_filled(rect, 0.0, ui.visuals().extreme_bg_color);
+        // Greyed when it cannot be opened now, as an offline photo's cell.
+        let tint = if self.notice.as_ref().is_some_and(|n| n.greyed) {
+            egui::Color32::from_gray(96)
+        } else {
+            egui::Color32::WHITE
+        };
         painter.image(
             texture.id(),
             at,
             egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)),
-            egui::Color32::WHITE,
+            tint,
         );
         crate::name_rect(ui.ctx(), "viewport.stand-in", at);
         // Its render comes on the render threads: look again.
         ui.ctx().request_repaint();
+    }
+
+    /// Draws the notice of the image being opened, centred over `rect`:
+    /// its icon, named by its words (accessible name and tooltip), and its
+    /// bar while the work says how far it is.
+    fn draw_notice(&self, ui: &mut Ui, rect: egui::Rect) {
+        use egui_pop::core::icon::{Icon, IconWidget, Size};
+        let Some(n) = &self.notice else { return };
+        let icon = egui_pop::core::icon::registry::resolve(n.icon, "viewport notice")
+            .unwrap_or(Icon::Warning);
+        let room = egui::Rect::from_center_size(rect.center(), egui::vec2(240.0, 96.0));
+        ui.scope_builder(
+            egui::UiBuilder::new()
+                .max_rect(room)
+                .layout(egui::Layout::top_down(egui::Align::Center)),
+            |ui| {
+                let r = ui.add(IconWidget::new(icon).size(Size::Panel).label(&n.name));
+                crate::name_rect(ui.ctx(), NOTICE_TARGET, r.rect);
+                if let Some(f) = n.fraction {
+                    helios_ui::progress(ui, helios_ui::Progress::Row, &n.name, Some(f));
+                }
+            },
+        );
+        if n.fraction.is_some() {
+            ui.ctx()
+                .request_repaint_after(std::time::Duration::from_millis(100));
+        }
     }
 
     /// Declares the image's areas to egui-pop's area registry
@@ -1348,7 +1418,8 @@ impl Viewport {
         let rect = out.response.rect;
         crate::name_rect(ui.ctx(), "viewport.display", rect);
         self.draw_stand_in(ui, rect);
-        if self.edited.is_none() && self.stand_in().is_none() {
+        self.draw_notice(ui, rect);
+        if self.edited.is_none() && self.stand_in().is_none() && self.notice.is_none() {
             // Centred over the display, as the kit's secondary text.
             let text = crate::i18n::text(
                 ui.ctx(),

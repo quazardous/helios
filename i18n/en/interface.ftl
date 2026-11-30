@@ -236,6 +236,10 @@ setting-library-double-click-choice-primary = primary
 
 setting-library-double-click-choice-same-window = same_window
 
+setting-library-remote-cache-max =
+    .description = Disk space the originals fetched from other nodes (.helios/originals beside the catalogue) may use before evicting the ones opened least recently.
+    .label = Originals from other nodes
+
 setting-notifications-jobs =
     .description = Shows a desktop notification when a long job (an export, a batch, an import, a backup, a health check) finishes or fails while no Helios window has the focus, whoever started it.
     .label = Notify when a long job ends

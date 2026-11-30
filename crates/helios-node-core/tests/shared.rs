@@ -371,6 +371,75 @@ fn a_full_size_open_fetches_the_original_once_then_reads_the_cache() {
 }
 
 #[test]
+fn the_original_fetch_command_runs_as_a_node_job_and_says_its_node_offline() {
+    use helios_core::jobs;
+    let mut pair = Pair::new(true);
+    let ids = pair.nas_imports(&[("a.cr3", b"the original of photo a")]);
+    pair.sync().unwrap();
+    let bus = Arc::new(helios_core::Bus::new());
+    let node_jobs = jobs::Jobs::new(bus.clone());
+    let dir = pair.dir.join("pc-originals");
+    let photo = ids[0].hex();
+    let fetch = |pc: &Vault<MemoryStore>, params: serde_json::Value| {
+        shared::fetch_original(pc, &node_jobs, Some(&dir), &params)
+    };
+
+    // Asked where it is first: on the NAS, reached.
+    let plan = fetch(&pair.pc, json!({ "photo": photo, "plan": true })).unwrap();
+    assert_eq!(
+        (&plan["here"], &plan["node"], &plan["online"]),
+        (&json!(false), &json!("nas"), &json!(true))
+    );
+    assert!(bus.since(0).is_empty(), "a plan starts no job");
+
+    // Fetched as the node's job, its progress the bytes.
+    let answer = fetch(&pair.pc, json!({ "photo": photo, "cache_max": 1.0 })).unwrap();
+    let file = std::path::PathBuf::from(answer["path"].as_str().unwrap());
+    assert!(file.starts_with(&dir), "{}", file.display());
+    assert_eq!(std::fs::read(&file).unwrap(), b"the original of photo a");
+    let events = bus.since(0);
+    let job = shared::original_job(&photo);
+    let of_job: Vec<_> = events
+        .iter()
+        .filter(|e| e.payload["id"] == job.as_str())
+        .collect();
+    assert_eq!(of_job.first().map(|e| e.kind), Some(jobs::STARTED));
+    assert_eq!(of_job[0].payload["kind"], shared::ORIGINAL_JOB);
+    assert_eq!(of_job.last().map(|e| e.kind), Some(jobs::FINISHED));
+    let last = of_job
+        .iter()
+        .rev()
+        .find(|e| e.kind == jobs::PROGRESS)
+        .unwrap();
+    assert_eq!(
+        (&last.payload["done"], &last.payload["total"]),
+        (&json!(23), &json!(23))
+    );
+
+    // Cached: answered at once, no job.
+    let seen = bus.last_seq();
+    let again = fetch(&pair.pc, json!({ "photo": photo })).unwrap();
+    assert_eq!(again["path"], answer["path"]);
+    assert_eq!(bus.last_seq(), seen);
+
+    // Not cached and the NAS down: its node named offline, nothing fetched.
+    std::fs::remove_file(&file).unwrap();
+    pair.stop();
+    assert!(pair.sync().is_err());
+    let offline = fetch(&pair.pc, json!({ "photo": photo })).unwrap();
+    assert_eq!(
+        (&offline["offline"], &offline["node"]),
+        (&json!(true), &json!("nas"))
+    );
+    assert!(!file.exists());
+
+    // A node keeping no originals refuses.
+    assert!(
+        shared::fetch_original(&pair.pc, &node_jobs, None, &json!({ "photo": photo })).is_err()
+    );
+}
+
+#[test]
 fn the_originals_cache_evicts_the_least_recently_used_past_its_limit() {
     let pair = Pair::new(true);
     let ids = pair.nas_imports(&[("a.cr3", b"aaaaaaaaaa"), ("b.cr3", b"bbbbbbbbbb")]);

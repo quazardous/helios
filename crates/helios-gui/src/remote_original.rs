@@ -1,0 +1,362 @@
+//! Opening a photo whose file is on another node, full size (the loupe,
+//! the darkroom): its original is brought here by the node
+//! (`library.original.fetch`, `helios_node_core::shared`: a copy at
+//! hand, the cached original, or the other node's over the object link),
+//! then opened as any other. The desktop asks its node's client and
+//! follows the node's job; it never opens the vault.
+//!
+//! - **While it comes**, the viewport draws its large thumbnail with the
+//!   [`FETCHING_ICON`] and a bar over it, named "Fetching from cloudy…
+//!   42%" (accessible name and tooltip). The fetch is the node's job
+//!   ([`JOB_KIND`], `helios_core::jobs`): the status bar's Activity
+//!   shows it. Nothing pops up.
+//! - **Its node offline**, the thumbnail is greyed under the
+//!   [`OFFLINE_ICON`] (a struck cloud: a node, not a disk unplugged),
+//!   named "On cloudy, offline".
+//! - **The cache's limit** is the [`CACHE_MAX`] setting (GB), read as
+//!   each fetch starts and passed to the node.
+//!
+//! The fetch goes through [`OriginalSource`], so a test hands a source of
+//! its own; the desktop's is [`NodeSource`].
+
+use std::path::PathBuf;
+use std::sync::Arc;
+use std::sync::mpsc::{Receiver, TryRecvError};
+use std::time::Duration;
+
+use egui_pop::api::jobs::JobsService;
+use helios_core::Message;
+use helios_inspect::client::Client;
+use helios_node_core::shared::{ORIGINAL_FETCH, original_job};
+use helios_vault::ImageId;
+use serde_json::{Value, json};
+
+use crate::viewport::Notice;
+
+/// The icon over a photo whose original is being fetched from its node.
+pub const FETCHING_ICON: &str = "phosphor:cloud-arrow-down";
+/// The icon over a photo whose node is offline: a struck cloud.
+pub const OFFLINE_ICON: &str = "phosphor:cloud-slash";
+/// The setting that limits the originals fetched (GB).
+pub const CACHE_MAX: &str = helios_node_core::shared::CACHE_MAX;
+/// The kind of the node's job a fetch reports as.
+pub const JOB_KIND: &str = helios_node_core::shared::ORIGINAL_JOB;
+
+/// Where a photo's original comes from: the seam the node's client
+/// fills ([`NodeSource`]) and a test's source stands in for. It is
+/// asked on the fetch's thread.
+pub trait OriginalSource: Send + Sync {
+    /// The name of the node holding `photo`, when it is on another one.
+    fn node(&self, photo: &ImageId) -> Option<String>;
+
+    /// The file to open `photo` from, `progress` told the bytes come and
+    /// the file's size; `on <node>, offline` when its node is not reached.
+    ///
+    /// # Errors
+    /// As `library.original.fetch`.
+    fn original(
+        &self,
+        photo: &ImageId,
+        progress: &mut dyn FnMut(u64, u64),
+    ) -> Result<PathBuf, String>;
+}
+
+/// The desktop's source: its node, asked through its client
+/// (`library.original.fetch`), the node's job read from egui-pop's jobs
+/// centre for the progress (the centre is the desktop's one listener of
+/// the job facts; the fetch subscribes to no bus).
+pub struct NodeSource {
+    node: Arc<Client>,
+    jobs: Option<Arc<JobsService>>,
+    cache_max: f64,
+}
+
+impl NodeSource {
+    /// The originals the node behind `node` brings, its job's progress
+    /// read from the jobs centre `jobs` (none: no progress said), its
+    /// cache limited to `cache_max` GB.
+    pub fn new(node: Arc<Client>, jobs: Option<Arc<JobsService>>, cache_max: f64) -> Self {
+        Self {
+            node,
+            jobs,
+            cache_max,
+        }
+    }
+}
+
+/// The file `library.original.fetch` answered, or its node offline.
+fn fetched(answer: &Value) -> Result<PathBuf, String> {
+    if answer["offline"] == true {
+        let node = answer["node"].as_str().unwrap_or("?");
+        return Err(format!("on {node}, offline"));
+    }
+    answer["path"]
+        .as_str()
+        .map(PathBuf::from)
+        .ok_or_else(|| format!("`{ORIGINAL_FETCH}` answered no file"))
+}
+
+impl OriginalSource for NodeSource {
+    fn node(&self, photo: &ImageId) -> Option<String> {
+        let answer = self
+            .node
+            .request(
+                ORIGINAL_FETCH,
+                json!({ "photo": photo.hex(), "plan": true }),
+            )
+            .ok()?;
+        answer["node"].as_str().map(str::to_string)
+    }
+
+    fn original(
+        &self,
+        photo: &ImageId,
+        progress: &mut dyn FnMut(u64, u64),
+    ) -> Result<PathBuf, String> {
+        let job = original_job(&photo.hex());
+        let pending = self.node.call(
+            ORIGINAL_FETCH,
+            json!({ "photo": photo.hex(), "cache_max": self.cache_max }),
+        );
+        let mut said = None;
+        loop {
+            let answer = pending.wait_timeout(Duration::from_millis(50));
+            if let Some(counts) = self
+                .jobs
+                .as_ref()
+                .and_then(|jobs| jobs.job(&job))
+                .and_then(|j| Some((j.done, j.total?)))
+                && said != Some(counts)
+            {
+                said = Some(counts);
+                progress(counts.0, counts.1);
+            }
+            if let Some(answer) = answer {
+                return fetched(&answer.map_err(|e| e.message)?);
+            }
+        }
+    }
+}
+
+/// The limit of the originals' cache in GB, from `app`'s settings now
+/// ([`CACHE_MAX`], its default when unset).
+pub fn cache_max(app: &egui_pop::api::app::AppHandle) -> f64 {
+    let store = app.store();
+    let store = store
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    store
+        .get(&format!("settings/{CACHE_MAX}"))
+        .and_then(|e| e.value.to_json().as_f64())
+        .unwrap_or(helios_node_core::shared::DEFAULT_CACHE_MAX_GB)
+}
+
+/// The node a fetch's error says offline: `on <node>, offline…`.
+pub fn offline_node(error: &str) -> Option<&str> {
+    let rest = error.strip_prefix("on ")?;
+    let at = rest.find(", offline")?;
+    Some(&rest[..at])
+}
+
+/// "Fetching from cloudy… 42%".
+pub fn fetching_message(node: &str, percent: Option<u64>) -> Message {
+    match percent {
+        Some(p) => Message::new(
+            "gui-remote-fetching-percent",
+            "Fetching from { $node }… { $percent }%",
+        )
+        .with("node", node)
+        .with("percent", p),
+        None => Message::new("gui-remote-fetching", "Fetching from { $node }…").with("node", node),
+    }
+}
+
+/// "On cloudy, offline".
+pub fn offline_message(node: &str) -> Message {
+    Message::new("gui-remote-offline", "On { $node }, offline").with("node", node)
+}
+
+/// What the fetch said from its thread.
+enum Said {
+    Node(String),
+    Bytes(u64, u64),
+    Done(Result<PathBuf, String>),
+}
+
+/// Where a fetch is, at a frame.
+#[derive(Debug, PartialEq)]
+pub enum Step {
+    /// Still coming.
+    Waiting,
+    /// The original is at hand: open it.
+    Ready(PathBuf),
+    /// Its node is offline; the viewport says so.
+    Offline,
+    /// It failed otherwise: why.
+    Failed(String),
+}
+
+/// A photo's original being fetched for the viewport.
+pub struct Fetch {
+    /// The photo, by id (hex) and as an image id.
+    pub id: String,
+    pub image: ImageId,
+    /// The node it comes from, by name, once its source said it.
+    pub node: Option<String>,
+    said: Receiver<Said>,
+    held: u64,
+    total: u64,
+    ended: bool,
+}
+
+impl Fetch {
+    /// Starts fetching `image`'s original out of `source`, on a thread
+    /// of its own: its node named first, then its bytes as they come.
+    pub fn start(source: Arc<dyn OriginalSource>, id: &str, image: ImageId) -> Fetch {
+        let (tx, said) = std::sync::mpsc::channel();
+        let photo = image;
+        let spawned = std::thread::Builder::new()
+            .name("helios-remote-original".into())
+            .spawn({
+                let tx = tx.clone();
+                move || {
+                    if let Some(node) = source.node(&photo) {
+                        let _ = tx.send(Said::Node(node));
+                    }
+                    let mut told = |held, total| {
+                        let _ = tx.send(Said::Bytes(held, total));
+                    };
+                    let done = source.original(&photo, &mut told);
+                    let _ = tx.send(Said::Done(done));
+                }
+            });
+        if let Err(e) = spawned {
+            let _ = tx.send(Said::Done(Err(format!("no thread to fetch on: {e}"))));
+        }
+        Fetch {
+            id: id.to_string(),
+            image,
+            node: None,
+            said,
+            held: 0,
+            total: 0,
+            ended: false,
+        }
+    }
+
+    /// How far it is, 0 to 1, once the size is known.
+    pub fn fraction(&self) -> Option<f32> {
+        (self.total > 0).then(|| (self.held as f64 / self.total as f64).clamp(0.0, 1.0) as f32)
+    }
+
+    /// The notice the viewport draws while it comes, once its node is
+    /// known.
+    pub fn notice(&self, ctx: &egui::Context) -> Option<Notice> {
+        let node = self.node.as_deref()?;
+        let percent = self.fraction().map(|f| (f * 100.0).floor() as u64);
+        Some(Notice {
+            icon: FETCHING_ICON,
+            name: crate::i18n::text(ctx, fetching_message(node, percent)),
+            fraction: Some(self.fraction().unwrap_or(0.0)),
+            greyed: false,
+        })
+    }
+
+    /// Reads what the fetch said since the last frame and draws it in
+    /// `viewport`: its progress, or its node offline (the thumbnail
+    /// greyed). Where it is now.
+    pub fn follow(
+        &mut self,
+        ctx: &egui::Context,
+        viewport: &mut crate::viewport::Viewport,
+    ) -> Step {
+        let mut step = Step::Waiting;
+        loop {
+            match self.said.try_recv() {
+                Ok(Said::Node(node)) => self.node = Some(node),
+                Ok(Said::Bytes(held, total)) => {
+                    self.held = held;
+                    self.total = total;
+                }
+                Ok(Said::Done(done)) => {
+                    step = self.end(done);
+                    break;
+                }
+                Err(TryRecvError::Empty) => break,
+                Err(TryRecvError::Disconnected) => {
+                    step = self.end(Err("the fetch stopped (a panic)".into()));
+                    break;
+                }
+            }
+        }
+        match &step {
+            Step::Waiting => {
+                viewport.set_notice(self.notice(ctx));
+                ctx.request_repaint_after(std::time::Duration::from_millis(100));
+            }
+            Step::Offline => viewport.set_notice(Some(Notice {
+                icon: OFFLINE_ICON,
+                name: crate::i18n::text(ctx, offline_message(self.node.as_deref().unwrap_or("?"))),
+                fraction: None,
+                greyed: true,
+            })),
+            Step::Ready(_) | Step::Failed(_) => viewport.set_notice(None),
+        }
+        step
+    }
+
+    fn end(&mut self, done: Result<PathBuf, String>) -> Step {
+        self.ended = true;
+        match done {
+            Ok(file) => Step::Ready(file),
+            Err(e) => {
+                let Some(node) = offline_node(&e) else {
+                    return Step::Failed(e);
+                };
+                if self.node.is_none() {
+                    self.node = Some(node.to_string());
+                }
+                Step::Offline
+            }
+        }
+    }
+
+    /// Whether it ended (ready, offline or failed).
+    pub fn ended(&self) -> bool {
+        self.ended
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_node_answer_is_a_file_or_its_node_offline() {
+        assert_eq!(
+            fetched(&json!({ "photo": "ab", "path": "/l/.helios/originals/ab.cr3" })),
+            Ok(PathBuf::from("/l/.helios/originals/ab.cr3"))
+        );
+        let offline = fetched(&json!({ "photo": "ab", "node": "cloudy", "offline": true }));
+        assert_eq!(offline, Err("on cloudy, offline".to_string()));
+        assert_eq!(offline_node(&offline.unwrap_err()), Some("cloudy"));
+        assert!(fetched(&json!({ "photo": "ab" })).is_err());
+    }
+
+    #[test]
+    fn the_offline_error_names_its_node() {
+        assert_eq!(offline_node("on cloudy, offline"), Some("cloudy"));
+        assert_eq!(
+            offline_node("on cloudy, offline: ssh: connection refused"),
+            Some("cloudy")
+        );
+        assert_eq!(offline_node("no copy of ab at hand"), None);
+    }
+
+    #[test]
+    fn the_notices_icons_resolve() {
+        for icon in [FETCHING_ICON, OFFLINE_ICON] {
+            assert!(egui_pop::core::icon::registry::is_known(icon), "{icon}");
+        }
+    }
+}

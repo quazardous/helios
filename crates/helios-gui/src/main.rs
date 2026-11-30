@@ -1113,6 +1113,9 @@ struct App {
     library_reading: Option<LibraryReading>,
     /// Images being made ready, opened in the viewport as each is.
     preparing: Vec<Preparing>,
+    /// A photo's original being fetched from another node, opened once
+    /// it is at hand (`helios_gui::remote_original`).
+    fetching: Option<helios_gui::remote_original::Fetch>,
     /// The photos the darkroom shows and those near, said on the bus.
     photos: helios_node_core::warm::Lifecycle,
     /// Where the photos near are, for the warmer's recipe.
@@ -1183,8 +1186,39 @@ impl App {
                 |m| self.shell.text(m),
             )
         })?;
-        // A newer opening replaces one still being made ready.
+        // A newer opening replaces one still being made ready or fetched.
         self.preparing.retain(|p| p.library.is_none());
+        self.fetching = None;
+        // On another node: its original fetched first, off this thread,
+        // its thumbnail drawn meanwhile with the fetch's progress over it.
+        if helios_vault::is_remote(&path) {
+            let cache_max = helios_gui::remote_original::cache_max(self.shell.app().handle());
+            let source = Arc::new(helios_gui::remote_original::NodeSource::new(
+                persist.node().clone(),
+                self.shell
+                    .app()
+                    .handle()
+                    .service(&egui_pop::api::jobs::JOBS),
+                cache_max,
+            ));
+            let fetch = helios_gui::remote_original::Fetch::start(source, id, image);
+            self.shell.open_from_library(Some(id));
+            self.fetching = Some(fetch);
+            return Ok(());
+        }
+        self.open_library_file(id, image, path, bundle);
+        Ok(())
+    }
+
+    /// Opens photo `id` of the library from its file `path`, off the
+    /// window's thread (`prepare_library`).
+    fn open_library_file(
+        &mut self,
+        id: &str,
+        image: helios_vault::ImageId,
+        path: PathBuf,
+        bundle: helios_template::Bundle,
+    ) {
         let states = self.shell.image_states().clone();
         let rendered = self.shell.preview().latest().map(|(n, _)| n);
         self.opening = Some((
@@ -1197,7 +1231,38 @@ impl App {
         self.say_around(id);
         // Its large thumbnail drawn until its render is complete.
         self.shell.open_from_library(Some(id));
-        Ok(())
+    }
+
+    /// Follows the original being fetched from another node: its progress
+    /// over the photo's thumbnail, its node offline said there, the photo
+    /// opened once it is at hand. Whether it still comes.
+    fn follow_fetch(&mut self, ctx: &egui::Context) -> bool {
+        use helios_gui::remote_original::Step;
+        let Some(fetch) = &mut self.fetching else {
+            return false;
+        };
+        if fetch.ended() {
+            return false;
+        }
+        let step = fetch.follow(ctx, &mut self.shell.viewport_mut());
+        match step {
+            Step::Waiting => true,
+            // Said over the greyed thumbnail; kept until another opening.
+            Step::Offline => false,
+            Step::Ready(path) => {
+                let (id, image) = (fetch.id.clone(), fetch.image);
+                self.fetching = None;
+                let bundle = self.bundle();
+                self.open_library_file(&id, image, path, bundle);
+                false
+            }
+            Step::Failed(e) => {
+                self.fetching = None;
+                self.shell.viewport_mut().await_stand_in(false);
+                self.shell.notify(helios_gui::dialogs::Level::Error, e);
+                false
+            }
+        }
     }
 
     /// Says `id` shown and its neighbours in the Library's order near
@@ -1840,6 +1905,7 @@ impl eframe::App for App {
             );
         }
         self.render_heads();
+        self.follow_fetch(ui.ctx());
         self.follow_photos(ui.ctx());
         // A photo opened in a gallery goes through `photo.show`, where
         // the double-click strategy picks its surface; one sent to the
@@ -2861,6 +2927,7 @@ fn main() -> Result<(), String> {
                 frames: start::Frames::default(),
                 library_reading,
                 preparing: preparing.into_iter().collect(),
+                fetching: None,
                 #[cfg(target_os = "macos")]
                 menu_bar: helios_gui::macos::MenuBar::new(),
                 boot,
@@ -3029,7 +3096,14 @@ fn boot(from: BootFrom) -> Booted {
     if let Some(node) = &node {
         node.quit_on(hooks.clone());
     }
-    let library = node.as_ref().map(LocalNode::library);
+    // The originals fetched from other nodes are kept beside the
+    // catalogue (`library.original.fetch`).
+    let library = node.as_ref().map(|n| match library_file.as_deref() {
+        Some(file) => n
+            .library()
+            .with_originals(helios_node_core::shared::Originals::of(file, 0).dir),
+        None => n.library(),
+    });
     // The node watches the machine's cards and disks, with or without a
     // window; without a library, a watch of the desktop's own still lists
     // the cards.
