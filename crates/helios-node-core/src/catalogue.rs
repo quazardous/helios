@@ -494,24 +494,11 @@ pub fn apply_pending(file: &Path, now: u64) -> Result<Option<snapshot::Merged>, 
 }
 
 /// Why the catalogue at `file` cannot be used as it is: missing, not a
-/// database, or not a Helios catalogue; `None` when it opens. Cheap (its
-/// header and schema version, no full read): the health check asks it
-/// each time.
+/// database, truncated, or not a Helios catalogue; `None` when it opens.
+/// Cheap (its header and schema version, no full read): the health check
+/// asks it each time. See [`snapshot::damaged`].
 pub fn damaged(file: &Path) -> Option<String> {
-    use std::io::Read;
-    let at = |why: &str| Some(format!("{}: {why}", file.display()));
-    let Ok(mut f) = std::fs::File::open(file) else {
-        return at("missing");
-    };
-    let mut header = [0u8; 100];
-    if f.read_exact(&mut header).is_err() || &header[..16] != b"SQLite format 3\0" {
-        return at("not a database");
-    }
-    // The schema version, big-endian at offset 60 of the header.
-    if header[60..64] == [0, 0, 0, 0] {
-        return at("not a Helios catalogue");
-    }
-    None
+    snapshot::damaged(file)
 }
 
 /// The health check's view of the snapshots of the catalogue at `file`

@@ -165,6 +165,145 @@ pub fn verify(file: &Path) -> Result<(), String> {
     }
 }
 
+/// The schema version (`PRAGMA user_version`) of the database at `file`,
+/// read through SQLite on a read-only connection: a live catalogue in WAL
+/// mode keeps its newest pages, page 1 included, in its `-wal` file until
+/// a checkpoint, so the main file's header can still say 0. Cheap: it
+/// reads page 1, nothing else.
+pub fn schema_version(file: &Path) -> Result<u32, String> {
+    let at = |e: rusqlite::Error| format!("{}: {e}", file.display());
+    let db = Connection::open_with_flags(
+        file,
+        OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
+    )
+    .map_err(at)?;
+    db.busy_timeout(Duration::from_secs(1)).map_err(at)?;
+    db.query_row("PRAGMA user_version", [], |r| r.get(0))
+        .map_err(at)
+}
+
+/// Why the vault file at `file` cannot be used as it is: missing, not a
+/// database (no SQLite header: garbage, zeroed), truncated (shorter than
+/// its header says), or not a Helios catalogue (schema version 0); `None`
+/// when it opens. Cheap, no full read: the header, then the schema
+/// version through SQLite ([`schema_version`]), right under WAL. The
+/// length check runs only without a `-wal` file beside it: while a
+/// checkpoint runs, the main file's header can be ahead of its length.
+pub fn damaged(file: &Path) -> Option<String> {
+    use std::io::Read;
+    let at = |why: &str| Some(format!("{}: {why}", file.display()));
+    let Ok(mut f) = std::fs::File::open(file) else {
+        return at("missing");
+    };
+    let mut header = [0u8; 100];
+    if f.read_exact(&mut header).is_err() || &header[..16] != b"SQLite format 3\0" {
+        return at("not a database");
+    }
+    let mut wal = file.as_os_str().to_owned();
+    wal.push("-wal");
+    if !Path::new(&wal).exists() {
+        let be32 = |at: usize| {
+            u32::from_be_bytes([header[at], header[at + 1], header[at + 2], header[at + 3]])
+        };
+        let page = match u16::from_be_bytes([header[16], header[17]]) {
+            1 => 65_536,
+            n => u64::from(n),
+        };
+        // The page count at offset 28 holds when the change counter (24)
+        // matches the version-valid-for number (92).
+        let pages = u64::from(be32(28));
+        let len = f.metadata().map_or(0, |m| m.len());
+        if be32(24) == be32(92) && pages > 0 && pages * page > len {
+            return at("truncated");
+        }
+    }
+    match schema_version(file) {
+        Err(e) => Some(e),
+        Ok(0) => at("not a Helios catalogue"),
+        Ok(_) => None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn dir(name: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!(
+            "helios-vault-damaged-{name}-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    #[test]
+    fn a_live_catalogue_in_wal_mode_is_not_damaged_before_its_checkpoint() {
+        let dir = dir("wal");
+        let file = dir.join("vault.sqlite");
+        let db = Connection::open(&file).unwrap();
+        db.execute_batch(
+            "PRAGMA journal_mode = WAL; PRAGMA wal_autocheckpoint = 0;
+             CREATE TABLE t(x); INSERT INTO t VALUES (1); PRAGMA user_version = 7;",
+        )
+        .unwrap();
+        // The schema version is still in the -wal file only: the main
+        // file's header says 0.
+        let header = std::fs::read(&file).unwrap();
+        assert_eq!(header[60..64], [0, 0, 0, 0]);
+        assert!(dir.join("vault.sqlite-wal").is_file());
+        assert_eq!(schema_version(&file), Ok(7));
+        assert_eq!(damaged(&file), None);
+        drop(db);
+        // Closed (checkpointed, no -wal): still sound.
+        assert_eq!(damaged(&file), None);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn missing_garbage_zeroed_truncated_or_foreign_files_are_damaged() {
+        let dir = dir("bad");
+        let says = |file: &Path, why: &str| {
+            let found = damaged(file).unwrap_or_default();
+            assert!(found.ends_with(why), "{found:?} for {why}");
+        };
+        says(&dir.join("missing.sqlite"), "missing");
+        let garbage = dir.join("garbage.sqlite");
+        std::fs::write(&garbage, vec![0x5a; 8192]).unwrap();
+        says(&garbage, "not a database");
+        let zeroed = dir.join("zeroed.sqlite");
+        std::fs::write(&zeroed, vec![0; 8192]).unwrap();
+        says(&zeroed, "not a database");
+
+        let good = dir.join("good.sqlite");
+        Connection::open(&good)
+            .unwrap()
+            .execute_batch(
+                "CREATE TABLE t(x); PRAGMA user_version = 3;
+                 WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 50)
+                 INSERT INTO t SELECT randomblob(1000) FROM n;",
+            )
+            .unwrap();
+        assert_eq!(damaged(&good), None);
+        let bytes = std::fs::read(&good).unwrap();
+        let truncated = dir.join("truncated.sqlite");
+        std::fs::write(&truncated, &bytes[..bytes.len() / 2]).unwrap();
+        says(&truncated, "truncated");
+        let short = dir.join("short.sqlite");
+        std::fs::write(&short, &bytes[..50]).unwrap();
+        says(&short, "not a database");
+
+        let foreign = dir.join("foreign.sqlite");
+        Connection::open(&foreign)
+            .unwrap()
+            .execute_batch("CREATE TABLE t(x);")
+            .unwrap();
+        says(&foreign, "not a Helios catalogue");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}
+
 /// What a snapshot's file says about it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Info {
