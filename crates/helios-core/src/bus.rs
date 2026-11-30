@@ -69,6 +69,8 @@ pub struct FactDecl {
     pub point: Option<PointDecl>,
     /// The point's facets once relayable, kept for [`FactDecl::relayable`].
     relayed: Option<&'static [Facet]>,
+    /// The point's facets once crossable, kept for [`FactDecl::crossable`].
+    crossed: Option<&'static [Facet]>,
 }
 
 impl FactDecl {
@@ -82,6 +84,7 @@ impl FactDecl {
             about,
             point: Some(PointDecl::of::<FactPoint<E>>(about).facets(FactFacets::<E>::JOURNALED)),
             relayed: Some(FactFacets::<E>::RELAYED),
+            crossed: Some(FactFacets::<E>::CROSSED),
         }
     }
 
@@ -91,6 +94,20 @@ impl FactDecl {
     pub const fn relayable(mut self) -> Self {
         if let (Some(point), Some(relayed)) = (self.point, self.relayed) {
             self.point = Some(point.facets(relayed));
+        }
+        self
+    }
+
+    /// The kind crosses between nodes too (`docs/design/federated-bus.md`):
+    /// a linked node's facts of it reach this node's listeners, with the
+    /// origin `node:<vault id>`. Off by default, and separate from
+    /// [`FactDecl::relayable`], which stays process-only: a fact relayed
+    /// between the processes of one machine is never sent to the network
+    /// by accident. Crossable implies relayable (it needs the codec), so
+    /// it takes the place of [`FactDecl::relayable`] in a line.
+    pub const fn crossable(mut self) -> Self {
+        if let (Some(point), Some(crossed)) = (self.point, self.crossed) {
+            self.point = Some(point.facets(crossed));
         }
         self
     }
@@ -112,6 +129,7 @@ impl FactDecl {
             about,
             point: None,
             relayed: None,
+            crossed: None,
         }
     }
 
@@ -123,6 +141,7 @@ impl FactDecl {
             about,
             point: None,
             relayed: None,
+            crossed: None,
         }
     }
 
@@ -143,6 +162,29 @@ struct FactFacets<E>(std::marker::PhantomData<fn() -> E>);
 impl<E: Event + 'static> FactFacets<E> {
     const JOURNALED: &'static [Facet] = &[JOURNALED];
     const RELAYED: &'static [Facet] = &[JOURNALED, relayable_event::<FactPoint<E>>()];
+    const CROSSED: &'static [Facet] = &[JOURNALED, relayable_event::<FactPoint<E>>(), CROSSABLE];
+}
+
+/// The mark of a point that crosses between nodes, beside its relayable
+/// codec ([`FactDecl::crossable`]; `docs/design/federated-bus.md`).
+///
+/// A facet of the crossing contract (`bus-contract-crossing`) whose data
+/// only Helios reads: a facet's data is open (`Facet::new(contract,
+/// data)`), so the mark needs no change to `bus-contract` nor to the
+/// crossing crate, which looks only for its own codec among the facets
+/// and ignores this one. A point marked crossable without a codec is not
+/// relayed at all, so it does not cross either.
+pub const CROSSABLE: Facet = Facet::new(&bus_contract_crossing::CONTRACT, &Crossable);
+
+/// The data of the [`CROSSABLE`] facet.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Crossable;
+
+/// Whether a point with these facets crosses between nodes: marked
+/// [`CROSSABLE`] and relayable (it has a codec).
+pub fn is_crossable(facets: &[Facet]) -> bool {
+    Facet::find::<Crossable>(facets, &bus_contract_crossing::CONTRACT).is_some()
+        && bus_contract_crossing::codec(facets).is_some()
 }
 
 impl std::fmt::Debug for FactDecl {
@@ -160,6 +202,10 @@ impl std::fmt::Debug for FactDecl {
                 &self
                     .point
                     .is_some_and(|p| bus_contract_crossing::codec(p.facets).is_some()),
+            )
+            .field(
+                "crossable",
+                &self.point.is_some_and(|p| is_crossable(p.facets)),
             )
             .finish_non_exhaustive()
     }

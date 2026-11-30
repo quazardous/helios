@@ -24,6 +24,9 @@ helios-shell.workspace = true
 helios-thumbs.workspace = true
 blake3.workspace = true
 bus-contract.workspace = true
+# MIT OR Apache-2.0: the bus channel between nodes (`bus_link`), its
+# link carried over the node link's streams.
+bus-bridge.workspace = true
 helios-storage.workspace = true
 helios-vault.workspace = true
 helios-vault-sqlite.workspace = true
