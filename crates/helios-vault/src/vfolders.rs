@@ -472,6 +472,12 @@ impl<S: Store> Vault<S> {
         })
     }
 
+    /// Every folder's own photos (not those of the folders below it), by
+    /// folder id: what an explorer reads the photos' presence through.
+    pub fn vfolder_links(&self) -> Result<BTreeMap<FolderId, BTreeSet<ImageId>>, String> {
+        self.read(|store| Ok(links_by_folder(store.vfolder_links()?)))
+    }
+
     /// One folder with its counts.
     pub fn vfolder_entry(&self, id: FolderId) -> Result<FolderEntry, String> {
         self.read(|store| {

@@ -858,6 +858,11 @@ pub fn specs() -> Vec<CommandSpec> {
                 json!({ "type": "boolean", "description": "every folder below, not only its children" }),
                 false,
             ),
+            (
+                "photos",
+                json!({ "type": "boolean", "description": "each folder's own photos by id, for their presence" }),
+                false,
+            ),
         ]))
         .read_only(),
         library(vfolders::CREATE, "Make a virtual folder; undoable").params(object(&[

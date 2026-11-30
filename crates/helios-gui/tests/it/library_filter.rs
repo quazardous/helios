@@ -4350,3 +4350,226 @@ fn a_virtual_folder_clicked_browses_it_and_the_folders_below() {
     drop((h, persist));
     let _ = std::fs::remove_dir_all(&root);
 }
+
+/// The window's `library.vfolder.*` commands, run through the node as in
+/// the application, their steps undone through it.
+fn with_vfolder_commands(h: &mut Harness<'static, Shell>, persist: &Persist<SqliteStore>) {
+    let history = h.state().library_history();
+    history.set_apply(persist.history_apply());
+    helios_gui::library_vfolders::register(h.state_mut(), Some(persist.node().clone()), history)
+        .unwrap();
+}
+
+/// Walks the Library's history one step back (`redo`: forward), as
+/// Ctrl+Z does, and waits for it to land.
+fn walk(h: &mut Harness<'static, Shell>, persist: &mut Persist<SqliteStore>, redo: bool, at: f64) {
+    let history = h.state().library_history();
+    let request = egui_pop::api::history::Request::new(helios_gui::library_history::LIBRARY);
+    let origin = egui_pop::model::commands::Origin::User;
+    let walked = if redo {
+        history.redo(&request, &origin)
+    } else {
+        history.undo(&request, &origin)
+    };
+    assert!(
+        !matches!(walked, egui_pop::api::history::Answer::Done(Err(_))),
+        "{walked:?}"
+    );
+    assert!(history.wait_idle(std::time::Duration::from_secs(10)));
+    settle(h, persist, at);
+}
+
+/// The virtual folders' paths, as the explorer last read them.
+fn vfolder_paths(h: &Harness<'_, Shell>) -> Vec<String> {
+    h.state()
+        .library()
+        .vfolder_rows()
+        .unwrap_or_default()
+        .iter()
+        .map(|r| r.path.clone())
+        .collect()
+}
+
+#[test]
+fn a_virtual_folder_whose_photos_are_all_offline_is_greyed_with_its_reason() {
+    use helios_library::vfolders;
+    let root = temp("vfolders-offline");
+    let card = root.join("card").join("DCIM");
+    // The third photo on a card not plugged in.
+    let path = vault_with(&root, |n, name| {
+        let (volume, dir, presence) = if n == 3 {
+            ("uuid:card", card.clone(), Presence::Offline)
+        } else {
+            ("uuid:disk", root.join("photos"), Presence::Present)
+        };
+        Location {
+            volume: Some(VolumeId(volume.into())),
+            rel_path: Some(PathBuf::from(name)),
+            presence,
+            ..Location::seen(dir.join(name), 10, 1, 1)
+        }
+    });
+    let (mut h, mut persist) = window(&root, &path);
+    let run = |command: &str, args: Value| {
+        vfolders::run(persist.vault(), command, &args).unwrap();
+    };
+    for name in ["Trip", "Mixed", "Empty"] {
+        run(vfolders::CREATE, json!({ "name": name }));
+    }
+    run(vfolders::CREATE, json!({ "parent": "Trip", "name": "Day" }));
+    run(
+        vfolders::ADD,
+        json!({ "folder": "Trip/Day", "images": [id(3).hex()] }),
+    );
+    run(
+        vfolders::ADD,
+        json!({ "folder": "Mixed", "images": [id(1).hex(), id(3).hex()] }),
+    );
+    h.state_mut().library_mut().forget_vfolders();
+    settle(&mut h, &mut persist, 1.0);
+    let said = |h: &Harness<'_, Shell>, label: &str| {
+        h.get_by_label(label)
+            .accesskit_node()
+            .description()
+            .unwrap_or_default()
+    };
+    // Its photos all offline, the folders below it included: greyed, said
+    // unavailable, its symbol the plugs (a disk), the disk in its tip.
+    assert_eq!(said(&h, "Trip, 1"), "Unavailable");
+    assert_eq!(said(&h, "Mixed, 2"), "", "one photo at hand");
+    assert_eq!(said(&h, "Empty, 0"), "", "an empty folder is not greyed");
+    let absences = h.state().library().vfolder_absences();
+    let trip = h
+        .state()
+        .library()
+        .vfolder_rows()
+        .unwrap()
+        .iter()
+        .find(|r| r.path == "Trip")
+        .unwrap()
+        .id;
+    let a = &absences[&trip];
+    assert_eq!(a.absence, helios_gui::library::Absence::Unplugged);
+    assert_eq!(a.absence.icon(), "phosphor:plugs");
+    assert_eq!(a.reason.english, "On uuid:card, unplugged");
+    assert_eq!(absences.len(), 2, "Trip and Trip/Day: {absences:?}");
+    drop((h, persist));
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+#[test]
+fn the_explorer_mode_is_switched_by_its_command_an_unknown_one_refused() {
+    let root = temp("explorer-command");
+    let path = vault_file(&root);
+    let (mut h, mut persist) = window(&root, &path);
+    let said = h
+        .state_mut()
+        .run("library.explorer", json!({}), Origin::User)
+        .unwrap();
+    assert_eq!(said["mode"], "folders");
+    run(&mut h, "library.explorer", json!({ "mode": "keywords" }));
+    settle(&mut h, &mut persist, 1.0);
+    assert_eq!(
+        h.state().library().explorer(),
+        helios_gui::library::explorer::Explorer::Keywords
+    );
+    // The panel shows the mode: the Keywords' line (no keyword yet).
+    h.get_by_label("No keyword yet: write levels with | (Animals|Dog)");
+    let refused = h
+        .state_mut()
+        .run("library.explorer", json!({ "mode": "nowhere" }), Origin::User);
+    assert!(refused.is_err(), "{refused:?}");
+    assert_eq!(
+        h.state().library().explorer(),
+        helios_gui::library::explorer::Explorer::Keywords
+    );
+    drop((h, persist));
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+#[test]
+fn the_virtual_folders_are_read_again_after_an_undo_or_a_redo() {
+    let root = temp("vfolders-undo");
+    let path = vault_file(&root);
+    let (mut h, mut persist) = window(&root, &path);
+    with_vfolder_commands(&mut h, &persist);
+    settle(&mut h, &mut persist, 1.0);
+    run(&mut h, "library.vfolder.create", json!({ "name": "Trips" }));
+    settle(&mut h, &mut persist, 2.0);
+    h.get_by_label("Trips, 0");
+    walk(&mut h, &mut persist, false, 3.0);
+    assert!(h.query_by_label("Trips, 0").is_none(), "undone: gone");
+    assert!(!vfolder_paths(&h).contains(&"Trips".to_string()));
+    walk(&mut h, &mut persist, true, 4.0);
+    h.get_by_label("Trips, 0");
+    drop((h, persist));
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+#[test]
+fn photos_and_folders_dropped_onto_a_virtual_folder_go_in_a_folder_not_into_itself() {
+    let root = temp("vfolders-drop");
+    let path = vault_file(&root);
+    let (mut h, mut persist) = window(&root, &path);
+    with_vfolder_commands(&mut h, &persist);
+    for args in [
+        json!({ "name": "Japan" }),
+        json!({ "parent": "Japan", "name": "Kyoto" }),
+        json!({ "name": "Best" }),
+    ] {
+        run(&mut h, "library.vfolder.create", args);
+    }
+    settle(&mut h, &mut persist, 1.0);
+    let row = |h: &Harness<'_, Shell>, label: &str| h.get_by_label(label).rect().center();
+
+    // Two photos dragged onto a folder: linked to it, one step.
+    h.state_mut()
+        .library_mut()
+        .select_ids(&[id(1).hex(), id(2).hex()]);
+    settle(&mut h, &mut persist, 2.0);
+    let before = steps(&h).len();
+    let (from, to) = (cell_at(&h, "a.jpg"), row(&h, "Japan, 0"));
+    drag_onto(&mut h, from, to, |h| {
+        assert_eq!(
+            h.state().library().drop_hover(),
+            Some((helios_gui::library::DropOn::VFolder("Japan".into()), true))
+        );
+        h.get_by_label("Add 2 photos");
+    });
+    settle(&mut h, &mut persist, 3.0);
+    h.get_by_label("Japan, 2");
+    let s = steps(&h);
+    assert_eq!(s.len(), before + 1, "{s:?}");
+    assert_eq!(s.last().unwrap(), "Add photos to the folder “Japan”");
+
+    // A folder dragged onto one of the folders it holds: refused, the
+    // reason beside the pointer, nothing changed.
+    let before = steps(&h).len();
+    h.get_by_label("Japan, 2").focus();
+    h.key_press(Key::ArrowRight);
+    settle(&mut h, &mut persist, 4.0);
+    let (from, to) = (row(&h, "Japan, 2"), row(&h, "Kyoto, 0"));
+    drag_onto(&mut h, from, to, |h| {
+        h.get_by_label("Not here: a folder cannot go into itself or a folder it holds");
+    });
+    settle(&mut h, &mut persist, 5.0);
+    assert_eq!(steps(&h).len(), before, "nothing done");
+    assert!(vfolder_paths(&h).contains(&"Japan/Kyoto".to_string()));
+
+    // Dragged onto another folder: it moves below it, one step.
+    let (from, to) = (row(&h, "Best, 0"), row(&h, "Kyoto, 0"));
+    drag_onto(&mut h, from, to, |h| {
+        h.get_by_label("Move “Best” here");
+    });
+    settle(&mut h, &mut persist, 6.0);
+    assert!(
+        vfolder_paths(&h).contains(&"Japan/Kyoto/Best".to_string()),
+        "{:?}",
+        vfolder_paths(&h)
+    );
+    let s = steps(&h);
+    assert_eq!(s.len(), before + 1, "{s:?}");
+    assert_eq!(s.last().unwrap(), "Move the folder “Best”");
+    drop((h, persist));
+    let _ = std::fs::remove_dir_all(&root);
+}

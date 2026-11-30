@@ -790,6 +790,9 @@ command-compare-active =
 command-library-compare =
     .title = Comparer des photos côte à côte (`images` : identifiants, sinon la sélection ; de deux à quatre)
 
+command-library-explorer =
+    .title = Montrer un mode dans l’explorateur de la bibliothèque, le panneau de gauche (`mode` : folders, physical, albums, keywords, dates ou imports). Sans `mode`, dit celui qui est montré
+
 command-library-sort =
     .title = Trier la bibliothèque (`by` : captured, imported, name, rating, edited, size ou focus ; `descending`) ; gardé avec l’espace de travail. Sans `by`, dit comment elle est triée
 

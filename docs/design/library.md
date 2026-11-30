@@ -1021,9 +1021,18 @@ In Folders, each folder shows its recursive count (`library.vfolder.list`
 with `all`: the whole tree in one read), and a click browses it through
 `vfolder:` (recursive; the toggle is V3); in Dates, a click puts a
 `captured:` term. The window registers `library.vfolder.*` through the
-node, each change one step of the Library's history. Still to come: a
-folder greyed when all its photos are on offline volumes, drag and drop,
-and the tree read again after an undo of a folder change.
+node, each change one step of the Library's history.
+
+**V2 follow-ups (2026-11-30).** A folder whose photos, the folders below
+it included, are all offline is greyed: the registry's absence symbol
+(`cloud-slash` for a node not reached, `plugs` for a disk) before its
+name and the plain reason in its tip, computed from the presence the
+grid's symbols show (`library.vfolder.list` with `photos` gives each
+folder's own photos by id). Photos dropped onto a folder are linked to
+it, and a folder dropped onto another moves below it (refused into
+itself or a folder it holds), each one undo step. The tree is read
+again after an undo or a redo (with the albums, on `library.changed`).
+`library.explorer` (`mode`) switches the mode, for agents and scenarios.
 
 ## Sources
 
