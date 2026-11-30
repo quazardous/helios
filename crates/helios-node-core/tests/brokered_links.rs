@@ -567,7 +567,7 @@ fn a_listening_node_paired_after_the_start_is_called_in_at_and_one_removed_is_le
     assert!(caller.brokers().is_empty());
     let nas_on_b = b.pair_listener(&nas);
     called_in(&nas, &b);
-    assert_eq!(caller.brokers(), [nas_on_b.clone()]);
+    assert_eq!(caller.brokers(), std::slice::from_ref(&nas_on_b));
     nodes::run(&b.vault, nodes::REMOVE, &json!({ "id": nas_on_b })).unwrap();
     let deadline = Instant::now() + Duration::from_secs(10);
     while !caller.brokers().is_empty() {
@@ -724,7 +724,11 @@ fn the_backup_places_a_copy_on_a_pc_that_does_not_listen_through_the_nas() {
     assert_eq!((report.copied, report.failed), (1, 0), "{report:?}");
     // On PC-B: the copy, recorded. On PC-A: the way it went.
     assert!(
-        b.vault.locations(&id).unwrap().iter().any(|l| l.present()),
+        b.vault
+            .locations(&id)
+            .unwrap()
+            .iter()
+            .any(helios_vault::Location::present),
         "PC-B recorded the copy"
     );
     let doc = a.vault.known_node(&b_on_a).unwrap().unwrap();
