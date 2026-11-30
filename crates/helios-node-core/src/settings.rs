@@ -220,6 +220,7 @@ mod tests {
         "interface.experimental.workshops",
         "agents.private_without_grant",
         "library.remote.cache_max",
+        "nodes.private_without_grant",
     ];
 
     #[test]

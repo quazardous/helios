@@ -754,6 +754,14 @@ control channel. Designed for many nodes: a mesh of direct links, one hop
 for facts and requests, state transitive; a node joins the library once.
 It recommends facts first (F1), membership (F2), then the first requests
 (F3); the questions for the owner are in its section 9.
+(2026-11-30) Order accepted: F1, then F3, then the rest. F0 (the bus
+channel, the crossable mark) and a first part of F1 are in: decisions,
+exports and imports cross, read-only with their node's origin; private
+ones only to a node granted them, or to all with
+`nodes.private_without_grant` (off by default). Still to come in F1: the
+node binary opening a link per known node, progress coalesced, `hello`
+listing the crossable points, the jobs centre and Activity showing every
+node.
 
 (2026-10-11) **Photos are not code.** No semantic merge: two concurrent edits
 simply coexist as two versions, and the user keeps one or both.

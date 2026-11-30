@@ -38,10 +38,11 @@ use serde_json::{Value, json};
 
 /// The fact kinds this crate publishes.
 pub const FACTS: &[helios_core::FactDecl] = &[
-    helios_core::FactDecl::of::<Answered>("A decision was answered").relayable(),
+    // Who answered is a person: private between nodes.
+    helios_core::FactDecl::of::<Answered>("A decision was answered").crossable_private(),
     helios_core::FactDecl::of::<Proposed>("A model proposed answers that wait for a human")
-        .relayable(),
-    helios_core::FactDecl::of::<Waiting>("A decision waits for an answer").relayable(),
+        .crossable(),
+    helios_core::FactDecl::of::<Waiting>("A decision waits for an answer").crossable(),
 ];
 
 /// The config key holding the project's default mode.

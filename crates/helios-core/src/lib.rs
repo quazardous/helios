@@ -46,7 +46,10 @@ pub mod trace;
 pub use brick::{
     BrickFamily, BrickPort, BrickSpec, Contract, Form, PortType, Shape, Space, Tolerance,
 };
-pub use bus::{Bus, CROSSABLE, Crossable, Envelope, Event, FactDecl, is_crossable};
+pub use bus::{
+    Bus, CROSSABLE, Crossable, Envelope, Event, FactDecl, PRIVATE, Private, is_crossable,
+    is_private,
+};
 pub use curve::Curve;
 pub use describe::Describe;
 pub use engine::{Counters, Engine, FaultKind, Hold};

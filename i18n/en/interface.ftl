@@ -244,6 +244,10 @@ setting-library-remote-cache-max =
     .description = Disk space the originals fetched from other nodes (.helios/originals beside the catalogue) may use before evicting the ones opened least recently.
     .label = Originals from other nodes
 
+setting-nodes-private-without-grant =
+    .description = Off by default: this node's bus facts that carry private data (an import's files, an export's path, who answered a decision) reach only the linked nodes granted it (nodes.grant.set). On: every node paired both ways receives them. Read at each such fact, no restart.
+    .label = Other nodes may receive private data (people, places, paths) without a grant
+
 setting-notifications-jobs =
     .description = Shows a desktop notification when a long job (an export, a batch, an import, a backup, a health check) finishes or fails while no Helios window has the focus, whoever started it.
     .label = Notify when a long job ends

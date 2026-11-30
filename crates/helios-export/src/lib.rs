@@ -33,8 +33,9 @@ use serde::{Deserialize, Serialize};
 pub mod batch;
 
 /// The fact kinds this crate publishes.
+/// A file written crosses to other nodes with its path: private.
 pub const FACTS: &[helios_core::FactDecl] =
-    &[helios_core::FactDecl::of::<Written>("A file was written").relayable()];
+    &[helios_core::FactDecl::of::<Written>("A file was written").crossable_private()];
 
 /// An output format.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]

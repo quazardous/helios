@@ -8,7 +8,10 @@
 //! - the origin is the link's, whatever the peer's fact says, and a peer
 //!   cannot claim another node's vault id in the handshake;
 //! - a node not paired (the wrong token, or paired one way only) is
-//!   refused its bus channel.
+//!   refused its bus channel;
+//! - a point crossable with private data crosses only to a node granted
+//!   it (`nodes.grant.set`), or to every node with the person's switch
+//!   `nodes.private_without_grant` on.
 #![cfg(unix)]
 
 use std::io::{BufRead, BufReader, Write};
@@ -45,9 +48,20 @@ impl Event for Staying {
     const KIND: &'static str = "test.staying";
 }
 
+/// A fact that crosses with private data.
+#[derive(Serialize)]
+struct Private {
+    path: &'static str,
+}
+
+impl Event for Private {
+    const KIND: &'static str = "test.private";
+}
+
 const FACTS: &[FactDecl] = &[
     FactDecl::of::<Crossing>("A fact that crosses between nodes").crossable(),
     FactDecl::of::<Staying>("A fact relayed between processes only").relayable(),
+    FactDecl::of::<Private>("A fact that crosses with private data").crossable_private(),
 ];
 
 const SOON: Duration = Duration::from_secs(5);
@@ -174,9 +188,19 @@ impl Node {
 
     /// Waits until a fact of `kind` from `source` is here.
     fn wait_for(&self, kind: &str, source: &str) -> bool {
+        self.wait_count(kind, source, 1)
+    }
+
+    /// How many facts of `kind` from `source` are here.
+    fn count(&self, kind: &str, source: &str) -> usize {
+        self.sources(kind).iter().filter(|s| *s == source).count()
+    }
+
+    /// Waits until `n` facts of `kind` from `source` are here.
+    fn wait_count(&self, kind: &str, source: &str, n: usize) -> bool {
         let until = Instant::now() + SOON;
         while Instant::now() < until {
-            if self.sources(kind).iter().any(|s| s == source) {
+            if self.count(kind, source) >= n {
                 return true;
             }
             std::thread::sleep(Duration::from_millis(10));
@@ -322,4 +346,70 @@ fn a_peer_cannot_claim_another_nodes_vault_id() {
     let answer = exchange(&mut raw, &json!({ "token": "not-the-token" }));
     assert_eq!(answer["refused"], "unpaired", "{answer}");
     assert!(answer.get("vault_id").is_none());
+}
+
+#[test]
+fn a_private_fact_crosses_only_to_a_node_granted_it_or_with_the_switch_on() {
+    let pc = Node::new("pc4");
+    let nas = Node::new("nas4");
+    let nas_here = pc.pair(&nas, false);
+    let pc_there = nas.pair(&pc, false);
+    let link = bus_link::connect(&pc.vault, pc.bus(), &nas_here).unwrap();
+    let (from_nas, from_pc) = (
+        format!("node:{}", nas.vault_id()),
+        format!("node:{}", pc.vault_id()),
+    );
+    // Each check publishes a crossable fact after the private one and
+    // waits for it: what is missing then is withheld, not late.
+    let mut public = 0;
+    let mut publish = |node: &Node, path: &'static str| {
+        node.facts.publish("jobs", None, &Private { path });
+        public += 1;
+        node.facts.publish("jobs", None, &Crossing { n: public });
+        public as usize
+    };
+
+    // No grant, switch off: the NAS keeps its private fact.
+    let n = publish(&nas, "/photos/2026/a.nef");
+    assert!(pc.wait_count(Crossing::KIND, &from_nas, n));
+    assert_eq!(pc.count(Private::KIND, &from_nas), 0);
+
+    // The NAS grants the PC its private data: the next one crosses, the
+    // one withheld is not sent late.
+    nodes::run(
+        &nas.vault,
+        nodes::GRANT_SET,
+        &json!({ "id": pc_there, "private": true }),
+    )
+    .unwrap();
+    let n = publish(&nas, "/photos/2026/b.nef");
+    assert!(pc.wait_count(Crossing::KIND, &from_nas, n));
+    assert!(pc.wait_for(Private::KIND, &from_nas));
+    assert_eq!(pc.count(Private::KIND, &from_nas), 1);
+
+    // Withdrawn: withheld again, from the next fact on.
+    nodes::run(
+        &nas.vault,
+        nodes::GRANT_SET,
+        &json!({ "id": pc_there, "private": false }),
+    )
+    .unwrap();
+    let n = publish(&nas, "/photos/2026/c.nef");
+    assert!(pc.wait_count(Crossing::KIND, &from_nas, n));
+    assert_eq!(pc.count(Private::KIND, &from_nas), 1);
+
+    // The person's switch on the NAS: private facts cross without a grant.
+    nas.vault
+        .set_config_layer("user", Some("[nodes]\nprivate_without_grant = true\n"))
+        .unwrap();
+    let n = publish(&nas, "/photos/2026/d.nef");
+    assert!(pc.wait_count(Crossing::KIND, &from_nas, n));
+    assert!(pc.wait_count(Private::KIND, &from_nas, 2));
+
+    // The other way: the PC granted the NAS nothing and its switch is
+    // off, so its private fact stays on the PC.
+    publish(&pc, "/home/me/e.nef");
+    assert!(nas.wait_for(Crossing::KIND, &from_pc));
+    assert_eq!(nas.count(Private::KIND, &from_pc), 0);
+    drop(link);
 }

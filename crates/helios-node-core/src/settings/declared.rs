@@ -2,8 +2,9 @@
 
 use helios_config::{Concern, Kind, Setting};
 
-/// The node's own settings: its worker threads, its bus's event journal
-/// and how long its finished batches are kept. `helios-node` reads them
+/// The node's own settings: its worker threads, its bus's event journal,
+/// how long its finished batches are kept, and whether its private bus
+/// facts reach other nodes without a grant. `helios-node` reads them
 /// when it starts the node.
 pub const SETTINGS: &[Setting] = &[
     Setting {
@@ -56,6 +57,17 @@ pub const SETTINGS: &[Setting] = &[
             default: crate::shared::DEFAULT_CACHE_MAX_GB,
             unit: "GB",
             integer: false,
+        },
+    },
+    Setting {
+        key: crate::bus_link::PRIVATE_WITHOUT_GRANT,
+        concern: Concern::User,
+        label: "Other nodes may receive private data (people, places, paths) without a grant",
+        about: "Off by default: this node's bus facts that carry private data (an import's files, an export's path, who answered a decision) reach only the linked nodes granted it (nodes.grant.set). On: every node paired both ways receives them. Read at each such fact, no restart.",
+        kind: Kind::Toggle {
+            default: false,
+            on: "on",
+            off: "off",
         },
     },
 ];

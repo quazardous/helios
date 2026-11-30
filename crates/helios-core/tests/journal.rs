@@ -111,6 +111,26 @@ fn crossable_is_a_mark_beside_relayable_and_off_by_default() {
 }
 
 #[test]
+fn crossable_private_is_crossable_and_marked_private() {
+    let facets = |d: FactDecl| d.point.unwrap().facets;
+    let private = FactDecl::of::<Saved>("A photo was saved").crossable_private();
+    assert!(helios_core::is_crossable(facets(private)));
+    assert!(helios_core::is_private(facets(private)));
+    assert!(is_journaled(facets(private)));
+    // Crossable alone, relayable alone and a fact only are not private.
+    for plain in [
+        FactDecl::of::<Saved>("A photo was saved").crossable(),
+        FactDecl::of::<Saved>("A photo was saved").relayable(),
+        FactDecl::of::<Saved>("A photo was saved"),
+    ] {
+        assert!(!helios_core::is_private(facets(plain)));
+    }
+    // A JSON fact has no point, so nothing to mark.
+    let json = FactDecl::json("test.json", "{}", "A JSON fact").crossable_private();
+    assert!(json.point.is_none());
+}
+
+#[test]
 fn a_typed_kind_is_a_journaled_event_point_and_the_others_are_facts_only() {
     let (k, _) = kernel();
     let points: Vec<PointDecl> = helios_core::journal::points([FACTS]);

@@ -71,6 +71,9 @@ pub struct FactDecl {
     relayed: Option<&'static [Facet]>,
     /// The point's facets once crossable, kept for [`FactDecl::crossable`].
     crossed: Option<&'static [Facet]>,
+    /// The point's facets once crossable with private data, kept for
+    /// [`FactDecl::crossable_private`].
+    crossed_private: Option<&'static [Facet]>,
 }
 
 impl FactDecl {
@@ -85,6 +88,7 @@ impl FactDecl {
             point: Some(PointDecl::of::<FactPoint<E>>(about).facets(FactFacets::<E>::JOURNALED)),
             relayed: Some(FactFacets::<E>::RELAYED),
             crossed: Some(FactFacets::<E>::CROSSED),
+            crossed_private: Some(FactFacets::<E>::CROSSED_PRIVATE),
         }
     }
 
@@ -112,6 +116,19 @@ impl FactDecl {
         self
     }
 
+    /// The kind crosses between nodes like [`FactDecl::crossable`], but its
+    /// facts carry private data (paths, people, places, album names): they
+    /// reach only a linked node granted private data, or every one when
+    /// the person said so (`nodes.private_without_grant`). Marked
+    /// [`PRIVATE`] beside [`CROSSABLE`]; it takes the place of
+    /// [`FactDecl::crossable`] in a line.
+    pub const fn crossable_private(mut self) -> Self {
+        if let (Some(point), Some(crossed)) = (self.point, self.crossed_private) {
+            self.point = Some(point.facets(crossed));
+        }
+        self
+    }
+
     /// A fact only, with no event point: an engine-rate kind kept off the
     /// journal's pump, or one whose crate declares its own typed point.
     pub const fn fact_only(mut self) -> Self {
@@ -130,6 +147,7 @@ impl FactDecl {
             point: None,
             relayed: None,
             crossed: None,
+            crossed_private: None,
         }
     }
 
@@ -142,6 +160,7 @@ impl FactDecl {
             point: None,
             relayed: None,
             crossed: None,
+            crossed_private: None,
         }
     }
 
@@ -163,6 +182,12 @@ impl<E: Event + 'static> FactFacets<E> {
     const JOURNALED: &'static [Facet] = &[JOURNALED];
     const RELAYED: &'static [Facet] = &[JOURNALED, relayable_event::<FactPoint<E>>()];
     const CROSSED: &'static [Facet] = &[JOURNALED, relayable_event::<FactPoint<E>>(), CROSSABLE];
+    const CROSSED_PRIVATE: &'static [Facet] = &[
+        JOURNALED,
+        relayable_event::<FactPoint<E>>(),
+        CROSSABLE,
+        PRIVATE,
+    ];
 }
 
 /// The mark of a point that crosses between nodes, beside its relayable
@@ -187,6 +212,21 @@ pub fn is_crossable(facets: &[Facet]) -> bool {
         && bus_contract_crossing::codec(facets).is_some()
 }
 
+/// The mark of a crossable point whose facts carry private data
+/// ([`FactDecl::crossable_private`]): a node sends them only to a linked
+/// node granted private data. A facet of the crossing contract, as
+/// [`CROSSABLE`], read by Helios only.
+pub const PRIVATE: Facet = Facet::new(&bus_contract_crossing::CONTRACT, &Private);
+
+/// The data of the [`PRIVATE`] facet.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Private;
+
+/// Whether a point with these facets carries private data ([`PRIVATE`]).
+pub fn is_private(facets: &[Facet]) -> bool {
+    Facet::find::<Private>(facets, &bus_contract_crossing::CONTRACT).is_some()
+}
+
 impl std::fmt::Debug for FactDecl {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("FactDecl")
@@ -207,6 +247,7 @@ impl std::fmt::Debug for FactDecl {
                 "crossable",
                 &self.point.is_some_and(|p| is_crossable(p.facets)),
             )
+            .field("private", &self.point.is_some_and(|p| is_private(p.facets)))
             .finish_non_exhaustive()
     }
 }
