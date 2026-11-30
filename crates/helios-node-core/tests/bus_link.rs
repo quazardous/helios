@@ -16,7 +16,10 @@
 //!   (`Service::links`), one link per pair; the link comes back after
 //!   one node restarts, and closing the links ends them both ways;
 //! - `nodes.hello` lists the crossable points, and a ping keeps the list
-//!   on the known node's record.
+//!   on the known node's record;
+//! - a job started on the NAS shows on the PC with its origin, mirrored
+//!   as a read-only promise named with the node; its progress arrives
+//!   merged, and the file it is on crosses only under a grant.
 #![cfg(unix)]
 
 use std::io::{BufRead, BufReader, Write};
@@ -102,13 +105,13 @@ impl Node {
     /// again on the vault of one stopped.
     fn on(dir: PathBuf, vault: Arc<Vault<MemoryStore>>) -> Self {
         let facts = Arc::new(Bus::new());
-        facts.declare([FACTS]);
+        facts.declare([FACTS, helios_core::jobs::FACTS]);
         let (kernel, journal) = BusJournal::attach(
             facts.clone(),
             |j| Kernel::new().with_journal(j.clone()).with_relay(j),
             Kernel::declaration,
         );
-        let refused = journal.declare(&*kernel, [FACTS]);
+        let refused = journal.declare(&*kernel, [FACTS, helios_core::jobs::FACTS]);
         assert!(refused.is_empty(), "{refused:?}");
         let command = dir.join("node.sock");
         let _ = std::fs::remove_file(&command);
@@ -579,4 +582,103 @@ fn hello_lists_the_crossable_points_and_a_ping_keeps_them_on_the_record() {
             .any(|p| p["point"] == Crossing::KIND),
         "{record}"
     );
+}
+
+#[test]
+fn a_nas_job_shows_on_the_pc_with_its_origin_its_progress_merged_its_file_under_a_grant() {
+    use helios_core::jobs::{self, Jobs, Progress, Start};
+    let pc = Node::new("pc7");
+    let nas = Node::new("nas7");
+    pc.pair(&nas, false);
+    let pc_there = nas.pair(&pc, false);
+    // The PC's jobs model: its node mirrors every job it hears as a
+    // promise (what the Activity lists).
+    let _mirror =
+        helios_node_core::job_promises::JobPromises::start(pc.vault.clone(), pc.facts.subscribe());
+    // The NAS dials: what it sends is thinned on this link.
+    let link = bus_link::connect(&nas.vault, nas.bus(), &pc_there).unwrap();
+    let from_nas = format!("node:{}", nas.vault_id());
+
+    // A fast import on the NAS: 300 steps of progress in one burst, each
+    // naming its file, a log line, then its end.
+    let nas_jobs = Jobs::new(nas.facts.clone());
+    let job = nas_jobs.start(Start::new("import-1", "Import 300 photos", "import").total(300));
+    for n in 1..=300u64 {
+        job.progress(
+            Progress::new()
+                .counts(n, 300)
+                .item(&format!("IMG_{n:04}.NEF")),
+        );
+    }
+    job.log("IMG_0300.NEF: imported");
+    job.finished();
+    assert!(
+        pc.wait_for(jobs::FINISHED, &from_nas),
+        "{:?}",
+        pc.sources(jobs::FINISHED)
+    );
+    let crossed = |kind: &str| -> Vec<Value> {
+        pc.facts
+            .since(0)
+            .into_iter()
+            .filter(|e| e.kind == kind && e.source == from_nas)
+            .map(|e| e.payload)
+            .collect()
+    };
+    let started = crossed(jobs::STARTED);
+    assert_eq!(started.len(), 1);
+    assert_eq!(started[0]["title"], "Import 300 photos");
+    assert_eq!(started[0]["id"], "import-1");
+    // Merged: far fewer than 300 crossed, none naming its file, the
+    // merged ones counted on the link.
+    let progress = crossed(jobs::PROGRESS);
+    assert!(
+        !progress.is_empty() && progress.len() < 300,
+        "{}",
+        progress.len()
+    );
+    assert!(
+        progress.iter().all(|p| p.get("item").is_none()),
+        "{progress:?}"
+    );
+    assert!(link.thinned().merged > 0, "{:?}", link.thinned());
+    // The log names a file: it stays on the NAS.
+    assert!(crossed(jobs::LOG).is_empty());
+
+    // On the PC, the NAS's job is its own promise, read-only, named with
+    // the node (the PC calls it `other`), its origin said.
+    let mirrored = || {
+        pc.vault
+            .promises(&helios_vault::promises::Filter::default())
+            .unwrap()
+            .into_iter()
+            .find(|p| p.owner == format!("{from_nas}/import-1"))
+    };
+    assert!(until(SOON, || mirrored().is_some_and(|p| p.state.is_settled())));
+    let promise = mirrored().unwrap();
+    assert_eq!(promise.label, "Import 300 photos (other)");
+    assert_eq!(promise.request["origin"], from_nas.as_str());
+    assert_eq!(promise.request["cancellable"], false);
+
+    // Granted the NAS's private data, the PC hears the file and the log.
+    nodes::run(
+        &nas.vault,
+        nodes::GRANT_SET,
+        &json!({ "id": pc_there, "private": true }),
+    )
+    .unwrap();
+    let job = nas_jobs.start(Start::new("import-2", "Import 1 photo", "import").total(1));
+    job.progress(Progress::new().counts(1, 1).item("IMG_0301.NEF"));
+    job.log("IMG_0301.NEF: imported");
+    job.finished();
+    assert!(pc.wait_count(jobs::FINISHED, &from_nas, 2));
+    assert!(
+        crossed(jobs::PROGRESS)
+            .iter()
+            .any(|p| p["id"] == "import-2" && p["item"] == "IMG_0301.NEF"),
+        "{:?}",
+        crossed(jobs::PROGRESS)
+    );
+    assert!(pc.wait_for(jobs::LOG, &from_nas));
+    drop(link);
 }

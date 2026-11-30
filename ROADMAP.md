@@ -761,9 +761,10 @@ ones only to a node granted them, or to all with
 `nodes.private_without_grant` (off by default). Then the node binary
 links by itself to every known node (one link per pair, dialed again
 with a backoff, closed at stop), progress facts are merged and capped per
-link, and `nodes.hello` lists the crossable points. Still to come in F1:
-the jobs centre and Activity showing every node's facts with their
-origin (job facts are not crossable points yet).
+link, and `nodes.hello` lists the crossable points. Job facts cross too (their
+file names, logs and errors private), so the jobs centre and the
+Activity show a linked node's jobs, read-only, named with their node.
+F1 is done; cancelling another node's job waits for F3.
 
 (2026-10-11) **Photos are not code.** No semantic merge: two concurrent edits
 simply coexist as two versions, and the user keeps one or both.

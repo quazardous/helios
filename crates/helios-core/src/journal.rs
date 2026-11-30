@@ -222,6 +222,9 @@ struct Shared {
     /// The facts taken in from another process, with where each came
     /// from: never served again.
     ingested: Mutex<BTreeMap<u64, Origin>>,
+    /// The kinds this journal takes in from no other process
+    /// ([`BusJournal::refuse_ingest`]).
+    refused: Mutex<HashSet<String>>,
     /// The last fact the pump handed on, and its wake.
     delivered: Mutex<u64>,
     progress: Condvar,
@@ -299,6 +302,7 @@ impl BusJournal {
                 facts: Mutex::default(),
                 inputs: Mutex::default(),
                 ingested: Mutex::default(),
+                refused: Mutex::default(),
                 delivered: Mutex::new(last),
                 progress: Condvar::new(),
             }),
@@ -357,6 +361,18 @@ impl BusJournal {
             .into_iter()
             .filter(|r| !matches!(r, Refused::AlreadyDeclared { .. }))
             .collect()
+    }
+
+    /// Takes none of `kinds` in from another process: a relayed fact of
+    /// them is refused (`NotRelayable`), the link going on with the
+    /// others. The desktop refuses its node's job facts this way: they
+    /// come by the node's job relay, which names them as the node's.
+    pub fn refuse_ingest<'a>(&self, kinds: impl IntoIterator<Item = &'a str>) {
+        self.shared
+            .refused
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .extend(kinds.into_iter().map(str::to_string));
     }
 
     fn entry(&self, e: &Envelope, ingested: &BTreeMap<u64, Origin>) -> JournalEntry {
@@ -642,6 +658,14 @@ impl RelayHost for BusJournal {
 
     fn ingest(&self, origin: &Origin, entry: RelayedEntry) -> Result<u64, IngestError> {
         let shared = &self.shared;
+        if shared
+            .refused
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .contains(&entry.kind)
+        {
+            return Err(IngestError::NotRelayable { kind: entry.kind });
+        }
         let source = origin.process.as_str();
         let declared = (shared.declaration)(&entry.kind);
         let (kind, payload) = match declared {

@@ -802,6 +802,7 @@ fn known_nodes(reader: &Reader) -> HashMap<String, NodeNote> {
                 .or_else(|| n["id"].as_str())
                 .unwrap_or(&vault_id)
                 .to_string();
+            crate::host::name_node(&vault_id, &name);
             let last_seen = n["last_seen"].as_u64();
             Some((vault_id, NodeNote { name, last_seen }))
         })

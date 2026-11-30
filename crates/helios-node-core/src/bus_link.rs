@@ -19,6 +19,10 @@
 //!   [`PRIVATE_WITHOUT_GRANT`] (off by default). Both are read again
 //!   whenever a private fact is about to cross, so a grant withdrawn
 //!   stops the next one; a fact withheld is not queued for later.
+//!   A public point may still carry a private field (a job's current
+//!   item, a file name): [`REDACTED`] names them, and they are left out
+//!   of the fact sent to a node that would not get private facts, the
+//!   rest of it crossing.
 //! - **Who is on the other end.** bus-bridge checks its peer by the Unix
 //!   user id, which means nothing between machines. Here the node is
 //!   checked by the link before bus-bridge sees the stream, in a
@@ -155,6 +159,23 @@ pub fn sends_private<S: Store>(vault: &Vault<S>, node: &str) -> bool {
 /// The [`PrivateGate`] of the link to the known node `node`.
 pub fn private_gate<S: Store + Send + 'static>(vault: Arc<Vault<S>>, node: String) -> PrivateGate {
     Arc::new(move || sends_private(&vault, &node))
+}
+
+/// The private fields of public crossable points, by kind: left out of
+/// the facts sent to a linked node not granted private data. A job's
+/// title and counts cross; the file it is on does not.
+pub const REDACTED: &[(&str, &[&str])] = helios_core::jobs::PRIVATE_FIELDS;
+
+/// `text` (a fact's JSON) without the fields `fields`, when it holds any
+/// of them; `None` when there was nothing to take out.
+fn redacted(text: &str, fields: &[&str]) -> Option<String> {
+    let mut value: Value = serde_json::from_str(text).ok()?;
+    let object = value.as_object_mut()?;
+    let before = object.len();
+    for field in fields {
+        object.remove(*field);
+    }
+    (object.len() != before).then(|| value.to_string())
 }
 
 // ---------------------------------------------------------------------
@@ -441,13 +462,23 @@ impl Relay for CrossableBus {
         // The gate is read once per batch, and only when a private fact is
         // in it: nothing more to do on an idle link.
         let mut private_ok = None;
-        resumed.entries.retain(|e| match self.crossing(&e.kind) {
-            Crossing::Stays => false,
-            Crossing::Crosses { private: false } => true,
-            Crossing::Crosses { private: true } => {
-                *private_ok.get_or_insert_with(|| self.private.as_ref().is_some_and(|gate| gate()))
-            }
-        });
+        let mut private =
+            || *private_ok.get_or_insert_with(|| self.private.as_ref().is_some_and(|gate| gate()));
+        resumed
+            .entries
+            .retain_mut(|e| match self.crossing(&e.kind) {
+                Crossing::Stays => false,
+                Crossing::Crosses { private: false } => {
+                    if let Some((_, fields)) = REDACTED.iter().find(|(k, _)| *k == e.kind)
+                        && !private()
+                        && let Some(text) = redacted(&e.text, fields)
+                    {
+                        e.text = text;
+                    }
+                    true
+                }
+                Crossing::Crosses { private: true } => private(),
+            });
         self.thinning.thin(&mut resumed.entries, Instant::now());
         resumed
     }
@@ -1790,6 +1821,97 @@ mod tests {
                 dropped: 3
             }
         );
+    }
+
+    /// A node's bus with the job facts declared, as the node binary has it.
+    fn jobs_bus() -> (Arc<helios_core::Bus>, Arc<egui_pop_hooks::Kernel>) {
+        use egui_pop_hooks::Kernel;
+        let facts = Arc::new(helios_core::Bus::new());
+        facts.declare([helios_core::jobs::FACTS]);
+        let (kernel, journal) = helios_core::BusJournal::attach(
+            facts.clone(),
+            |j| Kernel::new().with_journal(j.clone()).with_relay(j),
+            Kernel::declaration,
+        );
+        let refused = journal.declare(&*kernel, [helios_core::jobs::FACTS]);
+        assert!(refused.is_empty(), "{refused:?}");
+        (facts, kernel)
+    }
+
+    #[test]
+    fn a_fast_jobs_progress_is_merged_and_capped_on_a_link_its_items_kept_home() {
+        use helios_core::jobs::{Jobs, Progress, Start};
+        let (facts, kernel) = jobs_bus();
+        let jobs = Jobs::new(facts);
+        // Three jobs, each 200 steps of progress in one burst, each step
+        // naming the file it is on.
+        let running: Vec<_> = (0..3)
+            .map(|j| {
+                jobs.start(
+                    Start::new(&format!("import-{j}"), "Import 200 photos", "import").total(200),
+                )
+            })
+            .collect();
+        for n in 1..=200u64 {
+            for job in &running {
+                job.progress(
+                    Progress::new()
+                        .counts(n, 200)
+                        .item(&format!("IMG_{n:04}.NEF")),
+                );
+            }
+        }
+        running[0].log("IMG_0001.NEF: imported");
+        // A cap of five facts a second on this link: the three starts
+        // count against it and always go, leaving room for two progress.
+        let view =
+            CrossableBus::new(kernel).with_thinning(Arc::new(Thinning::new(MERGED_KINDS, 5)));
+        let sent = view.resume(Cursor::START, 10_000).entries;
+        let kinds: Vec<&str> = sent.iter().map(|e| e.kind.as_str()).collect();
+        // The three starts; of 600 progress facts, the latest of each job,
+        // the third over the cap; the log stays home (private).
+        let progress: Vec<Value> = sent
+            .iter()
+            .filter(|e| e.kind == helios_core::jobs::PROGRESS)
+            .map(|e| serde_json::from_str(&e.text).unwrap())
+            .collect();
+        assert_eq!(
+            kinds
+                .iter()
+                .filter(|k| **k == helios_core::jobs::STARTED)
+                .count(),
+            3,
+            "{kinds:?}"
+        );
+        assert_eq!(progress.len(), 2, "{kinds:?}");
+        assert!(!kinds.contains(&helios_core::jobs::LOG), "{kinds:?}");
+        assert_eq!(
+            view.thinning().thinned(),
+            Thinned {
+                merged: 597,
+                dropped: 1
+            }
+        );
+        for p in &progress {
+            assert_eq!(p["done"], 200, "{p}");
+            assert_eq!(p["total"], 200, "{p}");
+            assert!(p.get("item").is_none(), "the file stays home: {p}");
+        }
+
+        // Granted private data, the file crosses, and so does the log.
+        let (facts, kernel) = jobs_bus();
+        let jobs = Jobs::new(facts);
+        let job = jobs.start(Start::new("import-9", "Import 1 photo", "import").total(1));
+        job.progress(Progress::new().counts(1, 1).item("IMG_0001.NEF"));
+        job.log("IMG_0001.NEF: imported");
+        let view = CrossableBus::new(kernel).with_private(Arc::new(|| true));
+        let sent = view.resume(Cursor::START, 100).entries;
+        let p = sent
+            .iter()
+            .find(|e| e.kind == helios_core::jobs::PROGRESS)
+            .unwrap();
+        assert!(p.text.contains("IMG_0001.NEF"), "{}", p.text);
+        assert!(sent.iter().any(|e| e.kind == helios_core::jobs::LOG));
     }
 
     #[test]
