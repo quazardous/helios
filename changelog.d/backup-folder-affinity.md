@@ -1,0 +1,3 @@
+kind: added
+
+Backups keep virtual folders whole (`keep_folders_together` in the backup strategy, on by default): each folder's copies go to the first support that has room for the whole folder. A folder no single support can take splits along its sub-folders first, and parts its photos only as a last resort; the backup report lists each folder it split and how (`splits`). The temporary support empties by whole folders too: a folder's photos leave temp together, once all of them are safe elsewhere. With the setting off, copies and frees go photo by photo, as before. A RAW+JPEG pair is never parted either way.

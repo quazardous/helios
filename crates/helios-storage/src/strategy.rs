@@ -88,6 +88,23 @@ pub struct Strategy {
     /// kind; `None`: [`levels::catalogue_rule`].
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub catalogue: Option<levels::Rule>,
+    /// Folder affinity (`docs/design/network-backup.md`, section 4): a
+    /// virtual folder's copies go whole to one support, and space is
+    /// freed by whole folders. On by default; off: photo by photo.
+    #[serde(default = "yes", skip_serializing_if = "is_yes")]
+    pub keep_folders_together: bool,
+}
+
+const fn yes() -> bool {
+    true
+}
+
+#[allow(
+    clippy::trivially_copy_pass_by_ref,
+    reason = "serde's skip_serializing_if passes the field by reference"
+)]
+const fn is_yes(b: &bool) -> bool {
+    *b
 }
 
 impl Default for Strategy {
@@ -102,6 +119,7 @@ impl Default for Strategy {
             triggers: BTreeSet::from([Trigger::OnImport, Trigger::OnConnect, Trigger::ByHand]),
             rules: Vec::new(),
             catalogue: None,
+            keep_folders_together: true,
         }
     }
 }

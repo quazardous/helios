@@ -81,6 +81,10 @@ pub struct Report {
     /// ago than `backup.offline_copy.max_age_days`.
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub stale_offline: BTreeMap<String, u64>,
+    /// The virtual folders the run's plan parted, none of the supports
+    /// having room for one whole (`keep_folders_together`).
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub splits: Vec<Split>,
 }
 
 #[allow(
@@ -234,6 +238,9 @@ pub struct Plan {
     pub relies_offline: BTreeMap<String, u64>,
     /// By offline node name, its copies not counted: verified too long ago.
     pub stale_offline: BTreeMap<String, u64>,
+    /// The virtual folders placement parted, no single support having
+    /// room for one whole (`keep_folders_together`), by path.
+    pub splits: Vec<Split>,
 }
 
 /// A file of a photo as placement sees it: a one-file photo, or one of
@@ -256,6 +263,10 @@ pub struct Photo {
     /// Whether its only file here is on a temporary support: placed
     /// first, and an `avoid` node does not hold it back.
     pub waiting: bool,
+    /// The names of its photo's virtual folder from the root
+    /// (`["2024", "Japan"]`); empty: none, or the root. With
+    /// `keep_folders_together`, a folder is placed whole.
+    pub folder: Vec<String>,
 }
 
 /// Places copies of `photos` on `supports` (as [`supports`] orders them):
@@ -270,8 +281,25 @@ pub struct Photo {
 /// support in the same pass, and a support without room for all of the
 /// files it would take is skipped for that photo. Copies are still
 /// counted per file, so a pair split by an older copy is counted right.
+///
+/// **Folder affinity** (`keep_folders_together`, on here): see
+/// [`place_with`].
 pub fn place(photos: Vec<Photo>, supports: Vec<Support>) -> Plan {
-    place_all(photos, supports, |_| None)
+    place_with(photos, supports, true)
+}
+
+/// [`place`], with folder affinity or without (`together`,
+/// `keep_folders_together`; `docs/design/network-backup.md`, section 4).
+/// With it, each virtual folder under the root ([`Photo::folder`]) is
+/// placed whole: each pass, the first support (in [`order`]) that takes
+/// a copy of every photo of the folder still needing one takes them all.
+/// A folder no single support can take splits along its sub-folders
+/// first, each whole, and only a folder with no sub-folder parts its
+/// photos; [`Plan::splits`] says which and how. The root's own photos go
+/// one by one. Without it, photo by photo, as before. A photo's files
+/// (a RAW+JPEG pair) are never parted either way.
+pub fn place_with(photos: Vec<Photo>, supports: Vec<Support>, together: bool) -> Plan {
+    place_all(photos, supports, together, |_| None)
 }
 
 /// Whether `support` can take a copy of `file` toward `level`: one of
@@ -291,11 +319,270 @@ fn level_of(p: &Photo, minimum: bool) -> &[levels::Alternative] {
     p.rule.level_for(minimum, p.asked)
 }
 
+/// How placement parted a virtual folder no single support could take
+/// whole (`keep_folders_together`, `docs/design/network-backup.md`,
+/// section 4, "Folder affinity").
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SplitBy {
+    /// Its sub-folders (and its own photos) went each whole, to
+    /// different supports.
+    SubFolders,
+    /// Its own photos were parted, photo by photo: the last resort.
+    Photos,
+}
+
+/// A virtual folder placement parted, and how: what the health check or
+/// the Activity says when a folder is not on one support.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize)]
+pub struct Split {
+    /// Its path from the Library's root (`2024/Japan`).
+    pub folder: String,
+    pub by: SplitBy,
+}
+
+/// A virtual folder as placement sees it: the photos (groups of files)
+/// linked to it and its sub-folders, each in the order its first photo
+/// comes.
+#[derive(Default)]
+struct Unit {
+    path: String,
+    groups: Vec<usize>,
+    children: Vec<Unit>,
+}
+
+impl Unit {
+    /// Its photos and every sub-folder's.
+    fn all(&self, out: &mut Vec<usize>) {
+        out.extend(&self.groups);
+        for c in &self.children {
+            c.all(out);
+        }
+    }
+
+    /// Where its first photo comes.
+    fn first(&self) -> usize {
+        let mut all = Vec::new();
+        self.all(&mut all);
+        all.into_iter().min().unwrap_or(usize::MAX)
+    }
+}
+
+/// The virtual folder tree of `groups` (the photos, each its files), by
+/// the first file's [`Photo::folder`] that names one; the photos in no
+/// folder (or the root) stay in the root's own list.
+fn units(groups: &[Vec<usize>], photos: &[Photo]) -> Unit {
+    let mut root = Unit::default();
+    for (g, files) in groups.iter().enumerate() {
+        let folder = files
+            .iter()
+            .map(|&i| &photos[i].folder)
+            .find(|f| !f.is_empty());
+        let mut at = &mut root;
+        for name in folder.into_iter().flatten() {
+            let i = match at
+                .children
+                .iter()
+                .position(|c| c.path.rsplit('/').next() == Some(name.as_str()))
+            {
+                Some(i) => i,
+                None => {
+                    let path = if at.path.is_empty() {
+                        name.clone()
+                    } else {
+                        format!("{}/{name}", at.path)
+                    };
+                    at.children.push(Unit {
+                        path,
+                        ..Unit::default()
+                    });
+                    at.children.len() - 1
+                }
+            };
+            at = &mut at.children[i];
+        }
+        at.groups.push(g);
+    }
+    root
+}
+
+/// One placement phase's state: the files, the supports with their room
+/// left, and what was placed where.
+struct Placer<'a> {
+    photos: &'a mut [Photo],
+    supports: &'a mut [Support],
+    groups: &'a [Vec<usize>],
+    /// The minimum's phase, else the target's.
+    phase: bool,
+    by: BTreeMap<usize, Vec<ImageId>>,
+    splits: BTreeSet<Split>,
+}
+
+impl Placer<'_> {
+    /// The files of photo `g` that still need a copy in this phase.
+    fn needing(&self, g: usize) -> Vec<usize> {
+        self.groups[g]
+            .iter()
+            .copied()
+            .filter(|&i| {
+                let p = &self.photos[i];
+                p.source && !levels::needs(level_of(p, self.phase), &p.copies).is_empty()
+            })
+            .collect()
+    }
+
+    /// The support that takes a copy of every photo of `gs` still needing
+    /// one, and the files it takes: the first photo's needs in their order
+    /// (fewest new copies first), the supports in theirs; each other photo
+    /// must need that class too and take a file there, and all the bytes
+    /// must fit. An `avoid` node only when nothing else meets the minimum.
+    fn pick(&self, gs: &[usize]) -> Option<(usize, Vec<usize>)> {
+        let needing: Vec<Vec<usize>> = gs
+            .iter()
+            .map(|&g| self.needing(g))
+            .filter(|n| !n.is_empty())
+            .collect();
+        let lead = &self.photos[*needing.first()?.first()?];
+        let needs = levels::needs(level_of(lead, self.phase), &lead.copies);
+        let waiting = needing
+            .iter()
+            .all(|files| files.iter().any(|&i| self.photos[i].waiting));
+        let pick_with = |avoid: bool| {
+            needs.iter().find_map(|need| {
+                let class = need.next_class()?;
+                self.supports.iter().enumerate().find_map(|(at, s)| {
+                    if s.class != class
+                        || (s.node_placement == NodePlacement::Avoid) != avoid
+                        || (need.off_site && !s.volume.off_site)
+                    {
+                        return None;
+                    }
+                    let drive = strategy::drive_of(&s.volume);
+                    let mut files = Vec::new();
+                    for (k, group) in needing.iter().enumerate() {
+                        let first = &self.photos[group[0]];
+                        if first.copies.iter().any(|c| c.drive == drive) {
+                            return None;
+                        }
+                        // Another photo of the folder: it needs that class.
+                        if k > 0
+                            && !levels::needs(level_of(first, self.phase), &first.copies)
+                                .iter()
+                                .any(|n| {
+                                    n.next_class() == Some(class)
+                                        && (!n.off_site || s.volume.off_site)
+                                })
+                        {
+                            return None;
+                        }
+                        let taken: Vec<usize> = group
+                            .iter()
+                            .copied()
+                            .filter(|&i| {
+                                let p = &self.photos[i];
+                                fits(p, level_of(p, self.phase), s)
+                            })
+                            .collect();
+                        if k > 0 && taken.is_empty() {
+                            return None;
+                        }
+                        files.extend(taken);
+                    }
+                    let bytes = files.iter().map(|&i| self.photos[i].size).sum();
+                    s.takes(bytes).then_some((at, files))
+                })
+            })
+        };
+        pick_with(false).or_else(|| {
+            if self.phase || waiting {
+                pick_with(true)
+            } else {
+                None
+            }
+        })
+    }
+
+    /// Records a copy of `files` on support `at`, its room taken.
+    fn apply(&mut self, at: usize, files: Vec<usize>) {
+        let bytes: u64 = files.iter().map(|&i| self.photos[i].size).sum();
+        let s = &mut self.supports[at];
+        if let Some(room) = &mut s.room {
+            *room = room.saturating_sub(bytes);
+        }
+        let copy = levels::Copy::new(&strategy::drive_of(&s.volume), s.class, s.volume.off_site);
+        for i in files {
+            self.photos[i].copies.push(copy.clone());
+            self.by.entry(at).or_default().push(self.photos[i].id);
+        }
+    }
+
+    /// Places photo `g`, a copy per pass; a level asks for a few at most.
+    fn photo(&mut self, g: usize) {
+        for _ in 0..16 {
+            let Some((at, files)) = self.pick(&[g]) else {
+                break;
+            };
+            self.apply(at, files);
+        }
+    }
+
+    /// Places folder `unit` whole: each pass, one support takes a copy of
+    /// every photo in it still needing one. When none can, it splits:
+    /// its own photos and each sub-folder go whole on their own, and a
+    /// folder with no sub-folder parts its photos, the last resort.
+    fn folder(&mut self, unit: &Unit) {
+        let mut all = Vec::new();
+        unit.all(&mut all);
+        for _ in 0..16 {
+            if all.iter().all(|&g| self.needing(g).is_empty()) {
+                return;
+            }
+            let Some((at, files)) = self.pick(&all) else {
+                break;
+            };
+            self.apply(at, files);
+        }
+        if all.iter().all(|&g| self.needing(g).is_empty()) {
+            return;
+        }
+        if unit.children.is_empty() {
+            self.splits.insert(Split {
+                folder: unit.path.clone(),
+                by: SplitBy::Photos,
+            });
+            for &g in &unit.groups {
+                self.photo(g);
+            }
+            return;
+        }
+        self.splits.insert(Split {
+            folder: unit.path.clone(),
+            by: SplitBy::SubFolders,
+        });
+        let own = Unit {
+            path: unit.path.clone(),
+            groups: unit.groups.clone(),
+            children: Vec::new(),
+        };
+        let mut parts: Vec<&Unit> = unit.children.iter().collect();
+        if !own.groups.is_empty() {
+            parts.push(&own);
+        }
+        parts.sort_by_key(|u| u.first());
+        for part in parts {
+            self.folder(part);
+        }
+    }
+}
+
 /// [`place`], then `relies(photo)` names, for each photo placed, the
-/// offline node its minimum leans on, if any.
+/// offline node its minimum leans on, if any. With `together`
+/// (`keep_folders_together`), each top virtual folder goes whole
+/// ([`Placer::folder`]); without, photo by photo.
 fn place_all(
     mut photos: Vec<Photo>,
     mut supports: Vec<Support>,
+    together: bool,
     relies: impl Fn(&Photo) -> Option<String>,
 ) -> Plan {
     // The files of each photo, in the order the photos first come.
@@ -308,76 +595,39 @@ fn place_all(
         });
         groups[g].push(i);
     }
+    // What is placed in turn: the root's own photos one by one, each top
+    // folder whole, in the order their first photo comes.
+    let root = if together {
+        units(&groups, &photos)
+    } else {
+        Unit {
+            groups: (0..groups.len()).collect(),
+            ..Unit::default()
+        }
+    };
+    let mut turns: Vec<(usize, Option<&Unit>)> = root.groups.iter().map(|&g| (g, None)).collect();
+    turns.extend(root.children.iter().map(|u| (u.first(), Some(u))));
+    turns.sort_by_key(|(first, _)| *first);
     let mut plan = Plan::default();
+    let mut placer = Placer {
+        photos: &mut photos,
+        supports: &mut supports,
+        groups: &groups,
+        phase: true,
+        by: BTreeMap::new(),
+        splits: BTreeSet::new(),
+    };
     for phase in [true, false] {
-        let mut by: BTreeMap<usize, Vec<ImageId>> = BTreeMap::new();
-        for group in &groups {
-            let waiting = group.iter().any(|&i| photos[i].waiting);
-            // A copy per pass; a level asks for a few at most.
-            for _ in 0..16 {
-                let needing: Vec<usize> = group
-                    .iter()
-                    .copied()
-                    .filter(|&i| {
-                        let p = &photos[i];
-                        p.source && !levels::needs(level_of(p, phase), &p.copies).is_empty()
-                    })
-                    .collect();
-                let Some(&lead) = needing.first() else { break };
-                // The files of the photo a support would take, and their
-                // bytes: all of them must fit.
-                let taken = |s: &Support| -> (Vec<usize>, u64) {
-                    let files: Vec<usize> = needing
-                        .iter()
-                        .copied()
-                        .filter(|&i| fits(&photos[i], level_of(&photos[i], phase), s))
-                        .collect();
-                    let bytes = files.iter().map(|&i| photos[i].size).sum();
-                    (files, bytes)
-                };
-                let needs = levels::needs(level_of(&photos[lead], phase), &photos[lead].copies);
-                let drives: Vec<String> = photos[lead]
-                    .copies
-                    .iter()
-                    .map(|c| c.drive.clone())
-                    .collect();
-                // An `avoid` node only when nothing else meets the minimum.
-                let pick_with = |avoid: bool| {
-                    needs.iter().find_map(|need| {
-                        let class = need.next_class()?;
-                        supports.iter().position(|s| {
-                            s.class == class
-                                && (s.node_placement == NodePlacement::Avoid) == avoid
-                                && (!need.off_site || s.volume.off_site)
-                                && !drives.contains(&strategy::drive_of(&s.volume))
-                                && s.takes(taken(s).1)
-                        })
-                    })
-                };
-                let pick = pick_with(false).or_else(|| {
-                    if phase || waiting {
-                        pick_with(true)
-                    } else {
-                        None
-                    }
-                });
-                let Some(at) = pick else { break };
-                let (files, bytes) = taken(&supports[at]);
-                let s = &mut supports[at];
-                if let Some(room) = &mut s.room {
-                    *room = room.saturating_sub(bytes);
-                }
-                let copy =
-                    levels::Copy::new(&strategy::drive_of(&s.volume), s.class, s.volume.off_site);
-                for i in files {
-                    photos[i].copies.push(copy.clone());
-                    by.entry(at).or_default().push(photos[i].id);
-                }
+        placer.phase = phase;
+        for (g, unit) in &turns {
+            match unit {
+                Some(u) => placer.folder(u),
+                None => placer.photo(*g),
             }
         }
-        let list: Vec<(VolumeId, Vec<ImageId>)> = by
+        let list: Vec<(VolumeId, Vec<ImageId>)> = std::mem::take(&mut placer.by)
             .into_iter()
-            .map(|(at, ids)| (supports[at].volume.id.clone(), ids))
+            .map(|(at, ids)| (placer.supports[at].volume.id.clone(), ids))
             .collect();
         if phase {
             plan.minimum = list;
@@ -385,6 +635,7 @@ fn place_all(
             plan.target = list;
         }
     }
+    plan.splits = std::mem::take(&mut placer.splits).into_iter().collect();
     // A photo short counts once, with the bytes all its files need.
     for group in &groups {
         let mut short = false;
@@ -403,6 +654,57 @@ fn place_all(
         }
     }
     plan
+}
+
+/// A copy space pressure may drop: a copy above its photo's target, or a
+/// temp copy whose photo is safe elsewhere.
+#[derive(Clone, Debug)]
+pub struct Freeable {
+    /// The file.
+    pub id: ImageId,
+    /// Its photo: the files of one photo (a RAW+JPEG pair) go together.
+    pub photo: ImageId,
+    /// Its virtual folder's path from the root; empty: none (or the root).
+    pub folder: String,
+    pub size: u64,
+    /// When its photo was last touched (seconds since the epoch).
+    pub touched: u64,
+}
+
+/// Which of `copies` to drop to free `need` bytes, in the order they go.
+/// With `together` (`keep_folders_together`), whole virtual folders, the
+/// least recently touched first (a folder is as recent as its latest
+/// photo), ties by path; a photo in no folder goes on its own. Without,
+/// photo by photo, the least recently touched first. A photo's files
+/// always go together, and a folder is never cut short: once started it
+/// is dropped whole, so a little more than `need` may be freed.
+pub fn frees(copies: &[Freeable], need: u64, together: bool) -> Vec<ImageId> {
+    // Each unit: (touched, key) and its files.
+    let mut units: BTreeMap<(bool, String), (u64, Vec<&Freeable>)> = BTreeMap::new();
+    for c in copies {
+        let key = if together && !c.folder.is_empty() {
+            (true, c.folder.clone())
+        } else {
+            (false, c.photo.hex())
+        };
+        let unit = units.entry(key).or_default();
+        unit.0 = unit.0.max(c.touched);
+        unit.1.push(c);
+    }
+    let mut order: Vec<_> = units.into_iter().collect();
+    order.sort_by(|(ka, (ta, _)), (kb, (tb, _))| ta.cmp(tb).then_with(|| ka.cmp(kb)));
+    let mut freed = 0u64;
+    let mut out = Vec::new();
+    for (_, (_, files)) in order {
+        if freed >= need {
+            break;
+        }
+        for f in files {
+            freed += f.size;
+            out.push(f.id);
+        }
+    }
+    out
 }
 
 /// How long a copy on an offline node keeps counting after its last
@@ -562,6 +864,36 @@ fn counted_copies(
     strategy::level_copies(&kept, volumes, verified)
 }
 
+/// Each photo's virtual folder, as the names of its path from the root:
+/// the first folder it was linked to (the smallest id), the root left
+/// out. A photo in no folder is not listed.
+///
+/// # Errors
+/// The vault's.
+pub fn folder_names<S: Store>(vault: &Vault<S>) -> Result<BTreeMap<ImageId, Vec<String>>, String> {
+    let tree = vault.vfolder_tree()?;
+    let mut first: BTreeMap<ImageId, helios_vault::vfolders::FolderId> = BTreeMap::new();
+    for (folder, photo) in vault.vfolder_links()? {
+        if folder == helios_vault::vfolders::ROOT {
+            continue;
+        }
+        let at = first.entry(photo).or_insert(folder);
+        *at = (*at).min(folder);
+    }
+    Ok(first
+        .into_iter()
+        .map(|(photo, folder)| {
+            let names = tree
+                .path(folder)
+                .split('/')
+                .filter(|n| !n.is_empty())
+                .map(str::to_string)
+                .collect();
+            (photo, names)
+        })
+        .collect())
+}
+
 /// The library's placement now: each photo against its rule in
 /// `strategy`, the supports plugged in with their room ([`supports`],
 /// [`strategy::usage`]), placed ([`place`]).
@@ -596,6 +928,11 @@ pub fn plan_across<S: Store>(
     let verified = strategy::verified(vault)?;
     let mut stale = BTreeMap::new();
     let spool = crate::temp::Spool::load(vault)?;
+    let folders = if strategy.keep_folders_together {
+        folder_names(vault)?
+    } else {
+        BTreeMap::new()
+    };
     let mut photos: Vec<Photo> = strategy::photo_levels(vault, volumes, strategy)?
         .into_iter()
         .map(|(id, p)| {
@@ -630,6 +967,11 @@ pub fn plan_across<S: Store>(
                     counted_copies(&locations, volumes, verified.get(&id), net, now, &mut stale)
                 },
                 waiting,
+                folder: folders
+                    .get(&p.photo)
+                    .or_else(|| folders.get(&id))
+                    .cloned()
+                    .unwrap_or_default(),
             }
         })
         .collect();
@@ -655,7 +997,7 @@ pub fn plan_across<S: Store>(
             Some((strategy::drive_of(v), name))
         })
         .collect();
-    let mut plan = place_all(photos, targets, |photo| {
+    let mut plan = place_all(photos, targets, strategy.keep_folders_together, |photo| {
         if !photo.asked.minimum {
             return None;
         }
@@ -713,6 +1055,7 @@ pub fn plan_catalogue(
         copies: Vec::new(),
         source: true,
         waiting: false,
+        folder: Vec::new(),
     };
     let mut plan = place(vec![snapshot], targets);
     plan.nodes = nodes;
@@ -1225,6 +1568,7 @@ fn run_plan<S: Store>(
         report.shortfall = short;
         report.relies_offline.clone_from(&plan.relies_offline);
         report.stale_offline.clone_from(&plan.stale_offline);
+        report.splits.clone_from(&plan.splits);
         let stop = report.cancelled;
         reports.push(report);
         if stop {
@@ -1480,6 +1824,7 @@ mod tests {
             copies: vec![levels::Copy::new("laptop-disk", Normal, false)],
             source: true,
             waiting: false,
+            folder: Vec::new(),
         }
     }
 
@@ -1557,5 +1902,153 @@ mod tests {
         );
         assert!(plan.target.is_empty(), "never toward the target: {plan:?}");
         assert_eq!(plan.shortfall, Shortfall::default());
+    }
+
+    /// `photo(byte)` in the virtual folder `path`.
+    fn photo_in(byte: u8, path: &str) -> Photo {
+        Photo {
+            folder: path.split('/').map(str::to_string).collect(),
+            ..photo(byte)
+        }
+    }
+
+    /// Two protected supports: `small` first (preferred), `big` after.
+    fn two_pools(small: u64, big: u64) -> Vec<Support> {
+        let mut all = vec![
+            Support {
+                room: Some(small),
+                ..support("pool-a", Protected, None, true)
+            },
+            Support {
+                room: Some(big),
+                ..support("pool-b", Protected, None, false)
+            },
+        ];
+        order(&mut all);
+        all
+    }
+
+    /// Where each photo's copy went, by support id.
+    fn placed(plan: &Plan) -> BTreeMap<ImageId, String> {
+        plan.minimum
+            .iter()
+            .chain(&plan.target)
+            .flat_map(|(v, ids)| ids.iter().map(move |id| (*id, v.as_str().to_string())))
+            .collect()
+    }
+
+    /// A folder of three photos (30 bytes): the preferred support has
+    /// room for two only, so the folder goes whole to the other one;
+    /// photo by photo (`keep_folders_together` off), it is parted as
+    /// before, two on the first support, the third on the next.
+    #[test]
+    fn a_folder_goes_whole_to_the_support_that_fits_it() {
+        let folder = || (1..=3).map(|b| photo_in(b, "2024/Japan")).collect::<Vec<_>>();
+        let plan = place(folder(), two_pools(25, 100));
+        let at = placed(&plan);
+        assert_eq!(at.len(), 3, "{plan:?}");
+        assert!(at.values().all(|v| v == "pool-b"), "{at:?}");
+        assert!(plan.splits.is_empty(), "{plan:?}");
+        assert_eq!(plan.shortfall, Shortfall::default());
+
+        let plan = place_with(folder(), two_pools(25, 100), false);
+        let at = placed(&plan);
+        assert_eq!(at[&photo(1).id], "pool-a");
+        assert_eq!(at[&photo(2).id], "pool-a");
+        assert_eq!(at[&photo(3).id], "pool-b");
+        assert!(plan.splits.is_empty(), "off: nothing to report");
+    }
+
+    /// `2024` holds two sub-folders of 20 bytes each: no support (25
+    /// each) takes the 40 bytes whole, so it splits along its
+    /// sub-folders, each whole on its own support. A sub-folder alone too
+    /// big for any support parts its photos, the last resort; both splits
+    /// are reported.
+    #[test]
+    fn a_folder_too_big_for_any_support_splits_by_sub_folder_first() {
+        let photos = vec![
+            photo_in(1, "2024/a"),
+            photo_in(2, "2024/a"),
+            photo_in(3, "2024/b"),
+            photo_in(4, "2024/b"),
+        ];
+        let plan = place(photos, two_pools(25, 25));
+        let at = placed(&plan);
+        assert_eq!(at.len(), 4, "{plan:?}");
+        assert_eq!(at[&photo(1).id], at[&photo(2).id]);
+        assert_eq!(at[&photo(3).id], at[&photo(4).id]);
+        assert_ne!(at[&photo(1).id], at[&photo(3).id]);
+        assert_eq!(
+            plan.splits,
+            vec![Split {
+                folder: "2024".into(),
+                by: SplitBy::SubFolders
+            }]
+        );
+
+        let leaf: Vec<Photo> = (1..=3).map(|b| photo_in(b, "2024/c")).collect();
+        let plan = place(leaf, two_pools(25, 25));
+        assert_eq!(placed(&plan).len(), 3, "{plan:?}");
+        assert_eq!(
+            plan.splits,
+            vec![Split {
+                folder: "2024/c".into(),
+                by: SplitBy::Photos
+            }]
+        );
+    }
+
+    /// A RAW+JPEG pair (two files of one photo) in a folder parted photo
+    /// by photo still goes whole to one support; so it does with the
+    /// setting off.
+    #[test]
+    fn a_pair_stays_on_one_support_whether_folders_are_kept_or_not() {
+        let raw = photo_in(1, "2024/c");
+        let jpeg = Photo {
+            id: photo(2).id,
+            photo: raw.id,
+            ..raw.clone()
+        };
+        for together in [true, false] {
+            let photos = vec![raw.clone(), jpeg.clone(), photo_in(3, "2024/c")];
+            let plan = place_with(photos, two_pools(25, 25), together);
+            let at = placed(&plan);
+            assert_eq!(at.len(), 3, "{plan:?}");
+            assert_eq!(at[&raw.id], at[&jpeg.id], "together: {together}");
+            assert_ne!(at[&raw.id], at[&photo(3).id], "together: {together}");
+        }
+    }
+
+    fn freeable(byte: u8, photo_byte: u8, folder: &str, touched: u64) -> Freeable {
+        Freeable {
+            id: photo(byte).id,
+            photo: photo(photo_byte).id,
+            folder: folder.into(),
+            size: 10,
+            touched,
+        }
+    }
+
+    /// Space freed by whole folders, the least recently touched first,
+    /// never cut short; a pair's files together. Off: photo by photo.
+    #[test]
+    fn frees_drop_whole_folders_least_recently_touched_first() {
+        let copies = vec![
+            freeable(1, 1, "2023/new", 300),
+            freeable(2, 2, "2023/old", 100),
+            freeable(3, 3, "2023/old", 150),
+            freeable(4, 4, "2023/new", 200),
+            // A pair: the JPEG of photo 5.
+            freeable(5, 5, "", 50),
+            freeable(6, 5, "", 50),
+        ];
+        let ids = |bytes: &[u8]| bytes.iter().map(|b| photo(*b).id).collect::<Vec<_>>();
+        // 15 bytes: the pair (oldest, 20 bytes) alone is enough.
+        assert_eq!(frees(&copies, 15, true), ids(&[5, 6]));
+        // 25 bytes: the pair, then the whole `old` folder.
+        assert_eq!(frees(&copies, 25, true), ids(&[5, 6, 2, 3]));
+        // Off: photo by photo, the least recently touched first.
+        assert_eq!(frees(&copies, 25, false), ids(&[5, 6, 2]));
+        assert!(frees(&copies, 0, true).is_empty());
     }
 }
