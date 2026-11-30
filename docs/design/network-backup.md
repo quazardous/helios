@@ -453,6 +453,23 @@ is a separate per-node option (`listen`), not given by enrolment:
 How photos move between nodes (slice B2) is in the same file,
 "Moving photos between nodes".
 
+**Copies between nodes that do not listen** (slice B8, owner decision
+2026-11-29, option C). Two PCs that do not listen and a NAS that does:
+a copy from PC-A to a support only PC-B holds cannot be dialed. The
+listening node **brokers a direct link**: PC-B calls in at it (a
+long-poll), PC-A asks it for a link to PC-B, the NAS passes the offer
+on, PC-B opens a temporary listener with a short-lived ticket, and PC-A
+dials it directly over TLS, PC-B's certificate pinned to the
+fingerprint PC-A recorded when it paired. When that dial fails (NAT, a
+firewall), the copy goes through a **live relay** on the NAS, two hops,
+TLS end to end inside it, **nothing stored**: there is no transit
+spool. Gentle on resources: one long-poll per PC and listener at rest,
+the relay pump at rest wakes a few times a second. Copies stay in the
+placement and backup flow (`nodes::push`); losing a node loses nothing,
+as a copy cut mid-way resumes from the target's part file and counts
+only once verified. How, in [protocol.md](../protocol.md), "Links
+brokered by a listening node".
+
 ## 12. What is reused, what changes
 
 **Reused as it is:**
@@ -595,5 +612,8 @@ socket pair.
 - **B3 to B5.** The NAS's image map and thumbnails; the "Helios node"
   import connector; duplicates across nodes.
 - **B7, packaging.** The headless node as something a NAS can run.
+- **B8, brokered links.** Copies between two nodes that do not listen,
+  through a listening one: a brokered direct link, else a live relay
+  (section 11).
 - **S7, temporary supports.** An import's overflow on a temp support,
   pushed first, freed once it meets its minimum elsewhere (section 5).

@@ -20,7 +20,9 @@
 //!   stream carries that channel's protocol, exactly as on the Unix
 //!   sockets. The control channel answers `nodes.hello` only. The bus
 //!   channel, `{"channel":"bus"}`, is served when [`serve_with`] is given
-//!   the node's bus (`crate::bus_link`).
+//!   the node's bus (`crate::bus_link`). The relay channel,
+//!   `{"channel":"relay"}`, joins two nodes that do not listen through
+//!   this one (`crate::broker`).
 
 use std::io::{self, Read, Write};
 use std::net::{SocketAddr, TcpListener, TcpStream, ToSocketAddrs};
@@ -197,83 +199,177 @@ pub struct TlsClient {
 
 impl TlsClient {
     fn connect(peer: &Peer<'_>, channel: Channel) -> Result<Opened, LinkError> {
-        let Reach::Tls { host, port } = peer.reach else {
-            return Err(LinkError::down(format!("{} is not over TLS", peer.reach)));
-        };
-        let timeout = channel.timeout();
-        let addrs: Vec<SocketAddr> = (host.as_str(), *port)
-            .to_socket_addrs()
-            .map_err(|e| LinkError::down(format!("{host}: {e}")))?
-            .collect();
-        let mut last = None;
-        let mut tcp = None;
-        for addr in addrs {
-            match TcpStream::connect_timeout(&addr, link::CONTROL_TIMEOUT) {
-                Ok(s) => {
-                    tcp = Some(s);
-                    break;
-                }
-                Err(e) => last = Some(e),
-            }
-        }
-        let tcp = tcp.ok_or_else(|| {
-            LinkError::down(format!(
-                "{}: {}",
-                peer.reach,
-                last.map_or_else(|| "no address".into(), |e| e.to_string())
-            ))
-        })?;
-        let io_down = |e: io::Error| LinkError::down(format!("{}: {e}", peer.reach));
-        tcp.set_read_timeout(Some(timeout)).map_err(io_down)?;
-        tcp.set_write_timeout(Some(timeout)).map_err(io_down)?;
-        let _ = tcp.set_nodelay(true);
-        let provider = provider();
-        let seen = Arc::new(Mutex::new(None));
-        let verifier = Pinned {
-            pin: peer.pin.map(str::to_string),
-            seen: seen.clone(),
-            algorithms: provider.signature_verification_algorithms,
-        };
-        let config = ClientConfig::builder_with_provider(provider)
-            .with_safe_default_protocol_versions()
-            .map_err(|e| LinkError::down(e.to_string()))?
-            .dangerous()
-            .with_custom_certificate_verifier(Arc::new(verifier))
-            .with_no_client_auth();
-        let name = ServerName::try_from(host.clone())
-            .map_err(|e| LinkError::down(format!("{host}: {e}")))?;
-        let conn = ClientConnection::new(Arc::new(config), name)
-            .map_err(|e| LinkError::down(e.to_string()))?;
-        let mut stream = StreamOwned::new(conn, tcp);
-        while stream.conn.is_handshaking() {
-            if let Err(e) = stream.conn.complete_io(&mut stream.sock) {
-                let presented = seen.lock().unwrap_or_else(PoisonError::into_inner).clone();
-                return Err(match (peer.pin, presented) {
-                    (Some(pin), Some(presented)) if pin != presented => LinkError::refused(
-                        format!("the certificate changed: pinned {pin}, presented {presented}"),
-                    ),
-                    _ => LinkError::down(format!("{}: TLS: {e}", peer.reach)),
-                });
-            }
-        }
-        let presented = seen.lock().unwrap_or_else(PoisonError::into_inner).clone();
-        let mut line = serde_json::to_vec(&json!({ "channel": channel.name() }))
-            .map_err(|e| LinkError::down(e.to_string()))?;
-        line.push(b'\n');
-        stream
-            .write_all(&line)
-            .and_then(|()| stream.flush())
-            .map_err(io_down)?;
-        stream
-            .sock
-            .set_read_timeout(Some(channel.read_timeout()))
-            .map_err(io_down)?;
-        Ok(Opened {
-            stream: Box::new(stream),
-            fingerprint: presented,
-        })
+        let line = json!({ "channel": channel.name() });
+        dial(peer.reach, peer.pin, &line, link::CONTROL_TIMEOUT, channel)
     }
 }
+
+/// The TLS client handshake over `sock`, the certificate pinned to `pin`
+/// (any one with no pin, while pairing): the stream, and the fingerprint
+/// presented. `what` names the remote in the reasons.
+fn client_handshake<T: Read + Write>(
+    sock: T,
+    host: &str,
+    pin: Option<&str>,
+    what: &str,
+) -> Result<(StreamOwned<ClientConnection, T>, Option<String>), LinkError> {
+    let provider = provider();
+    let seen = Arc::new(Mutex::new(None));
+    let verifier = Pinned {
+        pin: pin.map(str::to_string),
+        seen: seen.clone(),
+        algorithms: provider.signature_verification_algorithms,
+    };
+    let config = ClientConfig::builder_with_provider(provider)
+        .with_safe_default_protocol_versions()
+        .map_err(|e| LinkError::down(e.to_string()))?
+        .dangerous()
+        .with_custom_certificate_verifier(Arc::new(verifier))
+        .with_no_client_auth();
+    let name = ServerName::try_from(host.to_string())
+        .map_err(|e| LinkError::down(format!("{host}: {e}")))?;
+    let conn = ClientConnection::new(Arc::new(config), name)
+        .map_err(|e| LinkError::down(e.to_string()))?;
+    let mut stream = StreamOwned::new(conn, sock);
+    while stream.conn.is_handshaking() {
+        if let Err(e) = stream.conn.complete_io(&mut stream.sock) {
+            let presented = seen.lock().unwrap_or_else(PoisonError::into_inner).clone();
+            return Err(match (pin, presented) {
+                (Some(pin), Some(presented)) if pin != presented => LinkError::refused(format!(
+                    "the certificate changed: pinned {pin}, presented {presented}"
+                )),
+                _ => LinkError::down(format!("{what}: TLS: {e}")),
+            });
+        }
+    }
+    let presented = seen.lock().unwrap_or_else(PoisonError::into_inner).clone();
+    Ok((stream, presented))
+}
+
+/// Dials `reach` (`tls://HOST:PORT`) within `connect` per address, its
+/// certificate pinned to `pin`, and sends `line` (the channel line):
+/// the stream, its timeouts those of `channel`.
+///
+/// # Errors
+/// Not a TLS reach, not reached, or another certificate than the one
+/// pinned (`refused`).
+pub(crate) fn dial(
+    reach: &Reach,
+    pin: Option<&str>,
+    line: &Value,
+    connect: Duration,
+    channel: Channel,
+) -> Result<Opened, LinkError> {
+    let Reach::Tls { host, port } = reach else {
+        return Err(LinkError::down(format!("{reach} is not over TLS")));
+    };
+    let timeout = channel.timeout();
+    let addrs: Vec<SocketAddr> = (host.as_str(), *port)
+        .to_socket_addrs()
+        .map_err(|e| LinkError::down(format!("{host}: {e}")))?
+        .collect();
+    let mut last = None;
+    let mut tcp = None;
+    for addr in addrs {
+        match TcpStream::connect_timeout(&addr, connect) {
+            Ok(s) => {
+                tcp = Some(s);
+                break;
+            }
+            Err(e) => last = Some(e),
+        }
+    }
+    let tcp = tcp.ok_or_else(|| {
+        LinkError::down(format!(
+            "{reach}: {}",
+            last.map_or_else(|| "no address".into(), |e| e.to_string())
+        ))
+    })?;
+    let io_down = |e: io::Error| LinkError::down(format!("{reach}: {e}"));
+    tcp.set_read_timeout(Some(timeout)).map_err(io_down)?;
+    tcp.set_write_timeout(Some(timeout)).map_err(io_down)?;
+    let _ = tcp.set_nodelay(true);
+    let (mut stream, presented) = client_handshake(tcp, host, pin, &reach.to_string())?;
+    let mut line = serde_json::to_vec(line).map_err(|e| LinkError::down(e.to_string()))?;
+    line.push(b'\n');
+    stream
+        .write_all(&line)
+        .and_then(|()| stream.flush())
+        .map_err(io_down)?;
+    stream
+        .sock
+        .set_read_timeout(Some(channel.read_timeout()))
+        .map_err(io_down)?;
+    Ok(Opened {
+        stream: Box::new(stream),
+        fingerprint: presented,
+    })
+}
+
+/// A TLS client inside `stream` (a relayed stream: the listener between
+/// sees only ciphertext), the remote's certificate pinned to `pin`.
+///
+/// # Errors
+/// The handshake failed, or another certificate was presented
+/// (`refused`).
+pub(crate) fn client_over(
+    stream: Box<dyn link::Duplex>,
+    pin: &str,
+    what: &str,
+) -> Result<Box<dyn link::Duplex>, LinkError> {
+    let (stream, _) = client_handshake(stream, "helios-node", Some(pin), what)?;
+    Ok(Box::new(stream))
+}
+
+/// This vault's TLS server configuration, its certificate minted the
+/// first time.
+///
+/// # Errors
+/// The certificate cannot be had, or is refused by TLS.
+pub(crate) fn server_config<S: Store>(vault: &Vault<S>) -> io::Result<Arc<ServerConfig>> {
+    let cert = certificate(vault).map_err(io::Error::other)?;
+    let config = ServerConfig::builder_with_provider(provider())
+        .with_safe_default_protocol_versions()
+        .map_err(io::Error::other)?
+        .with_no_client_auth()
+        .with_single_cert(
+            vec![CertificateDer::from(cert.der)],
+            PrivateKeyDer::Pkcs8(PrivatePkcs8KeyDer::from(cert.key)),
+        )
+        .map_err(io::Error::other)?;
+    Ok(Arc::new(config))
+}
+
+/// A TLS server inside `stream`, with `config`: the handshake runs on
+/// the first read.
+///
+/// # Errors
+/// TLS refused the configuration.
+pub(crate) fn server_over<T: Read + Write>(
+    stream: T,
+    config: Arc<ServerConfig>,
+) -> io::Result<StreamOwned<ServerConnection, T>> {
+    let conn = ServerConnection::new(config).map_err(io::Error::other)?;
+    Ok(StreamOwned::new(conn, stream))
+}
+
+/// Reads a channel line, a byte at a time so nothing past it is taken:
+/// `None` when the stream ends first or the line is too long.
+pub(crate) fn read_channel_line(stream: &mut impl Read) -> Option<Value> {
+    let mut line = Vec::new();
+    let mut byte = [0u8; 1];
+    loop {
+        match stream.read(&mut byte) {
+            Ok(1) if byte[0] == b'\n' => break,
+            Ok(1) if line.len() < MAX_CHANNEL_LINE => line.push(byte[0]),
+            Ok(_) | Err(_) => return None,
+        }
+    }
+    serde_json::from_slice(&line).ok()
+}
+
+/// The TLS stream a node serves, as its port accepted it.
+pub(crate) type Served = StreamOwned<ServerConnection, TcpStream>;
 
 impl Transport for TlsClient {
     fn scheme(&self) -> &'static str {
@@ -358,16 +454,7 @@ pub fn serve_with<S: Store + Send + 'static>(
     listen: SocketAddr,
 ) -> io::Result<Server> {
     let cert = certificate(&vault).map_err(io::Error::other)?;
-    let config = ServerConfig::builder_with_provider(provider())
-        .with_safe_default_protocol_versions()
-        .map_err(io::Error::other)?
-        .with_no_client_auth()
-        .with_single_cert(
-            vec![CertificateDer::from(cert.der.clone())],
-            PrivateKeyDer::Pkcs8(PrivatePkcs8KeyDer::from(cert.key.clone())),
-        )
-        .map_err(io::Error::other)?;
-    let config = Arc::new(config);
+    let config = server_config(&vault)?;
     let listener = TcpListener::bind(listen)?;
     listener.set_nonblocking(true)?;
     let addr = listener.local_addr()?;
@@ -417,23 +504,19 @@ fn connection<S: Store + Send + 'static>(
     let Ok(conn) = ServerConnection::new(config) else {
         return;
     };
+    let peer = tcp.peer_addr().ok();
     let mut stream = StreamOwned::new(conn, tcp);
-    // The channel line, read a byte at a time so nothing past it is taken.
-    let mut line = Vec::new();
-    let mut byte = [0u8; 1];
-    loop {
-        match stream.read(&mut byte) {
-            Ok(1) if byte[0] == b'\n' => break,
-            Ok(1) if line.len() < MAX_CHANNEL_LINE => line.push(byte[0]),
-            Ok(_) | Err(_) => {
-                log::info!(target: "helios::node", "a TLS link sent no channel line");
-                return;
-            }
-        }
-    }
-    let channel = serde_json::from_slice::<Value>(&line).unwrap_or_default();
+    let Some(channel) = read_channel_line(&mut stream) else {
+        log::info!(target: "helios::node", "a TLS link sent no channel line");
+        return;
+    };
     match channel["channel"].as_str() {
-        Some("control") => link::answer_control(vault, &mut stream),
+        Some("control") => link::answer_control_from(vault, &mut stream, peer),
+        Some("relay") => {
+            // The relay owns the stream until both ends are done.
+            crate::broker::relay_channel(vault, stream, &channel);
+            return;
+        }
         Some("objects") => objects.answer(&mut stream),
         Some("bus") => match bus {
             Some(bus) => {
