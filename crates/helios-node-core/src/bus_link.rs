@@ -1,6 +1,6 @@
-//! The bus channel between nodes (`docs/design/federated-bus.md`, slice
-//! F0): a linked node's **crossable** facts, carried by bus-bridge over
-//! the node link's [`Channel::Bus`] stream, whatever driver opened it
+//! The bus channel between nodes (`docs/design/federated-bus.md`, slices
+//! F0 and F1): a linked node's **crossable** facts, carried by bus-bridge
+//! over the node link's [`Channel::Bus`] stream, whatever driver opened it
 //! (`local`, `ssh`, `tls`).
 //!
 //! - **What crosses.** Only the points marked crossable
@@ -9,7 +9,16 @@
 //!   crossable stays on this node. The link serves the bus through
 //!   [`CrossableBus`], a view of it whose relay sends and takes in the
 //!   crossable entries only, and answers no ask (no crossable request
-//!   exists yet).
+//!   exists yet). Facts taken in are read-only: they are journaled and
+//!   heard here with the linked node's origin, never sent on again.
+//! - **Private facts.** A point marked crossable with private data
+//!   ([`helios_core::FactDecl::crossable_private`], [`helios_core::PRIVATE`])
+//!   is sent only to a linked node this node granted private data
+//!   (`nodes.grant.set {id, private: true}`, kept on the known node's
+//!   record), or to every linked node when the person turned on
+//!   [`PRIVATE_WITHOUT_GRANT`] (off by default). Both are read again
+//!   whenever a private fact is about to cross, so a grant withdrawn
+//!   stops the next one; a fact withheld is not queued for later.
 //! - **Who is on the other end.** bus-bridge checks its peer by the Unix
 //!   user id, which means nothing between machines. Here the node is
 //!   checked by the link before bus-bridge sees the stream, in a
@@ -91,42 +100,119 @@ pub fn origin(vault_id: &str) -> Origin {
 }
 
 // ---------------------------------------------------------------------
+// Private data between nodes.
+
+/// The setting that lets this node's private crossable facts reach every
+/// linked node, granted or not (off by default).
+pub const PRIVATE_WITHOUT_GRANT: &str = "nodes.private_without_grant";
+
+/// Whether this node's private crossable facts may go to `node`, read
+/// now: a call before each private fact that crosses.
+pub type PrivateGate = Arc<dyn Fn() -> bool + Send + Sync>;
+
+/// Whether the person turned on [`PRIVATE_WITHOUT_GRANT`] in their
+/// settings layer, kept in `vault`.
+pub fn private_without_grant<S: Store>(vault: &Vault<S>) -> bool {
+    let Ok(Some(text)) = vault.config_layer(crate::settings::USER) else {
+        return false;
+    };
+    let mut config = helios_config::Config::new(crate::settings::schema());
+    let _ = config.load_str_lenient(helios_config::Layer::User, &text);
+    config.toggle(PRIVATE_WITHOUT_GRANT)
+}
+
+/// Whether this node sends its private crossable facts to the known node
+/// `node`: granted on its record ([`crate::nodes::grants_private`]), or
+/// [`PRIVATE_WITHOUT_GRANT`] on. A node not known gets none.
+pub fn sends_private<S: Store>(vault: &Vault<S>, node: &str) -> bool {
+    match vault.known_node(node) {
+        Ok(Some(doc)) => crate::nodes::grants_private(&doc) || private_without_grant(vault),
+        _ => false,
+    }
+}
+
+/// The [`PrivateGate`] of the link to the known node `node`.
+pub fn private_gate<S: Store + Send + 'static>(vault: Arc<Vault<S>>, node: String) -> PrivateGate {
+    Arc::new(move || sends_private(&vault, &node))
+}
+
+// ---------------------------------------------------------------------
 // The crossable view of a bus.
+
+/// How a declared point crosses: not at all, or crossable, private or
+/// not.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Crossing {
+    Stays,
+    Crosses { private: bool },
+}
 
 /// A bus seen by a link between nodes: every call goes to the bus it
 /// wraps, except its relay, which sends and takes in the crossable
-/// entries only ([`helios_core::is_crossable`]) and refuses every ask.
+/// entries only ([`helios_core::is_crossable`]), sends the private ones
+/// only through its [`PrivateGate`], and refuses every ask.
 pub struct CrossableBus {
     inner: Arc<dyn Bus>,
-    /// Whether each declared point crosses, by id; read again from the
-    /// bus when an unknown id comes.
-    kinds: Mutex<HashMap<String, bool>>,
+    /// How each declared point crosses, by id; read again from the bus
+    /// when an unknown id comes.
+    kinds: Mutex<HashMap<String, Crossing>>,
+    /// Whether private crossable facts may be sent; `None`: never.
+    private: Option<PrivateGate>,
 }
 
 impl CrossableBus {
     /// The crossable view of `bus` (which must offer the crossing
-    /// contract's relay to be served).
+    /// contract's relay to be served). It sends no private fact; see
+    /// [`CrossableBus::with_private`].
     pub fn new(bus: Arc<dyn Bus>) -> Self {
         Self {
             inner: bus,
             kinds: Mutex::new(HashMap::new()),
+            private: None,
         }
     }
 
-    /// Whether the point `kind` crosses between nodes.
-    pub fn crosses(&self, kind: &str) -> bool {
+    /// The same view, sending its private crossable facts whenever `gate`
+    /// says so at the time.
+    #[must_use]
+    pub fn with_private(mut self, gate: PrivateGate) -> Self {
+        self.private = Some(gate);
+        self
+    }
+
+    fn crossing(&self, kind: &str) -> Crossing {
         let mut kinds = self.kinds.lock().unwrap_or_else(PoisonError::into_inner);
-        if let Some(&crosses) = kinds.get(kind) {
-            return crosses;
+        if let Some(&crossing) = kinds.get(kind) {
+            return crossing;
         }
         *kinds = self
             .inner
             .points()
             .into_iter()
             .filter(|p| p.declared)
-            .map(|p| (p.id.to_string(), helios_core::is_crossable(&p.facets)))
+            .map(|p| {
+                let crossing = if helios_core::is_crossable(&p.facets) {
+                    Crossing::Crosses {
+                        private: helios_core::is_private(&p.facets),
+                    }
+                } else {
+                    Crossing::Stays
+                };
+                (p.id.to_string(), crossing)
+            })
             .collect();
-        kinds.get(kind).copied().unwrap_or(false)
+        kinds.get(kind).copied().unwrap_or(Crossing::Stays)
+    }
+
+    /// Whether the point `kind` crosses between nodes.
+    pub fn crosses(&self, kind: &str) -> bool {
+        matches!(self.crossing(kind), Crossing::Crosses { .. })
+    }
+
+    /// Whether the point `kind` crosses with private data
+    /// ([`helios_core::FactDecl::crossable_private`]).
+    pub fn is_private(&self, kind: &str) -> bool {
+        self.crossing(kind) == Crossing::Crosses { private: true }
     }
 
     fn relay_of(&self) -> Option<&dyn Relay> {
@@ -157,7 +243,16 @@ impl Relay for CrossableBus {
             return Resumed::new(Vec::new(), from);
         };
         let mut resumed = relay.resume(from, limit);
-        resumed.entries.retain(|e| self.crosses(&e.kind));
+        // The gate is read once per batch, and only when a private fact is
+        // in it: nothing more to do on an idle link.
+        let mut private_ok = None;
+        resumed.entries.retain(|e| match self.crossing(&e.kind) {
+            Crossing::Stays => false,
+            Crossing::Crosses { private: false } => true,
+            Crossing::Crosses { private: true } => {
+                *private_ok.get_or_insert_with(|| self.private.as_ref().is_some_and(|gate| gate()))
+            }
+        });
         resumed
     }
 
@@ -479,12 +574,12 @@ impl std::fmt::Display for HandshakeError {
     }
 }
 
-/// The serving side's handshake on `stream`: the vault id of the known
-/// node that dialed, or the refusal sent.
+/// The serving side's handshake on `stream`: the id here and the vault id
+/// of the known node that dialed, or the refusal sent.
 fn accept_handshake<S: Store>(
     vault: &Vault<S>,
     stream: &mut dyn Duplex,
-) -> Result<String, HandshakeError> {
+) -> Result<(String, String), HandshakeError> {
     let deadline = Instant::now() + HANDSHAKE;
     let identity = crate::nodes::identity(vault).map_err(|e| HandshakeError::new("vault", e))?;
     let refuse = |stream: &mut dyn Duplex, code: &str, message: &str| {
@@ -519,15 +614,15 @@ fn accept_handshake<S: Store>(
             .is_some_and(|secret| crate::nodes::same(&secret, from_token)),
         None => false,
     };
-    if !paired {
+    let Some((id, _)) = known.filter(|_| paired) else {
         return refuse(
             stream,
             "unknown",
             "this node has not paired with the node dialing: pair both ways",
         );
-    }
+    };
     write_line(stream, &json!({ "accepted": true })).map_err(HandshakeError::link)?;
-    Ok(from.to_string())
+    Ok((id, from.to_string()))
 }
 
 /// What the dialing side needs to open the bus channel to a known node,
@@ -701,24 +796,24 @@ impl NodeBus {
 
 /// Links `bus` to the known node `node`'s over its bus channel: opens it
 /// once, so a refusal is reported here, then keeps it open (reconnecting
-/// as bus-bridge does).
+/// as bus-bridge does). This node's private crossable facts go to it only
+/// as [`sends_private`] says.
 ///
 /// # Errors
 /// The node is not known or paired, cannot be reached, or refused the
 /// link (the handshake's code).
-pub fn connect<S: Store>(
-    vault: &Vault<S>,
+pub fn connect<S: Store + Send + 'static>(
+    vault: &Arc<Vault<S>>,
     bus: Arc<dyn Bus>,
     node: &str,
 ) -> Result<NodeBus, HandshakeError> {
     let target = Target::of(vault, node)?;
     let first = pipe(target.open()?).map_err(HandshakeError::link)?;
     let vault_id = target.vault_id.clone();
-    let endpoint = Endpoint::new(
-        Arc::new(CrossableBus::new(bus)),
-        config(&target.own_vault_id, &vault_id),
-    )
-    .map_err(|e| HandshakeError::new("bus", e.to_string()))?;
+    let crossable =
+        CrossableBus::new(bus).with_private(private_gate(vault.clone(), node.to_string()));
+    let endpoint = Endpoint::new(Arc::new(crossable), config(&target.own_vault_id, &vault_id))
+        .map_err(|e| HandshakeError::new("bus", e.to_string()))?;
     endpoint.connect(NodeDial {
         target,
         first: Mutex::new(Some(first)),
@@ -759,12 +854,12 @@ pub fn service<S: Store>(vault: Arc<Vault<S>>, bus: Arc<dyn Bus>) -> Service<S> 
     Service { vault, bus }
 }
 
-impl<S: Store> Service<S> {
+impl<S: Store + Send + 'static> Service<S> {
     /// Answers one connection on `stream` (its reads timing out after
     /// [`TICK`]): the handshake, then the link, until it ends.
     pub fn answer(&self, mut stream: Box<dyn Duplex>) {
-        let vault_id = match accept_handshake(&self.vault, &mut *stream) {
-            Ok(vault_id) => vault_id,
+        let (node, vault_id) = match accept_handshake(&self.vault, &mut *stream) {
+            Ok(known) => known,
             Err(refused) => {
                 log::info!(target: "helios::node", "bus link refused: {refused}");
                 return;
@@ -781,10 +876,9 @@ impl<S: Store> Service<S> {
                 return;
             }
         };
-        let endpoint = match Endpoint::new(
-            Arc::new(CrossableBus::new(self.bus.clone())),
-            config(&own, &vault_id),
-        ) {
+        let crossable = CrossableBus::new(self.bus.clone())
+            .with_private(private_gate(self.vault.clone(), node));
+        let endpoint = match Endpoint::new(Arc::new(crossable), config(&own, &vault_id)) {
             Ok(endpoint) => endpoint,
             Err(e) => {
                 log::warn!(target: "helios::node", "bus link: {e}");
@@ -897,4 +991,57 @@ pub fn serve<S: Store + Send + Sync + 'static>(
         stop,
         thread: Some(thread),
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use helios_vault::MemoryStore;
+
+    #[test]
+    fn private_facts_go_to_a_node_granted_them_or_to_all_with_the_switch() {
+        let vault = Vault::new(MemoryStore::default());
+        vault
+            .set_known_node("node-nas", Some(&json!({ "vault_id": "v-nas" })))
+            .unwrap();
+        // Off by default, and never to a node not known.
+        assert!(!private_without_grant(&vault));
+        assert!(!sends_private(&vault, "node-nas"));
+        assert!(!sends_private(&vault, "node-gone"));
+        // Granted, then withdrawn.
+        let grant = |private: bool| {
+            crate::nodes::run(
+                &vault,
+                crate::nodes::GRANT_SET,
+                &json!({ "id": "node-nas", "private": private }),
+            )
+            .unwrap()
+        };
+        assert_eq!(grant(true)["grants"]["private"], true);
+        assert!(sends_private(&vault, "node-nas"));
+        // The grant keeps the rest of the record.
+        let doc = vault.known_node("node-nas").unwrap().unwrap();
+        assert_eq!(doc["vault_id"], "v-nas");
+        grant(false);
+        assert!(!sends_private(&vault, "node-nas"));
+        // The person's switch: every known node, still not an unknown one.
+        vault
+            .set_config_layer(
+                crate::settings::USER,
+                Some("[nodes]\nprivate_without_grant = true\n"),
+            )
+            .unwrap();
+        assert!(private_without_grant(&vault));
+        assert!(sends_private(&vault, "node-nas"));
+        assert!(!sends_private(&vault, "node-gone"));
+        // A grant for a node not known is refused.
+        assert!(
+            crate::nodes::run(
+                &vault,
+                crate::nodes::GRANT_SET,
+                &json!({ "id": "node-gone", "private": true }),
+            )
+            .is_err()
+        );
+    }
 }

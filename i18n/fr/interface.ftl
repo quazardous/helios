@@ -318,3 +318,7 @@ setting-library-double-click-choice-ask = demander
 setting-agents-private-without-grant =
     .description = Désactivé par défaut : un agent dont l’autorisation retient les données privées lit masqués les noms, chemins, titres, descriptions, auteurs et mots-clés des photos, et se voit refuser une recherche qui nomme des personnes ou des lieux (mots-clés, dossiers, albums). Activé : tout agent les lit en clair et les recherche, quelle que soit son autorisation. Lu à chaque demande, sans redémarrage.
     .label = Les agents peuvent lire les données privées (personnes, lieux, chemins) sans autorisation
+
+setting-nodes-private-without-grant =
+    .description = Désactivé par défaut : les faits du bus de ce nœud qui portent des données privées (les fichiers d’une importation, le chemin d’un export, qui a répondu à une décision) ne parviennent qu’aux nœuds liés qui en ont reçu l’autorisation (nodes.grant.set). Activé : tout nœud appairé dans les deux sens les reçoit. Lu à chaque fait de ce genre, sans redémarrage.
+    .label = Les autres nœuds peuvent recevoir les données privées (personnes, lieux, chemins) sans autorisation

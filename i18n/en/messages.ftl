@@ -2809,6 +2809,8 @@ gui-settings-imports = Imports
 
 gui-settings-library = Library
 
+gui-settings-node-privacy = Nodes' private data
+
 gui-settings-plugin-controls = Controls
 
 gui-settings-plugin-controls-refused = Part of this plugin's controls is not shown: { $problems }

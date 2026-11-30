@@ -1776,6 +1776,7 @@ gui-settings-history 32a082307a8ba077
 gui-settings-image-map ee8e6acc0ef95cde
 gui-settings-imports cfdb4501fe960455
 gui-settings-library 6d7e88ea6aaf5346
+gui-settings-node-privacy 53039be9b0ca858a
 gui-settings-plugin-controls 9ad3717b7d09a1df
 gui-settings-plugin-controls-refused 85b2f42df1d59180
 gui-settings-plugin-granted 2c8c84258a75df83
@@ -2666,6 +2667,8 @@ setting-library-double-click.description 86dc3c13ac4fd444
 setting-library-double-click.label 492606fa9eed8b22
 setting-library-remote-cache-max.description 9348a385a5745ee7
 setting-library-remote-cache-max.label d45d2f13738b44c0
+setting-nodes-private-without-grant.description 221a028fbd2d39b1
+setting-nodes-private-without-grant.label 83472a19b6151b82
 setting-notifications-jobs.description 6cba8e76fe09f324
 setting-notifications-jobs.label fffc31760e483d40
 setting-project-decisions-mode-choice-ai-assisted d73d5e707a83f33c

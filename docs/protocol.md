@@ -1108,8 +1108,21 @@ sends `{"from", "from_token"}` (its own vault id and pairing token) and
 gets `{"accepted": true}` only from a node that paired with it too.
 Otherwise `{"refused": "unpaired" | "unknown", "message"}` and the stream
 closes. A fact taken in carries the origin `node:<vault id>`, from the
-node's own record of the peer, never from the peer. No Helios fact is
-crossable yet, and the node binary does not open the channel yet.
+node's own record of the peer, never from the peer; it is read-only
+there (journaled and heard, never sent on). The node binary does not
+open the channel yet.
+
+**Crossable facts** (slice F1): decisions waiting and proposed
+(`helios.decision.pending`, `helios.decision.proposed`) and library
+decisions (`helios.library.decision`) cross to every node linked;
+decisions answered (who answered), exports written (the path) and
+imports ended (the files) are **private** (`FactDecl::crossable_private`)
+and cross only to a node this node granted its private data:
+`nodes.grant.set {id, private: true | false}`, kept on the known node's
+record (`grants.private`, shown by `nodes.list`). The person's setting
+`nodes.private_without_grant` (off by default) sends them to every node
+linked. Both are read again before each private fact crosses; a fact
+withheld is not sent later.
 
 ### Enrolling with a one-time file
 

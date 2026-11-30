@@ -528,6 +528,11 @@ pub const PLACES: &[(&str, &[&str])] = &[
 /// ([`crate::privacy::agents_unguarded`]), no restart.
 pub const AGENT_PRIVACY: &[&str] = &[crate::privacy::AGENTS_UNGUARDED];
 
+/// The nodes' privacy switch, on its own section of the Developer page
+/// beside the agents': read by the node at each private bus fact that
+/// would cross to another node (`helios_node_core::bus_link`), no restart.
+pub const NODE_PRIVACY: &[&str] = &[helios_node_core::bus_link::PRIVATE_WITHOUT_GRANT];
+
 /// The automatic imports' safeguards, on their own section of the
 /// Library page ([`helios_library::auto_import`]).
 pub const AUTOMATIC_IMPORTS: &[&str] = &[
@@ -570,6 +575,9 @@ pub fn title(path: &str) -> Message {
         "backup/destinations" => Message::new("gui-settings-destinations", "Destinations"),
         "developer/agent-privacy" => {
             Message::new("gui-settings-agent-privacy", "Agents' private data")
+        }
+        "developer/node-privacy" => {
+            Message::new("gui-settings-node-privacy", "Nodes' private data")
         }
         "danger" => Message::new("gui-settings-danger", "Danger zone"),
         "danger/reset" => Message::new("gui-settings-reset", "Reset Helios"),
@@ -639,6 +647,17 @@ pub fn manifest(
         &tt("developer/agent-privacy"),
         |s| {
             for key in AGENT_PRIVACY {
+                if let Some(setting) = schema.get(key) {
+                    s.field(Field::setting(key).scopes(scopes(setting.concern)));
+                }
+            }
+        },
+    );
+    m = m.section(
+        "developer/node-privacy",
+        &tt("developer/node-privacy"),
+        |s| {
+            for key in NODE_PRIVACY {
                 if let Some(setting) = schema.get(key) {
                     s.field(Field::setting(key).scopes(scopes(setting.concern)));
                 }

@@ -70,7 +70,7 @@ pub const FACTS: &[helios_core::FactDecl] =
     &[helios_core::FactDecl::of::<stacks::DecisionChanged>(
         "A library decision was proposed or answered",
     )
-    .relayable()];
+    .crossable()];
 
 pub use import::{Duplicates, Options, Placement, Report};
 pub use signals::Signals;

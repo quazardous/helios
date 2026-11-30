@@ -16,6 +16,11 @@
 //!   this node's library id and documents; `nodes.sync` (`id`) exchanges
 //!   the library documents with a known node now (`crate::shared`).
 //! - `nodes.remove` (`id`) forgets one, its secret and its tunnel.
+//! - `nodes.grant.set` (`id`, `private`) grants a known node this node's
+//!   private data, or withdraws it: the private crossable bus facts
+//!   (`crate::bus_link`) go only to a node granted them, unless the
+//!   person turned on `nodes.private_without_grant`. Kept on the known
+//!   node's record (`grants.private`), shown by `nodes.list`.
 //! - `nodes.ping` (`id`) reaches one now: `online`, `state` (`online`,
 //!   `offline`, `refused`), `latency_ms`, `version`, `vault_id`, and the
 //!   reason when it is not online. A node answering another vault id
@@ -68,13 +73,16 @@ pub const LIBRARY: &str = "nodes.library";
 /// Exchanges the library documents with a known node now.
 pub const SYNC: &str = "nodes.sync";
 
+/// Grants a known node this node's private data, or withdraws it.
+pub const GRANT_SET: &str = "nodes.grant.set";
+
 /// Another node, presenting this node's pairing token, says it is going
 /// away (stopping, its machine powering off): it is marked [`ASLEEP`].
 pub const GOODBYE: &str = "nodes.goodbye";
 
 /// The commands, in [`specs`]' order, without [`crate::enrol::IDS`].
 pub const IDS: &[&str] = &[
-    ADD, LIST, REMOVE, PING, HELLO, PAIRING, JOIN, LIBRARY, SYNC, GOODBYE,
+    ADD, LIST, REMOVE, PING, HELLO, PAIRING, JOIN, LIBRARY, SYNC, GOODBYE, GRANT_SET,
 ];
 
 /// The format of a known node's document.
@@ -170,6 +178,17 @@ pub fn specs() -> Vec<CommandSpec> {
                 true,
             ),
         ])),
+        spec(GRANT_SET, "Grant a known node this node's private data, or withdraw it")
+            .params(object(&[
+                id(),
+                (
+                    "private",
+                    json!({ "type": "boolean",
+                            "description": "whether the node gets this node's private \
+                                            facts (paths, people, places) over the bus" }),
+                    true,
+                ),
+            ])),
     ]
     .into_iter()
     .chain(crate::enrol::specs())
@@ -266,9 +285,25 @@ pub fn run<S: Store>(vault: &Vault<S>, id: &str, params: &Value) -> Result<Value
             }
             asleep(vault, text("vault_id"))
         }
+        GRANT_SET => {
+            let id = text("id");
+            let Some(mut doc) = vault.known_node(id)? else {
+                return Err(format!("no known node `{id}`"));
+            };
+            let private = params["private"].as_bool().unwrap_or(false);
+            doc["grants"]["private"] = json!(private);
+            vault.set_known_node(id, Some(&doc))?;
+            Ok(json!({ "id": id, "grants": doc["grants"] }))
+        }
         other if crate::enrol::IDS.contains(&other) => crate::enrol::run(vault, other, params),
         other => Err(format!("no command `{other}` here")),
     }
+}
+
+/// Whether a known node's record grants it this node's private data
+/// ([`GRANT_SET`]).
+pub fn grants_private(doc: &Value) -> bool {
+    doc["grants"]["private"] == true
 }
 
 /// This vault's identity, minted the first time.
@@ -964,7 +999,8 @@ mod tests {
             json!({}),
             json!({ "id": "node-1" }),
             json!({ "token": "t", "vault_id": "v" }),
-            json!({ "out": "/tmp/nas.enrol", "valid_s": 3600, "uses": 2 }),
+            json!({ "id": "node-1", "private": true }),
+            json!({ "out":"/tmp/nas.enrol", "valid_s": 3600, "uses": 2 }),
             json!({ "token": "t", "library_id": "lib", "vault_id": "v" }),
             json!({ "node": "self", "on": true }),
         ];

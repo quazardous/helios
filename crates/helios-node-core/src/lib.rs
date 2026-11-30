@@ -55,8 +55,9 @@ pub const FACTS: &[helios_core::FactDecl] = {
         FactDecl::of::<endpoint::CommandRefused<'static>>(
             "A command run refused, by whom, and why",
         ),
+        // An import's report names its files: private between nodes.
         FactDecl::of::<endpoint::Imported<'static>>("An import done through the node ended")
-            .relayable(),
+            .crossable_private(),
         FactDecl::of::<settings::LayerChanged>("A settings layer the node keeps changed")
             .relayable(),
         FactDecl::of::<node_quit::ListenerBegan>(
