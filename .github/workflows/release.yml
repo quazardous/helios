@@ -197,6 +197,10 @@ jobs:
       - uses: taiki-e/install-action@v2
         with:
           tool: cargo-deny,cargo-zigbuild@0.24.1
+      # rust-toolchain.toml picks the toolchain cargo runs, which is not the
+      # one the action above set the targets on: add them to the one in use.
+      - name: musl targets
+        run: rustup target add x86_64-unknown-linux-musl aarch64-unknown-linux-musl
       - name: zig
         run: |
           pip3 install --user ziglang==0.17.1
