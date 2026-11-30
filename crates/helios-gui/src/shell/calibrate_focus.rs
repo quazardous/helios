@@ -245,6 +245,10 @@ impl Calibration {
     }
 
     /// The window's content.
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "hand-drawn, to replace by egui-pop's widgets::Splitter (widget audit, see docs/design/ui-responsibilities.md)"
+    )]
     fn window_ui(&mut self, ui: &mut egui::Ui) {
         let full = ui.available_rect_before_wrap();
         let left_w = (full.width() * 0.22).clamp(180.0, 280.0);
@@ -285,6 +289,10 @@ impl Calibration {
     #[allow(
         clippy::too_many_lines,
         reason = "the picture, its grid and its handles in one place"
+    )]
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "the chart shot: the picture, its grid and its patches drawn over the image"
     )]
     fn shot_ui(&mut self, ui: &mut egui::Ui) {
         ui.horizontal(|ui| {

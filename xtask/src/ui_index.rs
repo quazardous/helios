@@ -314,13 +314,21 @@ pub fn scan_source(text: &str, path: &str, shown: &str) -> Result<Vec<Entry>, St
     let lines: Vec<&str> = text.lines().collect();
     let mut entries = Vec::new();
     let mut docs: Vec<&str> = Vec::new();
+    // How deep inside an attribute spread over several lines
+    // (`#[expect(\n lint,\n reason = "..."\n)]`) the scan is.
+    let mut attribute = 0;
     for (i, raw) in lines.iter().enumerate() {
         let line = raw.trim();
+        if attribute > 0 {
+            attribute = bracket_depth(line, attribute);
+            continue;
+        }
         if let Some(doc) = line.strip_prefix("///") {
             docs.push(doc.strip_prefix(' ').unwrap_or(doc));
             continue;
         }
         if line.starts_with("#[") || line.starts_with("#!") {
+            attribute = bracket_depth(line, 0);
             continue;
         }
         let block = std::mem::take(&mut docs);
@@ -364,6 +372,31 @@ pub fn scan_source(text: &str, path: &str, shown: &str) -> Result<Vec<Entry>, St
         }
     }
     Ok(entries)
+}
+
+/// The `[` depth after `line`, starting at `depth`: brackets inside
+/// string literals do not count.
+fn bracket_depth(line: &str, mut depth: i32) -> i32 {
+    let mut in_string = false;
+    let mut escaped = false;
+    for c in line.chars() {
+        if in_string {
+            match (escaped, c) {
+                (true, _) => escaped = false,
+                (false, '\\') => escaped = true,
+                (false, '"') => in_string = false,
+                _ => {}
+            }
+            continue;
+        }
+        match c {
+            '"' => in_string = true,
+            '[' => depth += 1,
+            ']' => depth -= 1,
+            _ => {}
+        }
+    }
+    depth.max(0)
 }
 
 enum Owner {
@@ -730,6 +763,25 @@ pub fn search(ui: &mut Ui, query: &mut String) -> InputOutput {
             got[1].summary,
             "A search field over `query`: egui-pop's `Input::search`."
         );
+    }
+
+    #[test]
+    fn an_attribute_over_several_lines_between_the_docs_and_the_item_is_skipped() {
+        let src = "\
+/// A chip.
+///
+/// Need (state): a removable chip.
+#[expect(
+    clippy::disallowed_methods,
+    reason = \"raw tooltip [to replace]\"
+)]
+pub fn chip(ui: &mut Ui) -> bool {
+    todo!()
+}
+";
+        let got = scan_source(src, "helios_ui", "f.rs").expect("parses");
+        assert_eq!(got.len(), 1);
+        assert_eq!(got[0].call, "helios_ui::chip(..)");
     }
 
     #[test]

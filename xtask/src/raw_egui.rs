@@ -573,6 +573,37 @@ pub fn problems(root: &Path) -> Vec<String> {
 }
 
 /// The totals by kind and the files with the most raw calls.
+/// Helios's UI crates, each holding the same `clippy.toml` (the widget and
+/// painting bans): Clippy reads the nearest `clippy.toml` only and has no
+/// include, so the rule is copied. The first is the reference.
+pub const UI_CLIPPY: &[&str] = &[
+    "crates/helios-gui/clippy.toml",
+    "crates/helios-ui/clippy.toml",
+    "crates/helios-storage-ui/clippy.toml",
+    "crates/helios-rack/clippy.toml",
+    "crates/helios-feature-host/clippy.toml",
+];
+
+/// The UI crates' `clippy.toml` copies that are missing or differ from
+/// the first (`cargo xtask check`).
+pub fn clippy_copy_problems(root: &Path) -> Vec<String> {
+    let read = |rel: &str| std::fs::read_to_string(root.join(rel));
+    let Ok(reference) = read(UI_CLIPPY[0]) else {
+        return vec![format!("{} is missing", UI_CLIPPY[0])];
+    };
+    UI_CLIPPY[1..]
+        .iter()
+        .filter_map(|rel| match read(rel) {
+            Ok(text) if text == reference => None,
+            Ok(_) => Some(format!(
+                "{rel} differs from {}: the UI crates hold the same Clippy rule, copy it",
+                UI_CLIPPY[0]
+            )),
+            Err(_) => Some(format!("{rel} is missing: copy {}", UI_CLIPPY[0])),
+        })
+        .collect()
+}
+
 fn report(found: &BTreeMap<String, Kinds>) {
     let mut by_kind = Kinds::new();
     for kinds in found.values() {
@@ -658,6 +689,12 @@ pub fn run(root: &Path, args: &[&str]) -> Option<ExitCode> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_ui_crates_hold_the_same_clippy_rule() {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
+        assert_eq!(clippy_copy_problems(&root), Vec::<String>::new());
+    }
 
     fn kinds(pairs: &[(&str, usize)]) -> Kinds {
         pairs.iter().map(|(k, n)| ((*k).to_string(), *n)).collect()

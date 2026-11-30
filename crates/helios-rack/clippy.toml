@@ -1,0 +1,107 @@
+# Clippy settings of Helios's UI crates. Clippy reads the nearest
+# clippy.toml only and has no include, so helios-gui, helios-ui,
+# helios-storage-ui, helios-rack and helios-feature-host each hold this same
+# file (the workspace's settings, ../../clippy.toml, first); `cargo xtask
+# check` keeps the copies identical. The developer tools (the controls
+# gallery, the i18n extractor) have no UI rule and read the workspace's.
+
+# Product names written as words in docs, not code.
+doc-valid-idents = ["SQLite", "OpenAI", "JUnit", "ColorChecker", "GretagMacbeth", ".."]
+
+# Helios makes no widgets: the shell draws forms through helios-ui (over
+# egui-pop) and visual modules through helios-rack
+# (docs/design/ui-responsibilities.md, section 9; the list and its
+# replacements in docs/design/visual-identity.md, "Enforcement"). These are
+# the raw egui widgets the raw-egui ratchet counted, forbidden once the
+# shell drew none of them. Each reason names what to use instead; an
+# exception is an `#[expect(clippy::disallowed_methods, reason = "..")]` on
+# the one item that needs it. Families that still have callers (widths,
+# literal colours, egui-pop's toasts and Library search field) join the
+# list in the slice that moves their last caller.
+disallowed-methods = [
+    { path = "egui::Ui::label", reason = "use egui-pop's text roles (UiPop::text_role, muted, meta)" },
+    { path = "egui::Ui::weak", reason = "use UiPop::muted" },
+    { path = "egui::Ui::strong", reason = "use UiPop::strong_text" },
+    { path = "egui::Ui::small", reason = "use UiPop::meta" },
+    { path = "egui::Ui::monospace", reason = "use UiPop::code_text" },
+    { path = "egui::Ui::code", reason = "use UiPop::code_text" },
+    { path = "egui::Ui::heading", reason = "use helios_ui::section or UiPop::section_title" },
+    { path = "egui::Ui::colored_label", reason = "use UiPop::text_tone or helios_ui's states" },
+    { path = "egui::Ui::button", reason = "use helios_ui::action" },
+    { path = "egui::Ui::small_button", reason = "use helios_ui::action or helios_ui::row_action" },
+    { path = "egui::Ui::checkbox", reason = "use egui-pop's widgets::checkbox" },
+    { path = "egui::Ui::radio", reason = "use helios_ui::choice or egui-pop's widgets::radio" },
+    { path = "egui::Ui::radio_value", reason = "use helios_ui::choice or egui-pop's widgets::radio_value" },
+    { path = "egui::Ui::selectable_label", reason = "use helios_ui::choice or egui-pop's widgets" },
+    { path = "egui::Ui::selectable_value", reason = "use helios_ui::choice or egui-pop's widgets::selectable_value" },
+    { path = "egui::Ui::toggle_value", reason = "use helios_ui::choice or egui-pop's widgets" },
+    { path = "egui::Ui::text_edit_singleline", reason = "use helios_ui::search or egui-pop's Input" },
+    { path = "egui::Ui::text_edit_multiline", reason = "use egui-pop's Input" },
+    { path = "egui::Ui::add_space", reason = "use a gap by intent (UiPop::space_role)" },
+    { path = "egui::Ui::separator", reason = "use UiPop::divider" },
+    { path = "egui::Ui::spinner", reason = "use helios_ui::loading" },
+    { path = "egui::Ui::hyperlink", reason = "use egui-pop's widgets" },
+    { path = "egui::Ui::hyperlink_to", reason = "use egui-pop's widgets" },
+    { path = "egui::Ui::link", reason = "use helios_ui::action" },
+    { path = "egui::Ui::collapsing", reason = "use egui-pop's fold::Fold" },
+    { path = "egui::Ui::menu_button", reason = "use egui-pop's menus (declared menus, menus::submenu)" },
+    { path = "egui::Response::on_hover_text", reason = "use egui-pop's tip (TooltipExt::tip)" },
+    { path = "egui::Response::on_hover_text_at_pointer", reason = "use egui-pop's tip (TooltipExt::tip)" },
+    { path = "egui::Response::on_disabled_hover_text", reason = "use egui-pop's disabled tip (TooltipExt::disabled_tip)" },
+    # Hand painting (2026-11-30): Helios paints nothing either. A painter,
+    # a hand-sized rect or a shape is a hand-made row, divider, badge or
+    # split; egui-pop has the part. Drawing over the image (the viewport,
+    # its overlays and hooks, the calibration shot), a genuine glyph and
+    # the splash keep a permanent `#[expect]` with their reason; every
+    # other existing site has an `#[expect]` whose reason reads
+    # "hand-drawn, to replace by <part> (widget audit, see
+    # docs/design/ui-responsibilities.md)", a visible to-do.
+    { path = "egui::Ui::painter", reason = "Helios paints nothing: use egui-pop's parts (UiPop::divider, widgets::Splitter, views::item::ListItem, indicators) or helios_ui's presets" },
+    { path = "egui::Ui::painter_at", reason = "Helios paints nothing: use egui-pop's parts or helios_ui's presets; over the image, the viewport's hooks" },
+    { path = "egui::Ui::allocate_painter", reason = "a hand-made widget: use egui-pop's widgets or helios_ui's presets" },
+    { path = "egui::Context::layer_painter", reason = "Helios paints nothing: use egui-pop's overlays and parts" },
+    { path = "egui::Context::debug_painter", reason = "Helios paints nothing: use egui-pop's overlays and parts" },
+    { path = "egui::Painter::new", reason = "Helios paints nothing: use egui-pop's parts" },
+    { path = "egui::Ui::allocate_exact_size", reason = "a hand-sized rect is a hand-made widget or split: use egui-pop's layout (UiPop layout roles, widgets::Splitter, DialogLayout) or a helios_ui preset" },
+    { path = "egui::Ui::allocate_at_least", reason = "a hand-sized rect is a hand-made widget: use egui-pop's layout or a helios_ui preset" },
+    { path = "egui::Ui::allocate_rect", reason = "a hand-placed rect is a hand-made split: use egui-pop's layout (widgets::Splitter)" },
+    { path = "egui::Ui::allocate_space", reason = "a hand-sized rect is a hand-made widget: use egui-pop's layout or a helios_ui preset" },
+    { path = "egui::Painter::vline", reason = "use UiPop::divider or egui-pop's widgets::Splitter" },
+    { path = "egui::Painter::hline", reason = "use UiPop::divider" },
+    { path = "egui::Painter::rect", reason = "use UiPop::card, egui-pop's surfaces or views::item::ListItem" },
+    { path = "egui::Painter::rect_filled", reason = "use UiPop::card, egui-pop's surfaces or views::item::ListItem" },
+    { path = "egui::Painter::rect_stroke", reason = "use UiPop::card or egui-pop's surfaces" },
+    { path = "egui::Painter::text", reason = "use egui-pop's text roles (UiPop::text_role)" },
+    { path = "egui::Painter::galley", reason = "use egui-pop's text roles (UiPop::text_role)" },
+    { path = "egui::Painter::galley_with_override_text_color", reason = "use egui-pop's text roles (UiPop::text_role)" },
+    { path = "egui::Painter::image", reason = "use egui-pop's image parts (thumbnails, the viewport)" },
+    { path = "egui::Painter::line", reason = "use egui-pop's parts (curve editor, views::plot, indicators)" },
+    { path = "egui::Painter::line_segment", reason = "use UiPop::divider or egui-pop's parts" },
+    { path = "egui::Painter::arrow", reason = "use egui-pop's icons or parts" },
+    { path = "egui::Painter::circle", reason = "use egui-pop's indicators or icons" },
+    { path = "egui::Painter::circle_filled", reason = "use egui-pop's indicators or icons" },
+    { path = "egui::Painter::circle_stroke", reason = "use egui-pop's indicators or icons" },
+    { path = "egui::Painter::add", reason = "Helios paints nothing: use egui-pop's parts" },
+    { path = "egui::Painter::extend", reason = "Helios paints nothing: use egui-pop's parts" },
+    { path = "egui::Painter::set", reason = "Helios paints nothing: use egui-pop's parts" },
+]
+disallowed-types = [
+    { path = "egui::Button", reason = "use helios_ui::action" },
+    { path = "egui::TextEdit", reason = "use helios_ui::search or egui-pop's Input" },
+    { path = "egui::Label", reason = "use egui-pop's text roles (UiPop::text_role)" },
+    { path = "egui::Checkbox", reason = "use egui-pop's widgets::checkbox" },
+    { path = "egui::RadioButton", reason = "use helios_ui::choice" },
+    { path = "egui::ComboBox", reason = "use helios_ui::choice or UiPop::combo_box" },
+    { path = "egui::Slider", reason = "use helios-rack (visual modules) or egui-pop's slider" },
+    { path = "egui::DragValue", reason = "use egui-pop's NumberInput" },
+    { path = "egui::Grid", reason = "use egui-pop's layout grid (UiPop::grid) or helios_ui::details" },
+    { path = "egui::RichText", reason = "use egui-pop's text roles (UiPop::text_role, strong_text)" },
+    { path = "egui::Frame", reason = "use UiPop::card or egui-pop's surfaces" },
+    { path = "egui::Spinner", reason = "use helios_ui::loading" },
+    { path = "egui::ProgressBar", reason = "use helios_ui::progress" },
+    { path = "egui::CollapsingHeader", reason = "use egui-pop's fold::Fold or helios_ui::section" },
+    { path = "egui::Modal", reason = "use egui-pop's overlays (OverlayKind::Modal)" },
+    { path = "egui::ScrollArea", reason = "use helios_ui::scroll" },
+    { path = "egui::Separator", reason = "use UiPop::divider" },
+    { path = "egui::Hyperlink", reason = "use egui-pop's widgets" },
+]

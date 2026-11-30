@@ -1801,6 +1801,10 @@ fn row_toggles(ui: &mut Ui, item: &Item, commands: &mut Vec<Command>) {
 /// A group's operator, drawn: two soft discs folded by it a cell at a
 /// time, the accent's strength the result, their outlines muted. The
 /// picture is the operator's own result on two members, not a symbol.
+#[expect(
+    clippy::disallowed_methods,
+    reason = "a genuine glyph: the operator's own result on two discs, which no egui-pop part draws"
+)]
 pub fn operator_glyph(ui: &mut Ui, operator: &str, hint: &str) -> egui::Response {
     const W: usize = 20;
     const H: usize = 14;

@@ -627,6 +627,10 @@ fn driven_ui(ui: &mut Ui, x: &mut Exposed, numbers: &[(String, String, f64)]) {
 }
 
 /// A curve drawn in a small frame, its points marked.
+#[expect(
+    clippy::disallowed_methods,
+    reason = "hand-drawn, to replace by egui-pop's curve editor, read-only, or views::plot (widget audit, see docs/design/ui-responsibilities.md)"
+)]
 fn curve_ui(ui: &mut Ui, curve: &[[f64; 2]]) {
     let (rect, _) = ui.allocate_exact_size(egui::vec2(160.0, 80.0), egui::Sense::hover());
     let visuals = ui.visuals();

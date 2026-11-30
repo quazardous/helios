@@ -1883,6 +1883,10 @@ fn hover_over(
 /// colour and a "not allowed" cursor; beside the pointer, `text`: what a
 /// drop would do, or why not. Shared by the drop targets of the
 /// desktop (the Albums rows, the Queue panel).
+#[expect(
+    clippy::disallowed_methods,
+    reason = "hand-drawn, to replace by an egui-pop drop target outline (widget audit, see docs/design/ui-responsibilities.md)"
+)]
 pub(crate) fn drop_hint(target: &egui::Response, allowed: bool, text: String) {
     let ctx = &target.ctx;
     let visuals = ctx.global_style().visuals.clone();
@@ -5294,6 +5298,10 @@ impl Library {
     }
 
     /// [`Library::show`], its gallery in force: the parts its host asks.
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "hand-drawn, to replace by egui-pop's widgets::Splitter (widget audit, see docs/design/ui-responsibilities.md)"
+    )]
     fn show_view(&mut self, ui: &mut Ui, options: &GalleryOptions) {
         self.receive(ui.ctx());
         match options.parts {

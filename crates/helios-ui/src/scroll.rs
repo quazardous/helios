@@ -1,7 +1,7 @@
 //! What scrolls: a region of a screen, or the tail of what a job wrote.
 
 use egui_pop::core::ui::UiPop as _;
-use egui_pop::egui::{ScrollArea, TextStyle, Ui};
+use egui_pop::egui::{TextStyle, Ui};
 
 /// What a scrolling region holds.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -69,8 +69,12 @@ impl Scroll {
 /// Need (layout): a form in a side panel's section, a share of its height.
 /// Need (layout): a list filling a strip beside another region, its bar on the strip's edge.
 /// Need (layout): a log filling its panel, the newest line kept in view.
+#[expect(
+    clippy::disallowed_types,
+    reason = "helios_ui::scroll is the preset that wraps egui's scroll area"
+)]
 pub fn scroll<R>(ui: &mut Ui, id: &str, kind: Scroll, add: impl FnOnce(&mut Ui) -> R) -> R {
-    let area = ScrollArea::vertical().id_salt(id);
+    let area = egui_pop::egui::ScrollArea::vertical().id_salt(id);
     let area = match kind {
         Scroll::Region => area,
         Scroll::Tail => area

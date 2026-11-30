@@ -20,7 +20,8 @@
 //!   lines follow the workspace version, so a branch that lands after a
 //!   version bump fails its own CI rather than `--locked` builds on `next`.
 //!   Only the vault driver and the node open the vault file or a raw SQLite
-//!   connection (see `vault_access.rs`).
+//!   connection (see `vault_access.rs`). The UI crates hold the same
+//!   `clippy.toml` (see `raw_egui::UI_CLIPPY`).
 //! - `i18n extract | check [--new-since REF] | stamp LOCALE [--all]`: the translation
 //!   catalogs of `i18n/` (see `i18n.rs`).
 //! - `lint [--fix] [--require-all] [--base REF]`: rustfmt, clippy,
@@ -857,8 +858,11 @@ fn main() -> ExitCode {
             }
             problems.extend(vault_access::problems(&root));
             problems.extend(vault_access::gui_problems(&root));
+            problems.extend(raw_egui::clippy_copy_problems(&root));
             if problems.is_empty() {
-                println!("Changelog fragments, plugin ranges, Cargo.lock and vault access OK.");
+                println!(
+                    "Changelog fragments, plugin ranges, Cargo.lock, vault access and the UI crates' Clippy rule OK."
+                );
                 ExitCode::SUCCESS
             } else {
                 fail(&problems)

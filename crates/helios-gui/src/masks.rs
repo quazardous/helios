@@ -1581,6 +1581,10 @@ pub fn inserted(params: &Params, at: [f64; 2]) -> Result<(Value, usize), String>
     Ok((path_values(&points), n))
 }
 
+#[expect(
+    clippy::disallowed_methods,
+    reason = "drawing over the image, in the viewport's paint hooks"
+)]
 fn dashed(painter: &Painter, pts: &[Pos2], closed: bool, stroke: Stroke) {
     let mut pts = pts.to_vec();
     if closed && let Some(first) = pts.first().copied() {
@@ -1591,6 +1595,10 @@ fn dashed(painter: &Painter, pts: &[Pos2], closed: bool, stroke: Stroke) {
 
 /// A path point's control lines, from its corner to each Bézier handle:
 /// under the overlays, so the handles are drawn over them.
+#[expect(
+    clippy::disallowed_methods,
+    reason = "drawing over the image, in the viewport's paint hooks"
+)]
 fn paint_controls(painter: &Painter, m: &Mapping, f: &Faint) {
     let t = ViewportTokens::of(painter.ctx());
     let s = |p: &[f64; 2]| m.image_to_screen(*p);
@@ -1604,6 +1612,10 @@ fn paint_controls(painter: &Painter, m: &Mapping, f: &Faint) {
 
 /// The path being drawn: its corners so far, and a dashed line on to the
 /// pointer.
+#[expect(
+    clippy::disallowed_methods,
+    reason = "drawing over the image, in the viewport's paint hooks"
+)]
 fn paint_draft(painter: &Painter, m: &Mapping, f: &Faint) {
     let t = ViewportTokens::of(painter.ctx());
     let s = |p: &[f64; 2]| m.image_to_screen(*p);
