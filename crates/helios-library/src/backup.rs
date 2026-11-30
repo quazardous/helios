@@ -872,12 +872,14 @@ fn counted_copies(
 pub fn folder_names<S: Store>(vault: &Vault<S>) -> Result<BTreeMap<ImageId, Vec<String>>, String> {
     let tree = vault.vfolder_tree()?;
     let mut first: BTreeMap<ImageId, helios_vault::vfolders::FolderId> = BTreeMap::new();
-    for (folder, photo) in vault.vfolder_links()? {
+    // By folder id: each photo keeps the first folder it meets.
+    for (folder, photos) in vault.vfolder_links()? {
         if folder == helios_vault::vfolders::ROOT {
             continue;
         }
-        let at = first.entry(photo).or_insert(folder);
-        *at = (*at).min(folder);
+        for photo in photos {
+            first.entry(photo).or_insert(folder);
+        }
     }
     Ok(first
         .into_iter()
