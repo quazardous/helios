@@ -1173,6 +1173,74 @@ the node starts with. `nodes.listen.set {node: "self" | ID, on}` sets
 it. The node reads its own option when it starts; starting or stopping
 the listener as the option changes is to come.
 
+### Links brokered by a listening node
+
+Two PCs that do not listen cannot dial each other; a NAS that listens
+(the `listen` option above) brokers a link between them
+(`helios_node_core::broker`; `docs/design/network-backup.md`, slice B8).
+
+**Calling in.** A node that does not listen keeps one control stream
+open to each listening node it knows (`listen` on its record) and
+long-polls it: `nodes.link.wait {token, vault_id, wait_ms?}` (`token`
+the listener's pairing token, `vault_id` its own, at most 8 s a call)
+answers `{offers}` as soon as one waits, or an empty list. A node that
+called in within 30 s is reachable through the listener. A failed call
+in is tried again after 1 s, doubling to 1 min.
+
+**The brokered direct link.** The dialing node asks the listener
+`nodes.link.broker {token, from, to, mode: "direct"}` (`from` its own
+vault id, `to` the target's). The listener hands the target an offer
+`{kind: "link", session, from}`; the target, if it knows the vault
+`from`, opens a **temporary listener**: a TLS port of its own serving
+its objects only, with a random ticket, for 2 min. It answers
+`nodes.link.offer {token, vault_id, session, addresses, ticket,
+expires_at}` (an unspecified host in an address is replaced by the
+address the answer came from), or `{…, refused}` with its reason. The
+listener answers the dialing node `{mode: "direct", addresses, ticket,
+expires_at}`, within 5 s. The dialing node dials an address, the
+target's certificate **pinned to the fingerprint it recorded when it
+paired with the target** (never one the listener gives), and sends the
+channel line `{"channel": "objects", "ticket": "…"}`; then the object
+frame runs as on any link, its pairing token checked. A wrong or
+expired ticket is answered `{"ok": false, "code": "ticket"}`; past its
+end the port is closed.
+
+**The relay.** When no address answers within 3 s (NAT, a firewall),
+the dialing node asks `nodes.link.broker {…, mode: "relay"}`, answered
+`{mode: "relay", ticket, expires_at}` (2 min). For each object request
+it opens the listener's TLS port with the channel line
+`{"channel": "relay", "side": "from", "ticket": "…"}`. The listener
+offers the target `{kind: "relay", ticket, conn, from}`; the target
+dials back with `{"channel": "relay", "side": "to", "ticket", "conn"}`.
+The listener answers the dialing node `{"ok": true}` (or `{"ok": false,
+"error"}`: the ticket unknown or expired, the target did not join
+within 10 s) and pumps the bytes between the two streams as they come:
+**nothing is stored**, no spool, one buffer. Inside, the dialing node
+runs TLS again with the target, pinned the same way, so the listener
+sees only ciphertext; then the objects channel line with the ticket, as
+for a direct link.
+
+**Routes.** A copy to a known node (`nodes::push`, `nodes::fetch`) tries
+the node's own reach first, then through each listening node known: the
+brokered link, then the relay. A route found is kept while its ticket
+lasts. Each copy says its route (`direct`, `brokered` or `relay`) and
+the listening node it went through; the known node's record keeps the
+last (`route: {path, via}`, shown by `nodes.list`), and
+`broker::routes()` counts the transfers by route.
+
+**Refusals**, each a plain reason: the wrong token; the node does not
+broker links (its listen option is off); the target has not called in
+within 30 s; the target refused the link (`this node does not know node
+…`, or it could not open a listener); the target did not answer within
+5 s; no link session (it ended); an unknown link mode.
+
+**Trust.** The listener never holds the target's pairing token, and
+every object request carries it; the dialing node pins the target's
+own certificate, so a listener lying about addresses can only make the
+link fail. Any node paired with the listener may call in under any
+vault id and so receive another's offers: it can delay a link, never
+read or write a copy.
+
 ## Moving photos between nodes
 
 The bytes of photos never go through the bus nor the JSON-RPC messages.

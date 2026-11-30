@@ -3114,6 +3114,25 @@ fn serve(args: &Args, stopper: &Stopper) -> ExitCode {
         }
         _ => None,
     };
+    // A node that does not listen calls in at the listening nodes it
+    // knows, so the nodes it knows reach it through them (a brokered
+    // link, a relay).
+    let _caller = match (&node.importer, &objects_service, args.listen) {
+        (Some(importer), Some(service), None) => {
+            match helios_node_core::broker::call_in(
+                importer.vault(),
+                service,
+                &helios_node_core::broker::CallOptions::default(),
+            ) {
+                Ok(caller) => Some(caller),
+                Err(e) => {
+                    log::warn!(target: "helios::node", "not calling in at the listening nodes: {e}");
+                    None
+                }
+            }
+        }
+        _ => None,
+    };
     if let Some(idle) = args.idle_exit {
         let promises = node.importer.as_ref().map(|i| i.promises().clone());
         exit_when_idle(idle, node.jobs.clone(), promises, stopper.clone());

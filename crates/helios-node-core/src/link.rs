@@ -454,7 +454,7 @@ fn private_dir(dir: &Path) -> io::Result<()> {
 /// The longest control line taken.
 const MAX_LINE: u64 = 64 * 1024;
 
-fn read_line(reader: &mut impl BufRead) -> io::Result<Value> {
+pub(crate) fn read_line(reader: &mut impl BufRead) -> io::Result<Value> {
     let mut line = Vec::new();
     reader.take(MAX_LINE + 1).read_until(b'\n', &mut line)?;
     if line.is_empty() {
@@ -486,7 +486,8 @@ pub fn request(stream: Box<dyn Duplex>, request: &Value) -> io::Result<Value> {
 }
 
 /// Answers the control requests on `stream` that a linked node may ask:
-/// `nodes.hello`, `nodes.goodbye` and `nodes.enrol` only, line by line until the stream
+/// `nodes.hello`, `nodes.goodbye`, `nodes.enrol` and the link broker's
+/// (`crate::broker::IDS`) only, line by line until the stream
 /// ends. What a
 /// transport serving its own connections (TLS) runs on its control
 /// channel: the rest of the node's commands are never reached from
@@ -495,13 +496,32 @@ pub fn answer_control<S: helios_vault::Store>(
     vault: &helios_vault::Vault<S>,
     stream: impl Read + Write,
 ) {
+    answer_control_from(vault, stream, None);
+}
+
+/// [`answer_control`], knowing the address the stream came from (`peer`,
+/// for a transport that has one): the link broker's requests
+/// (`crate::broker`) are answered too, on a listening node.
+pub fn answer_control_from<S: helios_vault::Store>(
+    vault: &helios_vault::Vault<S>,
+    stream: impl Read + Write,
+    peer: Option<std::net::SocketAddr>,
+) {
     let mut io = BufReader::new(stream);
     while let Ok(request) = read_line(&mut io) {
         let id = request.get("id").cloned().unwrap_or(Value::Null);
         let method = request["method"].as_str().unwrap_or_default();
         // `nodes.hello`, `nodes.goodbye` and `nodes.enrol` only: a token
         // is all they take.
-        let answer = if [
+        let answer = if crate::broker::IDS.contains(&method) {
+            match crate::broker::answer(vault, method, &request["params"], peer) {
+                Ok(result) => json!({ "jsonrpc": "2.0", "id": id, "result": result }),
+                Err(message) => json!({
+                    "jsonrpc": "2.0", "id": id,
+                    "error": { "code": -32001, "message": message },
+                }),
+            }
+        } else if [
             crate::nodes::HELLO,
             crate::nodes::GOODBYE,
             crate::enrol::ENROL,

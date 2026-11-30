@@ -90,7 +90,7 @@ pub const FORMAT: u64 = 1;
 
 /// Whether `id` is one of the commands run here.
 pub fn handles(id: &str) -> bool {
-    IDS.contains(&id) || crate::enrol::IDS.contains(&id)
+    IDS.contains(&id) || crate::enrol::IDS.contains(&id) || crate::broker::IDS.contains(&id)
 }
 
 /// The commands' specs.
@@ -192,6 +192,7 @@ pub fn specs() -> Vec<CommandSpec> {
     ]
     .into_iter()
     .chain(crate::enrol::specs())
+    .chain(crate::broker::specs())
     .collect()
 }
 
@@ -296,6 +297,7 @@ pub fn run<S: Store>(vault: &Vault<S>, id: &str, params: &Value) -> Result<Value
             Ok(json!({ "id": id, "grants": doc["grants"] }))
         }
         other if crate::enrol::IDS.contains(&other) => crate::enrol::run(vault, other, params),
+        other if crate::broker::IDS.contains(&other) => crate::broker::run(vault, other, params),
         other => Err(format!("no command `{other}` here")),
     }
 }
@@ -594,6 +596,13 @@ pub struct Copy {
     pub already: bool,
     /// The bytes sent: less than the file's size when a cut put resumed.
     pub sent: u64,
+    /// The way the copy went: the node's own reach, a temporary listener
+    /// a listening node brokered, or that node's relay
+    /// (`crate::broker`).
+    pub route: crate::broker::Route,
+    /// The listening node it went through, for a brokered or relayed
+    /// copy.
+    pub via: Option<String>,
 }
 
 /// A known node's reach, and the certificate fingerprint its links
@@ -614,7 +623,7 @@ fn reach_of(doc: &Value) -> Result<(Reach, Result<Option<String>, Failed>), Stri
 pub(crate) struct PeerLink {
     id: String,
     reach: Reach,
-    pin: Option<String>,
+    pub(crate) pin: Option<String>,
 }
 
 impl objects::Link for PeerLink {
@@ -727,7 +736,7 @@ pub fn push<S: Store>(
 ) -> Result<Copy, String> {
     let _transfer = objects::Transfer::begin();
     let hash = helios_library::import::hash_file(file)?;
-    let (socket, token) = remote_of(vault, remote)?;
+    let (socket, token) = crate::broker::routed(vault, remote)?;
     let refused = |e: objects::Refused| {
         if e.code == "offline" {
             link::registry().close(remote);
@@ -745,6 +754,11 @@ pub fn push<S: Store>(
         offset,
     };
     let done = objects::put(&socket, &put, file).map_err(refused)?;
+    let (route, via) = socket
+        .route()
+        .unwrap_or((crate::broker::Route::Direct, None));
+    crate::broker::count(route);
+    crate::broker::note_route(vault, remote, route, via.as_deref())?;
     let already = done["already"] == json!(true);
     let size = std::fs::metadata(file).map_or(0, |m| m.len());
     let location = &done["location"];
@@ -760,6 +774,8 @@ pub fn push<S: Store>(
         } else {
             size.saturating_sub(offset)
         },
+        route,
+        via,
     })
 }
 
@@ -812,7 +828,7 @@ pub fn fetch_with<S: Store>(
     progress: &mut dyn FnMut(u64),
 ) -> Result<u64, String> {
     let _transfer = objects::Transfer::begin();
-    let (socket, token) = remote_of(vault, remote)?;
+    let (socket, token) = crate::broker::routed(vault, remote)?;
     let mut to = std::fs::OpenOptions::new()
         .create(true)
         .append(true)
@@ -830,6 +846,9 @@ pub fn fetch_with<S: Store>(
         }
         format!("{remote}: {e}")
     })?;
+    if let Some((route, _)) = socket.route() {
+        crate::broker::count(route);
+    }
     to.sync_all().map_err(|e| e.to_string())?;
     drop(to);
     if helios_library::import::hash_file(part)? != *hash {
@@ -986,7 +1005,12 @@ mod tests {
     #[test]
     fn every_nodes_command_is_declared_once_with_a_schema_its_example_fits() {
         let ids: Vec<String> = specs().iter().map(|s| s.id.clone()).collect();
-        let all: Vec<&str> = IDS.iter().chain(crate::enrol::IDS).copied().collect();
+        let all: Vec<&str> = IDS
+            .iter()
+            .chain(crate::enrol::IDS)
+            .chain(crate::broker::IDS)
+            .copied()
+            .collect();
         assert_eq!(ids, all);
         let examples = [
             json!({ "name": "nas", "reach": "ssh://nas/srv/node.sock", "token": "t" }),
@@ -1003,6 +1027,13 @@ mod tests {
             json!({ "out":"/tmp/nas.enrol", "valid_s": 3600, "uses": 2 }),
             json!({ "token": "t", "library_id": "lib", "vault_id": "v" }),
             json!({ "node": "self", "on": true }),
+            json!({ "token": "t", "from": "va", "to": "vb", "mode": "relay" }),
+            json!({ "token": "t", "vault_id": "vb", "wait_ms": 8000 }),
+            json!({ "token": "t", "vault_id": "vb", "session": "s",
+                    "addresses": ["tls://0.0.0.0:40001"], "ticket": "k",
+                    "expires_at": 1_700_000_000_000u64 }),
+            json!({ "token": "t", "vault_id": "vb", "session": "s",
+                    "refused": "this node does not know node va" }),
         ];
         for (spec, example) in specs().iter().zip(examples) {
             validate(&spec.params, &example)
