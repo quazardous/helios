@@ -104,6 +104,7 @@ impl Node {
             objects::Options {
                 volumes: Arc::new(Vec::<helios_storage::Volume>::new()),
                 map_dirs: Vec::new(),
+                catalogue_kept: helios_node_core::catalogue::KEPT_PER_SUPPORT,
             },
         );
         let tls = tls::serve_with(
