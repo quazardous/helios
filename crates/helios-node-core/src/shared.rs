@@ -75,12 +75,13 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use helios_core::ContentHash;
 use helios_vault::collections::COLLECTIONS;
 use helios_vault::shared::{
-    CONFLICTS, DOCS, FIELDS, JOURNAL, STATE, STATE_KEY, SharedTx, Stamp, THUMBS, concurrent, raise,
-    unseen,
+    CONFLICTS, DOCS, FIELDS, JOURNAL, SETS, STATE, STATE_KEY, SharedTx, Stamp, THUMBS, VFOLDER_IDS,
+    VFOLDER_KEYS, concurrent, raise, set, unseen,
 };
 use helios_vault::storage::{
     NODE_PLACEMENT, STRATEGIES, STRATEGY_FORMAT, VERIFIED, VOLUME_FORMAT, VOLUMES, VolumeId,
 };
+use helios_vault::vfolders::{FolderId, ROOT, Tree, VFolder};
 use helios_vault::{Image, ImageId, Location, Presence, Store, Vault};
 use serde_json::{Map, Value, json};
 
@@ -89,7 +90,10 @@ use crate::objects;
 /// The object socket's verb for an exchange.
 pub const EXCHANGE: &str = "library.exchange";
 
-pub use helios_vault::shared::{ALBUM, COPY, FIELD, NODE, PHOTO, RULE, SUPPORT};
+pub use helios_vault::shared::{ALBUM, COPY, FIELD, NODE, PHOTO, RULE, SUPPORT, VFOLDER, VLINK};
+
+/// The global key of the virtual root, the same on every node.
+const ROOT_KEY: &str = "root";
 
 /// Who a remote write of a field is recorded as in the audit.
 pub fn sync_writer(vault_id: &str) -> String {
@@ -413,18 +417,18 @@ pub fn publish<S: Store>(vault: &Vault<S>) -> Result<usize, String> {
                 seq += 1;
                 written += 1;
                 let doc = doc_key(kind, key);
-                let base = published
-                    .get(&doc)
+                let held = published.get(&doc);
+                let base = held
                     .and_then(Stamp::of)
                     .map_or(Value::Null, |s| s.as_base());
-                tx.set(
-                    DOCS,
-                    &doc,
-                    Some(&json!({
-                        "kind": kind, "key": key, "value": value,
-                        "writer": own, "seq": seq, "at": at, "base": base,
-                    })),
-                )
+                let mut body = json!({
+                    "kind": kind, "key": key, "value": value,
+                    "writer": own, "seq": seq, "at": at, "base": base,
+                });
+                if kind == ALBUM {
+                    body["members"] = album_members(held, &value, &own, seq);
+                }
+                tx.set(DOCS, &doc, Some(&body))
             };
             for (doc, (kind, key, value)) in &now {
                 if published.get(doc).map(|d| &d["value"]) != Some(value) {
@@ -452,6 +456,35 @@ pub fn publish<S: Store>(vault: &Vault<S>) -> Result<usize, String> {
             Ok(written)
         })
         .and_then(|written| Ok(written + publish_fields(vault, &own)?))
+        .and_then(|written| Ok(written + publish_vfolders(vault, &own)?))
+}
+
+/// An album's members as a set ([`set`]), after this node, at `seq`,
+/// made it hold `value`'s images: from the members `held` had (or its
+/// images, written before members merged).
+fn album_members(held: Option<&Value>, value: &Value, own: &str, seq: u64) -> Value {
+    let before = held.map_or(Value::Null, |d| {
+        if set::is_set(&d["members"]) {
+            d["members"].clone()
+        } else {
+            d["value"]["images"].clone()
+        }
+    });
+    let wanted: Vec<String> = value["images"]
+        .as_array()
+        .map(|l| l.iter().map(set::element).collect())
+        .unwrap_or_default();
+    set::update(&before, &wanted, own, seq)
+}
+
+/// A field's value as the vault holds it: a set's elements (none: no
+/// value), any other value as it is.
+fn field_value(value: &Value) -> Option<Value> {
+    if set::is_set(value) {
+        let present = set::present(value);
+        return (!present.is_empty()).then(|| json!(present));
+    }
+    Some(value.clone()).filter(|v| !v.is_null())
 }
 
 /// Publishes the replicated fields changed since the last publish, read
@@ -492,11 +525,19 @@ fn publish_fields<S: Store>(vault: &Vault<S>, own: &str) -> Result<usize, String
                 }
                 // Read in this transaction: a remote write applied since
                 // the page was read is what is compared.
-                let value = tx.field(image, field)?.unwrap_or(Value::Null);
+                let mut value = tx.field(image, field)?.unwrap_or(Value::Null);
                 let key = format!("{}\t{field}", image.hex());
                 let doc = doc_key(FIELD, &key);
                 let held = tx.document(DOCS, &doc)?;
-                if held.as_ref().map_or(&Value::Null, |d| &d["value"]) == &value {
+                let held_value = held.as_ref().map_or(&Value::Null, |d| &d["value"]);
+                if SETS.contains(&field.as_str()) {
+                    // A set publishes what this node added and removed.
+                    let local = set::present(&if value.is_array() { value } else { json!([]) });
+                    if set::present(held_value) == local {
+                        continue;
+                    }
+                    value = set::update(held_value, &local, own, seq + 1);
+                } else if held_value == &value {
                     continue;
                 }
                 let base = held
@@ -524,6 +565,385 @@ fn publish_fields<S: Store>(vault: &Vault<S>, own: &str) -> Result<usize, String
             return Ok(written);
         }
     }
+}
+
+/// This node's virtual folder ids by global key, and the key each folder
+/// is published under, the entries of folders gone dropped.
+struct FolderKeys {
+    ids: BTreeMap<String, FolderId>,
+    keys: BTreeMap<FolderId, String>,
+}
+
+impl FolderKeys {
+    fn read<S: Store>(tx: &SharedTx<'_, S>) -> Result<Self, String> {
+        let ids = tx
+            .documents(VFOLDER_IDS)?
+            .into_iter()
+            .filter_map(|(k, d)| Some((k, d["local"].as_u64()?)))
+            .collect();
+        let keys = tx
+            .documents(VFOLDER_KEYS)?
+            .into_iter()
+            .filter_map(|(id, d)| Some((id.parse().ok()?, d["key"].as_str()?.to_string())))
+            .collect();
+        Ok(Self { ids, keys })
+    }
+
+    /// The local folder a global key names, the root included.
+    fn local(&self, key: &str) -> Option<FolderId> {
+        if key == ROOT_KEY {
+            return Some(ROOT);
+        }
+        self.ids.get(key).copied()
+    }
+
+    /// The key a local folder is published under.
+    fn key(&self, id: FolderId) -> Option<&str> {
+        if id == ROOT {
+            return Some(ROOT_KEY);
+        }
+        self.keys.get(&id).map(String::as_str)
+    }
+
+    fn map<S: Store>(
+        &mut self,
+        tx: &mut SharedTx<'_, S>,
+        key: &str,
+        id: FolderId,
+    ) -> Result<(), String> {
+        self.ids.insert(key.to_string(), id);
+        tx.set(VFOLDER_IDS, key, Some(&json!({ "local": id })))?;
+        if let std::collections::btree_map::Entry::Vacant(entry) = self.keys.entry(id) {
+            entry.insert(key.to_string());
+            tx.set(VFOLDER_KEYS, &id.to_string(), Some(&json!({ "key": key })))?;
+        }
+        Ok(())
+    }
+
+    /// Forgets every key of the folders `alive` says are gone.
+    fn drop_gone<S: Store>(
+        &mut self,
+        tx: &mut SharedTx<'_, S>,
+        alive: impl Fn(FolderId) -> bool,
+    ) -> Result<(), String> {
+        let gone: Vec<String> = self
+            .ids
+            .iter()
+            .filter(|(_, id)| !alive(**id))
+            .map(|(k, _)| k.clone())
+            .collect();
+        for k in gone {
+            self.ids.remove(&k);
+            tx.set(VFOLDER_IDS, &k, None)?;
+        }
+        let gone: Vec<FolderId> = self.keys.keys().copied().filter(|id| !alive(*id)).collect();
+        for id in gone {
+            self.keys.remove(&id);
+            tx.set(VFOLDER_KEYS, &id.to_string(), None)?;
+        }
+        Ok(())
+    }
+}
+
+/// A virtual folder document's value: its parent's key, name, position.
+fn folder_doc(keys: &FolderKeys, f: &VFolder) -> Option<Value> {
+    let parent = keys.key(f.parent.unwrap_or(ROOT))?;
+    let key = keys.key(f.id)?;
+    (key != ROOT_KEY).then(|| json!({ "parent": parent, "name": f.name, "position": f.position }))
+}
+
+/// A link document's key: the folder's key and the photo.
+fn link_doc_key(folder: &str, photo: &ImageId) -> String {
+    format!("{folder}\t{}", photo.hex())
+}
+
+/// The newest write among `docs`: the one whose stamp beats the others.
+fn newest<'a>(docs: impl IntoIterator<Item = &'a Value>) -> Option<&'a Value> {
+    docs.into_iter().fold(None, |best: Option<&Value>, d| {
+        let (Some(new), Some(held)) = (Stamp::of(d), best.and_then(Stamp::of)) else {
+            return best.or(Some(d));
+        };
+        if new.wins(&held) { Some(d) } else { best }
+    })
+}
+
+/// The held documents of a kind, by key.
+fn docs_of<S: Store>(tx: &SharedTx<'_, S>, kind: &str) -> Result<BTreeMap<String, Value>, String> {
+    let prefix = format!("{kind}\t");
+    Ok(tx
+        .documents(DOCS)?
+        .into_iter()
+        .filter(|(k, _)| k.starts_with(&prefix))
+        .filter_map(|(_, d)| Some((d["key"].as_str()?.to_string(), d)))
+        .collect())
+}
+
+/// Publishes what changed in this node's virtual folders and their links
+/// since it last did, each folder under its global key (minted the first
+/// time, `<vault id>:<local id>`): the number of documents written. A
+/// folder or link gone here is published deleted (a tombstone), so its
+/// removal travels.
+fn publish_vfolders<S: Store>(vault: &Vault<S>, own: &str) -> Result<usize, String> {
+    vault.shared_transaction(|tx| {
+        let tree = Tree::new(tx.vfolders()?);
+        let links: BTreeSet<(FolderId, ImageId)> = tx.vfolder_links()?.into_iter().collect();
+        let folders = docs_of(tx, VFOLDER)?;
+        let linked = docs_of(tx, VLINK)?;
+        let mut keys = FolderKeys::read(tx)?;
+        let exists = |id: FolderId| tree.folders.contains_key(&id);
+        let mut writes: Vec<(&str, String, Value)> = Vec::new();
+        // Gone here: published deleted.
+        for (k, d) in &folders {
+            if !d["value"].is_null() && keys.local(k).is_some_and(|id| !exists(id)) {
+                writes.push((VFOLDER, k.clone(), Value::Null));
+            }
+        }
+        for (k, d) in &linked {
+            let Some((folder, photo)) = k.split_once('\t') else {
+                continue;
+            };
+            let (Some(id), Ok(photo)) = (keys.local(folder), ImageId::from_hex(photo)) else {
+                continue;
+            };
+            let gone = !exists(id) || (!links.contains(&(id, photo)) && tx.knows(&photo)?);
+            if !d["value"].is_null() && gone {
+                writes.push((VLINK, k.clone(), Value::Null));
+            }
+        }
+        keys.drop_gone(tx, exists)?;
+        // A folder never published gets its key.
+        for &id in tree.folders.keys().filter(|id| **id != ROOT) {
+            if keys.key(id).is_none() {
+                let mut key = format!("{own}:{id}");
+                let mut n = 1;
+                while keys.ids.contains_key(&key) {
+                    key = format!("{own}:{id}.{n}");
+                    n += 1;
+                }
+                keys.map(tx, &key, id)?;
+            }
+        }
+        for f in tree.folders.values() {
+            let (Some(value), Some(key)) = (folder_doc(&keys, f), keys.key(f.id)) else {
+                continue;
+            };
+            if folders.get(key).map(|d| &d["value"]) != Some(&value) {
+                writes.push((VFOLDER, key.to_string(), value));
+            }
+        }
+        for (id, photo) in &links {
+            let Some(folder) = keys.key(*id) else {
+                continue;
+            };
+            let key = link_doc_key(folder, photo);
+            if linked.get(&key).map(|d| &d["value"]) != Some(&json!(true)) {
+                writes.push((VLINK, key, json!(true)));
+            }
+        }
+        if writes.is_empty() {
+            return Ok(0);
+        }
+        let mut state = state_of(tx)?;
+        let mut seq = state["seq"].as_u64().unwrap_or(0);
+        let at = now_ms();
+        for (kind, key, value) in &writes {
+            seq += 1;
+            let held = if *kind == VFOLDER {
+                folders.get(key)
+            } else {
+                linked.get(key)
+            };
+            let base = held
+                .and_then(Stamp::of)
+                .map_or(Value::Null, |s| s.as_base());
+            tx.set(
+                DOCS,
+                &doc_key(kind, key),
+                Some(&json!({
+                    "kind": kind, "key": key, "value": value,
+                    "writer": own, "seq": seq, "at": at, "base": base,
+                })),
+            )?;
+        }
+        state["seq"] = json!(seq);
+        state["seen"][own] = json!(seq);
+        tx.set(STATE, STATE_KEY, Some(&state))?;
+        Ok(writes.len())
+    })
+}
+
+/// Writes the virtual folder documents that came into the tables: the
+/// folders `touched` (by key), the links `linked` (folder key, photo),
+/// and the links of `photos` (just known here). A folder whose parent is
+/// not here yet waits for it. A folder named as a sibling of its parent
+/// here is the same folder: both keys name it. When several keys name
+/// one folder or one link, the newest write among them wins. A folder
+/// deleted elsewhere goes once it holds nothing; one that still holds a
+/// folder or a photo another node added stays (an add wins).
+fn settle_vfolders<S: Store>(
+    vault: &Vault<S>,
+    touched: &BTreeSet<String>,
+    linked: &BTreeSet<(String, String)>,
+    photos: &BTreeSet<ImageId>,
+) -> Result<(), String> {
+    if touched.is_empty() && linked.is_empty() && photos.is_empty() {
+        return Ok(());
+    }
+    vault.shared_transaction(|tx| {
+        let folders = docs_of(tx, VFOLDER)?;
+        let link_docs = docs_of(tx, VLINK)?;
+        if folders.is_empty() && link_docs.is_empty() {
+            return Ok(());
+        }
+        let mut tree = Tree::new(tx.vfolders()?);
+        // A folder deleted here and not yet published keeps its keys:
+        // its next publish says it is gone.
+        let mut keys = FolderKeys::read(tx)?;
+        // New folders, parents first: made, or the sibling of that name.
+        let mut mapped = BTreeSet::new();
+        loop {
+            let mut progress = false;
+            for (k, d) in &folders {
+                let v = &d["value"];
+                if keys.local(k).is_some() || v.is_null() {
+                    continue;
+                }
+                let (Some(parent), Some(name)) = (
+                    v["parent"].as_str().and_then(|p| keys.local(p)),
+                    v["name"].as_str().filter(|n| !n.trim().is_empty()),
+                ) else {
+                    continue;
+                };
+                let id = if let Some(c) = tree.child(parent, name) {
+                    c
+                } else {
+                    let f = VFolder {
+                        id: tree.folders.keys().max().copied().unwrap_or(ROOT) + 1,
+                        parent: Some(parent),
+                        name: name.to_string(),
+                        position: v["position"].as_i64().unwrap_or(0),
+                    };
+                    tx.put_vfolder(&f)?;
+                    let id = f.id;
+                    tree = Tree::new(tree.folders.values().cloned().chain([f]).collect());
+                    id
+                };
+                keys.map(tx, k, id)?;
+                mapped.insert(k.clone());
+                progress = true;
+            }
+            if !progress {
+                break;
+            }
+        }
+        // The links, before the folders that may go once empty.
+        let mut by_photo: BTreeMap<&str, Vec<(&str, &Value)>> = BTreeMap::new();
+        for (k, d) in &link_docs {
+            if let Some((folder, photo)) = k.split_once('\t') {
+                by_photo.entry(photo).or_default().push((folder, d));
+            }
+        }
+        let hexes: BTreeSet<String> = photos.iter().map(ImageId::hex).collect();
+        let mut wanted: BTreeSet<(FolderId, String)> = BTreeSet::new();
+        for (photo, docs) in &by_photo {
+            for (folder, _) in docs {
+                let touched_link = linked.contains(&((*folder).to_string(), (*photo).to_string()));
+                if (touched_link || hexes.contains(*photo) || mapped.contains(*folder))
+                    && let Some(id) = keys.local(folder)
+                {
+                    wanted.insert((id, (*photo).to_string()));
+                }
+            }
+        }
+        for (id, photo) in wanted {
+            let Ok(image) = ImageId::from_hex(&photo) else {
+                continue;
+            };
+            if !tree.folders.contains_key(&id) || !tx.knows(&image)? {
+                continue;
+            }
+            let docs = by_photo[photo.as_str()]
+                .iter()
+                .filter(|(f, _)| keys.local(f) == Some(id))
+                .map(|(_, d)| *d);
+            if let Some(winner) = newest(docs) {
+                tx.link_vfolder(id, &image, !winner["value"].is_null())?;
+            }
+        }
+        // The folders: the newest write among the keys naming each.
+        let locals: BTreeSet<FolderId> = touched
+            .iter()
+            .chain(&mapped)
+            .filter_map(|k| keys.local(k))
+            .filter(|id| *id != ROOT)
+            .collect();
+        let mut deleted = Vec::new();
+        for &id in &locals {
+            let Some(current) = tree.folders.get(&id).cloned() else {
+                continue;
+            };
+            let named = folders
+                .iter()
+                .filter(|(k, _)| keys.local(k) == Some(id))
+                .map(|(_, d)| d);
+            let Some(winner) = newest(named) else {
+                continue;
+            };
+            let v = &winner["value"];
+            if v.is_null() {
+                deleted.push(id);
+                continue;
+            }
+            let parent = v["parent"]
+                .as_str()
+                .and_then(|p| keys.local(p))
+                .filter(|p| tree.folders.contains_key(p) && !tree.subtree(id).contains(p))
+                .or(current.parent);
+            let after = VFolder {
+                id,
+                parent,
+                name: v["name"]
+                    .as_str()
+                    .filter(|n| !n.trim().is_empty())
+                    .map_or_else(|| current.name.clone(), str::to_string),
+                position: v["position"].as_i64().unwrap_or(current.position),
+            };
+            if after != current {
+                tx.put_vfolder(&after)?;
+                tree = Tree::new(
+                    tree.folders
+                        .values()
+                        .filter(|f| f.id != id)
+                        .cloned()
+                        .chain([after])
+                        .collect(),
+                );
+            }
+        }
+        // Deleted: the empty ones go, children before their parent.
+        let mut removed = BTreeSet::new();
+        loop {
+            let held: BTreeSet<FolderId> =
+                tx.vfolder_links()?.into_iter().map(|(f, _)| f).collect();
+            let Some(at) = deleted
+                .iter()
+                .position(|id| tree.children(*id).is_empty() && !held.contains(id))
+            else {
+                break;
+            };
+            let id = deleted.remove(at);
+            tx.remove_vfolder(id)?;
+            removed.insert(id);
+            tree = Tree::new(
+                tree.folders
+                    .values()
+                    .filter(|f| f.id != id)
+                    .cloned()
+                    .collect(),
+            );
+        }
+        keys.drop_gone(tx, |id| !removed.contains(&id))
+    })
 }
 
 /// The documents above what `seen` says of their writers, in
@@ -566,6 +986,10 @@ enum After {
     Copy(String, Value),
     /// A field of a photo not known here yet: written once its record is.
     Field(ImageId),
+    /// A virtual folder (its key) or a link (folder key, photo), written
+    /// into the tables once the batch is in.
+    VFolder(String),
+    VLink(String, String),
 }
 
 /// Applies `changes` from another node, come through `via`: the number
@@ -592,22 +1016,57 @@ fn apply<S: Store>(vault: &Vault<S>, changes: &[Value], via: &str) -> Result<usi
             let at = change["at"].as_u64().unwrap_or(0);
             let doc = doc_key(kind, key);
             let incoming = Stamp { at, writer, seq };
-            if let Some(old) = tx.document(DOCS, &doc)? {
-                let held = Stamp::of(&old);
-                // This write, or a later one of its writer, is held already.
-                if held.is_some_and(|h| h.writer == writer && h.seq >= seq) {
+            let old = tx.document(DOCS, &doc)?;
+            let held = old.as_ref().and_then(Stamp::of);
+            // This write, or a later one of its writer, is held already.
+            if held.is_some_and(|h| h.writer == writer && h.seq >= seq) {
+                continue;
+            }
+            let mut stored = change.clone();
+            if let Some((value, members)) = merged(kind, key, change, old.as_ref()) {
+                // A set merges: nothing is lost, there is no conflict but
+                // the register beside an album's members.
+                let same = |d: &Value| {
+                    d["value"] == value && (members.is_null() || d["members"] == members)
+                };
+                if old.as_ref().is_some_and(same) {
                     continue;
                 }
-                if concurrent(change, &old) {
-                    conflict(tx, kind, key, change, &old, via)?;
+                if kind == ALBUM
+                    && let Some(old) = &old
+                    && concurrent(change, old)
+                    && without(change["value"].clone(), &["images"])
+                        != without(old["value"].clone(), &["images"])
+                {
+                    conflict(tx, kind, key, change, old, via)?;
+                }
+                if !same(change) {
+                    // Neither side held it all: a write of this node's,
+                    // dated as the newer of the two.
+                    let mine = state["seq"].as_u64().unwrap_or(0) + 1;
+                    state["seq"] = json!(mine);
+                    raise(&mut state["seen"], &own, mine);
+                    let held_at = held.map_or(0, |h| h.at);
+                    stored = json!({
+                        "kind": kind, "key": key, "value": value,
+                        "writer": own, "seq": mine, "at": at.max(held_at),
+                        "base": held.map_or(Value::Null, |h| h.as_base()),
+                    });
+                    if !members.is_null() {
+                        stored["members"] = members;
+                    }
+                }
+            } else if let Some(old) = &old {
+                if concurrent(change, old) {
+                    conflict(tx, kind, key, change, old, via)?;
                 }
                 if held.is_some_and(|h| !incoming.wins(&h)) {
                     continue;
                 }
             }
-            let value = &change["value"];
+            let value = &stored["value"];
             mirror(tx, kind, key, value, writer, at, &mut after)?;
-            tx.set(DOCS, &doc, Some(change))?;
+            tx.set(DOCS, &doc, Some(&stored))?;
             let applied = now_ms();
             tx.set(
                 JOURNAL,
@@ -624,6 +1083,8 @@ fn apply<S: Store>(vault: &Vault<S>, changes: &[Value], via: &str) -> Result<usi
         Ok(won)
     })?;
     let mut photos = BTreeSet::new();
+    let mut folders = BTreeSet::new();
+    let mut links = BTreeSet::new();
     for effect in after {
         match effect {
             After::Photo(value) => {
@@ -635,10 +1096,78 @@ fn apply<S: Store>(vault: &Vault<S>, changes: &[Value], via: &str) -> Result<usi
             After::Field(id) => {
                 photos.insert(id);
             }
+            After::VFolder(key) => {
+                folders.insert(key);
+            }
+            After::VLink(folder, photo) => {
+                links.insert((folder, photo));
+            }
         }
     }
     held_fields(vault, &photos)?;
+    settle_vfolders(vault, &folders, &links, &photos)?;
     Ok(won)
+}
+
+/// For a document that merges, a set field or an album, what the held
+/// write and `change` merge into: the value, and an album's members
+/// (null for a field). None for the others, and for a write from a node
+/// that does not merge (a plain value).
+fn merged(kind: &str, key: &str, change: &Value, held: Option<&Value>) -> Option<(Value, Value)> {
+    // A write from before sets merged reads as its writer's adds.
+    let as_set = |d: &Value, v: &Value| {
+        if set::is_set(v) || !v.is_array() {
+            return v.clone();
+        }
+        let s = Stamp::of(d);
+        set::update(
+            v,
+            &set::present(v),
+            s.map_or("", |s| s.writer),
+            s.map_or(0, |s| s.seq),
+        )
+    };
+    match kind {
+        FIELD => {
+            let (_, field) = field_key(key)?;
+            if !SETS.contains(&field) || !set::is_set(&change["value"]) {
+                return None;
+            }
+            let held = held.map_or(Value::Null, |d| as_set(d, &d["value"]));
+            Some((set::merge(&held, &change["value"]), Value::Null))
+        }
+        ALBUM => {
+            if !set::is_set(&change["members"]) {
+                return None;
+            }
+            let held_members = held.map_or(Value::Null, |d| {
+                if set::is_set(&d["members"]) {
+                    d["members"].clone()
+                } else {
+                    as_set(d, &d["value"]["images"])
+                }
+            });
+            let members = set::merge(&held_members, &change["members"]);
+            // The rest of the album is a register: the last writer's.
+            let winner = match held.and_then(Stamp::of) {
+                Some(h) if Stamp::of(change).is_some_and(|c| !c.wins(&h)) => held?,
+                _ => change,
+            };
+            let mut value = winner["value"].clone();
+            if value.is_object() {
+                let order: Vec<String> = value["images"]
+                    .as_array()
+                    .map(|l| l.iter().map(set::element).collect())
+                    .unwrap_or_default();
+                let images = set::ordered(&members, &order);
+                if value.get("images").is_some() || !images.is_empty() {
+                    value["images"] = json!(images);
+                }
+            }
+            Some((value, members))
+        }
+        _ => None,
+    }
 }
 
 /// Records a conflict: `change` came without seeing `held`, the write
@@ -714,9 +1243,15 @@ fn held_fields<S: Store>(vault: &Vault<S>, photos: &BTreeSet<ImageId>) -> Result
             if !photos.contains(&id) || !tx.knows(&id)? {
                 continue;
             }
-            let value = Some(&d["value"]).filter(|v| !v.is_null());
+            let value = field_value(&d["value"]);
             let who = sync_writer(d["writer"].as_str().unwrap_or("?"));
-            tx.set_field(&id, field, value, &who, d["at"].as_u64().unwrap_or(0))?;
+            tx.set_field(
+                &id,
+                field,
+                value.as_ref(),
+                &who,
+                d["at"].as_u64().unwrap_or(0),
+            )?;
         }
         Ok(())
     })
@@ -746,8 +1281,8 @@ fn mirror<S: Store>(
                 return Ok(());
             };
             if tx.knows(&id)? {
-                let value = Some(value).filter(|v| !v.is_null());
-                tx.set_field(&id, field, value, &sync_writer(writer), at)?;
+                let value = field_value(value);
+                tx.set_field(&id, field, value.as_ref(), &sync_writer(writer), at)?;
             } else {
                 after.push(After::Field(id));
             }
@@ -794,6 +1329,16 @@ fn mirror<S: Store>(
             tx.set(STRATEGIES, key, Some(&doc))
         }
         NODE => tx.set(NODE_PLACEMENT, key, (!value.is_null()).then_some(value)),
+        VFOLDER => {
+            after.push(After::VFolder(key.to_string()));
+            Ok(())
+        }
+        VLINK => {
+            if let Some((folder, photo)) = key.split_once('\t') {
+                after.push(After::VLink(folder.to_string(), photo.to_string()));
+            }
+            Ok(())
+        }
         PHOTO => {
             if !value.is_null() {
                 after.push(After::Photo(value.clone()));

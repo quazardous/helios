@@ -25,7 +25,9 @@
 //! classified library-wide ([`crate::scope`]) may be listed; a test keeps
 //! it so. The photo fields that replicate are [`FIELDS`].
 //!
-//! **The merge** is per document, last writer wins: a write's [`Stamp`]
+//! **The merge** is per document, last writer wins, but for the sets
+//! ([`SETS`] and an album's members, [`set`]): those merge adds and
+//! removes, an add-wins set. Otherwise: a write's [`Stamp`]
 //! is its time, its writer (a vault id) and that writer's counter; the
 //! greater `(time, writer)` wins ([`Stamp::wins`]), so two writes at the
 //! same millisecond are ordered by vault id, the same on every node.
@@ -40,7 +42,9 @@ use serde_json::{Value, json};
 
 use crate::catalog::FieldChanged;
 use crate::collections::COLLECTIONS;
-use crate::fields::{LABELS, PICKED, RATING, REJECTED, TAGS};
+use crate::fields::{
+    COPYRIGHT, CREATOR, DESCRIPTION, LABELS, PICKED, RATING, REJECTED, ROTATION, TAGS, TITLE,
+};
 use crate::{AuditEntry, Image, ImageId, LibraryFlag, Location, Store, Vault};
 
 /// This vault's library state (one document, key [`STATE_KEY`]).
@@ -71,6 +75,21 @@ pub const FIELD: &str = "field";
 /// A collection: an album, a smart album, a set, a quick collection
 /// (`library/collections`).
 pub const ALBUM: &str = "album";
+
+/// A virtual folder (a global key, `<vault id>:<local id>` of the node
+/// that made it; the `vfolders` table).
+pub const VFOLDER: &str = "vfolder";
+/// A photo linked to a virtual folder (`<folder key>\t<image>`; the
+/// `vfolder_photos` table).
+pub const VLINK: &str = "vlink";
+
+/// This node's virtual folder ids by global key (`{ "local": id }`): a
+/// folder id is local to each vault, so the documents name folders by
+/// a key of their own. This node's, never exchanged.
+pub const VFOLDER_IDS: &str = "shared/vfolder_ids";
+/// The key each local folder is published under (`{ "key": .. }`), by
+/// local id. This node's, never exchanged.
+pub const VFOLDER_KEYS: &str = "shared/vfolder_keys";
 
 /// A kind of shared document and the vault data it mirrors.
 #[derive(Clone, Copy, Debug)]
@@ -112,12 +131,150 @@ pub const REPLICATED: &[Replicated] = &[
         kind: ALBUM,
         mirrors: COLLECTIONS,
     },
+    Replicated {
+        kind: VFOLDER,
+        mirrors: "vfolders",
+    },
+    Replicated {
+        kind: VLINK,
+        mirrors: "vfolder_photos",
+    },
 ];
 
-/// The photo fields that replicate: the person's marks. Capture metadata
-/// is read from the file on each node; the other free fields (title,
-/// description, creator, rotation) come in a later slice.
-pub const FIELDS: &[&str] = &[RATING, REJECTED, PICKED, LABELS, TAGS];
+/// The photo fields that replicate: the person's marks and the free
+/// fields a person writes. Capture metadata is read from the file on each
+/// node.
+pub const FIELDS: &[&str] = &[
+    RATING,
+    REJECTED,
+    PICKED,
+    LABELS,
+    TAGS,
+    TITLE,
+    DESCRIPTION,
+    CREATOR,
+    COPYRIGHT,
+    ROTATION,
+];
+
+/// The fields that are sets and merge as add-wins sets ([`set`]): two
+/// nodes adding at once both keep their element.
+pub const SETS: &[&str] = &[LABELS, TAGS];
+
+/// Add-wins sets (an observed-remove set, kept compact): each element
+/// holds, per writer that added it, `[a, r]`: the counter of that
+/// writer's last add, and the greatest of its adds a remove saw. An
+/// element is in the set while one writer has `a > r`. An add is tagged
+/// with its writer's fresh counter; a remove raises `r` to `a` for the
+/// adds it saw, so it never takes away an add it did not see, and a
+/// remove of an element never seen changes nothing. Merging takes the
+/// greater `a` and `r` of each, so it is commutative, associative and
+/// idempotent. A set is `{ "orset": { element: { writer: [a, r] } } }`.
+pub mod set {
+    use serde_json::{Map, Value, json};
+
+    /// The add and remove tags of a set (empty for anything else).
+    fn tags(set: &Value) -> Map<String, Value> {
+        set["orset"].as_object().cloned().unwrap_or_default()
+    }
+
+    fn pair(v: &Value) -> (u64, u64) {
+        (v[0].as_u64().unwrap_or(0), v[1].as_u64().unwrap_or(0))
+    }
+
+    /// Whether `value` is a set (not a plain value or a legacy array).
+    pub fn is_set(value: &Value) -> bool {
+        value["orset"].is_object()
+    }
+
+    /// The elements in the set, sorted. A plain array (a whole value
+    /// written before sets merged) is its own elements.
+    pub fn present(set: &Value) -> Vec<String> {
+        if let Some(list) = set.as_array() {
+            let mut out: Vec<String> = list.iter().map(element).collect();
+            out.sort();
+            out.dedup();
+            return out;
+        }
+        tags(set)
+            .into_iter()
+            .filter(|(_, by)| {
+                by.as_object()
+                    .is_some_and(|by| by.values().any(|t| pair(t).0 > pair(t).1))
+            })
+            .map(|(e, _)| e)
+            .collect()
+    }
+
+    /// A value's element as a string.
+    pub fn element(v: &Value) -> String {
+        v.as_str().map_or_else(|| v.to_string(), str::to_string)
+    }
+
+    /// The two sets merged.
+    pub fn merge(a: &Value, b: &Value) -> Value {
+        let mut out = tags(a);
+        for (e, by) in tags(b) {
+            let held = out.entry(e).or_insert_with(|| json!({}));
+            for (w, t) in by.as_object().into_iter().flatten() {
+                let (a2, r2) = pair(t);
+                let (a1, r1) = pair(&held[w]);
+                held[w] = json!([a1.max(a2), r1.max(r2)]);
+            }
+        }
+        json!({ "orset": out })
+    }
+
+    /// The set `set` (or a plain array, read as added by `writer` at
+    /// `seq`) after `writer`, at counter `seq`, made it hold `wanted`:
+    /// what it lacks added, what it holds and `wanted` lacks removed.
+    pub fn update(set: &Value, wanted: &[String], writer: &str, seq: u64) -> Value {
+        let mut out = if set.is_array() {
+            let mut out = Map::new();
+            for e in present(set) {
+                out.insert(e, json!({ writer: [seq, 0] }));
+            }
+            out
+        } else {
+            tags(set)
+        };
+        let held = present(&json!({ "orset": out.clone() }));
+        for e in wanted {
+            if !held.contains(e) {
+                let by = out.entry(e.clone()).or_insert_with(|| json!({}));
+                let r = pair(&by[writer]).1;
+                by[writer] = json!([seq.max(r + 1), r]);
+            }
+        }
+        for e in held.iter().filter(|e| !wanted.contains(e)) {
+            if let Some(by) = out.get_mut(e).and_then(Value::as_object_mut) {
+                for t in by.values_mut() {
+                    let (a, r) = pair(t);
+                    *t = json!([a, a.max(r)]);
+                }
+            }
+        }
+        json!({ "orset": out })
+    }
+
+    /// `order`'s elements that are in `set`, in that order, then the
+    /// others of `set`, sorted: a list's order kept through a merge.
+    pub fn ordered(set: &Value, order: &[String]) -> Vec<String> {
+        let present = present(set);
+        let mut out: Vec<String> = order
+            .iter()
+            .filter(|e| present.contains(e))
+            .cloned()
+            .collect();
+        out.dedup();
+        for e in present {
+            if !out.contains(&e) {
+                out.push(e);
+            }
+        }
+        out
+    }
+}
 
 /// The last write of a shared document.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -238,6 +395,46 @@ impl<S: Store> SharedTx<'_, S> {
             self.moved = true;
         }
         self.store.set_document(namespace, key, doc)
+    }
+
+    /// Every virtual folder, by id (the root among them).
+    pub fn vfolders(&self) -> Result<Vec<crate::vfolders::VFolder>, String> {
+        self.store.vfolders()
+    }
+
+    /// Every link of a Library photo to a virtual folder.
+    pub fn vfolder_links(&self) -> Result<Vec<(crate::vfolders::FolderId, ImageId)>, String> {
+        self.store.vfolder_links()
+    }
+
+    /// Writes a virtual folder's row as a remote write left it.
+    pub fn put_vfolder(&mut self, folder: &crate::vfolders::VFolder) -> Result<(), String> {
+        self.moved = true;
+        self.store.put_vfolder(folder)
+    }
+
+    /// Forgets a virtual folder a remote write deleted (refused while it
+    /// holds a folder or a photo).
+    pub fn remove_vfolder(&mut self, id: crate::vfolders::FolderId) -> Result<bool, String> {
+        self.moved = true;
+        self.store.remove_vfolder(id)
+    }
+
+    /// Links (`on`) or unlinks a known photo to a virtual folder: whether
+    /// it changed.
+    pub fn link_vfolder(
+        &mut self,
+        folder: crate::vfolders::FolderId,
+        photo: &ImageId,
+        on: bool,
+    ) -> Result<bool, String> {
+        let changed = if on {
+            self.store.link_vfolder(folder, photo)?
+        } else {
+            self.store.unlink_vfolder(folder, photo)?
+        };
+        self.moved |= changed;
+        Ok(changed)
     }
 
     /// Whether the image `id` is known here.
@@ -503,8 +700,62 @@ mod tests {
         // A field that does not replicate is refused.
         assert!(
             vault
-                .shared_transaction(|tx| tx.set_field(&image.id, "title", None, "sync:a", 9))
+                .shared_transaction(|tx| tx.set_field(&image.id, "camera", None, "sync:a", 9))
                 .is_err()
+        );
+    }
+
+    fn names(list: &[&str]) -> Vec<String> {
+        list.iter().map(|s| (*s).to_string()).collect()
+    }
+
+    #[test]
+    fn concurrent_adds_to_a_set_both_survive() {
+        let base = set::update(&json!({}), &names(&["Sea"]), "a", 1);
+        let on_a = set::update(&base, &names(&["Sea", "Rome"]), "a", 2);
+        let on_b = set::update(&base, &names(&["Sea", "Paris"]), "b", 1);
+        let merged = set::merge(&on_a, &on_b);
+        assert_eq!(set::present(&merged), names(&["Paris", "Rome", "Sea"]));
+        // Either way round, and again: the same.
+        assert_eq!(merged, set::merge(&on_b, &on_a));
+        assert_eq!(merged, set::merge(&merged, &on_a));
+    }
+
+    #[test]
+    fn an_add_beats_a_concurrent_remove_of_what_it_did_not_see() {
+        let base = set::update(&json!({}), &names(&["Sea"]), "a", 1);
+        // B removes Sea; C, apart, adds Sea again (a fresh add of its own).
+        let on_b = set::update(&base, &[], "b", 1);
+        let on_c = set::update(&json!({}), &names(&["Sea"]), "c", 1);
+        assert!(set::present(&on_b).is_empty());
+        let merged = set::merge(&set::merge(&base, &on_b), &on_c);
+        assert_eq!(set::present(&merged), names(&["Sea"]), "the add wins");
+        // The remove took what it saw: A's add stays removed.
+        let without_c = set::merge(&base, &on_b);
+        assert!(set::present(&without_c).is_empty());
+        // Re-added by the writer who removed it, it is back.
+        let again = set::update(&without_c, &names(&["Sea"]), "b", 2);
+        assert_eq!(set::present(&set::merge(&base, &again)), names(&["Sea"]));
+    }
+
+    #[test]
+    fn a_remove_of_an_element_never_seen_changes_nothing() {
+        let on_a = set::update(&json!({}), &names(&["Sea"]), "a", 1);
+        // B never saw Sea: its set without it removes nothing.
+        let on_b = set::update(&json!({}), &names(&["Rome"]), "b", 1);
+        let on_b = set::update(&on_b, &names(&["Rome"]), "b", 2);
+        let merged = set::merge(&on_a, &on_b);
+        assert_eq!(set::present(&merged), names(&["Rome", "Sea"]));
+        // A plain array, as a whole value written before, reads as its
+        // elements and updates as added by its writer.
+        let legacy = json!(["b", "a", "a"]);
+        assert_eq!(set::present(&legacy), names(&["a", "b"]));
+        let next = set::update(&legacy, &names(&["a"]), "w", 3);
+        assert_eq!(set::present(&next), names(&["a"]));
+        assert_eq!(
+            set::ordered(&merged, &names(&["Sea", "Gone"])),
+            names(&["Sea", "Rome"]),
+            "a list's order kept, the rest after"
         );
     }
 }

@@ -26,13 +26,41 @@ now also carries the person's marks and collections:
 - a gentle watch: back-off while a node brings nothing, no exchange while
   the machine is busy.
 
-This is not yet section 5's design: labels and tags are registers (the
-whole set, last writer wins), not add-wins sets; the stamp is the
-publishing time in ms, not a hybrid logical clock; an album is one
-register. Next slices: virtual folders (tables `vfolders`,
-`vfolder_photos`), the other free fields (title, description, creator,
-rotation), add-wins sets for labels, tags and album members, versions
-and stacks, then the conflicts in the Decisions panel.
+**Slice 2 built (2026-11-30)**: the rest of the library-wide data a
+person makes.
+
+- **Virtual folders.** `vfolder` documents (a folder: its parent's key,
+  name and position) and `vlink` documents (`<folder key>\t<image>`, one
+  per link), mirrored from and to the tables `vfolders` and
+  `vfolder_photos`. A folder id is local to each vault, so a folder
+  travels under a global key, `<vault id>:<local id>` of the node that
+  published it first; each node keeps its own map of keys to ids
+  (`shared/vfolder_ids`, `shared/vfolder_keys`, never exchanged). A
+  folder whose parent has not come yet waits for it. A folder that comes
+  with the name of a sibling here is that folder: both keys name it, the
+  newest write among them wins, so two nodes that each made `Trip` (an
+  import does, for the folder a photo came from) end with one. A folder
+  or link removed is published deleted (a tombstone), so the removal
+  travels; a folder deleted on one node while another put a photo or a
+  folder in it stays (an add wins), and is published again.
+- **Add-wins sets.** `labels`, `tags` (keywords) and an album's members
+  merge as observed-remove sets (`helios_vault::shared::set`): each
+  element keeps, per writer that added it, the counter of its last add
+  and the greatest add a remove saw. Concurrent adds both survive; a
+  remove takes only the adds it saw, so it never beats a concurrent add
+  and a remove of an element never seen changes nothing. A merge that
+  neither side held whole is written again as the merging node's, so
+  every node gets it. An album's other properties (name, rule) stay a
+  register, last writer wins, with conflicts kept. A write from a node
+  of slice 1 (a plain array) reads as its writer's adds.
+- **The free fields**: `title`, `description`, `creator`, `copyright`
+  and `rotation`, last writer per field.
+
+Still not section 5's design: the stamp is the publishing time in ms,
+not a hybrid logical clock; tombstones are never collected; a folder
+id reused locally between a delete and the next publish could take the
+deleted folder's key. Next slices: versions and stacks, then the
+conflicts in the Decisions panel.
 The inventory describes the code on `next` as of that date.
 
 ROADMAP 2.3 took git's *model* for the library (2026-10-10): content
