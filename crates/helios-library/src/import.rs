@@ -1844,6 +1844,8 @@ impl<S: Store> Run<'_, S> {
         id: &str,
     ) {
         use crate::temp::{Purpose, Refused, Spool, split};
+        // A photo and its files: a RAW+JPEG pair is one photo.
+        type Unit = (PathBuf, Vec<(PathBuf, u64)>);
         let local = match library_room(self.vault, root, self.options) {
             Ok(Some(room)) => room,
             Ok(None) => return,
@@ -1855,7 +1857,6 @@ impl<S: Store> Run<'_, S> {
         // Grouped by the virtual folder each photo lands in, in import
         // order, each photo its files: a RAW+JPEG pair is one photo, in
         // its raw's folder, and goes whole to one place.
-        type Unit = (PathBuf, Vec<(PathBuf, u64)>);
         let mut groups: Vec<(PathBuf, Vec<Unit>)> = Vec::new();
         // Where each pair's photo is: its group and its place there.
         let mut unit_at: HashMap<PathBuf, (usize, usize)> = HashMap::new();
@@ -1870,12 +1871,11 @@ impl<S: Store> Run<'_, S> {
             }
             let folder = guess_folder(photo, self.options.layout);
             let unit = (photo.clone(), vec![(path.clone(), size)]);
-            let g = match groups.iter().position(|(f, _)| *f == folder) {
-                Some(g) => g,
-                None => {
-                    groups.push((folder, Vec::new()));
-                    groups.len() - 1
-                }
+            let g = if let Some(g) = groups.iter().position(|(f, _)| *f == folder) {
+                g
+            } else {
+                groups.push((folder, Vec::new()));
+                groups.len() - 1
             };
             groups[g].1.push(unit);
             if self.pair_of.contains_key(path) {
