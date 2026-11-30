@@ -3493,3 +3493,6 @@ gui-nodes-add-file-help = Un fichier .enrol, valable un jour par défaut et pour
 gui-nodes-add-step-node = Nœud
 gui-nodes-add-node-about = Vérifiez que le certificat est celui que le nœud a affiché : Helios n’envoie rien à un autre.
 gui-nodes-add-verb = Ajouter
+gui-library-vfolder-offline-mixed = Ses photos sont sur des disques ou des nœuds hors de portée
+gui-library-vfolder-drop-into-itself = Pas ici : un dossier ne peut pas aller dans lui-même ni dans un dossier qu’il contient
+gui-library-vfolder-drop-move = Déplacer « { $name } » ici

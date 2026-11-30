@@ -1688,7 +1688,8 @@ fn carry_out(ctx: &egui::Context, signals: &[Signal<String>], from: Option<Strin
         }
     }
     let carried = drag::payload::<DraggedPhotos>(ctx).is_some()
-        || drag::payload::<DraggedKeyword>(ctx).is_some();
+        || drag::payload::<DraggedKeyword>(ctx).is_some()
+        || drag::payload::<explorer::DraggedVFolder>(ctx).is_some();
     if carried && ctx.output(|o| o.cursor_icon) == egui::CursorIcon::Default {
         ctx.set_cursor_icon(egui::CursorIcon::Grabbing);
     }
@@ -1703,6 +1704,8 @@ pub enum DropOn {
     Album(String),
     /// A keyword branch of the Keywords section (its path): they take it.
     Keyword(String),
+    /// A virtual folder of the explorer (its path): they are linked to it.
+    VFolder(String),
 }
 
 impl DropOn {
@@ -1713,6 +1716,7 @@ impl DropOn {
             DropOn::Quick(id) => format!("library.quick:{id}"),
             DropOn::Album(id) => format!("library.album:{id}"),
             DropOn::Keyword(path) => format!("library.keyword:{path}"),
+            DropOn::VFolder(path) => format!("library.vfolder:{path}"),
         }
     }
 }
@@ -1778,6 +1782,10 @@ fn drop_target(
             serde_json::json!({ "id": id, "images": photos.0 }),
         ),
         DropOn::Keyword(path) => (KEYWORD_ADD_COMMAND, keywords::drop_args(&path, &photos)),
+        DropOn::VFolder(path) => (
+            helios_library::vfolders::ADD,
+            serde_json::json!({ "folder": path, "images": photos.0 }),
+        ),
     };
     crate::dialogs::request(
         ctx,
@@ -2030,6 +2038,8 @@ pub struct Library {
     /// The window's virtual folder changes seen
     /// ([`crate::library_vfolders::changed_since`]).
     vfolders_seen: u64,
+    /// The virtual folders read last, shown while they are read again.
+    vfolders_stale: Option<Vec<explorer::VFolderRow>>,
     /// The vault's albums (`docs/design/library.md`, L6), as last read;
     /// none until the host reads them.
     albums: Option<Vec<helios_vault::collections::Album>>,
@@ -2226,6 +2236,7 @@ impl Default for Library {
             folders: FolderCounts::Unread,
             vfolders: explorer::VFolderCounts::Unread,
             vfolders_seen: 0,
+            vfolders_stale: None,
             albums: None,
             albums_wanted: Wanted::Yes,
             imports: Vec::new(),
@@ -3138,9 +3149,12 @@ impl Library {
         }
     }
 
-    /// Asks the host to read the albums again (an undo, a redo).
+    /// Asks the host to read the albums again (an undo, a redo), and the
+    /// virtual folders (a folder step undone or redone changes no photo,
+    /// so the Library read again would not).
     pub fn ask_albums(&mut self) {
         self.albums_wanted = Wanted::Yes;
+        self.forget_vfolders();
     }
 
     /// Asks an album change of the vault (`library.write`).
@@ -3355,7 +3369,7 @@ impl Library {
         self.reindex();
         // Photos came or went: the folders are counted again when shown.
         self.folders = FolderCounts::Unread;
-        self.vfolders = explorer::VFolderCounts::Unread;
+        self.forget_vfolders();
         // Photos came or went: the vault answers the filter again.
         self.ask_query();
         self.reorder();

@@ -28,7 +28,7 @@ use helios_ui::Action;
 use helios_vault::collections::{Album, QUICK, QuickCollection};
 use helios_vault::keywords;
 
-use super::explorer::{DateNode, Explorer, VFolderRow};
+use super::explorer::{DateNode, DraggedVFolder, Explorer, VFolderRow, move_refusal};
 use super::keywords::{
     DraggedKeyword, KEYWORD_COMMAND, KEYWORD_MERGE_COMMAND, children, keyword_menu,
 };
@@ -304,12 +304,17 @@ impl Library {
         let word = |m: Message| crate::i18n::text(ctx, m);
         let mut section = PlaceSection::new(VFOLDERS, String::new()).keep();
         if let Some(rows) = self.vfolder_rows() {
+            let greyed: HashMap<u64, (&'static str, String)> = self
+                .vfolder_absences()
+                .into_iter()
+                .map(|(id, a)| (id, (a.absence.icon(), word(a.reason))))
+                .collect();
             section = section
                 .empty(word(Message::new(
                     "gui-library-vfolders-none",
                     "No folder yet",
                 )))
-                .items(vfolder_items(rows, None, &mut out.rows));
+                .items(vfolder_items(rows, None, &greyed, &mut out.rows));
         }
         out.sections.push(section);
     }
@@ -550,10 +555,13 @@ fn folder_item(
 }
 
 /// The virtual folders in `parent` (none: the root), each with its
-/// recursive count and the folders below it.
+/// recursive count and the folders below it; one whose photos are all
+/// offline (`greyed`: its symbol and reason) dimmed, the symbol before
+/// its name and the reason in its tip.
 fn vfolder_items(
     rows: &[VFolderRow],
     parent: Option<u64>,
+    greyed: &HashMap<u64, (&'static str, String)>,
     out: &mut HashMap<String, Row>,
 ) -> Vec<PlaceItem> {
     rows.iter()
@@ -564,10 +572,13 @@ fn vfolder_items(
         .map(|r| {
             let id = format!("vfolder:{}", r.path);
             out.insert(id.clone(), Row::VFolder(r.path.clone()));
-            PlaceItem::new(id, r.name.clone())
+            let item = PlaceItem::new(id, r.name.clone())
                 .badge(count(r.recursive))
-                .detail(r.path.clone())
-                .children(vfolder_items(rows, Some(r.id), out))
+                .children(vfolder_items(rows, Some(r.id), greyed, out));
+            match greyed.get(&r.id) {
+                Some((icon, reason)) => item.icon(*icon).dimmed(true).detail(reason.clone()),
+                None => item.detail(r.path.clone()),
+            }
         })
         .collect()
 }
@@ -682,7 +693,59 @@ fn row_hook(
             );
         }
         Row::Keyword(path) => keyword_row(r, path, selection, hover, runs),
-        Row::Import(_) | Row::VFolder(_) | Row::Date(_) => {}
+        Row::VFolder(path) => vfolder_row(r, path, hover, runs),
+        Row::Import(_) | Row::Date(_) => {}
+    }
+}
+
+/// A virtual folder's row: photos dropped on it are linked to it; dragged
+/// onto another folder, it moves below it (refused into itself or a
+/// folder it holds, the reason beside the pointer). Each drop is one step
+/// of the Library's history, through the command an agent runs.
+fn vfolder_row(
+    r: &egui::Response,
+    path: &str,
+    hover: &Cell<Option<(DropOn, bool)>>,
+    runs: &RefCell<Vec<(&'static str, serde_json::Value)>>,
+) {
+    let ctx = &r.ctx;
+    if r.interact(egui::Sense::drag()).drag_started() {
+        drag::start(ctx, "vfolder", DraggedVFolder(path.to_string()));
+    }
+    drop_target(r, DropOn::VFolder(path.to_string()), None, hover);
+    let refusal = |d: &DraggedVFolder| move_refusal(&d.0, path);
+    match drag::target::<DraggedVFolder>(
+        ctx,
+        &format!("library.vfolder-move:{path}"),
+        r.rect,
+        |d| refusal(d).map(|m| crate::i18n::text(ctx, m)),
+    ) {
+        Seen::Over { payload, .. } => {
+            let text = match refusal(&payload) {
+                Some(m) => crate::i18n::text(ctx, m),
+                None => crate::i18n::text(
+                    ctx,
+                    Message::new("gui-library-vfolder-drop-move", "Move “{ $name }” here").with(
+                        "name",
+                        helios_vault::vfolders::path_names(&payload.0)
+                            .pop()
+                            .unwrap_or_default(),
+                    ),
+                ),
+            };
+            super::drop_hint(r, refusal(&payload).is_none(), text);
+        }
+        Seen::Refused { reason, .. } => crate::dialogs::request(
+            ctx,
+            crate::dialogs::Request::Notify(crate::dialogs::Level::Warning, Message::from(reason)),
+        ),
+        Seen::Dropped(dragged) if refusal(&dragged).is_none() => {
+            runs.borrow_mut().push((
+                helios_library::vfolders::MOVE,
+                serde_json::json!({ "folder": dragged.0, "into": path }),
+            ));
+        }
+        _ => {}
     }
 }
 

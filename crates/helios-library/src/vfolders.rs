@@ -144,9 +144,10 @@ fn photos(args: &Value) -> Result<Vec<ImageId>, String> {
 /// Runs a `library.vfolder.*` command: what it answers, and what it
 /// changed (empty for a read), for the Library's history.
 ///
-/// - `list` `{ parent?, all? }`: the folder (default the root) and its
-///   children (`all`: every folder below it, each before its own), each
-///   with `direct` and `recursive` photo counts;
+/// - `list` `{ parent?, all?, photos? }`: the folder (default the root)
+///   and its children (`all`: every folder below it, each before its
+///   own), each with `direct` and `recursive` photo counts (`photos`: and
+///   its own photos by id, for their presence);
 /// - `create` `{ parent?, name }`;
 /// - `rename` `{ folder, name }`;
 /// - `move` `{ folder, into }`: refused into itself or below it;
@@ -168,15 +169,28 @@ pub fn run<S: Store>(
     match command {
         LIST => {
             let parent = folder(&tree, args, "parent", Some(ROOT))?;
+            let flag = |key: &str| args.get(key).and_then(Value::as_bool).unwrap_or(false);
+            let list = if flag("all") {
+                vault.vfolder_list_all(parent)?
+            } else {
+                vault.vfolder_list(parent)?
+            };
+            let mut folders = serde_json::to_value(&list).map_err(|e| e.to_string())?;
+            if flag("photos") {
+                let links = vault.vfolder_links()?;
+                for f in folders.as_array_mut().into_iter().flatten() {
+                    let own: Vec<String> = f["id"]
+                        .as_u64()
+                        .and_then(|id| links.get(&id))
+                        .into_iter()
+                        .flatten()
+                        .map(ImageId::hex)
+                        .collect();
+                    f["photos"] = json!(own);
+                }
+            }
             Ok((
-                json!({
-                    "folder": vault.vfolder_entry(parent)?,
-                    "folders": if args.get("all").and_then(Value::as_bool).unwrap_or(false) {
-                        vault.vfolder_list_all(parent)?
-                    } else {
-                        vault.vfolder_list(parent)?
-                    },
-                }),
+                json!({ "folder": vault.vfolder_entry(parent)?, "folders": folders }),
                 none,
             ))
         }

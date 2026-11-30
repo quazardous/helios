@@ -421,6 +421,9 @@ command-library-duplicate =
 command-library-duplicateOriginal =
     .title = Duplicate Original: a new version of each photo with no edit, beside the others (`images`: ids, else the selection)
 
+command-library-explorer =
+    .title = Show a mode in the Library's explorer, the left panel (`mode`: folders, physical, albums, keywords, dates or imports). Without `mode`, says the one shown
+
 command-library-export =
     .title = Export… (`images`: ids, else `scope`: `selected` or `shown`, the selection by default, else every image shown; `format`: jpeg, png or tiff; `quality`, `bits`, `long_edge`, `space`, `folder`, `pattern`, `clash`: number, overwrite or skip; `remember`; `again`: from the last export's settings, never asked; asked when `folder` is absent or `ask` is true)
 

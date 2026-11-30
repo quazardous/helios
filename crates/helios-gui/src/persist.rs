@@ -3036,9 +3036,10 @@ impl<S: Store + 'static> Persist<S> {
         }
         // The Folders mode shows: every virtual folder, counted.
         if shell.library_mut().take_vfolders_wanted() {
-            let pending = self
-                .node
-                .call(helios_library::vfolders::LIST, json!({ "all": true }));
+            let pending = self.node.call(
+                helios_library::vfolders::LIST,
+                json!({ "all": true, "photos": true }),
+            );
             held(&self.asked).push((Asked::VFolders, pending));
         }
         self.edit_albums(shell);

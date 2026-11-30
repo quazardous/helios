@@ -57,10 +57,75 @@ impl Explorer {
         }
     }
 
+    /// Every mode's name, as [`EXPLORER_COMMAND`] takes it.
+    pub fn names() -> Vec<String> {
+        Explorer::ALL
+            .iter()
+            .filter_map(|m| serde_json::to_value(m).ok())
+            .filter_map(|v| v.as_str().map(String::from))
+            .collect()
+    }
+
     /// Whether it is the default (not kept).
     pub fn is_default(&self) -> bool {
         *self == Explorer::default()
     }
+}
+
+/// The command switching the explorer's mode (`mode`), so agents and
+/// scenarios drive it as a click does; without `mode`, says it.
+pub const EXPLORER_COMMAND: &str = "library.explorer";
+
+/// Runs [`EXPLORER_COMMAND`] on `library`: shows the mode `args.mode`
+/// names (one of [`Explorer::ALL`]'s), or none to say it. Answers the
+/// mode shown and every mode.
+///
+/// # Errors
+/// `mode` names no mode.
+pub fn explorer_command(
+    library: &mut super::Library,
+    args: &serde_json::Value,
+) -> Result<serde_json::Value, String> {
+    if let Some(mode) = mode_of(args)? {
+        library.set_explorer(mode);
+    }
+    Ok(serde_json::json!({
+        "mode": library.explorer(),
+        "modes": Explorer::names(),
+    }))
+}
+
+/// The mode [`EXPLORER_COMMAND`]'s `mode` names, none when it is not
+/// given.
+///
+/// # Errors
+/// `mode` names no mode.
+pub fn mode_of(args: &serde_json::Value) -> Result<Option<Explorer>, String> {
+    let Some(mode) = args.get("mode").filter(|v| !v.is_null()) else {
+        return Ok(None);
+    };
+    serde_json::from_value(mode.clone()).map(Some).map_err(|_| {
+        format!(
+            "`mode`: {mode} is not one of {}",
+            Explorer::names().join(", ")
+        )
+    })
+}
+
+/// A virtual folder dragged in the explorer (its path): another folder
+/// takes it below it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DraggedVFolder(pub String);
+
+/// Why the folder at `dragged` cannot go into the one at `into`: itself,
+/// or a folder below it.
+pub fn move_refusal(dragged: &str, into: &str) -> Option<Message> {
+    (into == dragged || into.starts_with(&format!("{dragged}/"))).then(|| {
+        Message::new(
+            "gui-library-vfolder-drop-into-itself",
+            "Not here: a folder cannot go into itself or a folder it holds",
+        )
+    })
 }
 
 /// A virtual folder as the explorer shows it.
@@ -73,6 +138,9 @@ pub struct VFolderRow {
     pub path: String,
     /// Its photos and those of the folders below it, each once.
     pub recursive: u64,
+    /// Its own photos by id (not those below it), for their presence
+    /// ([`super::Library::vfolder_absences`]).
+    pub photos: Vec<String>,
 }
 
 /// The virtual folders' counts, as far as they are read.
@@ -102,9 +170,62 @@ pub fn vfolders_of(answer: &serde_json::Value) -> Vec<VFolderRow> {
                 name: f["name"].as_str()?.to_string(),
                 path: f["path"].as_str()?.to_string(),
                 recursive: f["recursive"].as_u64().unwrap_or(0),
+                photos: f["photos"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .filter_map(|p| p.as_str().map(String::from))
+                    .collect(),
             })
         })
         .collect()
+}
+
+/// Why a virtual folder is greyed: every photo in it and in the folders
+/// below it is on a support not at hand (a disk unplugged, a node not
+/// reached). Told by a symbol of the icon registry and a plain reason in
+/// its tip, never by text on the row.
+#[derive(Clone, Debug, PartialEq)]
+pub struct FolderAbsence {
+    /// The symbol: a struck cloud for a node, the plugs for a disk.
+    pub absence: super::Absence,
+    /// The reason: the support, when all the photos share one.
+    pub reason: Message,
+}
+
+/// What a folder's photos say of their presence, the folders below it
+/// included: whether one is at hand (or missing: not offline), the first
+/// offline one, and whether the offline ones are on several supports.
+#[derive(Clone, Default)]
+struct Tally<'a> {
+    other: bool,
+    first: Option<&'a super::Entry>,
+    mixed: bool,
+}
+
+impl<'a> Tally<'a> {
+    /// The support an offline photo is on: its node, else its disk.
+    fn support(e: &super::Entry) -> (Option<&str>, Option<&str>) {
+        (
+            e.offline_node.as_ref().map(|n| n.name.as_str()),
+            e.offline_on.as_deref(),
+        )
+    }
+
+    fn offline(&mut self, e: &'a super::Entry) {
+        match self.first {
+            None => self.first = Some(e),
+            Some(f) => self.mixed |= Self::support(f) != Self::support(e),
+        }
+    }
+
+    fn merge(&mut self, child: &Tally<'a>) {
+        self.other |= child.other;
+        self.mixed |= child.mixed;
+        if let Some(e) = child.first {
+            self.offline(e);
+        }
+    }
 }
 
 /// A level of the dates tree: a year, a month or a day, with how many
@@ -232,20 +353,78 @@ impl super::Library {
     /// The virtual folders, as the vault counted them.
     pub fn set_vfolders(&mut self, folders: Vec<VFolderRow>) {
         self.shown_changed();
+        self.vfolders_stale = None;
         self.vfolders = VFolderCounts::Read(folders);
     }
 
-    /// The virtual folders are to be read again (one changed).
+    /// The virtual folders are to be read again (one changed, a step of
+    /// the history was undone or redone): the tree read last stays shown
+    /// until the new one comes.
     pub fn forget_vfolders(&mut self) {
-        self.vfolders = VFolderCounts::Unread;
+        if let VFolderCounts::Read(rows) = std::mem::take(&mut self.vfolders) {
+            self.vfolders_stale = Some(rows);
+        }
     }
 
-    /// The virtual folders, once read.
+    /// The virtual folders, as last read.
     pub fn vfolder_rows(&self) -> Option<&[VFolderRow]> {
         match &self.vfolders {
             VFolderCounts::Read(rows) => Some(rows),
-            _ => None,
+            _ => self.vfolders_stale.as_deref(),
         }
+    }
+
+    /// The virtual folders greyed, by id: those whose photos, the
+    /// folders below them included, are all offline (an empty folder is
+    /// not), from the presence the grid's symbols show.
+    pub fn vfolder_absences(&self) -> std::collections::HashMap<u64, FolderAbsence> {
+        use std::collections::HashMap;
+        let Some(rows) = self.vfolder_rows() else {
+            return HashMap::new();
+        };
+        let mut tally: HashMap<u64, Tally<'_>> = HashMap::with_capacity(rows.len());
+        for r in rows {
+            let t = tally.entry(r.id).or_default();
+            for e in r.photos.iter().filter_map(|p| self.entry(p)) {
+                if e.presence == helios_vault::Presence::Offline {
+                    t.offline(e);
+                } else {
+                    t.other = true;
+                }
+            }
+        }
+        // Each folder comes before those it holds: backwards, a folder's
+        // tally is whole when it is added to its parent's.
+        for r in rows.iter().rev() {
+            if let Some(parent) = r.parent
+                && let Some(child) = tally.get(&r.id).cloned()
+                && let Some(p) = tally.get_mut(&parent)
+            {
+                p.merge(&child);
+            }
+        }
+        tally
+            .into_iter()
+            .filter(|(_, t)| !t.other)
+            .filter_map(|(id, t)| {
+                let e = t.first?;
+                let reason = if t.mixed {
+                    Message::new(
+                        "gui-library-vfolder-offline-mixed",
+                        "Its photos are on disks or nodes not at hand",
+                    )
+                } else {
+                    super::absence_message(e, self.offline_volume(&e.id).as_ref())
+                };
+                Some((
+                    id,
+                    FolderAbsence {
+                        absence: super::absence_of(e),
+                        reason,
+                    },
+                ))
+            })
+            .collect()
     }
 
     /// Asks the host for the virtual folders when they are not read.
@@ -337,6 +516,29 @@ mod tests {
             with_term(&moved, VFOLDER_KEYS, "vfolder", None),
             "type:jpg rating>=3"
         );
+    }
+
+    #[test]
+    fn the_explorer_command_switches_the_mode_says_it_and_refuses_an_unknown_one() {
+        let mut library = crate::library::Library::default();
+        let said = explorer_command(&mut library, &serde_json::json!({})).unwrap();
+        assert_eq!(said["mode"], "folders");
+        assert_eq!(said["modes"].as_array().unwrap().len(), Explorer::ALL.len());
+        let set = explorer_command(&mut library, &serde_json::json!({ "mode": "dates" })).unwrap();
+        assert_eq!(set["mode"], "dates");
+        assert_eq!(library.explorer(), Explorer::Dates);
+        let refused = explorer_command(&mut library, &serde_json::json!({ "mode": "nope" }));
+        assert!(refused.unwrap_err().contains("physical"));
+        assert_eq!(library.explorer(), Explorer::Dates, "unchanged");
+    }
+
+    #[test]
+    fn a_folder_cannot_move_into_itself_or_below_it_but_beside_it_yes() {
+        assert!(move_refusal("Japan", "Japan").is_some());
+        assert!(move_refusal("Japan", "Japan/Kyoto").is_some());
+        assert!(move_refusal("Japan", "Japanese").is_none());
+        assert!(move_refusal("Japan/Kyoto", "Best").is_none());
+        assert!(move_refusal("Japan/Kyoto", "Japan").is_none());
     }
 
     #[test]

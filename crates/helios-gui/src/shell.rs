@@ -3761,6 +3761,21 @@ impl Shell {
         );
         add(
             CommandSpec::new(
+                crate::library::explorer::EXPLORER_COMMAND,
+                "Show a mode in the Library's explorer, the left panel (`mode`: folders, physical, albums, keywords, dates or imports). Without `mode`, says the one shown",
+                "Library",
+            ),
+            Box::new(|a, _| {
+                // A mode no mode names is refused at once, not at the frame.
+                crate::library::explorer::mode_of(a)?;
+                Ok(Action::LibraryView(
+                    crate::library::explorer::EXPLORER_COMMAND,
+                    a.clone(),
+                ))
+            }),
+        );
+        add(
+            CommandSpec::new(
                 crate::library::FOLDER_COMMAND,
                 "Scope the library to a folder and those below it (`path`, absolute; null: the whole library); kept with the workspace. Without `path`, says the folder",
                 "Library",
@@ -8115,6 +8130,8 @@ impl Shell {
                     crate::library_views::link_command(app, &args)
                 } else if command == crate::library_views::SELECTION_COMMAND {
                     crate::library_views::selection_command(app, &mut self.library_mut(), &args)
+                } else if command == crate::library::explorer::EXPLORER_COMMAND {
+                    crate::library::explorer::explorer_command(&mut self.library_mut(), &args)
                 } else {
                     crate::library_views::close_command(app, &args)
                 };

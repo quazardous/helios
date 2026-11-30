@@ -344,3 +344,51 @@ fn list_all_gives_the_whole_tree_each_folder_before_its_own() {
     );
     assert_eq!(below["folders"].as_array().unwrap().len(), 1, "{below}");
 }
+
+#[test]
+fn list_with_photos_gives_each_folder_its_own_photos_not_those_below() {
+    let mut store = MemoryStore::default();
+    for n in 1..=3 {
+        store.add_to_library(&image(n)).unwrap();
+    }
+    let vault = Vault::new(store);
+    let hex = |n: u8| image(n).id.hex();
+    ok(&vault, vfolders::CREATE, json!({ "name": "Japan" }));
+    ok(
+        &vault,
+        vfolders::CREATE,
+        json!({ "parent": "Japan", "name": "Kyoto" }),
+    );
+    ok(
+        &vault,
+        vfolders::ADD,
+        json!({ "folder": "Japan", "images": [hex(1)] }),
+    );
+    ok(
+        &vault,
+        vfolders::ADD,
+        json!({ "folder": "Japan/Kyoto", "images": [hex(2), hex(3)] }),
+    );
+    let (list, _) = ok(
+        &vault,
+        vfolders::LIST,
+        json!({ "all": true, "photos": true }),
+    );
+    let own = |i: usize| -> Vec<String> {
+        let mut v: Vec<String> = list["folders"][i]["photos"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|p| p.as_str().unwrap().to_string())
+            .collect();
+        v.sort();
+        v
+    };
+    assert_eq!(own(0), vec![hex(1)], "{list}");
+    let mut kyoto = vec![hex(2), hex(3)];
+    kyoto.sort();
+    assert_eq!(own(1), kyoto, "{list}");
+    // Not asked: no photos listed.
+    let (plain, _) = ok(&vault, vfolders::LIST, json!({ "all": true }));
+    assert!(plain["folders"][0].get("photos").is_none(), "{plain}");
+}

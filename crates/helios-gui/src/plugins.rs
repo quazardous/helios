@@ -135,6 +135,7 @@ pub const COMMAND_ICONS: &[(&str, &str)] = &[
     ("library.deleteRejected", "phosphor:trash-simple"),
     ("library.duplicate", "phosphor:copy"),
     ("library.duplicateOriginal", "phosphor:file-dashed"),
+    ("library.explorer", "phosphor:tree-structure"),
     ("library.export", "phosphor:export"),
     ("library.files.pair", "phosphor:link-simple"),
     ("library.files.unpair", "phosphor:link-simple-break"),
