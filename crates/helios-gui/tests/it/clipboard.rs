@@ -87,6 +87,9 @@ fn a_copied_value_pastes_back_as_one_undo_step() {
     assert_eq!(item.kind, helios_gui::clipboard::PARAM);
     assert_eq!(item.text(), Some("+0.30 EV"));
     // Pasted onto the same parameter after a change: back, one step.
+    // The change is a step of its own: a Commit seals the first write,
+    // which a plain write to the same module would amend (undo R7).
+    run(&mut h, "photo.commit", json!(null));
     run(&mut h, "param.set", json!({ "path": EV, "value": 1.0 }));
     run(&mut h, "param.paste", json!({ "path": EV }));
     assert_eq!(value(&h, EV), Value::Float(0.3));

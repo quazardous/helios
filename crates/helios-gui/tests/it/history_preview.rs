@@ -85,6 +85,11 @@ fn set(shell: &Shell, ev: f64) {
         .unwrap();
 }
 
+/// Seals the open step, as the Commit command does (`photo.commit`).
+fn seal(shell: &Shell) {
+    shell.values().lock().unwrap().seal();
+}
+
 /// The exposure the image renders with, once the graph followed the
 /// store (as each frame does).
 fn rendered(shell: &Shell) -> f64 {
@@ -140,6 +145,9 @@ fn a_hovered_step_shows_its_values_and_leaving_restores_the_live_ones() {
     let (mut shell, mut persist, image) = open(&dir);
     set(&shell, 1.0);
     persist.frame_settled(&mut shell, 1.0);
+    // Two steps: a Commit seals the first, which the next plain write
+    // to the same module would amend (undo R7).
+    seal(&shell);
     // A live value no other float sums to, to see it come back exactly.
     let now = 0.1 + 0.2;
     set(&shell, now);
@@ -206,6 +214,7 @@ fn a_drag_gets_no_preview_and_keeps_its_values() {
     let dir = scratch("drag");
     let (mut shell, mut persist, _) = open(&dir);
     set(&shell, 1.0);
+    seal(&shell);
     set(&shell, 2.0);
     persist.frame_settled(&mut shell, 1.0);
     let g = shell
