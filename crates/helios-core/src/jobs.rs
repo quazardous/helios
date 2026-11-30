@@ -77,39 +77,84 @@ pub mod points {
 
     use crate::bus::Event;
 
-    macro_rules! job_points {
-        ($($(#[$doc:meta])* $name:ident = $kind:path;)*) => {$(
-            $(#[$doc])*
-            #[derive(Serialize)]
-            pub struct $name;
+    /// `helios.job.started`.
+    #[derive(Serialize)]
+    pub struct Started;
 
-            impl Event for $name {
-                const KIND: &'static str = $kind;
-            }
-        )*};
+    impl Event for Started {
+        const KIND: &'static str = super::STARTED;
     }
 
-    job_points! {
-        /// `helios.job.started`.
-        Started = super::STARTED;
-        /// `helios.job.progress`.
-        Progress = super::PROGRESS;
-        /// `helios.job.item_failed`.
-        ItemFailed = super::ITEM_FAILED;
-        /// `helios.job.log`.
-        Log = super::LOG;
-        /// `helios.job.cancelling`.
-        Cancelling = super::CANCELLING;
-        /// `helios.job.paused`.
-        Paused = super::PAUSED;
-        /// `helios.job.resumed`.
-        Resumed = super::RESUMED;
-        /// `helios.job.finished`.
-        Finished = super::FINISHED;
-        /// `helios.job.failed`.
-        Failed = super::FAILED;
-        /// `helios.job.cancelled`.
-        Cancelled = super::CANCELLED;
+    /// `helios.job.progress`.
+    #[derive(Serialize)]
+    pub struct Progress;
+
+    impl Event for Progress {
+        const KIND: &'static str = super::PROGRESS;
+    }
+
+    /// `helios.job.item_failed`.
+    #[derive(Serialize)]
+    pub struct ItemFailed;
+
+    impl Event for ItemFailed {
+        const KIND: &'static str = super::ITEM_FAILED;
+    }
+
+    /// `helios.job.log`.
+    #[derive(Serialize)]
+    pub struct Log;
+
+    impl Event for Log {
+        const KIND: &'static str = super::LOG;
+    }
+
+    /// `helios.job.cancelling`.
+    #[derive(Serialize)]
+    pub struct Cancelling;
+
+    impl Event for Cancelling {
+        const KIND: &'static str = super::CANCELLING;
+    }
+
+    /// `helios.job.paused`.
+    #[derive(Serialize)]
+    pub struct Paused;
+
+    impl Event for Paused {
+        const KIND: &'static str = super::PAUSED;
+    }
+
+    /// `helios.job.resumed`.
+    #[derive(Serialize)]
+    pub struct Resumed;
+
+    impl Event for Resumed {
+        const KIND: &'static str = super::RESUMED;
+    }
+
+    /// `helios.job.finished`.
+    #[derive(Serialize)]
+    pub struct Finished;
+
+    impl Event for Finished {
+        const KIND: &'static str = super::FINISHED;
+    }
+
+    /// `helios.job.failed`.
+    #[derive(Serialize)]
+    pub struct Failed;
+
+    impl Event for Failed {
+        const KIND: &'static str = super::FAILED;
+    }
+
+    /// `helios.job.cancelled`.
+    #[derive(Serialize)]
+    pub struct Cancelled;
+
+    impl Event for Cancelled {
+        const KIND: &'static str = super::CANCELLED;
     }
 }
 
