@@ -4,7 +4,7 @@
 //!
 //! ```toml
 //! library_root = "/srv/photos/library"
-//! listen = "/run/helios/node.sock"
+//! listen = ["/run/helios/node.sock", "tls://0.0.0.0:7879"]
 //!
 //! [[folders]]
 //! path = "/srv/photos/archive"
@@ -47,11 +47,18 @@
 //!   it. Their quota, class and preference are recorded on the
 //!   volume ([`helios_storage::SupportTerms`]); placement does not read
 //!   them yet.
+//! - **`listen`** (and `--listen`) dispatches on its scheme
+//!   ([`parse_listen`], [`LISTEN_SCHEMES`]): a bare path or `unix:///path`
+//!   is the local socket, `tcp://127.0.0.1:PORT` a loopback port with a
+//!   session token, `tls://HOST:PORT` the node-to-node link under TLS. The
+//!   key takes one of them or a list, at most one socket and one TLS port;
+//!   with no socket, the node's socket lies under the library root.
 //! - Relative paths in the file are relative to the file's folder; in
 //!   flags, to the working folder.
 
 use std::collections::BTreeSet;
 use std::fmt::Write as _;
+use std::net::SocketAddr;
 use std::path::{Component, Path, PathBuf};
 use std::sync::Arc;
 
@@ -65,6 +72,52 @@ pub const VAULT_FILE: &str = "library.helios";
 
 /// The control socket under the library root, when no `listen` is given.
 pub const DEFAULT_SOCKET: &str = "node.sock";
+
+/// The schemes `listen` and `--listen` take; a bare path is a Unix socket.
+pub const LISTEN_SCHEMES: &[&str] = &["unix", "tcp", "tls"];
+
+/// What one `listen` value names ([`parse_listen`]).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ListenAt {
+    /// The node's own socket: a path (`unix://` taken off) or
+    /// `tcp://127.0.0.1:PORT`, as `helios_inspect::transport::Listen`
+    /// reads it.
+    Socket(String),
+    /// The node-to-node link under TLS (`helios_node_core::tls`).
+    Tls(SocketAddr),
+}
+
+/// Reads one `listen` value by its scheme: a bare path or `unix:///path`,
+/// `tcp://127.0.0.1:PORT`, `tls://HOST:PORT`. Any other scheme is refused.
+pub fn parse_listen(text: &str) -> Result<ListenAt, String> {
+    let Some((scheme, rest)) = text.split_once("://") else {
+        if text.is_empty() {
+            return Err("listen: an empty address".into());
+        }
+        return Ok(ListenAt::Socket(text.to_string()));
+    };
+    match scheme {
+        "unix" if rest.is_empty() => Err(format!("`{text}`: unix:// needs a path")),
+        "unix" => Ok(ListenAt::Socket(rest.to_string())),
+        "tcp" => {
+            helios_inspect::transport::Listen::parse(text)?;
+            Ok(ListenAt::Socket(text.to_string()))
+        }
+        "tls" => crate::tls::parse_listen(text).map(ListenAt::Tls),
+        other => Err(format!(
+            "`{text}`: unknown scheme `{other}`; listen takes a path, {}",
+            LISTEN_SCHEMES
+                .iter()
+                .map(|s| match *s {
+                    "unix" => "unix:///PATH",
+                    "tcp" => "tcp://127.0.0.1:PORT",
+                    _ => "tls://HOST:PORT",
+                })
+                .collect::<Vec<_>>()
+                .join(", ")
+        )),
+    }
+}
 
 /// Where a resolved value came from.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -374,8 +427,10 @@ pub struct Flags {
     /// The deprecated flags given, each a note.
     pub deprecated: Vec<String>,
     pub supports: Vec<Support>,
-    /// `--listen`, or `--socket`.
+    /// `--listen PATH`, `--listen unix://…`/`tcp://…`, or `--socket`.
     pub listen: Option<String>,
+    /// `--listen tls://HOST:PORT`.
+    pub tls: Option<SocketAddr>,
     /// `--vault`.
     pub vault: Option<PathBuf>,
     /// `--scan-every`: a duration, or `off`.
@@ -401,8 +456,16 @@ struct File {
     auto_import_dirs: Option<Vec<PathBuf>>,
     #[serde(default)]
     supports: Option<Vec<FileSupport>>,
-    listen: Option<String>,
+    listen: Option<FileListen>,
     settings: Option<toml::Table>,
+}
+
+/// The file's `listen`: one value or a list.
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum FileListen {
+    One(String),
+    Many(Vec<String>),
 }
 
 #[derive(Deserialize)]
@@ -461,6 +524,8 @@ pub struct NodeConfig {
     pub supports: Sourced<Vec<Support>>,
     /// A socket path or an address (`tcp://…`).
     pub listen: Sourced<Option<String>>,
+    /// The node-to-node TLS port (`tls://…`), if served.
+    pub tls: Sourced<Option<SocketAddr>>,
     /// The file's `[settings]` table, as TOML text.
     pub settings: Option<String>,
 }
@@ -609,7 +674,32 @@ impl NodeConfig {
         } else {
             Sourced::new(Vec::new(), Origin::Default)
         };
-        let listen = match (&flags.listen, &file.listen, &library_root.value) {
+        let (mut file_socket, mut file_tls) = (None, None);
+        let values = match &file.listen {
+            None => Vec::new(),
+            Some(FileListen::One(v)) => vec![v.clone()],
+            Some(FileListen::Many(v)) => v.clone(),
+        };
+        for v in &values {
+            match parse_listen(v)? {
+                ListenAt::Socket(s) => {
+                    if file_socket.replace(s).is_some() {
+                        return Err("listen: two sockets given: give one".into());
+                    }
+                }
+                ListenAt::Tls(a) => {
+                    if file_tls.replace(a).is_some() {
+                        return Err("listen: two tls:// ports given: give one".into());
+                    }
+                }
+            }
+        }
+        let tls = match (flags.tls, file_tls) {
+            (Some(a), _) => Sourced::new(Some(a), Origin::Flag),
+            (None, Some(a)) => Sourced::new(Some(a), Origin::File),
+            (None, None) => Sourced::new(None, Origin::Default),
+        };
+        let listen = match (&flags.listen, &file_socket, &library_root.value) {
             (Some(l), _, _) => Sourced::new(Some(l.clone()), Origin::Flag),
             (None, Some(l), _) => {
                 // A socket path in the file is relative to the file.
@@ -639,6 +729,7 @@ impl NodeConfig {
             deprecated,
             supports,
             listen,
+            tls,
             settings,
         })
     }
@@ -661,9 +752,6 @@ impl NodeConfig {
                 let parent = root.parent().unwrap_or(Path::new("/"));
                 folder("library_root's parent", parent)?;
             }
-        }
-        if let Some(listen) = &self.listen.value {
-            check_listen(listen)?;
         }
         for d in &self.folders.value {
             folder("folder", &d.path)?;
@@ -733,6 +821,12 @@ impl NodeConfig {
             "listen",
             self.listen.value.clone(),
             self.listen.origin,
+        );
+        one(
+            &mut out,
+            "tls",
+            self.tls.value.map(|a| format!("tls://{a}")),
+            self.tls.origin,
         );
         let _ = writeln!(
             out,
@@ -897,46 +991,9 @@ pub fn seed_supports<S: helios_vault::Store>(
         .collect()
 }
 
-/// The schemes `listen` takes: a socket path has none, `tcp://` is a
-/// loopback address. Any other `scheme://` is refused here, before it is
-/// taken for a socket path named `tls:` (a NAS's config written for a
-/// later release would otherwise start on a socket nobody reaches).
-///
-/// Hook for the TLS transport: `tls://HOST:PORT` (a remote node's
-/// certificate pinned at pairing) joins `LISTEN_SCHEMES` when the TLS
-/// listener lands; until then it is refused with this message.
-const LISTEN_SCHEMES: &[&str] = &["tcp"];
-
-fn check_listen(listen: &str) -> Result<(), String> {
-    let Some((scheme, _)) = listen.split_once("://") else {
-        return Ok(());
-    };
-    if LISTEN_SCHEMES.contains(&scheme) {
-        return Ok(());
-    }
-    if scheme == "tls" {
-        return Err(format!(
-            "listen `{listen}`: this build serves no TLS yet; listen on a socket path or tcp://127.0.0.1:PORT, reached from another machine over SSH"
-        ));
-    }
-    Err(format!(
-        "listen `{listen}`: unknown scheme `{scheme}://`; a socket path or tcp://127.0.0.1:PORT"
-    ))
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn listen_takes_a_path_or_tcp_and_names_what_it_refuses() {
-        assert_eq!(check_listen("/run/helios/node.sock"), Ok(()));
-        assert_eq!(check_listen("tcp://127.0.0.1:7878"), Ok(()));
-        let tls = check_listen("tls://0.0.0.0:7879").unwrap_err();
-        assert!(tls.contains("no TLS yet"), "{tls}");
-        let other = check_listen("http://x:1").unwrap_err();
-        assert!(other.contains("unknown scheme `http://`"), "{other}");
-    }
 
     #[test]
     fn quotas_read_with_their_unit() {
@@ -947,6 +1004,78 @@ mod tests {
         assert!(parse_quota("2XB").is_err());
         assert!(parse_quota("lots").is_err());
         assert!(parse_quota("0").is_err());
+    }
+
+    #[test]
+    fn listen_takes_a_path_and_the_unix_scheme_as_the_socket() {
+        assert_eq!(
+            parse_listen("/run/helios/node.sock"),
+            Ok(ListenAt::Socket("/run/helios/node.sock".into()))
+        );
+        assert_eq!(
+            parse_listen("unix:///run/helios/node.sock"),
+            Ok(ListenAt::Socket("/run/helios/node.sock".into()))
+        );
+        assert!(parse_listen("unix://").is_err());
+    }
+
+    #[test]
+    fn listen_takes_a_loopback_tcp_port() {
+        assert_eq!(
+            parse_listen("tcp://127.0.0.1:7878"),
+            Ok(ListenAt::Socket("tcp://127.0.0.1:7878".into()))
+        );
+        assert!(parse_listen("tcp://0.0.0.0:7878").is_err());
+    }
+
+    #[test]
+    fn listen_takes_a_tls_port() {
+        assert_eq!(
+            parse_listen("tls://0.0.0.0:7879"),
+            Ok(ListenAt::Tls("0.0.0.0:7879".parse().unwrap()))
+        );
+        assert!(parse_listen("tls://nowhere").is_err());
+    }
+
+    #[test]
+    fn listen_refuses_an_unknown_scheme() {
+        let e = parse_listen("http://0.0.0.0:80").unwrap_err();
+        assert!(e.contains("unknown scheme `http`"), "{e}");
+        assert!(e.contains("tls://HOST:PORT"), "{e}");
+        assert!(parse_listen("").is_err());
+    }
+
+    #[test]
+    fn the_file_listen_takes_a_socket_and_a_tls_port() {
+        let dir = std::env::temp_dir().join(format!("helios-listen-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("node.toml");
+        std::fs::write(&file, "listen = [\"node.sock\", \"tls://0.0.0.0:7879\"]\n").unwrap();
+        let flags = Flags {
+            config: Some(file.clone()),
+            ..Flags::default()
+        };
+        let node = NodeConfig::resolve(&flags).unwrap();
+        assert_eq!(node.tls.value, Some("0.0.0.0:7879".parse().unwrap()));
+        assert_eq!(node.tls.origin, Origin::File);
+        assert!(node.listen.value.as_deref().unwrap().ends_with("node.sock"));
+        // A tls:// flag wins over the file's, the socket stays the file's.
+        let flags = Flags {
+            tls: Some("127.0.0.1:9000".parse().unwrap()),
+            ..flags
+        };
+        let node = NodeConfig::resolve(&flags).unwrap();
+        assert_eq!(node.tls.origin, Origin::Flag);
+        assert_eq!(node.listen.origin, Origin::File);
+        std::fs::write(&file, "listen = \"ftp://x:1\"\n").unwrap();
+        assert!(
+            NodeConfig::resolve(&flags)
+                .unwrap_err()
+                .contains("unknown scheme")
+        );
+        std::fs::write(&file, "listen = [\"a.sock\", \"b.sock\"]\n").unwrap();
+        assert!(NodeConfig::resolve(&flags).is_err());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

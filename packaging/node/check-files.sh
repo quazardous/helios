@@ -19,7 +19,7 @@
 # - the example config, its library root moved to a scratch folder, passes
 #   `helios-node --print-config`; with every commented example key turned
 #   on (paths moved to scratch folders) it passes too, and its
-#   `listen = "tls://…"` line is refused with the "no TLS yet" message.
+#   `listen = "tls://…"` line is read as the node's TLS port.
 set -euo pipefail
 
 node="$(realpath "$1")"
@@ -107,7 +107,7 @@ else
   fail "as shipped: --print-config"
 fi
 # Every commented example key on: the lines `# key = …` and `# [table]`,
-# but the tls:// listen, which this release refuses (checked below).
+# but the tls:// listen, a second `listen` key (checked below).
 mkdir -p "$work/srv/archive" "$work/srv/incoming" "$work/mnt/backup" "$work/run"
 sed -E -e '/^# listen = "tls:/d' -e 's/^# (\[|"|[a-z_]+ += )/\1/' \
   -e "s|/var/lib/helios|$work/lib|g" -e "s|/srv/photos|$work/srv|g" \
@@ -126,14 +126,14 @@ tls="$(sed -n 's/^# \(listen = "tls:.*\)$/\1/p' "$example")"
 [ -n "$tls" ] || fail "no commented tls:// listen line in the example"
 sed "s|/var/lib/helios|$work/lib|g" "$example" >"$work/tls.toml"
 echo "$tls" >>"$work/tls.toml"
-if "$node" --config "$work/tls.toml" --print-config >"$work/tls.txt" 2>&1; then
-  cat "$work/tls.txt"
-  fail "$tls was accepted"
-elif grep -q 'no TLS yet' "$work/tls.txt"; then
-  ok "$tls refused: $(grep 'no TLS yet' "$work/tls.txt")"
+want="tls = ${tls#listen = \"}"
+want="${want%\"}  (file)"
+if "$node" --config "$work/tls.toml" --print-config >"$work/tls.txt" 2>&1 &&
+  grep -qxF "$want" "$work/tls.txt"; then
+  ok "$tls read: $want"
 else
   cat "$work/tls.txt"
-  fail "$tls refused without the 'no TLS yet' message"
+  fail "$tls not read as the TLS port (want: $want)"
 fi
 
 [ "$failed" = 0 ] && echo "node files: all checks passed" || echo "node files: FAILED"

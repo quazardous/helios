@@ -521,7 +521,7 @@ as a service from the `helios-node` package is in [nas.md](nas.md).
 ```toml
 # node.toml, on a NAS
 library_root = "/volume1/helios/library"   # the vault is created here on first run
-listen = "/run/helios/node.sock"           # or "tcp://127.0.0.1:7878"; tls:// is refused for now
+listen = ["/run/helios/node.sock", "tls://0.0.0.0:7879"]  # the socket and the node link
 
 [[folders]]                # scanned and imported by the node, never written
 path = "/volume1/photos"
@@ -559,9 +559,15 @@ class = "unsafe"       # a USB disk
 | `[[folders]]` | `--folder DIR[,import=copy]`, repeatable | none |
 | `[scan]` | `--scan-every 6h\|off`, `--scan-watch on\|off` (or `--scan-every=off`) | `every = "6h"`, `workers = 1`, `watch = true` |
 | `supports` | `--support PATH,role=backup,quota=2TB,class=protected,preferred`, repeatable | none |
-| `listen` | `--listen PATH` (or `--socket`) | `node.sock` under the library root |
+| `listen` | `--listen ADDRESS`, once per kind (`--socket PATH` for the socket) | `node.sock` under the library root, no TLS port |
 | `[settings]` | `--global FILE` (not both) | the defaults |
 
+- `listen` takes one address or a list, read by its scheme: a bare path
+  or `unix:///PATH` is the node's socket, `tcp://127.0.0.1:PORT` a
+  loopback port (with `--token-file`), `tls://HOST:PORT` the node-to-node
+  link under TLS, for the nodes paired with this one (`listen =
+  "tls://0.0.0.0:7879"` alone keeps the socket under the library root).
+  At most one socket and one TLS port; another scheme is refused.
 - Relative paths in the file are relative to the file's folder. A list
   given by flags replaces the file's list.
 - `--print-config` prints the resolved setup, each value with where it
