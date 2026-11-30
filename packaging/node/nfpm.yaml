@@ -1,0 +1,87 @@
+# The helios-node package for a NAS or a server (docs/nas.md), .rpm and
+# .deb, built by nfpm (https://nfpm.goreleaser.com) from the two programs
+# the release workflow builds on Ubuntu 22.04 (packaging/node/release.sh).
+# A template:
+# packaging/node/packages.sh fills @VERSION@, @BIN@ (the folder holding
+# helios-node and helios), @HERE@ (this folder) and @GLIBC@ (the glibc
+# floor below), then runs nfpm for each format. The same approach as the
+# desktop's packages (packaging/linux), as a package of its own.
+#
+# Contents: the headless node and the command line in /usr/bin, a systemd
+# unit installed disabled, the helios user (sysusers.d, created by the
+# post-install script), an example /etc/helios/node.toml (root, 0640,
+# group helios, kept on upgrade), the licence. The programs link only the
+# C library and libgcc_s: no GPU, no display.
+#
+# The glibc floor is 2.35 for both formats: Fedora 36+, RHEL / Rocky /
+# Alma 10, Debian 12, Ubuntu 22.04. RHEL 9 (glibc 2.34) refuses the .rpm
+# with a dependency error on the glibc package's version. The programs
+# must be built where they use no newer symbol: packages.sh checks it
+# (glibc-floor.sh).
+#
+# Conflicts with the desktop package `helios`, which ships its own
+# /usr/bin/helios.
+name: helios-node
+arch: amd64
+platform: linux
+version: "@VERSION@"
+release: "1"
+section: graphics
+priority: optional
+maintainer: "quazardous <https://github.com/quazardous/helios>"
+vendor: quazardous
+homepage: https://github.com/quazardous/helios
+license: GPL-3.0-or-later
+description: |-
+  Helios headless node, for a NAS or a server
+  The Helios node with no window: it holds a photo library, imports
+  folders, keeps backup copies on its supports and serves the library to
+  Helios desktops. Runs as the helios-node systemd service.
+conflicts:
+  - helios
+
+contents:
+  - src: "@BIN@/helios-node"
+    dst: /usr/bin/helios-node
+    file_info: { mode: 0755 }
+  - src: "@BIN@/helios"
+    dst: /usr/bin/helios
+    file_info: { mode: 0755 }
+  - src: "@HERE@/helios-node.service"
+    dst: /usr/lib/systemd/system/helios-node.service
+    file_info: { mode: 0644 }
+  - src: "@HERE@/helios-node.sysusers"
+    dst: /usr/lib/sysusers.d/helios-node.conf
+    file_info: { mode: 0644 }
+  - src: "@HERE@/node.toml"
+    dst: /etc/helios/node.toml
+    type: config|noreplace
+    file_info: { mode: 0640, owner: root, group: root }
+  - src: "@ROOT@/LICENSE"
+    dst: /usr/share/licenses/helios-node/LICENSE
+    file_info: { mode: 0644 }
+  - dst: /etc/helios
+    type: dir
+    file_info: { mode: 0750, owner: root, group: root }
+
+scripts:
+  postinstall: "@HERE@/postinstall.sh"
+  preremove: "@HERE@/preremove.sh"
+  postremove: "@HERE@/postremove.sh"
+
+overrides:
+  deb:
+    depends:
+      - "libc6 (>= @GLIBC@)"
+      - libgcc-s1
+  rpm:
+    depends:
+      # By the glibc package's version: RHEL 9's glibc 2.34 exports
+      # GLIBC_2.35 symbols it backported, so the soname alone lets it in.
+      - "glibc >= @GLIBC@"
+      - "libc.so.6(GLIBC_@GLIBC@)(64bit)"
+      - "libgcc_s.so.1()(64bit)"
+
+rpm:
+  group: Applications/Multimedia
+  summary: Helios headless node, for a NAS or a server

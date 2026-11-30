@@ -270,6 +270,29 @@ source_times = "/target"
 outputs = { gui = { path = "helios-gui", kind = "file" }, darktable-library = { path = "helios-darktable-library", kind = "file" }, lightroom-catalog = { path = "helios-lightroom-catalog", kind = "file" }, google-photos = { path = "helios-google-photos", kind = "file" } }
 timeout = "1h"
 
+# the headless node's package files (docs/nas.md), checked without
+# building a package: the systemd unit, the sysusers file, nfpm.yaml's
+# paths and glibc requirements, and the example /etc/helios/node.toml read
+# by this commit's helios-node (as shipped, with every commented key on,
+# and its tls:// line refused), by packaging/node/check-files.sh. The
+# .rpm and .deb are built and installed by the release workflow on its
+# Ubuntu 22.04 runner (glibc 2.35, the packages' floor): this image's
+# glibc is newer, so programs built here could not go in them
+[jobs.node-files]
+about = "the helios-node package's unit, sysusers, nfpm config and example config checked against this commit's node"
+first = [{ job = "check", pass = ["branch", "src"] }]
+checkouts = ["helios", "vkdt", "egui-pop"]
+cores = 4
+memory = "4g"
+cwd = "/work/${src:-helios}"
+command = """trap 'sh /tmp/w/helios/tools/bench/trim-target.sh' EXIT; mkdir -p /tmp/w/helios && cp -r --preserve=mode,timestamps . /tmp/w/helios/ && cd /tmp/w/helios && export HELIOS_GIT_SHA="$(git rev-parse HEAD 2> /dev/null)" && { [ "$(cat /target/.built-at 2> /dev/null)" = /tmp/w/helios ] || { rm -rf /target/* && echo /tmp/w/helios > /target/.built-at; }; } && \
+cargo build --locked -p helios-node --bin helios-node && \
+{ bash packaging/node/check-files.sh /target/debug/helios-node > /out/node-files.txt 2>&1; s=$?; cat /out/node-files.txt; [ "$s" -eq 0 ]; }"""
+env = { CARGO_NET_OFFLINE = "true" }
+mounts = { "target/${branch:-main}" = "/target", registry = "/cargo/registry", cargo-git = "/cargo/git", sccache = "/sccache" }
+source_times = "/target"
+timeout = "30m"
+
 # how long the desktop takes to quit: helios-gui in release, in a headless
 # labwc through wbox, the raw corpus as its library, closed `runs=` times
 # (Ctrl+Q, the compositor's close, SIGTERM and SIGINT in turn, then SIGKILL

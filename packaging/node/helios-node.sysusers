@@ -1,0 +1,2 @@
+# The helios-node service's user (packaging/node/helios-node.service).
+u helios - "Helios headless node" /var/lib/helios /usr/sbin/nologin

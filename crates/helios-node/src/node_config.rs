@@ -662,6 +662,9 @@ impl NodeConfig {
                 folder("library_root's parent", parent)?;
             }
         }
+        if let Some(listen) = &self.listen.value {
+            check_listen(listen)?;
+        }
         for d in &self.folders.value {
             folder("folder", &d.path)?;
         }
@@ -894,9 +897,46 @@ pub fn seed_supports<S: helios_vault::Store>(
         .collect()
 }
 
+/// The schemes `listen` takes: a socket path has none, `tcp://` is a
+/// loopback address. Any other `scheme://` is refused here, before it is
+/// taken for a socket path named `tls:` (a NAS's config written for a
+/// later release would otherwise start on a socket nobody reaches).
+///
+/// Hook for the TLS transport: `tls://HOST:PORT` (a remote node's
+/// certificate pinned at pairing) joins `LISTEN_SCHEMES` when the TLS
+/// listener lands; until then it is refused with this message.
+const LISTEN_SCHEMES: &[&str] = &["tcp"];
+
+fn check_listen(listen: &str) -> Result<(), String> {
+    let Some((scheme, _)) = listen.split_once("://") else {
+        return Ok(());
+    };
+    if LISTEN_SCHEMES.contains(&scheme) {
+        return Ok(());
+    }
+    if scheme == "tls" {
+        return Err(format!(
+            "listen `{listen}`: this build serves no TLS yet; listen on a socket path or tcp://127.0.0.1:PORT, reached from another machine over SSH"
+        ));
+    }
+    Err(format!(
+        "listen `{listen}`: unknown scheme `{scheme}://`; a socket path or tcp://127.0.0.1:PORT"
+    ))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn listen_takes_a_path_or_tcp_and_names_what_it_refuses() {
+        assert_eq!(check_listen("/run/helios/node.sock"), Ok(()));
+        assert_eq!(check_listen("tcp://127.0.0.1:7878"), Ok(()));
+        let tls = check_listen("tls://0.0.0.0:7879").unwrap_err();
+        assert!(tls.contains("no TLS yet"), "{tls}");
+        let other = check_listen("http://x:1").unwrap_err();
+        assert!(other.contains("unknown scheme `http://`"), "{other}");
+    }
 
     #[test]
     fn quotas_read_with_their_unit() {

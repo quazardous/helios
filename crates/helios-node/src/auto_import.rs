@@ -380,6 +380,10 @@ impl Runner {
         if let Err(e) = self.importer.import(files, &options, &mut |_| {}) {
             eprintln!("helios-node: automatic import from {name}: {e}");
         }
+        // Hook for the node's CPU thumbnails: once `shared::render_thumbnails`
+        // lands, the imported photos' thumbnails are made here, from their
+        // embedded previews, so a desktop reaching a headless node finds
+        // them drawn (docs/nas.md, "Not in this release yet").
     }
 }
 

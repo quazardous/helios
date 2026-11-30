@@ -515,12 +515,13 @@ Exit code 3 when no node can be reached or started.
 A machine with no desktop (a NAS, a server) runs `helios-node` from one
 config file, `helios-node --config node.toml`. Every key has a matching
 flag; a flag wins over the file, the file over the defaults, and
-`--set KEY=VALUE` still wins over every settings layer.
+`--set KEY=VALUE` still wins over every settings layer. Installing it
+as a service from the `helios-node` package is in [nas.md](nas.md).
 
 ```toml
 # node.toml, on a NAS
 library_root = "/volume1/helios/library"   # the vault is created here on first run
-listen = "/run/helios/node.sock"           # or "tcp://127.0.0.1:7878"
+listen = "/run/helios/node.sock"           # or "tcp://127.0.0.1:7878"; tls:// is refused for now
 
 [[folders]]                # scanned and imported by the node, never written
 path = "/volume1/photos"

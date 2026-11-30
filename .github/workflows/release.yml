@@ -93,6 +93,13 @@ jobs:
         env:
           VERSION: ${{ steps.version.outputs.version }}
         run: packaging/linux/release.sh "$VERSION" target/release dist
+      # The headless node for a NAS (docs/nas.md): helios-node and helios,
+      # stripped, as an .rpm and a .deb whose glibc floor (2.35) is this
+      # runner's; packages.sh refuses programs that need a newer one.
+      - name: node packages
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+        run: packaging/node/release.sh "$VERSION" target/release dist
       # The CHANGELOG.md section of the version: the Release's notes. A dry
       # run takes the workspace version's section, so the cut is tested too.
       - name: release notes
@@ -134,7 +141,7 @@ jobs:
           path: dist
       - name: checksums
         working-directory: dist
-        run: sha256sum -c SHA256SUMS
+        run: sha256sum -c SHA256SUMS SHA256SUMS-node
       - name: tarball, command line, no Vulkan
         run: |
           docker run --rm -v "$PWD:/work:ro" -e VERSION ubuntu:22.04 \
@@ -150,6 +157,13 @@ jobs:
           grep -q '^helios-gui [0-9]' gui.txt
           "$app" helios --version | tee cli.txt
           grep -q '^helios [0-9]' cli.txt
+      # The node's packages installed as a NAS gets them, each in a clean
+      # container: the .rpm on Fedora 42 and Rocky Linux 10, the .deb on
+      # Debian 12 (layout, the example config, a node importing a folder
+      # and stopping on SIGTERM), and the .rpm refused by Rocky Linux 9
+      # (glibc 2.34); the .rpm must require glibc >= 2.35 and its soname.
+      - name: node packages, Fedora 42, Rocky 10, Debian 12, Rocky 9 refused
+        run: packaging/node/smoke-containers.sh "$VERSION" dist "$RUNNER_TEMP/node-smoke"
 
   # The Flatpak, built from source with no network inside the build
   # (packaging/flatpak/build.sh), as a single-file bundle, then installed
@@ -438,6 +452,7 @@ jobs:
         run: |
           mv dist-windows/helios-"$VERSION"-windows-x86_64.zip dist/
           mv dist-windows/helios-"$VERSION"-windows-x86_64-setup.exe dist/
+          cat dist/SHA256SUMS-node >> dist/SHA256SUMS
           cat dist-windows/SHA256SUMS-windows >> dist/SHA256SUMS
           mv dist-flatpak/io.github.quazardous.Helios-"$VERSION"-x86_64.flatpak dist/
           cat dist-flatpak/SHA256SUMS-flatpak >> dist/SHA256SUMS
@@ -455,6 +470,8 @@ jobs:
           files=(
             dist/helios-"$VERSION"-linux-x86_64.tar.gz
             dist/Helios-"$VERSION"-x86_64.AppImage
+            dist/helios-node-"$VERSION"-1.x86_64.rpm
+            dist/helios-node_"$VERSION"_amd64.deb
             dist/helios-"$VERSION"-windows-x86_64.zip
             dist/helios-"$VERSION"-windows-x86_64-setup.exe
             dist/io.github.quazardous.Helios-"$VERSION"-x86_64.flatpak
