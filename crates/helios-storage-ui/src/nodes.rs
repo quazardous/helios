@@ -256,7 +256,7 @@ pub fn register_commands(
     let enrol_file: Handler = Box::new(move |args, _| {
         let t = |m: Message| helios_i18n::message(&i18n, &m);
         let path = enrol_path(args)?;
-        let e = read_enrolment(&path).map_err(|m| t(m))?;
+        let e = read_enrolment(&path).map_err(&t)?;
         let expires = day_of(e.expires_at / 1000);
         Ok(json!({
             "file": [{
@@ -279,7 +279,7 @@ pub fn register_commands(
     let add: Handler = Box::new(move |args, _| {
         let t = |m: Message| helios_i18n::message(&i18n, &m);
         let path = enrol_path(args)?;
-        let e = read_enrolment(&path).map_err(|m| t(m))?;
+        let e = read_enrolment(&path).map_err(t)?;
         l.add_node(&path, &e.name)?;
         Ok(json!({ "adding": e.name }))
     });
