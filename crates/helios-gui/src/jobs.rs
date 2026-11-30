@@ -210,6 +210,19 @@ impl Forgotten {
             self.pending.clear();
             return 0;
         };
+        // The centre folds the journal at its own point of the frame, so
+        // it may have folded a parent's end and not yet its child's (the
+        // relay thread publishes them one after the other). Dismissing
+        // the parent then takes the still-running child with it, and the
+        // child's late end makes it up again as a lone job, never
+        // forgotten. So nothing goes until every forgotten job has ended.
+        if self
+            .pending
+            .iter()
+            .any(|id| centre.job(id).is_some_and(|j| j.active()))
+        {
+            return 0;
+        }
         let mut gone = 0;
         self.pending.retain(|id| match centre.job(id) {
             None => false,

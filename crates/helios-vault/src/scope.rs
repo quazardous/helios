@@ -346,6 +346,12 @@ pub const SCOPES: &[Entry] = &[
         "the pinned and recent filters (unclear: a UI habit)",
     ),
     ns("library/meta", Library, GUI, "the metadata templates"),
+    ns(
+        "library/scan/known",
+        Node,
+        NODE,
+        "a scan cache of this node's files by absolute path; the next scan rebuilds it",
+    ),
     // The namespaces made at run time.
     family(
         "extract/",
