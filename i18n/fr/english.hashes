@@ -217,6 +217,7 @@ command-library-copyFiles.title deedc555cf326d6b
 command-library-deleteRejected.title 9b733bf20d4e0707
 command-library-duplicate.title e9d68fb1434cdb15
 command-library-duplicateOriginal.title 972872e3c27751da
+command-library-explorer.title 1521e4fff3435be5
 command-library-export.title 7ae90c01f14ff10a
 command-library-files-pair.title b5a280352c7e0f89
 command-library-files-unpair.title d626ff070b6343d4
@@ -1319,6 +1320,9 @@ gui-library-unpair-files 98598743ea22c609
 gui-library-version-copy 424486452ba52062
 gui-library-version-not-changed 5e359e73ab5dd059
 gui-library-versions-strip e2b7a3b085ebe75a
+gui-library-vfolder-drop-into-itself 7f44810a1872ebbc
+gui-library-vfolder-drop-move b50e1aae421d9e1c
+gui-library-vfolder-offline-mixed 9f06c19e0c5f0fe4
 gui-library-vfolders-none a98a2c7b0149fe16
 gui-library-view 1b9882236d79995e
 gui-library-view-details 6b7485aa06c674c5

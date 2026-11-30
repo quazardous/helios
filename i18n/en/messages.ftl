@@ -1893,6 +1893,12 @@ gui-library-version-not-changed = The photo's versions were not changed: { $erro
 
 gui-library-versions-strip = Versions
 
+gui-library-vfolder-drop-into-itself = Not here: a folder cannot go into itself or a folder it holds
+
+gui-library-vfolder-drop-move = Move “{ $name }” here
+
+gui-library-vfolder-offline-mixed = Its photos are on disks or nodes not at hand
+
 gui-library-vfolders-none = No folder yet
 
 gui-library-view = View as
