@@ -440,7 +440,11 @@ pub fn nodes_section(s: &mut SectionBuilder<'_>, t: &dyn Fn(Message) -> String) 
     s.table(
         Records::command("nodes", "", NODES, "/nodes", "id")
             .column("name", &t(Message::new("gui-nodes-name", "Name")))
-            .column("stateText", &t(Message::new("gui-nodes-state", "State")))
+            .icon(
+                "stateIcon",
+                &t(Message::new("gui-nodes-state", "State")),
+                None,
+            )
             .column(
                 "listenText",
                 &t(Message::new("gui-nodes-listen", "Listen role")),
