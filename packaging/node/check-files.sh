@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# shellcheck disable=SC2016  # expect's conditions are quoted to be evaluated in it
+# shellcheck disable=SC2016,SC2034,SC2329  # expect evaluates its quoted conditions: the variables and helpers they use look unused
 # Checks the helios-node package's own files against each other and
 # against the node that reads them, without building a package (the bench
 # box's `node-files` job; the packages themselves are built and installed
