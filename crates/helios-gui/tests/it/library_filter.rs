@@ -239,7 +239,7 @@ fn the_folders_tree_counts_as_the_vault_and_a_click_scopes_the_grid() {
         h.state().library().folder_tree().is_none(),
         "closed: not counted"
     );
-    h.get_by_label("Folders").click();
+    h.get_by_label("Physical").click();
     settle(&mut h, &mut persist, 1.0);
     let volumes = h.state().library().folder_tree().unwrap();
     assert_eq!(volumes.len(), 1, "on no known volume: {volumes:?}");
@@ -363,7 +363,7 @@ fn the_filters_docked_above_the_results_draw_one_line_with_the_sources_behind_a_
     // list still open to choose again.
     h.query_all_by_label("Sources").next().unwrap().click();
     h.settle();
-    h.get_by_label("Folders").click();
+    h.get_by_label("Physical").click();
     settle(&mut h, &mut persist, 3.0);
     let raw = root.join("raw").to_string_lossy().into_owned();
     h.get_by_label("raw, 1").click();
@@ -429,7 +429,7 @@ fn the_folders_tree_starts_at_the_volumes_an_offline_one_greyed_and_browsable() 
             seen + 100,
         ),
     ]);
-    h.get_by_label("Folders").click();
+    h.get_by_label("Physical").click();
     settle(&mut h, &mut persist, 1.0);
 
     // Both volumes at the top, the one at hand first, with their counts.
@@ -550,7 +550,7 @@ fn the_folder_chosen_is_the_workspace_s_and_its_menu_imports_there() {
     let (config, ws) = workspace(&root);
     let (mut h, mut persist) = open(&config, &ws, &path);
     let raw = root.join("raw").to_string_lossy().into_owned();
-    h.get_by_label("Folders").click();
+    h.get_by_label("Physical").click();
     settle(&mut h, &mut persist, 1.0);
     assert_eq!(kept_folder(&config, &ws), None);
     h.get_by_label("raw, 1").click();
@@ -588,7 +588,7 @@ fn the_folder_chosen_is_the_workspace_s_and_its_menu_imports_there() {
     assert_eq!(grid(&h), ["c.nef"]);
 
     // The row's menu: its three commands, at hand.
-    h.get_by_label("Folders").click();
+    h.get_by_label("Physical").click();
     settle(&mut h, &mut persist, 25.0);
     row_menu(&mut h, "raw, 1");
     assert_eq!(
@@ -1986,7 +1986,7 @@ fn a_vault_held_locked_does_not_delay_the_filter_history_the_folders_or_the_albu
         "library.filter.pin",
         json!({ "query": "camera:R5", "pinned": true }),
     );
-    h.get_by_label("Folders").click();
+    h.get_by_label("Physical").click();
     h.state_mut()
         .library_mut()
         .edit_album(helios_gui::library::AlbumEdit::QuickToggle {
@@ -2939,8 +2939,10 @@ fn the_sources_fold_by_keyboard_and_keep_one_choice_per_section() {
     assert!(h.query_by_label("Dog, 1").is_none(), "folded again");
 
     // A folder and a keyword chosen together: both scopes hold, each
-    // row highlighted in its section.
-    h.get_by_label("Folders").click();
+    // row highlighted in its mode. The explorer shows one mode at a time
+    // (#5593 V2, `docs/design/library.md`, "V2, the explorer"): the
+    // keyword is chosen once the switch is back on Keywords.
+    h.get_by_label("Physical").click();
     settle(&mut h, &mut persist, 4.0);
     let top = root.to_string_lossy().into_owned();
     let folder = format!("{top}, 3");
@@ -2949,14 +2951,19 @@ fn the_sources_fold_by_keyboard_and_keep_one_choice_per_section() {
     // technology does, not at its centre, which may lie past the bar.
     h.get_by_label(&folder).click_accesskit();
     settle(&mut h, &mut persist, 5.0);
-    h.get_by_label("sea, 1").click();
+    h.get_by_label("Keywords").click();
     settle(&mut h, &mut persist, 6.0);
+    h.get_by_label("sea, 1").click();
+    settle(&mut h, &mut persist, 7.0);
     assert_eq!(h.state().library().folder(), Some(top.clone()));
     assert_eq!(h.state().library().keyword().as_deref(), Some("sea"));
     assert_eq!(grid(&h), ["a.jpg"]);
-    assert!(selected(&h, &folder), "the folder stays highlighted");
-    assert!(selected(&h, "sea, 1"), "beside the keyword");
+    assert!(selected(&h, "sea, 1"), "the keyword highlighted");
     assert!(!selected(&h, "Animals, 1"));
+    h.get_by_label("Physical").click();
+    settle(&mut h, &mut persist, 8.0);
+    assert!(selected(&h, &folder), "the folder stays highlighted");
+    assert_eq!(h.state().library().keyword().as_deref(), Some("sea"));
     drop((h, persist));
     let _ = std::fs::remove_dir_all(&root);
 }
@@ -4229,6 +4236,117 @@ fn the_advanced_rows_open_by_key_and_follow_agents() {
     assert_eq!(values(&h), ["Z 8"]);
     assert_eq!(grid(&h), ["a.jpg", "b.jpg"]);
 
+    drop((h, persist));
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+/// The explorer's switch (#5593 V2): one mode at a time, the virtual
+/// Folders first; each mode shows its tree, and the mode chosen stays.
+#[test]
+fn the_explorer_shows_one_mode_at_a_time_and_keeps_the_one_chosen() {
+    use helios_gui::library::explorer::Explorer;
+    let root = temp("explorer-modes");
+    let path = vault_file(&root);
+    let (mut h, mut persist) = window(&root, &path);
+    for mode in [
+        "Folders", "Physical", "Albums", "Keywords", "Dates", "Imports",
+    ] {
+        let _ = h.get_by_label(mode);
+    }
+    assert_eq!(h.state().library().explorer(), Explorer::Folders);
+    settle(&mut h, &mut persist, 1.0);
+    h.get_by_label("No folder yet");
+    assert!(h.query_by_label("New album…").is_none(), "one mode only");
+
+    h.get_by_label("Physical").click();
+    settle(&mut h, &mut persist, 2.0);
+    h.get_by_label("Other folders, 3");
+    h.get_by_label("Albums").click();
+    settle(&mut h, &mut persist, 3.0);
+    h.get_by_label("New album…");
+    assert!(h.query_by_label("Other folders, 3").is_none());
+    h.get_by_label("Keywords").click();
+    settle(&mut h, &mut persist, 4.0);
+    h.get_by_label("No keyword yet: write levels with | (Animals|Dog)");
+    h.get_by_label("Imports").click();
+    settle(&mut h, &mut persist, 5.0);
+    h.get_by_label("No import yet");
+
+    // Dates: the photos' capture days, a year holding its months.
+    h.get_by_label("Dates").click();
+    settle(&mut h, &mut persist, 6.0);
+    let days: Vec<String> = {
+        let library = h.state().library();
+        library
+            .shown()
+            .iter()
+            .filter_map(|id| library.entry(id).unwrap().day.clone())
+            .collect()
+    };
+    let year = &days[0][..4];
+    h.get_by_label(&format!("{year}, 3"));
+    // A click scopes the grid to the year; again, to everything.
+    h.get_by_label(&format!("{year}, 3")).click();
+    settle(&mut h, &mut persist, 7.0);
+    assert_eq!(h.state().library().date().as_deref(), Some(year));
+    assert_eq!(grid(&h), ["a.jpg", "b.jpg", "c.nef"]);
+    h.get_by_label(&format!("{year}, 3")).click();
+    settle(&mut h, &mut persist, 8.0);
+    assert_eq!(h.state().library().date(), None);
+
+    // The mode stays over frames, and goes with the view's state.
+    settle(&mut h, &mut persist, 9.0);
+    assert_eq!(h.state().library().explorer(), Explorer::Dates);
+    drop((h, persist));
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+/// The Folders mode (#5593 V2): the virtual tree with its recursive
+/// counts; a click browses a folder and those below it.
+#[test]
+fn a_virtual_folder_clicked_browses_it_and_the_folders_below() {
+    use helios_library::vfolders;
+    let root = temp("explorer-vfolders");
+    let path = vault_file(&root);
+    let (mut h, mut persist) = window(&root, &path);
+    let run = |command: &str, args: Value| {
+        vfolders::run(persist.vault(), command, &args).unwrap();
+    };
+    run(vfolders::CREATE, json!({ "name": "Japan" }));
+    run(
+        vfolders::CREATE,
+        json!({ "parent": "Japan", "name": "Kyoto" }),
+    );
+    run(vfolders::CREATE, json!({ "name": "Best" }));
+    run(
+        vfolders::ADD,
+        json!({ "folder": "Japan", "images": [id(1).hex()] }),
+    );
+    run(
+        vfolders::ADD,
+        json!({ "folder": "Japan/Kyoto", "images": [id(3).hex()] }),
+    );
+    h.state_mut().library_mut().forget_vfolders();
+    settle(&mut h, &mut persist, 1.0);
+    h.get_by_label("Japan, 2");
+    h.get_by_label("Best, 0");
+    // Right opens a folder: its folders below.
+    h.get_by_label("Japan, 2").focus();
+    h.key_press(Key::ArrowRight);
+    settle(&mut h, &mut persist, 2.0);
+    h.get_by_label("Kyoto, 1");
+
+    h.get_by_label("Japan, 2").click();
+    settle(&mut h, &mut persist, 3.0);
+    assert_eq!(h.state().library().vfolder().as_deref(), Some("Japan"));
+    assert_eq!(grid(&h), ["a.jpg", "c.nef"], "recursive by default");
+    h.get_by_label("Kyoto, 1").click();
+    settle(&mut h, &mut persist, 4.0);
+    assert_eq!(grid(&h), ["c.nef"]);
+    h.get_by_label("Kyoto, 1").click();
+    settle(&mut h, &mut persist, 5.0);
+    assert_eq!(h.state().library().vfolder(), None);
+    assert_eq!(grid(&h), ["a.jpg", "b.jpg", "c.nef"]);
     drop((h, persist));
     let _ = std::fs::remove_dir_all(&root);
 }

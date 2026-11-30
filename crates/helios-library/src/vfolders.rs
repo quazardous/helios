@@ -144,8 +144,9 @@ fn photos(args: &Value) -> Result<Vec<ImageId>, String> {
 /// Runs a `library.vfolder.*` command: what it answers, and what it
 /// changed (empty for a read), for the Library's history.
 ///
-/// - `list` `{ parent? }`: the folder (default the root) and its children,
-///   each with `direct` and `recursive` photo counts;
+/// - `list` `{ parent?, all? }`: the folder (default the root) and its
+///   children (`all`: every folder below it, each before its own), each
+///   with `direct` and `recursive` photo counts;
 /// - `create` `{ parent?, name }`;
 /// - `rename` `{ folder, name }`;
 /// - `move` `{ folder, into }`: refused into itself or below it;
@@ -170,7 +171,11 @@ pub fn run<S: Store>(
             Ok((
                 json!({
                     "folder": vault.vfolder_entry(parent)?,
-                    "folders": vault.vfolder_list(parent)?,
+                    "folders": if args.get("all").and_then(Value::as_bool).unwrap_or(false) {
+                        vault.vfolder_list_all(parent)?
+                    } else {
+                        vault.vfolder_list(parent)?
+                    },
                 }),
                 none,
             ))

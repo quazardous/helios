@@ -3303,6 +3303,16 @@ gui-import-session-show = Montrer dans la bibliothèque
 gui-library-imports = Importations
 
 gui-library-imports-none = Aucune importation pour l’instant
+gui-library-explorer-physical = Physique
+gui-library-explorer-dates = Dates
+gui-library-vfolders-none = Aucun dossier pour l’instant
+gui-library-dates-none = Aucune date de prise de vue lue pour l’instant
+gui-history-vfolder-create = Créer le dossier « { $name } »
+gui-history-vfolder-rename = Renommer le dossier en « { $name } »
+gui-history-vfolder-move = Déplacer le dossier « { $name } »
+gui-history-vfolder-delete = Supprimer un dossier
+gui-history-vfolder-add = Ajouter des photos au dossier « { $name } »
+gui-history-vfolder-remove = Retirer des photos du dossier « { $name } »
 
 gui-library-run-workshop = Lancer l’atelier…
 

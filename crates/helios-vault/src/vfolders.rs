@@ -454,6 +454,24 @@ impl<S: Store> Vault<S> {
         })
     }
 
+    /// Every folder below `parent` (not itself), each before the folders
+    /// it holds and after its elder siblings', with its counts: the whole
+    /// tree in one read, as an explorer shows it.
+    pub fn vfolder_list_all(&self, parent: FolderId) -> Result<Vec<FolderEntry>, String> {
+        self.read(|store| {
+            let tree = Tree::new(store.vfolders()?);
+            folder_of(&tree, parent)?;
+            let links = links_by_folder(store.vfolder_links()?);
+            let mut out = Vec::new();
+            let mut stack: Vec<FolderId> = tree.children(parent).iter().rev().copied().collect();
+            while let Some(id) = stack.pop() {
+                out.push(entry(&tree, &links, id));
+                stack.extend(tree.children(id).iter().rev());
+            }
+            Ok(out)
+        })
+    }
+
     /// One folder with its counts.
     pub fn vfolder_entry(&self, id: FolderId) -> Result<FolderEntry, String> {
         self.read(|store| {

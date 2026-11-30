@@ -806,6 +806,12 @@ gui-history-unpair-files 596bf434f7e677e9
 gui-history-user-batch d8f126e521da2cde
 gui-history-version-remove 138b18170ea40861
 gui-history-version-switch 6585bab26c3cbe1d
+gui-history-vfolder-add df24425fc325376f
+gui-history-vfolder-create 6af4d8fde2a797e2
+gui-history-vfolder-delete 27cd3e38a29dbb83
+gui-history-vfolder-move 755d8a2c0b9d5025
+gui-history-vfolder-remove 90cae3f4a06d3255
+gui-history-vfolder-rename d4636bbebb2f0ded
 gui-history-workshop-accept c0b6bc35024979b8
 gui-history-workshop-decide 1e84185053f3310f
 gui-history-workshop-fix 9034a6482256e8c3
@@ -1143,6 +1149,7 @@ gui-library-cull-sharp ba8a092b58423e8f
 gui-library-cull-soft 77664a4fb499c495
 gui-library-cull-unmeasured cc20513cabdb8620
 gui-library-culling-strip 28da21ad10a6a95f
+gui-library-dates-none 96969184f2ee7d54
 gui-library-delete-rejected fea035c0029f3686
 gui-library-disk-unplugged 5747caed22422d36
 gui-library-drop-add bc4b76c3fcf7a86e
@@ -1152,6 +1159,8 @@ gui-library-drop-smart 2b52bc1534ed5dd4
 gui-library-duplicate 18bc4e7991234d1c
 gui-library-duplicate-original 1320e6326debf321
 gui-library-empty d1a64591ca82b2f8
+gui-library-explorer-dates 4c475312eebd94a4
+gui-library-explorer-physical d13d8e4400480556
 gui-library-facet-backup 20d776af0fba6d57
 gui-library-facet-camera 2084bc593dd90bf4
 gui-library-facet-cull 16eea5882fa67c2b
@@ -1308,6 +1317,7 @@ gui-library-unpair-files 98598743ea22c609
 gui-library-version-copy 424486452ba52062
 gui-library-version-not-changed 5e359e73ab5dd059
 gui-library-versions-strip e2b7a3b085ebe75a
+gui-library-vfolders-none a98a2c7b0149fe16
 gui-library-view 1b9882236d79995e
 gui-library-view-details 6b7485aa06c674c5
 gui-library-view-link e396ca50ee60777d

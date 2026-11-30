@@ -188,6 +188,8 @@ enum Asked {
     FilterHistory,
     /// The photos counted by folder (`library.folders`).
     Folders,
+    /// Every virtual folder with its counts (`library.vfolder.list`).
+    VFolders,
     /// The albums and the quick collection (`library.albums.list`).
     Albums,
     /// What moving photos' files to the trash would do
@@ -1198,6 +1200,7 @@ fn show_asked(shell: &mut Shell, asked: &Asked, answer: Result<Value, helios_ins
                 // The filters' history is a convenience: a warning.
                 Asked::FilterHistory => shell.notify(Level::Warning, e.message),
                 Asked::Folders
+                | Asked::VFolders
                 | Asked::Albums
                 | Asked::Versions(_)
                 | Asked::Templates
@@ -1221,6 +1224,9 @@ fn show_asked(shell: &mut Shell, asked: &Asked, answer: Result<Value, helios_ins
             Ok(folders) => shell.library_mut().set_folders(folders),
             Err(e) => unreadable(shell, e),
         },
+        Asked::VFolders => shell
+            .library_mut()
+            .set_vfolders(crate::library::explorer::vfolders_of(&answer)),
         Asked::Albums => {
             let albums = answer["albums"]
                 .as_array()
@@ -3027,6 +3033,13 @@ impl<S: Store + 'static> Persist<S> {
         if shell.library_mut().take_folders_wanted() {
             let pending = self.node.call("library.folders", json!({}));
             held(&self.asked).push((Asked::Folders, pending));
+        }
+        // The Folders mode shows: every virtual folder, counted.
+        if shell.library_mut().take_vfolders_wanted() {
+            let pending = self
+                .node
+                .call(helios_library::vfolders::LIST, json!({ "all": true }));
+            held(&self.asked).push((Asked::VFolders, pending));
         }
         self.edit_albums(shell);
         let queries = shell.library_mut().take_queries();

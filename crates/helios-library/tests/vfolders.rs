@@ -293,3 +293,54 @@ fn the_vfolder_commands_change_only_the_library_and_are_undone() {
     assert!(vault.vfolder_tree().unwrap().at("Japan").is_some());
     assert!(run(&vault, "library.vfolder.nope", &json!({})).is_err());
 }
+
+#[test]
+fn list_all_gives_the_whole_tree_each_folder_before_its_own() {
+    let mut store = MemoryStore::default();
+    for n in 1..=2 {
+        store.add_to_library(&image(n)).unwrap();
+    }
+    let vault = Vault::new(store);
+    let hex = |n: u8| image(n).id.hex();
+    ok(&vault, vfolders::CREATE, json!({ "name": "Japan" }));
+    ok(
+        &vault,
+        vfolders::CREATE,
+        json!({ "parent": "Japan", "name": "Kyoto" }),
+    );
+    ok(&vault, vfolders::CREATE, json!({ "name": "Best" }));
+    ok(
+        &vault,
+        vfolders::ADD,
+        json!({ "folder": "Japan/Kyoto", "images": [hex(1), hex(2)] }),
+    );
+    let (list, changes) = ok(&vault, vfolders::LIST, json!({ "all": true }));
+    assert!(changes.is_empty(), "a read changes nothing");
+    let rows: Vec<(String, u64)> = list["folders"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|f| {
+            (
+                f["path"].as_str().unwrap().to_string(),
+                f["recursive"].as_u64().unwrap(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        rows,
+        vec![
+            ("Japan".into(), 2),
+            ("Japan/Kyoto".into(), 2),
+            ("Best".into(), 0)
+        ],
+        "{list}"
+    );
+    // Below a folder: only what it holds.
+    let (below, _) = ok(
+        &vault,
+        vfolders::LIST,
+        json!({ "parent": "Japan", "all": true }),
+    );
+    assert_eq!(below["folders"].as_array().unwrap().len(), 1, "{below}");
+}

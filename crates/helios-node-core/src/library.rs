@@ -35,6 +35,7 @@ use std::sync::Arc;
 use crate::commands::{CommandSpec, Need, object};
 use helios_core::Bus;
 use helios_library::stacks::{self as suggest, Resolvers, RuleResolver};
+use helios_library::vfolders;
 use helios_vault::{ImageId, Store, Vault};
 use serde_json::{Value, json};
 
@@ -100,6 +101,14 @@ pub const IDS: &[&str] = &[
     crate::import_profiles::GET,
     crate::import_profiles::SET,
     crate::import_profiles::REMOVE,
+    vfolders::LIST,
+    vfolders::CREATE,
+    vfolders::RENAME,
+    vfolders::MOVE,
+    vfolders::DELETE,
+    vfolders::ADD,
+    vfolders::REMOVE,
+    vfolders::PHOTOS,
 ];
 
 /// Takes photos out of the Library (Lightroom's "Remove from Catalog"):
@@ -838,7 +847,77 @@ pub fn specs() -> Vec<CommandSpec> {
         CommandSpec::new(crate::import_profiles::REMOVE, "Remove an import profile", "Library")
             .needs(Need::Vault)
             .params(object(&[("id", profile_id(), true)])),
+        library(
+            vfolders::LIST,
+            "List a virtual folder's folders with their photo counts (`all`: every folder below it)",
+        )
+        .params(object(&[
+            ("parent", vfolder(), false),
+            (
+                "all",
+                json!({ "type": "boolean", "description": "every folder below, not only its children" }),
+                false,
+            ),
+        ]))
+        .read_only(),
+        library(vfolders::CREATE, "Make a virtual folder; undoable").params(object(&[
+            ("parent", vfolder(), false),
+            ("name", string(), true),
+        ])),
+        library(vfolders::RENAME, "Rename a virtual folder; undoable").params(object(&[
+            ("folder", vfolder(), true),
+            ("name", string(), true),
+        ])),
+        library(
+            vfolders::MOVE,
+            "Move a virtual folder into another; undoable",
+        )
+        .params(object(&[("folder", vfolder(), true), ("into", vfolder(), false)])),
+        library(
+            vfolders::DELETE,
+            "Delete a virtual folder holding no folder (`photos`: `unlink` to unlink its photos); undoable",
+        )
+        .params(object(&[
+            ("folder", vfolder(), true),
+            (
+                "photos",
+                json!({ "type": "string", "enum": ["unlink"] }),
+                false,
+            ),
+        ])),
+        library(
+            vfolders::ADD,
+            "Link photos to a virtual folder, no file touched; undoable",
+        )
+        .params(object(&[("folder", vfolder(), true), ("images", vfolder_images(), true)])),
+        library(
+            vfolders::REMOVE,
+            "Unlink photos from a virtual folder, no file touched; undoable",
+        )
+        .params(object(&[("folder", vfolder(), true), ("images", vfolder_images(), true)])),
+        library(
+            vfolders::PHOTOS,
+            "A virtual folder's photos by id, recursive unless `recursive` is false, paged",
+        )
+        .params(object(&[
+            ("folder", vfolder(), false),
+            ("recursive", json!({ "type": "boolean" }), false),
+            ("offset", json!({ "type": "integer", "minimum": 0 }), false),
+            ("limit", json!({ "type": "integer", "minimum": 0 }), false),
+        ]))
+        .read_only(),
     ]
+}
+
+/// A virtual folder: its id or its path from the root.
+fn vfolder() -> Value {
+    json!({ "type": ["integer", "string"],
+            "description": "a virtual folder's id, or its `/`-separated path from the root" })
+}
+
+/// Photo ids, as `library.vfolder.add` and `.remove` take them.
+fn vfolder_images() -> Value {
+    json!({ "type": "array", "items": { "type": "string", "description": "a photo id" } })
 }
 
 fn profile_id() -> Value {
@@ -1792,6 +1871,16 @@ pub fn run<S: Store>(
         }
         STORAGE_VOLUMES | STORAGE_STATUSES | STORAGE_LEVELS | STORAGE_SAVE | STORAGE_MARK
         | STORAGE_STRATEGY_SET | STORAGE_CARD => storage(vault, id, params),
+        id if vfolders::COMMANDS.contains(&id) => {
+            // The changes ride in the answer: the window's history takes
+            // them as one step.
+            vfolders::run(vault, id, params).map(|(mut answer, changes)| {
+                if !changes.is_empty() {
+                    answer["changes"] = to_json(&changes);
+                }
+                answer
+            })
+        }
         other => Err(format!("no library command `{other}`")),
     }
 }
@@ -1956,6 +2045,14 @@ mod tests {
             json!({ "profile": { "id": "", "name": "Monthly",
                                  "choices": { "copy_folders": true, "layout": "month" } } }),
             json!({ "id": "monthly" }),
+            json!({ "parent": "Japan", "all": true }),
+            json!({ "parent": 0, "name": "Japan" }),
+            json!({ "folder": 1, "name": "Nippon" }),
+            json!({ "folder": "Japan/2019", "into": 0 }),
+            json!({ "folder": 2, "photos": "unlink" }),
+            json!({ "folder": 1, "images": ["0a"] }),
+            json!({ "folder": 1, "images": ["0a"] }),
+            json!({ "folder": 1, "recursive": false, "offset": 0, "limit": 50 }),
         ];
         assert_eq!(examples.len(), IDS.len(), "one example per command");
         for (spec, example) in specs().iter().zip(examples) {

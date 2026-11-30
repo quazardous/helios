@@ -1,5 +1,6 @@
-//! The Library's sources (`docs/design/library.md`, L5, L6, L12): the
-//! Folders, Albums, Keywords and Imports sections, drawn by egui-pop's
+//! The Library's sources (`docs/design/library.md`, L5, L6, L12): one
+//! mode at a time ([`super::explorer`]): the virtual Folders, the
+//! Physical folders, Albums, Keywords, Dates or Imports, drawn by egui-pop's
 //! places panel (`files::places::PlacesPanel`). Helios says what each
 //! section holds and acts on what the user did; the panel draws the rows,
 //! the trees (volume, folder, subfolders; `Animals`, `Dog`), the folds and
@@ -27,6 +28,7 @@ use helios_ui::Action;
 use helios_vault::collections::{Album, QUICK, QuickCollection};
 use helios_vault::keywords;
 
+use super::explorer::{DateNode, Explorer, VFolderRow};
 use super::keywords::{
     DraggedKeyword, KEYWORD_COMMAND, KEYWORD_MERGE_COMMAND, children, keyword_menu,
 };
@@ -41,11 +43,17 @@ const FOLDERS: &str = "folders";
 const ALBUMS: &str = "albums";
 const KEYWORDS: &str = "keywords";
 const IMPORTS: &str = "imports";
+const VFOLDERS: &str = "vfolders";
+const DATES: &str = "dates";
 
 /// The sources' drop-down list's width, as the Filters column's.
 const SOURCES_MENU_WIDTH: f32 = 280.0;
 
-/// The sources' drop-down list's height at most: it scrolls past it.
+/// The sources' drop-down list's height: it scrolls past it. Its
+/// content is given this height too, whatever the mode shows: egui sizes
+/// a popup once, when it opens, so a list opened on a short mode ("No
+/// folder yet") and switched to a longer one would keep the short height,
+/// its lower rows drawn past the popup, where a click closes it.
 const SOURCES_MENU_HEIGHT: f32 = 480.0;
 
 /// What a row stands for: what its hook and a click act on.
@@ -72,6 +80,10 @@ enum Row {
     },
     Keyword(String),
     Import(String),
+    /// A virtual folder, by its path.
+    VFolder(String),
+    /// A year, a month or a day, by its `captured:` value.
+    Date(String),
 }
 
 impl Row {
@@ -79,12 +91,12 @@ impl Row {
     /// argument takes (null when it is the scope already).
     fn scope(&self) -> Option<(&'static str, &'static str, String)> {
         match self {
-            Row::Volume { .. } => None,
             Row::Folder { path, .. } => Some((FOLDER_COMMAND, "path", path.clone())),
             Row::Quick { quick, .. } => Some((COLLECTION_COMMAND, "id", quick.id.clone())),
             Row::Album { album, .. } => Some((COLLECTION_COMMAND, "id", album.id.clone())),
             Row::Keyword(path) => Some((KEYWORD_COMMAND, "path", path.clone())),
             Row::Import(id) => Some((IMPORT_SESSION_COMMAND, "id", id.clone())),
+            Row::Volume { .. } | Row::VFolder(_) | Row::Date(_) => None,
         }
     }
 }
@@ -102,7 +114,7 @@ fn count(n: impl ToString) -> String {
 }
 
 impl Library {
-    /// The sources: Folders, Albums, Keywords and Imports, one panel.
+    /// The sources: the mode switch, then the mode's tree, one panel.
     pub(super) fn sources_panel(&mut self, ui: &mut Ui) {
         self.drop_hover.set(None);
         if self.entries.is_empty() {
@@ -110,11 +122,23 @@ impl Library {
         }
         let ctx = ui.ctx().clone();
         let word = |m: Message| crate::i18n::text(&ctx, m);
+        self.explorer_switch(ui);
+        let mode = self.explorer();
         let mut sources = Sources::default();
-        self.folder_section(&ctx, &mut sources);
-        self.album_section(&ctx, &mut sources);
-        self.keyword_section(&ctx, &mut sources);
-        self.import_section(&ctx, &mut sources);
+        match mode {
+            Explorer::Folders => self.vfolder_section(&ctx, &mut sources),
+            Explorer::Physical => self.folder_section(&ctx, &mut sources),
+            Explorer::Albums => self.album_section(&ctx, &mut sources),
+            Explorer::Keywords => self.keyword_section(&ctx, &mut sources),
+            Explorer::Dates => self.date_section(&ctx, &mut sources),
+            Explorer::Imports => self.import_section(&ctx, &mut sources),
+        }
+        if crate::library_vfolders::changed_since(&mut self.vfolders_seen) {
+            self.forget_vfolders();
+        }
+        if mode == Explorer::Folders && self.want_vfolders() {
+            ui.ctx().request_repaint();
+        }
 
         // One selection per scope, each highlighted in its section.
         let mut chosen_ids = Vec::new();
@@ -130,6 +154,12 @@ impl Library {
         }
         if let Some(i) = self.import_session() {
             chosen_ids.push(format!("import:{i}"));
+        }
+        if let Some(v) = self.vfolder() {
+            chosen_ids.push(format!("vfolder:{v}"));
+        }
+        if let Some(d) = self.date() {
+            chosen_ids.push(format!("date:{d}"));
         }
         let selected: Vec<&str> = chosen_ids.iter().map(String::as_str).collect();
 
@@ -174,7 +204,24 @@ impl Library {
         }
         let mut runs = runs.into_inner();
         runs.extend(creates.into_inner());
-        if let Some((_, item)) = out.chosen
+        // A virtual folder or a date: its term in the filter (a view's
+        // filter is kept with its state); again, the term goes.
+        let local = out.chosen.as_ref().and_then(|(_, item)| {
+            let same = selected.contains(&item.id.as_str());
+            match sources.rows.get(&item.id)? {
+                Row::VFolder(path) => Some((true, (!same).then(|| path.clone()))),
+                Row::Date(key) => Some((false, (!same).then(|| key.clone()))),
+                _ => None,
+            }
+        });
+        if let Some((vfolder, value)) = local {
+            if vfolder {
+                self.set_vfolder(value.as_deref());
+            } else {
+                self.set_date(value.as_deref());
+            }
+            self.record_filter();
+        } else if let Some((_, item)) = out.chosen
             && let Some((command, key, value)) = sources.rows.get(&item.id).and_then(Row::scope)
         {
             // A click on the scope in force drops it. Through the shell: the
@@ -222,6 +269,8 @@ impl Library {
         let menu = ui
             .combo_box(combo, |ui| {
                 ui.set_min_width(SOURCES_MENU_WIDTH);
+                // One height for every mode (see SOURCES_MENU_HEIGHT).
+                ui.set_min_height(SOURCES_MENU_HEIGHT);
                 self.sources_panel(ui);
             })
             .response
@@ -232,12 +281,59 @@ impl Library {
         });
     }
 
+    /// The mode switch: one button per mode, the one shown selected.
+    fn explorer_switch(&mut self, ui: &mut Ui) {
+        let ctx = ui.ctx().clone();
+        let mut mode = self.explorer();
+        ui.horizontal_wrapped(|ui| {
+            for m in Explorer::ALL {
+                let label = crate::i18n::text(&ctx, m.label());
+                egui_pop::core::widgets::selectable_value(ui, &mut mode, m, label);
+            }
+        });
+        if mode != self.explorer() {
+            self.set_explorer(mode);
+        }
+        ui.divider();
+    }
+
+    /// The Folders mode: the virtual tree from the Library's root, each
+    /// folder with its photos and those below it, read by the host once
+    /// it shows; a click browses a folder (its `vfolder:` term).
+    fn vfolder_section(&self, ctx: &egui::Context, out: &mut Sources) {
+        let word = |m: Message| crate::i18n::text(ctx, m);
+        let mut section = PlaceSection::new(VFOLDERS, String::new()).keep();
+        if let Some(rows) = self.vfolder_rows() {
+            section = section
+                .empty(word(Message::new(
+                    "gui-library-vfolders-none",
+                    "No folder yet",
+                )))
+                .items(vfolder_items(rows, None, &mut out.rows));
+        }
+        out.sections.push(section);
+    }
+
+    /// The Dates mode: years, months and days of capture with their
+    /// photos; a click scopes the grid (its `captured:` term).
+    fn date_section(&self, ctx: &egui::Context, out: &mut Sources) {
+        let word = |m: Message| crate::i18n::text(ctx, m);
+        let section = PlaceSection::new(DATES, String::new())
+            .keep()
+            .empty(word(Message::new(
+                "gui-library-dates-none",
+                "No capture date read yet",
+            )))
+            .items(date_items(&self.date_nodes(), &mut out.rows));
+        out.sections.push(section);
+    }
+
     /// The Folders section: the volumes, each with its folders, counted by
     /// the vault once the section opens; a click scopes the grid to a
     /// folder (its `folder:` term).
     fn folder_section(&self, ctx: &egui::Context, out: &mut Sources) {
-        let title = crate::i18n::text(ctx, Message::new("gui-library-folders", "Folders"));
-        let mut section = PlaceSection::new(FOLDERS, title).foldable(false).keep();
+        // Untitled: the mode switch names it.
+        let mut section = PlaceSection::new(FOLDERS, String::new()).keep();
         for volume in self.folder_tree().unwrap_or_default() {
             section = section.item(volume_item(ctx, &volume, &mut out.rows));
         }
@@ -249,10 +345,7 @@ impl Library {
     /// holding its members; "New album…" and the others below.
     fn album_section(&self, ctx: &egui::Context, out: &mut Sources) {
         let word = |m: Message| crate::i18n::text(ctx, m);
-        let mut section =
-            PlaceSection::new(ALBUMS, word(Message::new("gui-library-albums", "Albums")))
-                .foldable(false)
-                .keep();
+        let mut section = PlaceSection::new(ALBUMS, String::new()).keep();
         // The quick collections, the first always there.
         let first = [QuickCollection {
             id: QUICK.to_string(),
@@ -350,16 +443,12 @@ impl Library {
     fn keyword_section(&mut self, ctx: &egui::Context, out: &mut Sources) {
         let word = |m: Message| crate::i18n::text(ctx, m);
         let counts = self.keyword_counts().clone();
-        let section = PlaceSection::new(
-            KEYWORDS,
-            word(Message::new("gui-library-keywords", "Keywords")),
-        )
-        .foldable(false)
-        .empty(word(Message::new(
-            "gui-library-keywords-none",
-            "No keyword yet: write levels with | (Animals|Dog)",
-        )))
-        .items(keyword_items(&counts, None, &mut out.rows));
+        let section = PlaceSection::new(KEYWORDS, String::new())
+            .empty(word(Message::new(
+                "gui-library-keywords-none",
+                "No keyword yet: write levels with | (Animals|Dog)",
+            )))
+            .items(keyword_items(&counts, None, &mut out.rows));
         out.sections.push(section);
     }
 
@@ -367,12 +456,7 @@ impl Library {
     /// newest first (when, source, how many photos).
     fn import_section(&self, ctx: &egui::Context, out: &mut Sources) {
         let word = |m: Message| crate::i18n::text(ctx, m);
-        let mut section = PlaceSection::new(
-            IMPORTS,
-            word(Message::new("gui-library-imports", "Imports")),
-        )
-        .foldable(false)
-        .empty(word(Message::new(
+        let mut section = PlaceSection::new(IMPORTS, String::new()).empty(word(Message::new(
             "gui-library-imports-none",
             "No import yet",
         )));
@@ -463,6 +547,43 @@ fn folder_item(
         },
     );
     item
+}
+
+/// The virtual folders in `parent` (none: the root), each with its
+/// recursive count and the folders below it.
+fn vfolder_items(
+    rows: &[VFolderRow],
+    parent: Option<u64>,
+    out: &mut HashMap<String, Row>,
+) -> Vec<PlaceItem> {
+    rows.iter()
+        .filter(|r| match parent {
+            Some(p) => r.parent == Some(p),
+            None => r.parent.is_none_or(|p| !rows.iter().any(|o| o.id == p)),
+        })
+        .map(|r| {
+            let id = format!("vfolder:{}", r.path);
+            out.insert(id.clone(), Row::VFolder(r.path.clone()));
+            PlaceItem::new(id, r.name.clone())
+                .badge(count(r.recursive))
+                .detail(r.path.clone())
+                .children(vfolder_items(rows, Some(r.id), out))
+        })
+        .collect()
+}
+
+/// The dates' items: a year holds its months, a month its days.
+fn date_items(nodes: &[DateNode], out: &mut HashMap<String, Row>) -> Vec<PlaceItem> {
+    nodes
+        .iter()
+        .map(|n| {
+            let id = format!("date:{}", n.key);
+            out.insert(id.clone(), Row::Date(n.key.clone()));
+            PlaceItem::new(id, n.name.clone())
+                .badge(count(n.count))
+                .children(date_items(&n.children, out))
+        })
+        .collect()
 }
 
 /// The keyword branches below `parent` (none: the top), each with its
@@ -561,7 +682,7 @@ fn row_hook(
             );
         }
         Row::Keyword(path) => keyword_row(r, path, selection, hover, runs),
-        Row::Import(_) => {}
+        Row::Import(_) | Row::VFolder(_) | Row::Date(_) => {}
     }
 }
 

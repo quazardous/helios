@@ -2796,6 +2796,13 @@ fn main() -> Result<(), String> {
             }
             let calibration_node = persist.as_ref().map(|p| p.node().clone());
             let library_history = shell.library_history();
+            if let Err(e) = helios_gui::library_vfolders::register(
+                &mut shell,
+                calibration_node.clone(),
+                library_history.clone(),
+            ) {
+                shell.notes.push(format!("virtual folder commands: {e}"));
+            }
             if let Err(e) =
                 helios_gui::calibrate::register(&mut shell, calibration_node, library_history)
             {
