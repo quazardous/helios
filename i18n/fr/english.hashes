@@ -1171,6 +1171,7 @@ gui-library-facet-presence beeefaec1ce58ef2
 gui-library-facet-rating 36690a4e79cfa166
 gui-library-facet-type f97f51ee1be110cd
 gui-library-file f5342066f92b83c2
+gui-library-fit-camera-look dc1c1088d6351d60
 gui-library-flag-pick-tip 7e8ed9ecb7939f38
 gui-library-flag-reject-tip 062b691eb88cd9cc
 gui-library-folder-import 10145b3d149f7903
