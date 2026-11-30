@@ -908,3 +908,54 @@ fn wait_for_link(events: &Receiver<Envelope>) {
         }
     }
 }
+
+/// A job of a node linked to the followed one (its facts crossed to it
+/// with the origin `node:<vault id>`) shows in the jobs centre as that
+/// node's: its title followed by the node's name, which screen readers
+/// hear, and read-only (a cancel across nodes is a request to come).
+#[test]
+fn a_linked_node_s_job_shows_in_the_centre_named_with_its_node() {
+    use egui_kittest::kittest::Queryable as _;
+    let node = Node::start("linked");
+    let mut h = harness();
+    let app = h.state().app().handle().clone();
+    let events = h.state().jobs().bus().subscribe();
+    h.state_mut()
+        .follow_node_with(node.link("pc"), FAST)
+        .unwrap();
+    wait_for_link(&events);
+    helios_gui::host::name_node("nas-vault-1", "NAS");
+
+    // The NAS's import, as the followed node's bus link took it in.
+    let origin = "node:nas-vault-1";
+    node.bus.publish_value(
+        origin,
+        None,
+        helios_core::jobs::STARTED,
+        json!({ "id": "import-1", "title": "Import 3 photos", "kind": "import", "total": 3, "cancellable": true }),
+    );
+    node.bus.publish_value(
+        origin,
+        None,
+        helios_core::jobs::PROGRESS,
+        json!({ "id": "import-1", "done": 1, "total": 3 }),
+    );
+    let id = "node:nas-vault-1/import-1";
+    heard(&mut h, &events, "helios.job.started", id);
+    let centre = app.service(&JOBS).unwrap();
+    let job = centre.job(id).expect("the NAS's job is in the jobs centre");
+    assert_eq!(job.title, "Import 3 photos (NAS)");
+    assert!(!job.cancellable, "another node's job is read-only here");
+    // Not taken for the followed node's own job.
+    assert!(centre.job("node:pc/import-1").is_none());
+
+    // The jobs panel shown: its row is named with the node.
+    let _ = app.focus_panel(&egui_pop::api::jobs_centre::PANEL_JOBS);
+    h.run_steps(4);
+    assert!(
+        h.query_all_by_label_contains("Import 3 photos (NAS)")
+            .next()
+            .is_some(),
+        "the jobs centre names the node"
+    );
+}

@@ -68,42 +68,144 @@ pub const FINISHED: &str = "helios.job.finished";
 pub const FAILED: &str = "helios.job.failed";
 pub const CANCELLED: &str = "helios.job.cancelled";
 
-/// The job facts, each published with the job's `id`.
+/// The job facts as points of the bus contract: each kind a marker type,
+/// its facts published as JSON. They cross between linked nodes
+/// (`docs/design/federated-bus.md`, F1): a NAS's import shows in the PC's
+/// jobs centre, read-only, with its node as origin.
+pub mod points {
+    use serde::Serialize;
+
+    use crate::bus::Event;
+
+    /// `helios.job.started`.
+    #[derive(Serialize)]
+    pub struct Started;
+
+    impl Event for Started {
+        const KIND: &'static str = super::STARTED;
+    }
+
+    /// `helios.job.progress`.
+    #[derive(Serialize)]
+    pub struct Progress;
+
+    impl Event for Progress {
+        const KIND: &'static str = super::PROGRESS;
+    }
+
+    /// `helios.job.item_failed`.
+    #[derive(Serialize)]
+    pub struct ItemFailed;
+
+    impl Event for ItemFailed {
+        const KIND: &'static str = super::ITEM_FAILED;
+    }
+
+    /// `helios.job.log`.
+    #[derive(Serialize)]
+    pub struct Log;
+
+    impl Event for Log {
+        const KIND: &'static str = super::LOG;
+    }
+
+    /// `helios.job.cancelling`.
+    #[derive(Serialize)]
+    pub struct Cancelling;
+
+    impl Event for Cancelling {
+        const KIND: &'static str = super::CANCELLING;
+    }
+
+    /// `helios.job.paused`.
+    #[derive(Serialize)]
+    pub struct Paused;
+
+    impl Event for Paused {
+        const KIND: &'static str = super::PAUSED;
+    }
+
+    /// `helios.job.resumed`.
+    #[derive(Serialize)]
+    pub struct Resumed;
+
+    impl Event for Resumed {
+        const KIND: &'static str = super::RESUMED;
+    }
+
+    /// `helios.job.finished`.
+    #[derive(Serialize)]
+    pub struct Finished;
+
+    impl Event for Finished {
+        const KIND: &'static str = super::FINISHED;
+    }
+
+    /// `helios.job.failed`.
+    #[derive(Serialize)]
+    pub struct Failed;
+
+    impl Event for Failed {
+        const KIND: &'static str = super::FAILED;
+    }
+
+    /// `helios.job.cancelled`.
+    #[derive(Serialize)]
+    pub struct Cancelled;
+
+    impl Event for Cancelled {
+        const KIND: &'static str = super::CANCELLED;
+    }
+}
+
+/// The job facts, each published with the job's `id`. They cross between
+/// linked nodes: a job's title, counts and state are public; its log and
+/// the items it failed on name files, so they are private
+/// ([`FactDecl::crossable_private`]), and so are the fields of the public
+/// ones that may name a file or a path ([`PRIVATE_FIELDS`]).
 pub const FACTS: &[FactDecl] = &[
-    FactDecl::json(
-        STARTED,
-        "{ id, title, kind, cancellable, pausable, total?, steps?, parent?, weight?, node?, promise?, images? }",
-        "A job started",
-    ),
-    FactDecl::json(
-        PROGRESS,
-        "{ id, done?, total?, item?, item_progress?, step?, step_done?, step_total?, failed?, skipped?, estimate? }",
-        "A job moved on",
-    ),
-    FactDecl::json(
-        ITEM_FAILED,
-        "{ id, item, error }",
-        "One item of a job failed; the job goes on",
-    ),
-    FactDecl::json(LOG, "{ id, text }", "A line a job wrote to its log"),
-    FactDecl::json(CANCELLING, "{ id }", "A job was asked to cancel"),
-    FactDecl::json(
-        PAUSED,
-        "{ id, reason }",
-        "A job waits on something outside it",
-    ),
-    FactDecl::json(RESUMED, "{ id }", "A paused job went on"),
-    FactDecl::json(
-        FINISHED,
-        "{ id, kind, seconds, actions?, result? }",
-        "A job did what it was asked",
-    ),
-    FactDecl::json(FAILED, "{ id, kind, seconds, error }", "A job failed"),
-    FactDecl::json(
-        CANCELLED,
-        "{ id, kind, seconds }",
-        "A job stopped, cancelled",
-    ),
+    FactDecl::of::<points::Started>("A job started")
+        .shape("{ id, title, kind, cancellable, pausable, total?, steps?, parent?, weight?, node?, promise?, images? }")
+        .crossable(),
+    FactDecl::of::<points::Progress>("A job moved on")
+        .shape("{ id, done?, total?, item?, item_progress?, step?, step_done?, step_total?, failed?, skipped?, estimate? }")
+        .crossable(),
+    FactDecl::of::<points::ItemFailed>("One item of a job failed; the job goes on")
+        .shape("{ id, item, error }")
+        .crossable_private(),
+    FactDecl::of::<points::Log>("A line a job wrote to its log")
+        .shape("{ id, text }")
+        .crossable_private(),
+    FactDecl::of::<points::Cancelling>("A job was asked to cancel")
+        .shape("{ id }")
+        .crossable(),
+    FactDecl::of::<points::Paused>("A job waits on something outside it")
+        .shape("{ id, reason }")
+        .crossable(),
+    FactDecl::of::<points::Resumed>("A paused job went on")
+        .shape("{ id }")
+        .crossable(),
+    FactDecl::of::<points::Finished>("A job did what it was asked")
+        .shape("{ id, kind, seconds, actions?, result? }")
+        .crossable(),
+    FactDecl::of::<points::Failed>("A job failed")
+        .shape("{ id, kind, seconds, error }")
+        .crossable(),
+    FactDecl::of::<points::Cancelled>("A job stopped, cancelled")
+        .shape("{ id, kind, seconds }")
+        .crossable(),
+];
+
+/// The fields of the public job facts that may name a file, a path or a
+/// photo (the current item, the images, an error's text, the actions and
+/// result of a job finished): left out of the facts sent to a linked node
+/// that was not granted private data (`nodes.grant.set`), the rest of the
+/// fact crossing as it is.
+pub const PRIVATE_FIELDS: &[(&str, &[&str])] = &[
+    (STARTED, &["images", "promise"]),
+    (PROGRESS, &["item"]),
+    (FINISHED, &["actions", "result"]),
+    (FAILED, &["error"]),
 ];
 
 type Cancel = Arc<dyn Fn() + Send + Sync>;

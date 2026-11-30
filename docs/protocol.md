@@ -1144,6 +1144,24 @@ record (`grants.private`, shown by `nodes.list`). The person's setting
 linked. Both are read again before each private fact crosses; a fact
 withheld is not sent later.
 
+**Job facts** (slice F1) cross too: `helios.job.started`, `progress`,
+`cancelling`, `paused`, `resumed`, `finished`, `failed` and `cancelled`
+are public, with their private fields left out for a node not granted
+private data (`started`: `images`, `promise`; `progress`: `item`;
+`finished`: `actions`, `result`; `failed`: `error`;
+`helios_core::jobs::PRIVATE_FIELDS`); `helios.job.log` and
+`helios.job.item_failed` name files, so they are private facts whole.
+On the receiving node, a job taken in keeps its origin and is read-only:
+its node mirrors it as a promise of its own (`node:<vault id>/<id>`,
+`request: {job, cancellable: false, origin}`), titled with the node's
+name as this node knows it (`Import 300 photos (NAS)`), so the
+Activity lists it; `describe jobs` leaves it out (it is not this node's
+job). A desktop following the node shows it in its jobs centre with the
+ids `node:<vault id>/<id>`, the same title, no cancel, pause or retry:
+cancelling another node's job is a request to come (F3). The desktop's
+facts link from its own node takes no job fact in (its job relay has
+them).
+
 ### Enrolling with a one-time file
 
 Rather than copying a pairing token and a fingerprint by hand, the

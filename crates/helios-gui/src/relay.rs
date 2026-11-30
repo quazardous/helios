@@ -130,6 +130,27 @@ pub fn request_at(link: &NodeLink, request: &ControlRequest) -> Result<Value, St
     }
 }
 
+/// A job fact of a node linked to the followed one, as the desktop
+/// publishes it: its ids `<origin>/<id>` (`node:<vault id>/import-1`),
+/// its `origin` said (the jobs centre names the node,
+/// `crate::host::on_node`), and its start neither cancellable nor
+/// pausable from here.
+pub fn linked_job(origin: &str, kind: &str, payload: &Value) -> Value {
+    let mut data = payload.clone();
+    for field in ["id", "parent"] {
+        if let Some(id) = data[field].as_str() {
+            data[field] = json!(format!("{origin}/{id}"));
+        }
+    }
+    data["origin"] = json!(origin);
+    if kind == STARTED {
+        data["cancellable"] = json!(false);
+        data["pausable"] = json!(false);
+        data["retryable"] = json!(false);
+    }
+    data
+}
+
 /// The node and its own id of a desktop job id, when it is a node's.
 pub fn split_node_job(id: &str) -> Option<(&str, &str)> {
     id.strip_prefix(PREFIX)?.split_once('/')
@@ -659,6 +680,14 @@ impl Follow {
         let Some(id) = payload["id"].as_str() else {
             return;
         };
+        // A job of a node linked to this one (`node:<vault id>`, the
+        // origin its bus link gave it): shown as that node's, read-only
+        // (cancelling another node's job is a request to come, F3).
+        if let Some(origin) = event["source"].as_str().filter(|s| s.starts_with(PREFIX)) {
+            self.bus
+                .publish_value(SOURCE, None, kind, linked_job(origin, kind, payload));
+            return;
+        }
         match kind {
             STARTED if !self.jobs.iter().any(|k| k.id == id) => {
                 self.jobs.push(Known {

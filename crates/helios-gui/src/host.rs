@@ -36,6 +36,7 @@
 //!   named by the [`Workspace`] the shell switches; egui-pop loads and
 //!   saves it.
 
+use std::collections::BTreeMap;
 use std::rc::Rc;
 use std::sync::{Arc, Mutex, PoisonError};
 
@@ -147,6 +148,48 @@ pub fn job_event_kind(kind: &str) -> Option<JobEventKind> {
         .find(|k| k.name().strip_prefix("job.") == Some(moment))
 }
 
+/// The names of the nodes the desktop's node knows, by vault id: a
+/// linked node's job names it ([`on_node`]). Filled as the known nodes are
+/// read (`nodes.list`).
+static NODE_NAMES: Mutex<BTreeMap<String, String>> = Mutex::new(BTreeMap::new());
+
+/// Says the node of vault `vault_id` is called `name`.
+pub fn name_node(vault_id: &str, name: &str) {
+    NODE_NAMES
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .insert(vault_id.to_string(), name.to_string());
+}
+
+/// The name of the node of vault `vault_id`: its known name, else the
+/// start of its vault id.
+pub fn node_name(vault_id: &str) -> String {
+    NODE_NAMES
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .get(vault_id)
+        .cloned()
+        .unwrap_or_else(|| vault_id.chars().take(8).collect())
+}
+
+/// A job fact as the jobs centre shows it: a linked node's job (its
+/// `origin` `node:<vault id>`, set by the relay) has its title followed by
+/// the node's name, so the centre, its tooltips and screen readers say
+/// where it runs (`Import 3 photos (NAS)`).
+pub fn on_node(mut data: Json) -> Json {
+    let Some(vault_id) = data["origin"]
+        .as_str()
+        .and_then(|o| o.strip_prefix(crate::relay::PREFIX))
+        .map(str::to_string)
+    else {
+        return data;
+    };
+    if let Some(title) = data["title"].as_str() {
+        data["title"] = json!(format!("{title} ({})", node_name(&vault_id)));
+    }
+    data
+}
+
 /// Where the job facts the bus carries go: egui-pop's publisher once the
 /// application hands it over, the facts seen before kept until then.
 #[derive(Default)]
@@ -248,11 +291,17 @@ impl HeliosHost {
                     let mut from_elsewhere = false;
                     for e in std::iter::once(first).chain(events.try_iter()) {
                         from_elsewhere |= !e.kind.starts_with(GUI);
-                        if let Some(kind) = job_event_kind(e.kind) {
-                            route
-                                .lock()
-                                .unwrap_or_else(PoisonError::into_inner)
-                                .say(&e.source, kind, e.payload);
+                        // A followed node's job facts taken in by the
+                        // facts link (`relayed:<name>`) come by its job
+                        // relay already, named as the node's.
+                        if let Some(kind) = job_event_kind(e.kind)
+                            && !e.source.starts_with(crate::relay::RELAYED)
+                        {
+                            route.lock().unwrap_or_else(PoisonError::into_inner).say(
+                                &e.source,
+                                kind,
+                                on_node(e.payload),
+                            );
                         }
                     }
                     if from_elsewhere {

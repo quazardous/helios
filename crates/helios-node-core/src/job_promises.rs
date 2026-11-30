@@ -73,6 +73,11 @@ pub const IMAGES_KEPT: usize = 500;
 /// relay of the desktop following it.
 pub const RELAYED: &str = "relayed";
 
+/// The key of a mirrored promise's request naming the linked node its
+/// job runs on (`node:<vault id>`, the origin its facts crossed with):
+/// read-only here, shown with the node's name.
+pub const ORIGIN: &str = "origin";
+
 /// The key of a promise's request saying a person may pause its work
 /// (`promises.pause`).
 pub const PAUSABLE: &str = "pausable";
@@ -130,8 +135,19 @@ impl<S: Store> Mirror<S> {
         let Some(id) = d["id"].as_str() else {
             return;
         };
+        // A linked node's job (its facts crossed with the origin
+        // `node:<vault id>`): its own promise here, keyed by its origin.
+        let origin = e.source.starts_with("node:").then_some(e.source.as_str());
+        let linked;
+        let id = match origin {
+            Some(origin) => {
+                linked = format!("{origin}/{id}");
+                linked.as_str()
+            }
+            None => id,
+        };
         match e.kind {
-            STARTED => self.started(id, d),
+            STARTED => self.started(id, d, origin),
             PROGRESS => {
                 if let Some(m) = self.jobs.get_mut(id) {
                     m.heard = Instant::now();
@@ -222,7 +238,24 @@ impl<S: Store> Mirror<S> {
         }
     }
 
-    fn started(&mut self, id: &str, d: &Value) {
+    /// The name this node knows the node of `origin` (`node:<vault id>`)
+    /// by, else the start of its vault id.
+    fn node_name(&self, origin: &str) -> String {
+        let vault_id = origin.strip_prefix("node:").unwrap_or(origin);
+        self.vault
+            .known_nodes()
+            .ok()
+            .and_then(|nodes| {
+                nodes.into_iter().find_map(|(_, doc)| {
+                    (doc["vault_id"] == vault_id)
+                        .then(|| doc["name"].as_str().map(str::to_string))
+                        .flatten()
+                })
+            })
+            .unwrap_or_else(|| vault_id.chars().take(8).collect())
+    }
+
+    fn started(&mut self, id: &str, d: &Value, origin: Option<&str>) {
         let kind = d["kind"].as_str().unwrap_or("job");
         // A job naming its promise (an import by rule) is that promise's
         // work: the promise already stands for it.
@@ -242,15 +275,21 @@ impl<S: Store> Mirror<S> {
         if self.vault.promises(&open).is_ok_and(|p| !p.is_empty()) {
             return;
         }
-        let title = d["title"].as_str().unwrap_or(id);
+        let mut title = d["title"].as_str().unwrap_or(id).to_string();
         // A job relayed from another node is cancelled on it, not here:
         // `relayed`, its desktop sends the cancel to that node.
         let stoppable = d["cancellable"].as_bool().unwrap_or(true);
         let relayed = id.starts_with("node:");
         let mut request = json!({ JOB: id, "cancellable": stoppable && !relayed });
-        if relayed && stoppable {
+        if let Some(origin) = origin {
+            // A linked node's job is read-only here (a cancel across
+            // nodes is a request to come): named with its node.
+            request = json!({ JOB: id, "cancellable": false, ORIGIN: origin });
+            title = format!("{title} ({})", self.node_name(origin));
+        } else if relayed && stoppable {
             request[RELAYED] = json!(true);
         }
+        let title = title.as_str();
         let total = d["total"].as_u64();
         let created = self
             .vault

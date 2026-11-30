@@ -3050,6 +3050,9 @@ fn journaled_bus() -> (
     for refused in journal.declare(&*kernel, helios_gui::FACTS.iter().copied()) {
         log::error!(target: "helios", "bus: {refused}");
     }
+    // A followed node's jobs come by its job relay (`relay`), named as
+    // the node's; its facts link leaves them out.
+    journal.refuse_ingest(helios_core::jobs::FACTS.iter().map(|d| d.kind));
     (kernel, facts)
 }
 

@@ -129,6 +129,14 @@ impl FactDecl {
         self
     }
 
+    /// The same line with its payload said as the shape of its JSON
+    /// (`{ id, title }`): for a typed point whose facts are published as
+    /// JSON (`publish_value`), its type only a marker naming the kind.
+    pub const fn shape(mut self, shape: &'static str) -> Self {
+        self.payload = Payload::Json(shape);
+        self
+    }
+
     /// A fact only, with no event point: an engine-rate kind kept off the
     /// journal's pump, or one whose crate declares its own typed point.
     pub const fn fact_only(mut self) -> Self {

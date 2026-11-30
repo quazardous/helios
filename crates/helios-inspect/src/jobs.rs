@@ -51,7 +51,9 @@ struct Running {
 impl Fold {
     fn apply(&mut self, e: &Envelope) {
         self.seq = self.seq.max(e.seq);
-        if !e.kind.starts_with("helios.job.") {
+        // A linked node's jobs (their facts crossed with the origin
+        // `node:<vault id>`) are that node's, not this one's.
+        if !e.kind.starts_with("helios.job.") || e.source.starts_with("node:") {
             return;
         }
         let Some(id) = e.payload["id"].as_str() else {
