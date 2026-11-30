@@ -212,17 +212,10 @@ impl Forgotten {
         };
         // The centre folds the journal at its own point of the frame, so
         // it may have folded a parent's end and not yet its child's (the
-        // relay thread publishes them one after the other). Dismissing
-        // the parent then takes the still-running child with it, and the
-        // child's late end makes it up again as a lone job, never
-        // forgotten. So nothing goes until every forgotten job has ended.
-        if self
-            .pending
-            .iter()
-            .any(|id| centre.job(id).is_some_and(|j| j.active()))
-        {
-            return 0;
-        }
+        // relay thread publishes them one after the other). Dismissing the
+        // parent keeps a child still going on as a top-level job (egui-pop's
+        // `Jobs::dismiss`); the child is forgotten too, so it goes once its
+        // own end is folded.
         let mut gone = 0;
         self.pending.retain(|id| match centre.job(id) {
             None => false,
@@ -230,7 +223,7 @@ impl Forgotten {
                 gone += 1;
                 false
             }
-            // Its end is not folded yet.
+            // Still going on: its end is not folded yet.
             Some(_) => true,
         });
         gone
