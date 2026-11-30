@@ -261,6 +261,7 @@ pub const COMMAND_ICONS: &[(&str, &str)] = &[
     ("scopes.parade", "phosphor:chart-bar-horizontal"),
     ("scopes.stops", "phosphor:aperture"),
     ("scopes.waveform", "phosphor:waveform"),
+    ("storage.nodes.add", "phosphor:plus-circle"),
     ("subworkspace.delete", "delete"),
     ("subworkspace.enter", "phosphor:arrow-square-in"),
     ("theme.exportMerged", "phosphor:export"),

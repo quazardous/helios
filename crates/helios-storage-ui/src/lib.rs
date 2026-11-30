@@ -22,11 +22,12 @@
 pub mod admin;
 pub mod backup_end;
 pub mod link;
+pub mod nodes;
 pub mod page;
 pub mod read;
 pub mod settings;
 
-pub use link::{NodeStorage, StorageLink, card_of};
+pub use link::{Added, NodeStorage, StorageLink, card_of};
 pub use page::{StoragePage, StorageRead, backup_ended, backup_line, refresh_volumes, role_text};
 
 /// Opens the Settings app at Storage › Volumes; `volume` (an id) marks
@@ -46,6 +47,11 @@ pub const VOLUMES_CHANGED: &str = "storage.volumes.changed";
 pub const READ_POLICIES: &[(&str, Option<std::time::Duration>, &[&str])] = &[
     (
         admin::VOLUMES,
+        Some(std::time::Duration::from_secs(30)),
+        &["storage.*", "helios.library.*"],
+    ),
+    (
+        nodes::NODES,
         Some(std::time::Duration::from_secs(30)),
         &["storage.*", "helios.library.*"],
     ),

@@ -2245,6 +2245,74 @@ gui-new-workspace-verb = Create
 
 gui-no-dialogs = no dialogs to show this in
 
+gui-nodes-add = Add a node
+
+gui-nodes-add-about = On the node, helios-node enrol writes an enrolment file: bring it to this computer, then choose it here or drop it on Helios.
+
+gui-nodes-add-file = Enrolment file
+
+gui-nodes-add-file-help = A .enrol file, valid for a day by default and for one computer
+
+gui-nodes-add-node-about = Check that the certificate is the one the node printed: Helios sends nothing to another.
+
+gui-nodes-add-open = Add a node…
+
+gui-nodes-add-refused = { $node } was not added: { $reason }
+
+gui-nodes-add-step-file = Enrolment file
+
+gui-nodes-add-step-node = Node
+
+gui-nodes-add-verb = Add
+
+gui-nodes-added = { $node } added
+
+gui-nodes-adding = Adding { $node }…
+
+gui-nodes-asleep = Asleep since { $day }
+
+gui-nodes-delete-file = Delete the enrolment file
+
+gui-nodes-delete-file-explain = The node is added: the file can add no other computer, and deleting it leaves nothing behind.
+
+gui-nodes-delete-file-title = Delete the enrolment file?
+
+gui-nodes-delete-file-verb = Delete
+
+gui-nodes-file-detail = { $addresses } · certificate { $fingerprint } · valid until { $day }
+
+gui-nodes-file-expired = This enrolment file expired: make a new one on the node
+
+gui-nodes-file-incomplete = This enrolment file is incomplete: make a new one on the node
+
+gui-nodes-file-left = The enrolment file is still at { $path }: it is of no more use
+
+gui-nodes-file-not-enrolment = This is not an enrolment file: make one on the node with helios-node enrol
+
+gui-nodes-file-unreadable = This file cannot be read: { $error }
+
+gui-nodes-file-version = This enrolment file's format version { $version } is unknown to this Helios: update Helios, or make the file with the same version
+
+gui-nodes-intro = Other computers running Helios, such as a NAS, that keep or back up the library's photos.
+
+gui-nodes-listen = Listen role
+
+gui-nodes-listens = Listens
+
+gui-nodes-name = Name
+
+gui-nodes-never = Not reached yet
+
+gui-nodes-none = No other node known yet: add one with its enrolment file.
+
+gui-nodes-offline = Offline since { $day }
+
+gui-nodes-online = Online
+
+gui-nodes-refused = Refused the link: it may have been set up again
+
+gui-nodes-state = State
+
 gui-notice-details = Details
 
 gui-notice-failed = Something went wrong
@@ -2812,6 +2880,8 @@ gui-settings-imports = Imports
 gui-settings-library = Library
 
 gui-settings-node-privacy = Nodes' private data
+
+gui-settings-nodes = Nodes
 
 gui-settings-plugin-controls = Controls
 

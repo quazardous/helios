@@ -729,6 +729,7 @@ pub fn register_commands(
             log::warn!("the Storage page's commands: {e}");
         }
     }
+    crate::nodes::register_commands(register, link, texts);
 }
 
 #[cfg(test)]

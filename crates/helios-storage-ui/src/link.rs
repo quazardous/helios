@@ -51,6 +51,34 @@ pub trait StorageLink: Send + Sync {
     fn seq(&self) -> u64 {
         0
     }
+    /// The other nodes the library knows, as `nodes.list` answers them
+    /// (offline ones included).
+    fn nodes(&self) -> Result<Vec<Value>, String> {
+        Ok(Vec::new())
+    }
+    /// Adds the node the enrolment file at `enrol` names (`name`, for
+    /// what is said meanwhile), off the caller's thread: [`StorageLink::added`]
+    /// says how it ended.
+    fn add_node(&self, _enrol: &std::path::Path, _name: &str) -> Result<(), String> {
+        Err("no node here to add another to".into())
+    }
+    /// How the last add ended, or that it runs.
+    fn added(&self) -> Option<Added> {
+        None
+    }
+    /// The file the last add left was deleted: no more offered.
+    fn forget_left(&self) {}
+}
+
+/// How the last add of a node went.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Added {
+    /// Asked of the node, not answered yet.
+    Running { name: String },
+    /// Added: `nodes.add`'s answer (the node's record, and `file.left`).
+    Done { answer: Value },
+    /// Refused, with the reason the node or the link gave.
+    Refused { name: String, reason: String },
 }
 
 /// The link over the desktop's node and the volumes mounted
@@ -91,11 +119,16 @@ struct Read {
     /// The volumes mounted on this machine, as last read (their free
     /// space asked of each: slow on a network drive).
     mounted: Vec<Volume>,
+    /// The other nodes known (`nodes.list`).
+    nodes: Vec<Value>,
+    /// How the last add of a node went.
+    added: Option<Added>,
     seq: u64,
 }
 
 enum Job {
     Read,
+    AddNode(std::path::PathBuf, String),
     Save(Volume),
     Mark(Volume, String),
     Strategy(Option<Strategy>),
@@ -196,6 +229,23 @@ fn work(node: &Weak<Client>, mounted: &dyn Volumes, cached: &Cached, queue: &Rec
                     Job::Strategy(s) => {
                         node.request("storage.strategy.set", json!({ "strategy": s }))
                     }
+                    Job::AddNode(enrol, name) => {
+                        let answer = node.request("nodes.add", json!({ "enrol": enrol }));
+                        let added = match answer {
+                            Ok(answer) => Added::Done { answer },
+                            Err(e) => {
+                                log::warn!("storage: {name} not added: {}", e.message);
+                                Added::Refused {
+                                    name,
+                                    reason: e.message,
+                                }
+                            }
+                        };
+                        let mut kept = cached.read.lock().unwrap_or_else(PoisonError::into_inner);
+                        kept.added = Some(added);
+                        kept.seq += 1;
+                        Ok(Value::Null)
+                    }
                 };
                 if let Err(e) = written {
                     log::warn!("storage: {}", e.message);
@@ -206,6 +256,7 @@ fn work(node: &Weak<Client>, mounted: &dyn Volumes, cached: &Cached, queue: &Rec
                     read.mounted = mounted.volumes();
                     let mut kept = cached.read.lock().unwrap_or_else(PoisonError::into_inner);
                     read.seq = kept.seq + 1;
+                    read.added = kept.added.take();
                     *kept = read;
                 }
                 Err(e) => log::warn!("storage: {e}"),
@@ -241,6 +292,12 @@ fn read_all(node: &Client) -> Result<Read, String> {
             .collect(),
         statuses: from(field(&statuses, "statuses")?)?,
         mounted: Vec::new(),
+        // A node with no vault knows no other: none listed.
+        nodes: ask("nodes.list")
+            .ok()
+            .and_then(|l| l["nodes"].as_array().cloned())
+            .unwrap_or_default(),
+        added: None,
         seq: 0,
     })
 }
@@ -335,6 +392,35 @@ impl StorageLink for NodeStorage {
 
     fn seq(&self) -> u64 {
         self.read().seq
+    }
+
+    fn nodes(&self) -> Result<Vec<Value>, String> {
+        Ok(self.read().nodes.clone())
+    }
+
+    fn add_node(&self, enrol: &std::path::Path, name: &str) -> Result<(), String> {
+        {
+            let mut read = self.read();
+            if matches!(read.added, Some(Added::Running { .. })) {
+                return Err("a node is being added already".into());
+            }
+            read.added = Some(Added::Running { name: name.into() });
+            read.seq += 1;
+        }
+        self.send(Job::AddNode(enrol.to_path_buf(), name.into()));
+        Ok(())
+    }
+
+    fn added(&self) -> Option<Added> {
+        self.read().added.clone()
+    }
+
+    fn forget_left(&self) {
+        let mut read = self.read();
+        if let Some(Added::Done { answer }) = &mut read.added {
+            answer["file"]["left"] = Value::Null;
+            read.seq += 1;
+        }
     }
 }
 

@@ -567,6 +567,7 @@ pub fn title(path: &str) -> Message {
             Message::new("gui-settings-automatic-imports", "Automatic imports")
         }
         "storage/volumes" => Message::new("gui-settings-volumes", "Volumes"),
+        "storage/nodes" => Message::new("gui-settings-nodes", "Nodes"),
         "storage/caches" => Message::new("gui-settings-caches", "Caches"),
         "storage/catalogue" => Message::new("gui-settings-catalogue", "Catalogue"),
         "hardware/workers" => Message::new("gui-settings-workers", "Workers"),
@@ -701,10 +702,33 @@ pub fn manifest(
         crate::reset::section(s, t);
     })
     .wizard(helios_storage_ui::settings::backup_wizard(t))
+    .wizard(helios_storage_ui::settings::add_node_wizard(t))
     .wizard(crate::reset::wizard(t))
     .wizard(crate::forget::wizard(t))
     .wizard(init_wizard(&helios_node_core::init::registry(), t));
-    plugins::sections(m, plugins, t)
+    let m = plugins::sections(m, plugins, t);
+    with_nodes_section(m, t)
+}
+
+/// Storage › Nodes, shown right after Volumes. egui-pop orders the
+/// sections of all manifests by their place in their own manifest, so a
+/// section put in the middle of this one would move every section after
+/// it, and could swap it with another manifest's section (Interface's
+/// Language). Appended last, nothing else moves; its order is then set
+/// to Volumes', whose section comes first in this manifest.
+fn with_nodes_section(m: Manifest, t: &dyn Fn(Message) -> String) -> Manifest {
+    let mut m = m.section("storage/nodes", &t(title("storage/nodes")), |s| {
+        helios_storage_ui::settings::nodes_section(s, t);
+    });
+    let volumes = m
+        .sections
+        .iter()
+        .find(|s| s.path() == "storage/volumes")
+        .map(|s| s.meta.order);
+    if let (Some(order), Some(nodes)) = (volumes, m.sections.last_mut()) {
+        nodes.meta.order = order;
+    }
+    m
 }
 
 /// The first-run setup (`crate::shell` `init_wizard`): a step per init
@@ -1412,6 +1436,14 @@ impl Plugin for BridgePlugin {
         );
         let words = self.i18n.clone();
         admin.hook(
+            helios_storage_ui::settings::CHECK_ENROL,
+            helios_storage_ui::settings::check_enrol(move |m| match &words {
+                Some(i) => helios_i18n::message(i, &m),
+                None => m.english,
+            }),
+        );
+        let words = self.i18n.clone();
+        admin.hook(
             crate::reset::CHECK_WORD,
             crate::reset::check_word(move |m| match &words {
                 Some(i) => helios_i18n::message(i, &m),
@@ -1719,6 +1751,32 @@ mod tests {
         );
         let skip = crate::shell::init_wizard::skip_key("a.one");
         assert_eq!(shown([(skip, serde_json::json!(true))].into()), ["a.two"]);
+    }
+
+    /// Storage › Nodes comes right after Volumes, and every other section
+    /// keeps its place in the manifest: egui-pop merges the manifests'
+    /// sections by those places, so a shifted one would swap with another
+    /// manifest's (Interface's Language).
+    #[test]
+    fn the_nodes_section_follows_volumes_and_moves_no_other() {
+        let schema = helios_node_core::settings::schema();
+        let m = manifest(&schema, &[], &|m| m.english);
+        let order = |path: &str| {
+            m.sections
+                .iter()
+                .find(|s| s.path() == path)
+                .map(|s| s.meta.order)
+                .unwrap()
+        };
+        assert_eq!(order("storage/nodes"), order("storage/volumes"));
+        let others: Vec<i32> = m
+            .sections
+            .iter()
+            .filter(|s| s.path() != "storage/nodes")
+            .map(|s| s.meta.order)
+            .collect();
+        let places: Vec<i32> = (0..).take(others.len()).collect();
+        assert_eq!(others, places, "a section moved");
     }
 
     fn sources(user: &str) -> Sources {

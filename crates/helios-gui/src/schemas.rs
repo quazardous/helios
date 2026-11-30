@@ -101,6 +101,7 @@ pub fn schema(command: &str) -> Option<Json> {
                 ("camera_look", any()),
             ],
         ),
+        "storage.nodes.add" => object(&[], &[("enrol", string())]),
         "library.importSource" => object(
             &[],
             &[

@@ -696,7 +696,7 @@ for h in ${HINTS[@]+"${HINTS[@]}"}; do echo "hint: $h"; done
 
 VAULT="$LIBRARY_ROOT/library.helios"
 ENROL_OUT="$LIBRARY_ROOT/node.enrol"
-pc_step="then on the PC: copy the file over and open it (Storage, Nodes, \"Add a node\")"
+pc_step="then on the PC: copy the file over and open it (File, Add a node..., or drop it on Helios)"
 enrol_says=$("$NODE" enrol 2>&1 || true)
 if [[ $enrol_says == *"missing --out"* ]]; then
     enrol=("$NODE" --vault "$VAULT" enrol --out "$ENROL_OUT")
