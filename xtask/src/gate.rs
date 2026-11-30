@@ -864,12 +864,11 @@ fn gate(root: &Path, numbers: &[u64]) -> Result<String, String> {
     // Merge the taken branches on the temporary branch.
     let mut merged = Vec::new();
     for p in prs.iter().filter(|p| plan.take.contains(&p.number)) {
-        let head = match heads.get(&p.number) {
-            Some(sha) => sha.clone(),
-            None => {
-                git(&work, &["fetch", "-q", "origin", &p.branch])?;
-                "FETCH_HEAD".to_string()
-            }
+        let head = if let Some(sha) = heads.get(&p.number) {
+            sha.clone()
+        } else {
+            git(&work, &["fetch", "-q", "origin", &p.branch])?;
+            "FETCH_HEAD".to_string()
         };
         let msg = format!(
             "Merge pull request #{} from {}\n\n{}",

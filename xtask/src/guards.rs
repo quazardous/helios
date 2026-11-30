@@ -15,6 +15,9 @@
 //! that runs a wider set (the whole crate, the whole target, a filter the
 //! guard's names contain) counts as present.
 
+use std::fmt::Write as _;
+use std::path::Path;
+
 use crate::manifest::Job;
 
 /// One registry and the test that guards it.
@@ -101,9 +104,16 @@ pub const GUARDS: &[Guard] = &[
     },
 ];
 
+/// A Rust file, by its extension.
+fn is_rust(path: &str) -> bool {
+    Path::new(path)
+        .extension()
+        .is_some_and(|e| e.eq_ignore_ascii_case("rs"))
+}
+
 /// A crate's own sources (not its integration tests, not xtask).
 fn rust_source(path: &str) -> bool {
-    path.starts_with("crates/") && path.contains("/src/") && path.ends_with(".rs")
+    path.starts_with("crates/") && path.contains("/src/") && is_rust(path)
 }
 
 /// A `Setting { … }` entry, or a set of them added to the node's `SETS`.
@@ -175,7 +185,7 @@ fn adds_a_node_core_command(path: &str, line: &str) -> bool {
 /// Where the node's verbs are declared, as `affected` lists them for
 /// `helios-node`'s `commands::tests`.
 fn adds_a_node_verb(path: &str, line: &str) -> bool {
-    path.ends_with(".rs")
+    is_rust(path)
         && crate::affected::UNIT_GUARDS
             .iter()
             .filter(|(_, krate, _)| *krate == "helios-node")
@@ -324,7 +334,7 @@ fn clone(job: &Job) -> Job {
 pub fn line(job: &Job) -> String {
     let mut s = job.name.clone();
     for (k, v) in &job.params {
-        s.push_str(&format!(" {k}={v}"));
+        let _ = write!(s, " {k}={v}");
     }
     s
 }
@@ -365,7 +375,7 @@ mod tests {
             added.len()
         );
         for l in added {
-            d.push_str(&format!("+{l}\n"));
+            let _ = writeln!(d, "+{l}");
         }
         d
     }
