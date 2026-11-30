@@ -31,7 +31,7 @@ use std::time::{Duration, Instant};
 
 use egui_pop_hooks::Kernel;
 use helios_core::{Bus, BusJournal, Event, FactDecl};
-use helios_node_core::{bus_link, link, nodes, objects, tls};
+use helios_node_core::{bus_link, cross_requests, link, nodes, objects, tls};
 use helios_vault::{MemoryStore, Vault};
 use serde::Serialize;
 use serde_json::{Value, json};
@@ -86,6 +86,10 @@ struct Node {
     service: bus_link::Service<MemoryStore>,
     _bus_socket: bus_link::Server,
     tls: tls::Server,
+    /// Its jobs, on its fact bus: what a linked node's cancel stops.
+    jobs: helios_core::jobs::Jobs,
+    /// Its decisions waiting, by node name: `true` once answered.
+    decisions: Arc<std::sync::Mutex<std::collections::BTreeMap<String, bool>>>,
 }
 
 impl Node {
@@ -125,8 +129,39 @@ impl Node {
                 }
             });
         }
+        let jobs = helios_core::jobs::Jobs::new(facts.clone());
+        let decisions: Arc<std::sync::Mutex<std::collections::BTreeMap<String, bool>>> =
+            Arc::default();
+        let answerers = {
+            use cross_requests::{Code, Refusal};
+            let decisions = decisions.clone();
+            cross_requests::Answerers::default()
+                .on(
+                    cross_requests::JOB_CANCEL,
+                    cross_requests::job_cancel(jobs.clone()),
+                )
+                .on(cross_requests::DECISION_ANSWER, move |input| {
+                    let name = input["node"].as_str().unwrap_or_default();
+                    let mut decisions = decisions.lock().unwrap();
+                    match decisions.get_mut(name) {
+                        None => Err(Refusal::new(
+                            Code::NotFound,
+                            format!("no decision `{name}`"),
+                        )),
+                        Some(true) => Err(Refusal::new(
+                            Code::Answered,
+                            format!("the decision `{name}` was answered already"),
+                        )),
+                        Some(answered) => {
+                            *answered = true;
+                            Ok(json!({ "answered": name }))
+                        }
+                    }
+                })
+        };
         let service =
-            bus_link::service(vault.clone(), kernel.clone() as Arc<dyn bus_contract::Bus>);
+            bus_link::service(vault.clone(), kernel.clone() as Arc<dyn bus_contract::Bus>)
+                .with_requests(answerers);
         let bus_socket = bus_link::serve(service.clone(), &bus_link::socket_of(&command)).unwrap();
         let objects = objects::service(
             vault.clone(),
@@ -153,6 +188,8 @@ impl Node {
             service,
             _bus_socket: bus_socket,
             tls,
+            jobs,
+            decisions,
         }
     }
 
@@ -801,4 +838,182 @@ fn a_member_claiming_another_vault_id_on_the_bus_is_refused() {
     );
     let answer = read(&mut stream);
     assert_eq!(answer["refused"], "identity", "{answer}");
+}
+
+/// Asks the known node `id` the request `kind` with `input` from `node`
+/// (`nodes.request`): its answer, or the refusal's code.
+fn ask(node: &Node, id: &str, kind: &str, input: Value) -> Result<Value, String> {
+    nodes::run(
+        &node.vault,
+        nodes::REQUEST,
+        &json!({ "id": id, "request": kind, "input": input }),
+    )
+    .map(|answer| answer["answer"].clone())
+    .map_err(|reason| {
+        cross_requests::Refusal::from_reason(&reason)
+            .code
+            .as_str()
+            .to_string()
+    })
+}
+
+/// The cross-node requests (F3): a closed list, each run on the target
+/// only under the target's own grant to the asking node, the answer or
+/// the refusal coming back over the link.
+#[test]
+fn a_linked_node_cancels_a_job_and_answers_a_decision_only_under_the_target_s_grant() {
+    let pc = Node::new("pc-f3");
+    let nas = Node::new("nas-f3");
+    let nas_here = pc.pair(&nas, false);
+    let pc_there = nas.pair(&pc, false);
+    let from_nas = format!("node:{}", nas.vault_id());
+
+    // Offline first: no link up yet.
+    assert_eq!(
+        ask(
+            &pc,
+            &nas_here,
+            cross_requests::JOB_CANCEL,
+            json!({ "id": "x" })
+        )
+        .unwrap_err(),
+        "offline"
+    );
+    let _pc_links = pc.links();
+    let _nas_links = nas.links();
+    assert!(
+        until(SOON, || ask(
+            &pc,
+            &nas_here,
+            cross_requests::GRANTED,
+            json!({})
+        )
+        .is_ok()),
+        "{} {}",
+        pc.service.mesh().status(),
+        nas.service.mesh().status()
+    );
+
+    // A job running on the NAS, cancellable there.
+    let job = Arc::new(
+        nas.jobs
+            .start(helios_core::jobs::Start::new("import-1", "Import 3 photos", "import").total(3)),
+    );
+    let stop = job.clone();
+    job.on_cancel(move || stop.cancelled());
+    let cancel = json!({ "id": "import-1" });
+
+    // Not granted: refused, the job runs on.
+    assert_eq!(
+        ask(&pc, &nas_here, cross_requests::JOB_CANCEL, cancel.clone()).unwrap_err(),
+        "not_granted"
+    );
+    assert!(!job.ended());
+    // The PC granting the NAS on its own side, or claiming a grant in
+    // its input, changes nothing: the NAS reads its own record.
+    nodes::run(
+        &pc.vault,
+        nodes::GRANT_SET,
+        &json!({ "id": nas_here, "requests": [cross_requests::JOB_CANCEL] }),
+    )
+    .unwrap();
+    assert_eq!(
+        ask(
+            &pc,
+            &nas_here,
+            cross_requests::JOB_CANCEL,
+            json!({ "id": "import-1", "grants": { "requests": [cross_requests::JOB_CANCEL] } })
+        )
+        .unwrap_err(),
+        "not_granted"
+    );
+    assert_eq!(
+        ask(&pc, &nas_here, cross_requests::GRANTED, json!({})).unwrap(),
+        json!({ "requests": [] })
+    );
+
+    // The NAS grants the PC the cancel: kept on its record, listed.
+    let granted = nodes::run(
+        &nas.vault,
+        nodes::GRANT_SET,
+        &json!({ "id": pc_there, "requests": [cross_requests::JOB_CANCEL] }),
+    )
+    .unwrap();
+    assert_eq!(
+        granted["grants"]["requests"],
+        json!([cross_requests::JOB_CANCEL])
+    );
+    assert_eq!(granted["grants"]["private"], false);
+    let listed = nodes::run(&nas.vault, nodes::LIST, &json!({})).unwrap();
+    assert!(
+        listed.to_string().contains(cross_requests::JOB_CANCEL),
+        "{listed}"
+    );
+    assert_eq!(
+        ask(&pc, &nas_here, cross_requests::GRANTED, json!({})).unwrap(),
+        json!({ "requests": [cross_requests::JOB_CANCEL] })
+    );
+    // Now the cancel runs on the NAS, and the PC hears it cancelled.
+    assert_eq!(
+        ask(&pc, &nas_here, cross_requests::JOB_CANCEL, cancel.clone()).unwrap()["cancelling"],
+        "import-1"
+    );
+    assert!(job.ended());
+    assert!(pc.wait_for(helios_core::jobs::CANCELLED, &from_nas));
+    // Again: no such running job.
+    assert_eq!(
+        ask(&pc, &nas_here, cross_requests::JOB_CANCEL, cancel).unwrap_err(),
+        "not_found"
+    );
+
+    // A decision waiting on the NAS: refused until granted, answered
+    // once, a second answer refused.
+    nas.decisions.lock().unwrap().insert("bright".into(), false);
+    let answer = json!({ "node": "bright", "values": { "ev": 0.5 } });
+    assert_eq!(
+        ask(
+            &pc,
+            &nas_here,
+            cross_requests::DECISION_ANSWER,
+            answer.clone()
+        )
+        .unwrap_err(),
+        "not_granted"
+    );
+    nodes::run(
+        &nas.vault,
+        nodes::GRANT_SET,
+        &json!({ "id": pc_there,
+                 "requests": [cross_requests::JOB_CANCEL, cross_requests::DECISION_ANSWER] }),
+    )
+    .unwrap();
+    assert_eq!(
+        ask(
+            &pc,
+            &nas_here,
+            cross_requests::DECISION_ANSWER,
+            answer.clone()
+        )
+        .unwrap()["answered"],
+        "bright"
+    );
+    assert_eq!(
+        ask(&pc, &nas_here, cross_requests::DECISION_ANSWER, answer).unwrap_err(),
+        "answered"
+    );
+
+    // Not on the list: refused before it leaves the PC (the NAS's own
+    // refusal is `bus_link`'s unit test).
+    assert_eq!(
+        ask(&pc, &nas_here, "helios.library.delete", json!({})).unwrap_err(),
+        "unknown_request"
+    );
+    assert!(
+        nodes::run(
+            &nas.vault,
+            nodes::GRANT_SET,
+            &json!({ "id": pc_there, "requests": ["helios.library.delete"] }),
+        )
+        .is_err()
+    );
 }

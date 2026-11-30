@@ -99,6 +99,7 @@ use helios_inspect::reach::Reach;
 use helios_vault::{Store, Vault};
 use serde_json::{Value, json};
 
+use crate::cross_requests::{Answerers, Code, Refusal};
 use crate::link::{self, CONTROL_TIMEOUT, Channel, Duplex, LinkState, Peer};
 
 /// How long the pump's read of a link stream waits before it looks for
@@ -361,6 +362,18 @@ pub struct CrossableBus {
     private: Option<PrivateGate>,
     /// The merge and cap of what it sends.
     thinning: Arc<Thinning>,
+    /// The requests of the closed list it answers, and what the asking
+    /// node is granted (read on this node, by the asker's vault id);
+    /// `None`: it answers none.
+    requests: Option<(Answerers, GrantedFn)>,
+}
+
+/// The requests this node grants the node of a vault id, read now.
+pub type GrantedFn = Arc<dyn Fn(&str) -> Vec<String> + Send + Sync>;
+
+/// The [`GrantedFn`] of `vault`: its known nodes' records.
+pub fn granted_fn<S: Store + Send + 'static>(vault: Arc<Vault<S>>) -> GrantedFn {
+    Arc::new(move |vault_id| crate::cross_requests::granted_to(&vault, vault_id))
 }
 
 impl CrossableBus {
@@ -373,7 +386,17 @@ impl CrossableBus {
             kinds: Mutex::new(HashMap::new()),
             private: None,
             thinning: Arc::new(Thinning::default()),
+            requests: None,
         }
+    }
+
+    /// The same view, answering the requests of the closed list that
+    /// `answerers` runs, to a node `granted` says was granted them
+    /// (`crate::cross_requests`).
+    #[must_use]
+    pub fn with_requests(mut self, answerers: Answerers, granted: GrantedFn) -> Self {
+        self.requests = Some((answerers, granted));
+        self
     }
 
     /// The same view, thinning what it sends with `thinning`.
@@ -493,14 +516,29 @@ impl Relay for CrossableBus {
         }
     }
 
-    fn answer(&self, _origin: &Origin, ask: RelayedAsk) -> RelayedAnswer {
-        RelayedAnswer::to(
-            &ask,
-            Answer::refused(format!(
-                "`{}` is not a request a linked node may ask",
-                ask.kind
-            )),
-        )
+    /// A linked node's request: answered only for one of the closed list
+    /// this node granted the asker, the asker being the link's origin
+    /// (`node:<vault id>`, from this node's own record of the peer),
+    /// never something the ask says.
+    fn answer(&self, origin: &Origin, ask: RelayedAsk) -> RelayedAnswer {
+        let vault_id = origin
+            .process
+            .strip_prefix("node:")
+            .filter(|_| origin.agent.is_none())
+            .unwrap_or_default();
+        let answered = match &self.requests {
+            Some((answerers, granted)) => {
+                answerers.answer(&granted(vault_id), &ask.kind, &ask.input)
+            }
+            None => Answerers::default().answer(&[], &ask.kind, &ask.input),
+        };
+        let answer = match answered {
+            Ok(value) => Answer::Done {
+                value: value.to_string(),
+            },
+            Err(refusal) => Answer::refused(refusal.reason()),
+        };
+        RelayedAnswer::to(&ask, answer)
     }
 
     fn add_authority(&self, authority: Authority) {
@@ -1044,6 +1082,9 @@ struct Inbound {
     token: u64,
     vault_id: String,
     thinning: Arc<Thinning>,
+    /// Its bus-bridge end, once made: what a request to that node is
+    /// asked through when this node did not dial it.
+    endpoint: Option<Arc<Endpoint>>,
 }
 
 #[derive(Default)]
@@ -1167,6 +1208,7 @@ impl Mesh {
             token,
             vault_id: vault_id.to_string(),
             thinning,
+            endpoint: None,
         });
         Some(Admitted {
             mesh: self.clone(),
@@ -1198,6 +1240,61 @@ impl Mesh {
             }
         }
         true
+    }
+
+    /// Keeps the bus-bridge end of the inbound link `token`, to ask
+    /// through it.
+    fn attach(&self, token: u64, endpoint: Arc<Endpoint>) {
+        if let Some(inbound) = self.lock().inbound.iter_mut().find(|i| i.token == token) {
+            inbound.endpoint = Some(endpoint);
+        }
+    }
+
+    /// The bus-bridge end of the link up to the node of `vault_id`,
+    /// either way.
+    fn endpoint_to(&self, vault_id: &str) -> Option<Arc<Endpoint>> {
+        let state = self.lock();
+        state
+            .outbound
+            .values()
+            .find(|o| o.vault_id == vault_id && o.link.stats().connected)
+            .map(|o| o.link.endpoint.clone())
+            .or_else(|| {
+                state
+                    .inbound
+                    .iter()
+                    .filter(|i| i.vault_id == vault_id)
+                    .filter_map(|i| i.endpoint.clone())
+                    .find(|e| e.stats().connected)
+            })
+    }
+
+    /// Asks the node of `vault_id` the request `kind` (one of
+    /// `crate::cross_requests::REQUESTS`, or
+    /// `crate::cross_requests::GRANTED`) with `input`, over the link up
+    /// to it either way, waiting at most `deadline`: its answer, or why
+    /// not (the target's refusal comes back with its reason).
+    ///
+    /// # Errors
+    /// Not a request of the list (refused here before it is sent), no
+    /// link up to the node (`offline`), or the target's refusal.
+    pub fn ask(
+        &self,
+        vault_id: &str,
+        kind: &str,
+        input: &Value,
+        deadline: Duration,
+    ) -> Result<Value, Refusal> {
+        if kind != crate::cross_requests::GRANTED && !crate::cross_requests::is_request(kind) {
+            return Err(Refusal::new(
+                Code::Unknown,
+                format!("`{kind}` is not a request a linked node may ask"),
+            ));
+        }
+        let endpoint = self
+            .endpoint_to(vault_id)
+            .ok_or_else(|| Refusal::new(Code::Offline, "no bus link to that node is up"))?;
+        ask_on(&endpoint, kind, input, deadline)
     }
 
     /// Closes every link, both ways, and refuses new ones.
@@ -1346,7 +1443,7 @@ impl<S: Store + Send + 'static> Dial for NodeDial<S> {
 /// in with the origin `node:<vault id>`, this node's go out. Closed when
 /// dropped.
 pub struct NodeBus {
-    endpoint: Endpoint,
+    endpoint: Arc<Endpoint>,
     vault_id: String,
     crossable: Arc<CrossableBus>,
 }
@@ -1380,6 +1477,62 @@ impl NodeBus {
     pub fn endpoint(&self) -> &Endpoint {
         &self.endpoint
     }
+
+    /// Asks the linked node the request `kind` with `input`, waiting at
+    /// most `deadline` ([`Mesh::ask`], over this link).
+    ///
+    /// # Errors
+    /// Offline, or the target's refusal with its reason.
+    pub fn request(&self, kind: &str, input: &Value, deadline: Duration) -> Result<Value, Refusal> {
+        ask_on(&self.endpoint, kind, input, deadline)
+    }
+}
+
+impl Drop for NodeBus {
+    fn drop(&mut self) {
+        self.endpoint.close();
+    }
+}
+
+/// The run that names this process's asks: changes when it starts again.
+fn ask_run() -> u64 {
+    static RUN: std::sync::OnceLock<u64> = std::sync::OnceLock::new();
+    *RUN.get_or_init(|| {
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(1, |d| u64::try_from(d.as_nanos()).unwrap_or(u64::MAX))
+    })
+}
+
+/// Asks `kind` with `input` through `endpoint`, its JSON written as the
+/// ask's text: the answer, or why not.
+fn ask_on(
+    endpoint: &Endpoint,
+    kind: &str,
+    input: &Value,
+    deadline: Duration,
+) -> Result<Value, Refusal> {
+    static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+    let ask = RelayedAsk::new(
+        ask_run(),
+        NEXT.fetch_add(1, Ordering::Relaxed),
+        kind,
+        deadline,
+        input.to_string(),
+        "",
+    );
+    match endpoint.ask(ask).map(|a| a.answer) {
+        None => Err(Refusal::new(
+            Code::Offline,
+            "the node did not answer: the link is down or it was too slow",
+        )),
+        Some(Answer::Done { value }) => Ok(serde_json::from_str(&value).unwrap_or(Value::Null)),
+        Some(Answer::Refused { reason, .. }) => Err(Refusal::from_reason(&reason)),
+        Some(other) => Err(Refusal::new(
+            Code::Unavailable,
+            format!("an answer this node cannot read: {other:?}"),
+        )),
+    }
 }
 
 /// The endpoint linking `bus` to the known node `node`, dialing with
@@ -1391,9 +1544,12 @@ fn dial<S: Store + Send + 'static>(
     mesh: Arc<Mesh>,
     backoff: Backoff,
     first: Option<Piped>,
+    answerers: &Answerers,
 ) -> Result<NodeBus, HandshakeError> {
     let crossable = Arc::new(
-        CrossableBus::new(bus).with_private(private_gate(vault.clone(), target.id.clone())),
+        CrossableBus::new(bus)
+            .with_private(private_gate(vault.clone(), target.id.clone()))
+            .with_requests(answerers.clone(), granted_fn(vault.clone())),
     );
     let endpoint = Endpoint::new(
         crossable.clone() as Arc<dyn Bus>,
@@ -1410,7 +1566,7 @@ fn dial<S: Store + Send + 'static>(
         first: Mutex::new(first),
     });
     Ok(NodeBus {
-        endpoint,
+        endpoint: Arc::new(endpoint),
         vault_id: target.vault_id.clone(),
         crossable,
     })
@@ -1433,7 +1589,15 @@ pub fn connect<S: Store + Send + 'static>(
     let target = Target::of(vault, node)?;
     let first = pipe(target.open()?).map_err(HandshakeError::link)?;
     let mesh = Mesh::new(target.own_vault_id.clone());
-    dial(vault, bus, &target, mesh, Backoff::default(), Some(first))
+    dial(
+        vault,
+        bus,
+        &target,
+        mesh,
+        Backoff::default(),
+        Some(first),
+        &Answerers::default(),
+    )
 }
 
 /// An `Accept` that hands over one connection, then ends.
@@ -1455,6 +1619,9 @@ pub struct Service<S: Store> {
     vault: Arc<Vault<S>>,
     bus: Arc<dyn Bus>,
     mesh: Arc<Mesh>,
+    /// What runs the requests linked nodes may ask here
+    /// (`crate::cross_requests`).
+    answerers: Answerers,
 }
 
 impl<S: Store> Clone for Service<S> {
@@ -1463,8 +1630,24 @@ impl<S: Store> Clone for Service<S> {
             vault: self.vault.clone(),
             bus: self.bus.clone(),
             mesh: self.mesh.clone(),
+            answerers: self.answerers.clone(),
         }
     }
+}
+
+/// The links of each node of this process, by its vault id: what the
+/// command `nodes.request` asks through (`crate::nodes`).
+static MESHES: Mutex<Vec<(String, std::sync::Weak<Mesh>)>> = Mutex::new(Vec::new());
+
+/// The links of the node of vault `own` in this process, while they last.
+pub fn mesh_of(own: &str) -> Option<Arc<Mesh>> {
+    let mut meshes = MESHES.lock().unwrap_or_else(PoisonError::into_inner);
+    meshes.retain(|(_, m)| m.strong_count() > 0);
+    meshes
+        .iter()
+        .rev()
+        .find(|(id, _)| id == own)
+        .and_then(|(_, m)| m.upgrade())
 }
 
 /// The bus channel of `vault`'s node, sharing `bus`'s crossable facts;
@@ -1476,10 +1659,27 @@ pub fn service<S: Store>(vault: Arc<Vault<S>>, bus: Arc<dyn Bus>) -> Service<S> 
         .ok()
         .and_then(|i| i["vault_id"].as_str().map(str::to_string))
         .unwrap_or_default();
+    let mesh = Mesh::new(own.clone());
+    MESHES
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .push((own, Arc::downgrade(&mesh)));
     Service {
         vault,
         bus,
-        mesh: Mesh::new(own),
+        mesh,
+        answerers: Answerers::default(),
+    }
+}
+
+impl<S: Store> Service<S> {
+    /// The same service, answering the requests `answerers` runs, to the
+    /// linked nodes granted them (`crate::cross_requests`); none
+    /// otherwise.
+    #[must_use]
+    pub fn with_requests(mut self, answerers: Answerers) -> Self {
+        self.answerers = answerers;
+        self
     }
 }
 
@@ -1616,6 +1816,7 @@ impl<S: Store + Send + 'static> Service<S> {
                 self.mesh.clone(),
                 backoff,
                 None,
+                &self.answerers,
             ) {
                 Ok(link) => {
                     let mut state = self.mesh.lock();
@@ -1655,7 +1856,7 @@ impl<S: Store + Send + 'static> Service<S> {
     fn answer_from(&self, mut stream: Box<dyn Duplex>, caller: crate::members::Caller<'_>) {
         let thinning = Arc::new(Thinning::default());
         let admit = |from: &str| self.mesh.admit(from, thinning.clone());
-        let (node, vault_id, _admitted) =
+        let (node, vault_id, admitted) =
             match accept_handshake(&self.vault, &mut *stream, caller, admit) {
                 Ok(known) => known,
                 Err(refused) => {
@@ -1672,14 +1873,16 @@ impl<S: Store + Send + 'static> Service<S> {
         };
         let crossable = CrossableBus::new(self.bus.clone())
             .with_private(private_gate(self.vault.clone(), node))
-            .with_thinning(thinning.clone());
+            .with_thinning(thinning.clone())
+            .with_requests(self.answerers.clone(), granted_fn(self.vault.clone()));
         let endpoint = match Endpoint::new(Arc::new(crossable), config(&self.mesh.own, &vault_id)) {
-            Ok(endpoint) => endpoint,
+            Ok(endpoint) => Arc::new(endpoint),
             Err(e) => {
                 log::warn!(target: "helios::node", "bus link: {e}");
                 return;
             }
         };
+        self.mesh.attach(admitted.token, endpoint.clone());
         endpoint.accept(Once(Mutex::new(Some(piped))));
         // The link lives as long as its connection: once up, until it
         // drops; never up, until the handshake's time is out. The node's
@@ -2051,7 +2254,7 @@ mod tests {
             Outbound {
                 vault_id: peer.to_string(),
                 link: Arc::new(NodeBus {
-                    endpoint,
+                    endpoint: Arc::new(endpoint),
                     vault_id: peer.to_string(),
                     crossable,
                 }),
@@ -2092,6 +2295,78 @@ mod tests {
         // A link from a node this node has no link to stays.
         assert!(a.settle("c", true));
         assert!(b.settle("c", true));
+    }
+
+    #[test]
+    fn a_request_is_answered_for_the_link_s_origin_only_and_of_the_closed_list_only() {
+        use crate::cross_requests::{GRANTED, JOB_CANCEL, Refusal};
+        let answerers =
+            Answerers::default().on(JOB_CANCEL, |input| Ok(json!({ "cancelling": input["id"] })));
+        // This node granted the cancel to the node of vault "pc" only.
+        let granted: GrantedFn = Arc::new(|vault_id| {
+            if vault_id == "pc" {
+                vec![JOB_CANCEL.to_string()]
+            } else {
+                Vec::new()
+            }
+        });
+        let view = CrossableBus::new(bus()).with_requests(answerers, granted);
+        let ask = |origin: &Origin, kind: &str, input: &str| match view
+            .answer(
+                origin,
+                RelayedAsk::new(1, 1, kind, Duration::from_secs(1), input, ""),
+            )
+            .answer
+        {
+            Answer::Done { value } => Ok(serde_json::from_str::<Value>(&value).unwrap()),
+            Answer::Refused { reason, .. } => Err(Refusal::from_reason(&reason).code),
+            other => panic!("{other:?}"),
+        };
+        let input = r#"{"id":"import-1"}"#;
+        assert_eq!(
+            ask(&origin("pc"), JOB_CANCEL, input).unwrap()["cancelling"],
+            "import-1"
+        );
+        // Another node, whatever its input claims: the link's origin
+        // decides.
+        let claim = r#"{"id":"import-1","from":"pc","grants":{"requests":["helios.job.cancel"]}}"#;
+        assert_eq!(
+            ask(&origin("laptop"), JOB_CANCEL, claim).unwrap_err(),
+            Code::NotGranted
+        );
+        // An agent's session on the link, or an origin that is not a
+        // node's, is granted nothing.
+        assert_eq!(
+            ask(&origin("pc").agent("bot"), JOB_CANCEL, input).unwrap_err(),
+            Code::NotGranted
+        );
+        assert_eq!(
+            ask(&Origin::process("pc"), JOB_CANCEL, input).unwrap_err(),
+            Code::NotGranted
+        );
+        // Outside the closed list: refused, granted or not.
+        assert_eq!(
+            ask(&origin("pc"), "helios.library.delete", "{}").unwrap_err(),
+            Code::Unknown
+        );
+        assert_eq!(
+            ask(&origin("pc"), GRANTED, "").unwrap(),
+            json!({ "requests": [JOB_CANCEL] })
+        );
+        // A view with no requests answers none.
+        assert_eq!(
+            match CrossableBus::new(bus())
+                .answer(
+                    &origin("pc"),
+                    RelayedAsk::new(1, 2, JOB_CANCEL, Duration::from_secs(1), input, "")
+                )
+                .answer
+            {
+                Answer::Refused { reason, .. } => Refusal::from_reason(&reason).code,
+                other => panic!("{other:?}"),
+            },
+            Code::NotGranted
+        );
     }
 
     #[test]
