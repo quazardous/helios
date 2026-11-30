@@ -384,6 +384,16 @@ fn scans(node: &VaultNode, folder: &Path, every: Option<Duration>, watch: bool) 
         until(Duration::from_secs(30), || scans.status().scans >= 1),
         "the scan at start ended in 30 s"
     );
+    // The files written just before still settling at start are looked
+    // at again once they settle: wait for that too, so the test's own
+    // files are scanned alone.
+    assert!(
+        until(Duration::from_secs(30), || {
+            let s = scans.status();
+            !s.running && s.last.is_some_and(|l| l.settling == 0)
+        }),
+        "the files settling at start imported in 30 s"
+    );
     scans
 }
 
@@ -428,13 +438,14 @@ fn with_watch_and_schedule_off_a_file_waits_for_scan_now() {
     let vault = node.vault().clone();
     let scans = scans(&node, &folder, None, false);
     assert!(!scans.status().watching);
+    let started = scans.status().scans;
 
     let dropped = folder.join("dropped.png");
     tiny(&dropped, 2);
     // Well past the settle: nothing scans on its own.
     std::thread::sleep(Duration::from_secs(2));
     assert!(vault.at_path(&dropped).unwrap().is_none(), "not imported");
-    assert_eq!(scans.status().scans, 1);
+    assert_eq!(scans.status().scans, started);
 
     scans.run(helios_node::folder_scan::NOW).unwrap();
     assert!(
@@ -443,6 +454,57 @@ fn with_watch_and_schedule_off_a_file_waits_for_scan_now() {
             .unwrap()
             .is_some()),
         "imported on library.scan.now"
+    );
+    scans.stop();
+    node.stop();
+}
+
+#[test]
+fn a_file_settling_at_start_is_imported_once_it_settles_without_watch_or_schedule() {
+    let p = Place::new("settling-at-start");
+    let folder = p.0.join("incoming");
+    // Written just before the node starts (a package's smoke test, a
+    // copy that ends as the service starts): still settling at the scan
+    // at start.
+    let fresh = folder.join("fresh.png");
+    tiny(&fresh, 3);
+    let node = node(&p);
+    let vault = node.vault().clone();
+    let mut scanner = Scanner::new(
+        node.importer().clone(),
+        vec![Folder::in_place(&folder)],
+        ScanTerms {
+            every: None,
+            workers: 1,
+            watch: false,
+        },
+    );
+    scanner.settle = Duration::from_secs(3);
+    let scans = FolderScans::start(scanner);
+    assert!(
+        until(Duration::from_secs(30), || scans.status().scans >= 1),
+        "the scan at start ended in 30 s"
+    );
+    let first = scans.status().last.unwrap();
+    assert_eq!(first.settling, 1, "still settling at start: {first:?}");
+    assert_eq!(first.imported, 0, "{first:?}");
+    // No watch, no schedule, no scan asked: the scan at start looks at
+    // it again once it settled, not at the next full scan.
+    assert!(
+        until(Duration::from_secs(30), || vault
+            .at_path(&fresh)
+            .unwrap()
+            .is_some()
+            && !scans.status().running),
+        "the file settling at start imported once it settled"
+    );
+    let last = scans.status().last.unwrap();
+    assert_eq!(last.seen, 1, "only the settled file listed: {last:?}");
+    assert_eq!(last.imported, 1, "{last:?}");
+    assert_eq!(
+        scans.status().scans,
+        2,
+        "one scan at start, one for the file"
     );
     scans.stop();
     node.stop();

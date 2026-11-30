@@ -124,11 +124,29 @@ import = "copy"
 CONFIG
 chown -R helios:helios "$base"
 want=$#
-runuser -u helios -- helios-node --config "$base/node.toml" >"$base/out.log" 2>"$base/err.log" &
+# setpriv execs the node as the helios user, so $pid is the node itself:
+# runuser would stay its parent, forward the SIGTERM and then die of it
+# (exit 143) however cleanly the node stopped.
+setpriv --reuid=helios --regid=helios --init-groups \
+  helios-node --config "$base/node.toml" >"$base/out.log" 2>"$base/err.log" &
 pid=$!
+# The pictures under the library root so far. The node creates the root
+# once it starts: until then find fails, which under pipefail (and set -e)
+# would end this script at once, with no word of why.
+count() {
+  if [ -d "$base/library" ]; then
+    find "$base/library" -type f -iname '*.jpg' | wc -l
+  else
+    echo 0
+  fi
+}
+# On an unexpected exit, say where and show what the node printed.
+trap 'echo "FAIL: line $LINENO, exit $?"; echo "--- the node output"; cat "$base/out.log" "$base/err.log" 2>/dev/null' ERR
+# The pictures were just copied: the node imports a file once it has stood
+# still for its settle window (30 s), so the wait is 90 s.
 imported=0
-for _ in $(seq 1 120); do
-  imported="$(find "$base/library" -type f -iname '*.jpg' 2>/dev/null | wc -l)"
+for _ in $(seq 1 180); do
+  imported="$(count)"
   [ "$imported" -ge "$want" ] && break
   kill -0 "$pid" 2>/dev/null || break
   sleep 0.5
@@ -143,6 +161,7 @@ grep -q '^ready ' "$base/out.log" || fail "the node never said ready"
 [ "$imported" -ge "$want" ] || fail "$imported of $want pictures imported"
 [ "$status" -eq 0 ] || fail "the node exited $status after SIGTERM"
 find "$base/library" -type f -iname '*.jpg' | sed "s|$base/||"
+trap - ERR
 echo "$imported of $want pictures imported, the node stopped cleanly"
 
 echo "== remove"

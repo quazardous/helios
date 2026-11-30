@@ -18,7 +18,8 @@
 //!   exact duplicate the import skipped, or the source of a copy, each
 //!   with its hash and the photo it is (as long as the library holds
 //!   that photo). A file modified in the last
-//!   [`Scanner::settle`] (still being written) waits for the next scan. The
+//!   [`Scanner::settle`] (still being written) is looked at again alone
+//!   once it settles, by any scan (the one at start included). The
 //!   rest is imported by the library's import ([`helios_library::import`]):
 //!   hashed (BLAKE3), an exact duplicate of a photo in the library skipped,
 //!   near-duplicate signals measured.
@@ -706,18 +707,17 @@ impl FolderScans {
                     match next(&s, &w, next_full) {
                         Next::Stop => break,
                         Next::Full => {
-                            s.scan();
+                            let (_, settling) = s.run(None);
                             next_full = every.map(|e| Instant::now() + e);
+                            // Still being written (a file dropped just
+                            // before the node started, or during the
+                            // scan): looked at again once they settle,
+                            // not at the next full scan hours later.
+                            settle_later(&w.0, settling);
                         }
                         Next::Paths(paths) => {
                             let (_, settling) = s.scan_paths(&paths);
-                            // Still being written: looked at again once
-                            // they settle.
-                            let now = Instant::now();
-                            let mut state = lock(&w.0);
-                            for p in settling {
-                                state.touched.insert(p, now);
-                            }
+                            settle_later(&w.0, settling);
                         }
                     }
                 }
@@ -767,6 +767,19 @@ impl FolderScans {
         if let Some(thread) = lock(&self.thread).take() {
             let _ = thread.join();
         }
+    }
+}
+
+/// The files a scan found still being written, looked at again alone once
+/// they settle: with the watch on or off, and whatever the schedule.
+fn settle_later(wake: &Mutex<Wake>, settling: Vec<PathBuf>) {
+    if settling.is_empty() {
+        return;
+    }
+    let now = Instant::now();
+    let mut state = lock(wake);
+    for p in settling {
+        state.touched.insert(p, now);
     }
 }
 
