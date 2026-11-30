@@ -862,9 +862,20 @@ disk, and the backups go on a mirrored volume mounted at `/backup`.
    sudo firewall-cmd --permanent --add-port=7879/tcp && sudo firewall-cmd --reload
    ```
 
-4. Add the node from the desktop, in Storage, Nodes, "Add a node". When
-   the node knows the `enrol` command, the script's last line says how to
-   write its enrolment file and open it on the PC.
+4. Write the node's enrolment file on the NAS: the script's last line
+   says how (`helios-node --vault /data/helios/library/library.helios
+   enrol --out /data/helios/library/node.enrol`, or
+   `nodes.enrolment.create` on the running node). Bring it to the PC.
+   In Helios, open File › Add a node… (or Settings › Storage › Nodes,
+   "Add a node…"), choose the file or drop it on any Helios window,
+   check the node's name, addresses and certificate fingerprint against
+   what the NAS printed, then click Add. The node is added in the
+   background and appears in the Nodes list; a refusal (the file
+   expired or was used already, the certificate does not match, the
+   node belongs to another library) is shown there with its reason.
+   When the file was not in the temp folder, the page offers to delete
+   it. From a terminal instead: `helios run nodes.add --vault
+   library.db --json '{"enrol": "node.enrol"}'`.
 
 To change the setup later, run `sudo helios-node-setup` again with only
 the flags that change. A value you leave out keeps its current setting.

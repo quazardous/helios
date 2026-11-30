@@ -4,8 +4,9 @@
 //! commands of [`crate::admin`].
 
 use egui_pop::api::admin::model::Field;
+use egui_pop::api::admin::model::hooks::{Hook, Problem};
 use egui_pop::api::admin::model::{
-    Action, Clauses as _, Confirmation, FieldKind, Records, RowField, SectionBuilder, Status,
+    Action, Clauses as _, Confirmation, FieldKind, Records, RowField, SectionBuilder, Status, Tone,
     Wizard,
 };
 use helios_core::Message;
@@ -387,4 +388,156 @@ pub fn strategy_section(s: &mut SectionBuilder<'_>, t: &dyn Fn(Message) -> Strin
             )))
             .args(json!({ "id": BACKUP_WIZARD })),
     );
+}
+
+/// The "Add a node" form's id: a full page of the Settings app, opened
+/// by `storage.nodes.add` (the desktop's) or "Add a node…" on Storage ›
+/// Nodes.
+pub const ADD_NODE_WIZARD: &str = "storage.nodes.add";
+
+/// The `validate` hook of the form's enrolment file field.
+pub const CHECK_ENROL: &str = "storage.nodes.enrolFile.check";
+
+/// The draft key holding the enrolment file's path.
+pub const ENROL_KEY: &str = "enrol";
+
+/// Storage › Nodes: the other nodes the library knows (`storage.nodes`),
+/// each with its state, toned (online, or offline since a day) and
+/// whether it listens; how the last add ended, with its reason when the
+/// node refused, and the enrolment file left to delete; "Add a node…".
+pub fn nodes_section(s: &mut SectionBuilder<'_>, t: &dyn Fn(Message) -> String) {
+    use crate::nodes::{DELETE_FILE, NODES};
+    s.description(&t(Message::new(
+        "gui-nodes-intro",
+        "Other computers running Helios, such as a NAS, that keep or back up the library's photos.",
+    )));
+    s.list(
+        Records::command("added", "", NODES, "/added", "state")
+            .titles("text", Some("leftText"))
+            .tone("tone")
+            .row_action(
+                Action::command(DELETE_FILE)
+                    .title(&t(Message::new(
+                        "gui-nodes-delete-file",
+                        "Delete the enrolment file",
+                    )))
+                    .args(json!({ "path": "${row.left}" }))
+                    .when("row.left")
+                    .confirmation(Confirmation::new(
+                        &t(Message::new(
+                            "gui-nodes-delete-file-title",
+                            "Delete the enrolment file?",
+                        )),
+                        &t(Message::new(
+                            "gui-nodes-delete-file-explain",
+                            "The node is added: the file can add no other computer, and deleting it leaves nothing behind.",
+                        )),
+                        &t(Message::new("gui-nodes-delete-file-verb", "Delete")),
+                    )),
+            )
+            .refresh("storage.*"),
+    );
+    s.table(
+        Records::command("nodes", "", NODES, "/nodes", "id")
+            .column("name", &t(Message::new("gui-nodes-name", "Name")))
+            .column("stateText", &t(Message::new("gui-nodes-state", "State")))
+            .column(
+                "listenText",
+                &t(Message::new("gui-nodes-listen", "Listen role")),
+            )
+            .tone("tone")
+            .empty(
+                &t(Message::new(
+                    "gui-nodes-none",
+                    "No other node known yet: add one with its enrolment file.",
+                )),
+                None,
+            )
+            .refresh("storage.*"),
+    );
+    s.action(
+        Action::command(egui_pop::api::admin::CMD_WIZARD_OPEN.as_str())
+            .title(&t(Message::new("gui-nodes-add-open", "Add a node…")))
+            .args(json!({ "id": ADD_NODE_WIZARD }))
+            .primary(),
+    );
+}
+
+/// The "Add a node" form: the enrolment file (chosen, or dropped on
+/// Helios), checked as it is chosen ([`CHECK_ENROL`]: expired, an
+/// unknown version, not one), then what it says of the node (its name,
+/// addresses and short fingerprint, never its token); Add runs
+/// `storage.nodes.addEnrolled`, off the interface's thread.
+pub fn add_node_wizard(t: &dyn Fn(Message) -> String) -> Wizard {
+    use crate::nodes::{ADD_ENROLLED, ENROL_FILE, EXTENSION};
+    Wizard::new(
+        ADD_NODE_WIZARD,
+        &t(Message::new("gui-nodes-add", "Add a node")),
+        ADD_ENROLLED,
+    )
+    .description(&t(Message::new(
+        "gui-nodes-add-about",
+        "On the node, helios-node enrol writes an enrolment file: bring it to this computer, then choose it here or drop it on Helios.",
+    )))
+    .step(
+        "file",
+        &t(Message::new("gui-nodes-add-step-file", "Enrolment file")),
+        |s| {
+            s.field(
+                Field::draft(
+                    ADD_NODE_WIZARD,
+                    ENROL_KEY,
+                    &t(Message::new("gui-nodes-add-file", "Enrolment file")),
+                    FieldKind::Path,
+                )
+                .open_file(&[EXTENSION])
+                .required()
+                .validate(CHECK_ENROL)
+                .help(&t(Message::new(
+                    "gui-nodes-add-file-help",
+                    "A .enrol file, valid for a day by default and for one computer",
+                ))),
+            );
+        },
+    )
+    .step(
+        "node",
+        &t(Message::new("gui-nodes-add-step-node", "Node")),
+        |s| {
+            s.description(&t(Message::new(
+                "gui-nodes-add-node-about",
+                "Check that the certificate is the one the node printed: Helios sends nothing to another.",
+            )))
+            .list(
+                Records::command("enrolment", "", ENROL_FILE, "/file", "path")
+                    .args(json!({ ENROL_KEY: format!("${{{ENROL_KEY}}}") }))
+                    .titles("name", Some("detail")),
+            );
+        },
+    )
+    .args(json!({ ENROL_KEY: format!("${{{ENROL_KEY}}}") }))
+    .verb(&t(Message::new("gui-nodes-add-verb", "Add")))
+}
+
+/// [`CHECK_ENROL`]: an enrolment file that cannot add a node is a
+/// problem said under the field (expired, an unknown version, not one).
+pub fn check_enrol(t: impl Fn(Message) -> String + Send + Sync + 'static) -> Hook {
+    Hook::Validate(Box::new(move |values| {
+        let path = values
+            .get(ENROL_KEY)
+            .and_then(Json::as_str)
+            .unwrap_or("")
+            .trim();
+        if path.is_empty() {
+            return Vec::new();
+        }
+        match crate::nodes::read_enrolment(std::path::Path::new(path)) {
+            Ok(_) => Vec::new(),
+            Err(m) => vec![Problem {
+                field: ENROL_KEY.to_owned(),
+                tone: Tone::Danger,
+                message: t(m),
+            }],
+        }
+    }))
 }

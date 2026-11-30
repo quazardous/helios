@@ -1,0 +1,427 @@
+//! Storage › Nodes: the other nodes the library knows, and adding one
+//! with its enrolment file (`docs/protocol.md`, "Enrolling with a
+//! one-time file"), as commands the Settings app's page and its "Add a
+//! node" form read and run, and agents too.
+//!
+//! - `storage.nodes` (read-only): the known nodes as rows (`/nodes`):
+//!   their name, their state (online, or offline since a day) with its
+//!   tone, whether they listen; and the last add's outcome (`/added`).
+//! - `storage.nodes.enrolFile` (read-only, `{"enrol": PATH}`): what an
+//!   enrolment file says, for the form: the node's name, its addresses,
+//!   a short fingerprint, when it expires. The token is never read out:
+//!   it is only checked to be there.
+//! - `storage.nodes.addEnrolled` (`{"enrol": PATH}`): adds the node
+//!   (`nodes.add {enrol}`) off the interface's thread; `storage.nodes`
+//!   says how it ended, with the node's refusal as its reason.
+//! - `storage.nodes.deleteFile` (`{"path"}`): deletes the enrolment file
+//!   the last add left outside the temp folder (`file.left`), that one
+//!   only.
+
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::time::{SystemTime, UNIX_EPOCH};
+
+use helios_core::Message;
+use helios_shell::commands::CommandSpec;
+use serde_json::{Value, json};
+
+use crate::admin::{Handler, Register};
+use crate::link::{Added, StorageLink};
+use crate::page::day_of;
+
+/// Lists the known nodes and the last add's outcome (read-only).
+pub const NODES: &str = "storage.nodes";
+
+/// What an enrolment file says (read-only).
+pub const ENROL_FILE: &str = "storage.nodes.enrolFile";
+
+/// Adds a node with its enrolment file.
+pub const ADD_ENROLLED: &str = "storage.nodes.addEnrolled";
+
+/// Deletes the enrolment file the last add left.
+pub const DELETE_FILE: &str = "storage.nodes.deleteFile";
+
+/// The enrolment file's format, as `helios_node_core::enrol` writes it.
+const FILE_FORMAT: &str = "helios-enrolment";
+
+/// The format version read here.
+const FILE_VERSION: u64 = 1;
+
+/// The extension an enrolment file is written with.
+pub const EXTENSION: &str = "enrol";
+
+/// What an enrolment file says, the token left out.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Enrolment {
+    pub name: String,
+    pub addresses: Vec<String>,
+    /// The certificate's SHA-256, in hex.
+    pub fingerprint: String,
+    /// When it expires, in milliseconds since the epoch.
+    pub expires_at: u64,
+}
+
+impl Enrolment {
+    /// The fingerprint's first 16 digits, in groups of four: enough to
+    /// compare with what the node printed.
+    pub fn short_fingerprint(&self) -> String {
+        self.fingerprint
+            .chars()
+            .take(16)
+            .collect::<Vec<_>>()
+            .chunks(4)
+            .map(|c| c.iter().collect::<String>())
+            .collect::<Vec<_>>()
+            .join(" ")
+    }
+}
+
+fn now_ms() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX))
+}
+
+/// Reads the enrolment file at `path`: what it says, or why it cannot
+/// add a node (not readable, not an enrolment file, a format version
+/// unknown here, expired, incomplete). The token is checked to be there
+/// and dropped.
+///
+/// # Errors
+/// Why the file cannot add a node, in words for the person.
+pub fn read_enrolment(path: &Path) -> Result<Enrolment, Message> {
+    let text = std::fs::read_to_string(path).map_err(|e| {
+        Message::new(
+            "gui-nodes-file-unreadable",
+            "This file cannot be read: { $error }",
+        )
+        .with("error", e.to_string())
+    })?;
+    let not_one = || {
+        Message::new(
+            "gui-nodes-file-not-enrolment",
+            "This is not an enrolment file: make one on the node with helios-node enrol",
+        )
+    };
+    let file: Value = serde_json::from_str(&text).map_err(|_| not_one())?;
+    if file["format"] != FILE_FORMAT {
+        return Err(not_one());
+    }
+    let version = file["version"].as_u64().unwrap_or(0);
+    if version != FILE_VERSION {
+        return Err(Message::new(
+            "gui-nodes-file-version",
+            "This enrolment file's format version { $version } is unknown to this Helios: update Helios, or make the file with the same version",
+        )
+        .with("version", version));
+    }
+    let expires_at = file["expires_at"].as_u64().unwrap_or(0);
+    if expires_at <= now_ms() {
+        return Err(Message::new(
+            "gui-nodes-file-expired",
+            "This enrolment file expired: make a new one on the node",
+        ));
+    }
+    let text_of = |key: &str| file[key].as_str().unwrap_or_default().to_string();
+    let fingerprint = text_of("fingerprint");
+    if text_of("token").is_empty() || fingerprint.len() != 64 || text_of("vault_id").is_empty() {
+        return Err(Message::new(
+            "gui-nodes-file-incomplete",
+            "This enrolment file is incomplete: make a new one on the node",
+        ));
+    }
+    Ok(Enrolment {
+        name: text_of("name"),
+        addresses: file["addresses"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(Value::as_str)
+            .map(String::from)
+            .collect(),
+        fingerprint,
+        expires_at,
+    })
+}
+
+/// A known node's row: `id`, `name`, `reach`, `state` (as `nodes.list`
+/// keeps it), `online`, `stateText` (online, or offline since a day, or
+/// asleep), `tone` (`success` online, none otherwise), `listen` and
+/// `listenText`.
+pub fn node_row(t: &dyn Fn(Message) -> String, node: &Value) -> Value {
+    let id = node["id"].as_str().unwrap_or_default();
+    let state = node["state"].as_str().unwrap_or("offline");
+    let online = state == "online";
+    let since = node["last_seen"].as_u64().map(|ms| day_of(ms / 1000));
+    let state_text = match (state, since) {
+        ("online", _) => t(Message::new("gui-nodes-online", "Online")),
+        ("asleep", Some(day)) => {
+            t(Message::new("gui-nodes-asleep", "Asleep since { $day }").with("day", day))
+        }
+        ("refused", _) => t(Message::new(
+            "gui-nodes-refused",
+            "Refused the link: it may have been set up again",
+        )),
+        (_, Some(day)) => {
+            t(Message::new("gui-nodes-offline", "Offline since { $day }").with("day", day))
+        }
+        (_, None) => t(Message::new("gui-nodes-never", "Not reached yet")),
+    };
+    let listen = node["listen"] == true;
+    json!({
+        "id": id,
+        "name": node["name"].as_str().filter(|n| !n.is_empty()).unwrap_or(id),
+        "reach": node["reach"],
+        "state": state,
+        "online": online,
+        "stateText": state_text,
+        "tone": if online { json!("success") } else { Value::Null },
+        "listen": listen,
+        "listenText": if listen {
+            t(Message::new("gui-nodes-listens", "Listens"))
+        } else {
+            String::new()
+        },
+    })
+}
+
+/// The last add's outcome as one row (`/added`): `state` (`running`,
+/// `added`, `refused`), `text` and `tone`, and `left` (the enrolment
+/// file kept outside the temp folder, to offer deleting it).
+fn added_rows(t: &dyn Fn(Message) -> String, added: Option<&Added>) -> Value {
+    let Some(added) = added else {
+        return json!([]);
+    };
+    let row = match added {
+        Added::Running { name } => json!({
+            "state": "running",
+            "text": t(Message::new("gui-nodes-adding", "Adding { $node }…").with("node", name.clone())),
+            "tone": "info",
+            "left": Value::Null,
+        }),
+        Added::Done { answer } => {
+            let name = answer["name"].as_str().unwrap_or_default().to_string();
+            let left = answer["file"]["left"].as_str().map(String::from);
+            json!({
+                "state": "added",
+                "text": t(Message::new("gui-nodes-added", "{ $node } added").with("node", name)),
+                "tone": "success",
+                "left": left,
+                "leftText": left.as_ref().map(|l| t(Message::new(
+                    "gui-nodes-file-left",
+                    "The enrolment file is still at { $path }: it is of no more use",
+                ).with("path", l.clone()))),
+            })
+        }
+        Added::Refused { name, reason } => json!({
+            "state": "refused",
+            "text": t(Message::new("gui-nodes-add-refused", "{ $node } was not added: { $reason }")
+                .with("node", name.clone())
+                .with("reason", reason.clone())),
+            "tone": "danger",
+            "left": Value::Null,
+        }),
+    };
+    json!([row])
+}
+
+/// The enrolment file named in `args` (`enrol`).
+fn enrol_path(args: &Value) -> Result<PathBuf, String> {
+    args["enrol"]
+        .as_str()
+        .map(str::trim)
+        .filter(|p| !p.is_empty())
+        .map(PathBuf::from)
+        .ok_or_else(|| "`enrol`: the enrolment file's path".to_string())
+}
+
+/// Registers the Nodes commands over `link` through `register`.
+pub fn register_commands(
+    register: &mut Register<'_>,
+    link: &Arc<dyn StorageLink>,
+    texts: &egui_pop::i18n::I18n,
+) {
+    let (l, i18n) = (link.clone(), texts.clone());
+    let nodes: Handler = Box::new(move |_, _| {
+        let t = |m: Message| helios_i18n::message(&i18n, &m);
+        let rows: Vec<Value> = l.nodes()?.iter().map(|n| node_row(&t, n)).collect();
+        let online = rows.iter().filter(|r| r["online"] == true).count();
+        Ok(json!({
+            "nodes": rows,
+            "online": online,
+            "added": added_rows(&t, l.added().as_ref()),
+        }))
+    });
+    let i18n = texts.clone();
+    let enrol_file: Handler = Box::new(move |args, _| {
+        let t = |m: Message| helios_i18n::message(&i18n, &m);
+        let path = enrol_path(args)?;
+        let e = read_enrolment(&path).map_err(|m| t(m))?;
+        let expires = day_of(e.expires_at / 1000);
+        Ok(json!({
+            "file": [{
+                "path": path.display().to_string(),
+                "name": e.name,
+                "addresses": e.addresses.join(", "),
+                "fingerprint": e.short_fingerprint(),
+                "expires": expires,
+                "detail": t(Message::new(
+                    "gui-nodes-file-detail",
+                    "{ $addresses } · certificate { $fingerprint } · valid until { $day }",
+                )
+                .with("addresses", e.addresses.join(", "))
+                .with("fingerprint", e.short_fingerprint())
+                .with("day", expires)),
+            }],
+        }))
+    });
+    let (l, i18n) = (link.clone(), texts.clone());
+    let add: Handler = Box::new(move |args, _| {
+        let t = |m: Message| helios_i18n::message(&i18n, &m);
+        let path = enrol_path(args)?;
+        let e = read_enrolment(&path).map_err(|m| t(m))?;
+        l.add_node(&path, &e.name)?;
+        Ok(json!({ "adding": e.name }))
+    });
+    let l = link.clone();
+    let delete: Handler = Box::new(move |args, _| {
+        let path = args["path"].as_str().ok_or("`path`: the file to delete")?;
+        let left = match l.added() {
+            Some(Added::Done { answer }) => answer["file"]["left"].as_str().map(String::from),
+            _ => None,
+        };
+        if left.as_deref() != Some(path) {
+            return Err(format!(
+                "{path} is not the enrolment file the last add left"
+            ));
+        }
+        std::fs::remove_file(path).map_err(|e| format!("{path}: {e}"))?;
+        l.forget_left();
+        Ok(json!({ "deleted": path }))
+    });
+    for r in [
+        register(
+            CommandSpec::new(
+                NODES,
+                "List the nodes the library knows: name, state (online, or offline since a day), listen role; and how the last add ended",
+                "Library",
+            )
+            .read_only(),
+            nodes,
+        ),
+        register(
+            CommandSpec::new(
+                ENROL_FILE,
+                "Read an enrolment file (`enrol`: its path): the node's name, addresses, a short certificate fingerprint and its expiry; never its token",
+                "Library",
+            )
+            .read_only(),
+            enrol_file,
+        ),
+        register(
+            CommandSpec::new(
+                ADD_ENROLLED,
+                "Add the node an enrolment file names (`enrol`: its path), off the interface's thread; storage.nodes says how it ended",
+                "Library",
+            ),
+            add,
+        ),
+        register(
+            CommandSpec::new(
+                DELETE_FILE,
+                "Delete the enrolment file the last add left outside the temp folder (`path`)",
+                "Library",
+            ),
+            delete,
+        ),
+    ] {
+        if let Err(e) = r {
+            log::warn!("the Nodes page's commands: {e}");
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn english(m: Message) -> String {
+        helios_i18n::message(&helios_i18n::I18n::new("en"), &m)
+    }
+
+    fn write(dir: &Path, name: &str, doc: &Value) -> PathBuf {
+        let path = dir.join(name);
+        std::fs::write(&path, doc.to_string()).unwrap();
+        path
+    }
+
+    fn file(expires_at: u64, version: u64) -> Value {
+        json!({
+            "format": FILE_FORMAT,
+            "version": version,
+            "name": "NAS",
+            "vault_id": "v-nas",
+            "addresses": ["tls://nas.local:7443"],
+            "fingerprint": "ab".repeat(32),
+            "token": "secret-token-never-shown",
+            "expires_at": expires_at,
+            "uses": 1,
+        })
+    }
+
+    fn dir(name: &str) -> PathBuf {
+        let d = std::env::temp_dir().join(format!("helios-nodes-{name}-{}", std::process::id()));
+        std::fs::create_dir_all(&d).unwrap();
+        d
+    }
+
+    #[test]
+    fn a_file_reads_as_its_node_never_its_token() {
+        let d = dir("read");
+        let path = write(&d, "nas.enrol", &file(now_ms() + 3_600_000, 1));
+        let e = read_enrolment(&path).unwrap();
+        assert_eq!(e.name, "NAS");
+        assert_eq!(e.addresses, ["tls://nas.local:7443"]);
+        assert_eq!(e.short_fingerprint(), "abab abab abab abab");
+        assert!(!format!("{e:?}").contains("secret-token"));
+        let _ = std::fs::remove_dir_all(d);
+    }
+
+    #[test]
+    fn each_bad_file_says_why() {
+        let d = dir("bad");
+        let expired = write(&d, "old.enrol", &file(1, 1));
+        let newer = write(&d, "new.enrol", &file(now_ms() + 3_600_000, 2));
+        let other = write(&d, "other.enrol", &json!({ "format": "x" }));
+        let said = |p: &Path| english(read_enrolment(p).unwrap_err());
+        assert!(said(&expired).contains("expired"), "{}", said(&expired));
+        assert!(said(&newer).contains("version 2"), "{}", said(&newer));
+        assert!(said(&other).contains("not an enrolment file"));
+        assert!(said(&d.join("none.enrol")).contains("cannot be read"));
+        let _ = std::fs::remove_dir_all(d);
+    }
+
+    #[test]
+    fn a_node_row_says_its_state_and_role() {
+        let on = node_row(
+            &english,
+            &json!({ "id": "node-1", "name": "NAS", "state": "online", "listen": true }),
+        );
+        assert_eq!(on["stateText"], "Online");
+        assert_eq!(on["tone"], "success");
+        assert_eq!(on["listenText"], "Listens");
+        let off = node_row(
+            &english,
+            &json!({ "id": "node-2", "state": "offline", "last_seen": 86_400_000u64 }),
+        );
+        assert_eq!(off["name"], "node-2");
+        assert!(
+            off["stateText"]
+                .as_str()
+                .unwrap()
+                .starts_with("Offline since 19"),
+            "{off}"
+        );
+        assert_eq!(off["tone"], Value::Null);
+    }
+}

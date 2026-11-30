@@ -256,6 +256,9 @@ command-library-importWindow =
 command-library-storage =
     .title = Stockage… (`volume` : le volume à marquer et à faire défiler jusqu’à lui)
 
+command-storage-nodes-add =
+    .title = Ajouter un nœud… (`enrol` : le fichier d’inscription, rempli)
+
 command-library-filter-switch =
     .title = Afficher les filtres récents et épinglés et les albums dynamiques, pour en appliquer un à la bibliothèque
 

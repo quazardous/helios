@@ -567,6 +567,7 @@ pub fn title(path: &str) -> Message {
             Message::new("gui-settings-automatic-imports", "Automatic imports")
         }
         "storage/volumes" => Message::new("gui-settings-volumes", "Volumes"),
+        "storage/nodes" => Message::new("gui-settings-nodes", "Nodes"),
         "storage/caches" => Message::new("gui-settings-caches", "Caches"),
         "storage/catalogue" => Message::new("gui-settings-catalogue", "Catalogue"),
         "hardware/workers" => Message::new("gui-settings-workers", "Workers"),
@@ -610,6 +611,9 @@ pub fn manifest(
         .quick(QUICK);
     m = m.section("storage/volumes", &tt("storage/volumes"), |s| {
         helios_storage_ui::settings::volumes_section(s, t, crate::shell::FORGET_VOLUME);
+    });
+    m = m.section("storage/nodes", &tt("storage/nodes"), |s| {
+        helios_storage_ui::settings::nodes_section(s, t);
     });
     for (path, keys) in PLACES {
         m = m.section(path, &tt(path), |s| {
@@ -701,6 +705,7 @@ pub fn manifest(
         crate::reset::section(s, t);
     })
     .wizard(helios_storage_ui::settings::backup_wizard(t))
+    .wizard(helios_storage_ui::settings::add_node_wizard(t))
     .wizard(crate::reset::wizard(t))
     .wizard(crate::forget::wizard(t))
     .wizard(init_wizard(&helios_node_core::init::registry(), t));
@@ -1406,6 +1411,14 @@ impl Plugin for BridgePlugin {
         admin.hook(
             crate::shell::init_wizard::CHECK_FOLDER,
             check_library_folder(move |m| match &words {
+                Some(i) => helios_i18n::message(i, &m),
+                None => m.english,
+            }),
+        );
+        let words = self.i18n.clone();
+        admin.hook(
+            helios_storage_ui::settings::CHECK_ENROL,
+            helios_storage_ui::settings::check_enrol(move |m| match &words {
                 Some(i) => helios_i18n::message(i, &m),
                 None => m.english,
             }),

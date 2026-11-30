@@ -103,17 +103,29 @@ impl Feature for Storage {
             .section("storage/volumes", "Volumes", |s| {
                 settings::volumes_section(s, t, "library.forgetVolume");
             })
+            .section("storage/nodes", "Nodes", |s| {
+                settings::nodes_section(s, t);
+            })
             .section("backup/strategy", "Strategy", |s| {
                 settings::strategy_section(s, t);
             })
             .wizard(settings::backup_wizard(t))
+            .wizard(settings::add_node_wizard(t))
     }
 
     fn reads(&self) -> ReadPolicies {
         helios_storage_ui::READ_POLICIES
     }
 
-    fn connect(&mut self, _app: &AppHandle, bus: &dyn ContractBus) {
+    fn connect(&mut self, app: &AppHandle, bus: &dyn ContractBus) {
+        if let Some(admin) = app.service(&egui_pop::api::admin::ADMIN) {
+            admin.hook(
+                settings::CHECK_ENROL,
+                settings::check_enrol(|m: Message| {
+                    helios_i18n::message(&helios_i18n::I18n::new("en"), &m)
+                }),
+            );
+        }
         helios_storage_ui::read::declare(bus);
         helios_storage_ui::backup_end::declare(bus);
         self.page.attach_link(self.link.clone(), bus);
@@ -656,4 +668,228 @@ fn within(what: &str, took: Duration, budget: Duration) {
     } else {
         panic!("{message}");
     }
+}
+
+// --- Storage › Nodes ---------------------------------------------------
+
+/// Milliseconds since the epoch.
+fn now_ms() -> u64 {
+    u64::try_from(
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_millis(),
+    )
+    .unwrap()
+}
+
+/// An enrolment file for a node named NAS at `address`, expiring at
+/// `expires_at`, written at `path`.
+fn enrolment_file(path: &Path, address: &str, expires_at: u64) {
+    std::fs::write(
+        path,
+        json!({
+            "format": "helios-enrolment",
+            "version": 1,
+            "name": "NAS",
+            "vault_id": "v-nas",
+            "addresses": [address],
+            "fingerprint": "ab".repeat(32),
+            "token": "a-secret-token-never-shown",
+            "expires_at": expires_at,
+            "uses": 1,
+        })
+        .to_string(),
+    )
+    .unwrap();
+}
+
+/// The draft of the wizard running, as its commands answer it.
+fn wizard(h: &mut H<'_>, id: &str, args: serde_json::Value) -> Result<serde_json::Value, String> {
+    let out = run(h, id, args);
+    settle_reads(h);
+    out
+}
+
+/// The nodes the library knows are listed with their state in words and
+/// tone (online; offline since a day) and their listen role.
+#[test]
+fn the_nodes_list_says_each_state_and_role() {
+    let (world, mut h) = World::new("nodes-list", vec2(1600.0, 900.0));
+    let node = |name: &str, state: &str, listen: bool| {
+        json!({
+            "format": helios_node_core::nodes::FORMAT,
+            "name": name,
+            "reach": "tls://192.0.2.1:7443",
+            "vault_id": format!("v-{name}"),
+            "state": state,
+            "last_seen": FIRST * 1000,
+            "listen": listen,
+            "supports": [],
+        })
+    };
+    world
+        .vault
+        .set_known_node("node-nas", Some(&node("NAS", "online", true)))
+        .unwrap();
+    world
+        .vault
+        .set_known_node("node-attic", Some(&node("Attic", "offline", false)))
+        .unwrap();
+    world.link.refresh();
+    world.settle(&mut h);
+    run(&mut h, "admin.open", json!({ "path": "storage/nodes" })).unwrap();
+    until(&mut h, "both nodes", |h| {
+        h.query_by_label("NAS").is_some() && h.query_by_label("Attic").is_some()
+    });
+    settle_reads(&mut h);
+    assert!(h.query_by_label("Online").is_some(), "the NAS is online");
+    assert!(h.query_by_label("Listens").is_some(), "the NAS listens");
+    assert!(
+        h.query_by_label_contains("Offline since 1970-01-1")
+            .is_some(),
+        "the attic is offline since its last day seen"
+    );
+    assert!(h.query_by_label("Add a node…").is_some());
+}
+
+/// The form reads the file as it is chosen: a bad one is refused under
+/// the field with its reason; a good one shows the node's name,
+/// addresses and short fingerprint, never its token. Add runs off the
+/// frame, and the node's refusal (here: nothing answers) is said on
+/// Storage › Nodes with its reason.
+#[test]
+fn the_add_form_shows_the_file_then_the_refusal_with_its_reason() {
+    let (world, mut h) = World::new("nodes-refused", vec2(1600.0, 900.0));
+    let expired = world.dir.join("old.enrol");
+    enrolment_file(&expired, "tls://127.0.0.1:1", 1);
+    let fresh = world.dir.join("nas.enrol");
+    enrolment_file(&fresh, "tls://127.0.0.1:1", now_ms() + 3_600_000);
+    run(&mut h, "admin.open", json!({ "path": "storage/nodes" })).unwrap();
+    settle_reads(&mut h);
+    wizard(
+        &mut h,
+        "admin.wizard.open",
+        json!({ "id": settings::ADD_NODE_WIZARD, "values": { "enrol": expired.to_string_lossy() } }),
+    )
+    .unwrap();
+    assert!(
+        h.query_all_by_label("Enrolment file").next().is_some(),
+        "the form fills the page"
+    );
+    let refused = wizard(&mut h, "admin.wizard.next", json!({}));
+    assert!(refused.is_err(), "an expired file goes no further");
+    until(&mut h, "the reason under the field", |h| {
+        h.query_all_by_label_contains("This enrolment file expired")
+            .next()
+            .is_some()
+    });
+    wizard(
+        &mut h,
+        "admin.wizard.set",
+        json!({ "key": "enrol", "value": fresh.to_string_lossy() }),
+    )
+    .unwrap();
+    wizard(&mut h, "admin.wizard.next", json!({})).unwrap();
+    until(&mut h, "the node the file names", |h| {
+        h.query_all_by_label("NAS").next().is_some()
+            && h.query_all_by_label_contains("certificate abab abab abab abab")
+                .next()
+                .is_some()
+            && h.query_all_by_label_contains("tls://127.0.0.1:1")
+                .next()
+                .is_some()
+    });
+    assert!(
+        h.query_all_by_label_contains("a-secret-token")
+            .next()
+            .is_none(),
+        "the token is never shown"
+    );
+    wizard(&mut h, "admin.wizard.finish", json!({})).unwrap();
+    assert!(world.link.settle(Duration::from_secs(20)), "the add ends");
+    until(&mut h, "the refusal, with its reason", |h| {
+        h.query_all_by_label_contains("NAS was not added: cannot enrol with NAS")
+            .next()
+            .is_some()
+    });
+    assert!(
+        h.query_all_by_label_contains("a-secret-token")
+            .next()
+            .is_none(),
+        "nor in the refusal"
+    );
+}
+
+/// A listening node writes its enrolment file; the PC adds it through
+/// the form: the node shows in the list, and the file, kept outside the
+/// temp folder, is offered for deletion, which deletes it.
+#[cfg(unix)]
+#[test]
+fn a_node_added_through_the_form_shows_in_the_list() {
+    use helios_node_core::{enrol, nodes, objects, tls};
+    let (world, mut h) = World::new("nodes-added", vec2(1600.0, 900.0));
+    let nas = Arc::new(Vault::new(helios_vault::MemoryStore::default()));
+    let service = objects::service(
+        nas.clone(),
+        objects::Options {
+            volumes: Arc::new(Vec::<Volume>::new()),
+            map_dirs: Vec::new(),
+            catalogue_kept: helios_node_core::catalogue::KEPT_PER_SUPPORT,
+        },
+    );
+    let server = tls::serve(nas.clone(), service, "127.0.0.1:0".parse().unwrap()).unwrap();
+    enrol::seed_listen(&nas, server.addr()).unwrap();
+    // Outside the temp folder: the add leaves it, and says so.
+    let kept = PathBuf::from(env!("CARGO_TARGET_TMPDIR"))
+        .join(format!("nodes-added-{}", std::process::id()));
+    std::fs::create_dir_all(&kept).unwrap();
+    // The node writes it on its side and the PC gets a copy (one machine
+    // here: the node deletes its own copy once used).
+    let written = kept.join("on-the-nas.enrol");
+    nodes::run(
+        &nas,
+        enrol::CREATE,
+        &json!({ "out": written.to_string_lossy(), "name": "NAS" }),
+    )
+    .unwrap();
+    let file = kept.join("nas.enrol");
+    std::fs::copy(&written, &file).unwrap();
+    run(&mut h, "admin.open", json!({ "path": "storage/nodes" })).unwrap();
+    settle_reads(&mut h);
+    wizard(
+        &mut h,
+        "admin.wizard.open",
+        json!({ "id": settings::ADD_NODE_WIZARD, "values": { "enrol": file.to_string_lossy() } }),
+    )
+    .unwrap();
+    wizard(&mut h, "admin.wizard.next", json!({})).unwrap();
+    wizard(&mut h, "admin.wizard.finish", json!({})).unwrap();
+    assert!(world.link.settle(Duration::from_secs(20)), "the add ends");
+    until(&mut h, "the node added and listed", |h| {
+        h.query_by_label("NAS added").is_some() && h.query_by_label("Online").is_some()
+    });
+    assert_eq!(world.vault.known_nodes().unwrap().len(), 1);
+    until(&mut h, "the file left, offered for deletion", |h| {
+        h.query_by_label("Delete the enrolment file").is_some()
+    });
+    let path = file.to_string_lossy().to_string();
+    run(
+        &mut h,
+        helios_storage_ui::nodes::DELETE_FILE,
+        json!({ "path": path }),
+    )
+    .unwrap();
+    assert!(!file.exists(), "the file is deleted");
+    assert!(
+        run(
+            &mut h,
+            helios_storage_ui::nodes::DELETE_FILE,
+            json!({ "path": world.dir.join("vault.db").to_string_lossy() }),
+        )
+        .is_err(),
+        "no other file is deleted"
+    );
+    drop(server);
+    let _ = std::fs::remove_dir_all(kept);
 }

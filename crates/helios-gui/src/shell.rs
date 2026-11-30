@@ -355,6 +355,8 @@ enum Action {
     HealthIgnore(Value),
     /// Open the Storage page (`library.storage`'s arguments).
     Storage(Value),
+    /// Open the "Add a node" form (`storage.nodes.add`'s arguments).
+    AddNode(Value),
     /// Files and folders to import (`library.importFiles`'s arguments: a
     /// paste of files, a drop on the window).
     ImportFiles(Value, Origin),
@@ -1429,7 +1431,9 @@ impl Shell {
                 .notes
                 .push(format!("{}: {e}", crate::library_changed::CHANGED));
         }
-        // Files dropped on any window open the import window on them.
+        // An enrolment file dropped on any window opens "Add a node";
+        // other files dropped open the import window on them.
+        shell.listen_enrolment_dropped();
         shell.listen_files_dropped();
         // What follows a setting changed: the caches' budgets.
         shell.listen_settings_changed();
@@ -4135,6 +4139,14 @@ impl Shell {
             Box::new(|a, _| Ok(Action::Storage(a.clone()))),
         );
         add(
+            CommandSpec::new(
+                storage::ADD_NODE,
+                "Add a node… (`enrol`: the enrolment file, filled in)",
+                "Library",
+            ),
+            Box::new(|a, _| Ok(Action::AddNode(a.clone()))),
+        );
+        add(
             CommandSpec::new(health::COMMAND, "Health check…", "Help"),
             Box::new(|_, _| Ok(Action::Health)),
         );
@@ -5012,6 +5024,9 @@ impl Shell {
             command(MENU_VIEW, "2_photo", 4, "helios.scopes.toggle"),
             // File > Storage: the disks and what each is for.
             command(MENU_FILE, "1_import", 3, helios_storage_ui::COMMAND),
+            // File > Add a node…: a NAS or another computer, by its
+            // enrolment file.
+            command(MENU_FILE, "1_import", 4, storage::ADD_NODE),
             // Help > Health check.
             command(MENU_HELP, "1_health", 0, health::COMMAND),
             // An entry per importer plugin, the submenu shown only when
@@ -8182,6 +8197,7 @@ impl Shell {
                 return Ok(serde_json::json!({ "started": started }));
             }
             Action::Storage(args) => return self.open_storage(&args),
+            Action::AddNode(args) => return self.open_add_node(&args),
             Action::ImportFiles(args, origin) => return self.import_files(&args, &origin),
             Action::ImportWith(args, origin) => return self.import_with(&args, &origin),
             Action::ImportHistory(args) => return self.import_history_list(&args),

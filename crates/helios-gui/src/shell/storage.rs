@@ -9,24 +9,41 @@
 //!
 //! `library.storage` opens the Settings app at Storage › Volumes;
 //! `{"volume": id}` marks that volume and scrolls to it (the health
-//! check's free-space fix does).
+//! check's free-space fix does). `storage.nodes.add` opens Storage ›
+//! Nodes and its "Add a node" form, `{"enrol": PATH}` filling in the
+//! enrolment file; an enrolment file dropped on any of Helios's windows
+//! opens it too ([`NODES_DROP`]).
 
 use std::rc::Rc;
 use std::sync::{Arc, PoisonError};
 
+use egui_pop::api::bus::FilesDrop;
+use egui_pop::api::bus::bus_contract::{HookError, ListenOpts};
 use egui_pop::api::toasts::Toast;
+use egui_pop::model::ids::CommandId;
 use helios_core::Message;
+use helios_shell::commands::Origin;
 use helios_storage::Volume;
 use helios_storage::strategy::Strategy;
 use helios_storage_ui::admin::{self, VOLUMES};
 use helios_storage_ui::backup_end::CardList;
 use helios_storage_ui::page::{SourceBook, SourceUse, Tell};
+use helios_storage_ui::settings;
 use helios_storage_ui::{StorageLink, page};
-use serde_json::Value;
+use serde_json::{Value, json};
 
 use super::Shell;
 use super::import_sources::SharedSources;
 use crate::import_end;
+
+/// Opens Storage › Nodes and its "Add a node" form (`enrol`: the
+/// enrolment file, filled in).
+pub const ADD_NODE: &str = "storage.nodes.add";
+
+/// Storage's listener of egui-pop's `files.drop`: one enrolment file
+/// dropped on any window opens the "Add a node" form with it, before
+/// the import takes the drop.
+pub const NODES_DROP: &str = "helios.storage.nodes";
 
 /// The import window's saved sources, as the Storage page reads them.
 pub(super) struct Sources(pub(super) SharedSources);
@@ -193,6 +210,60 @@ impl Shell {
     /// The volumes known, online ones first.
     pub fn storage_volumes(&self) -> Vec<Volume> {
         self.core.storage.volumes()
+    }
+
+    /// `storage.nodes.add`: opens the Settings app at Storage › Nodes,
+    /// then its "Add a node" form, the enrolment file `enrol` filled in
+    /// when given.
+    pub(super) fn open_add_node(&mut self, args: &Value) -> Result<Value, String> {
+        self.refresh_volumes();
+        self.open_settings_page("storage/nodes")?;
+        let mut open = json!({ "id": settings::ADD_NODE_WIZARD });
+        if let Some(enrol) = args["enrol"].as_str() {
+            open["values"] = json!({ settings::ENROL_KEY: enrol });
+        }
+        self.run(
+            egui_pop::api::admin::CMD_WIZARD_OPEN.as_str(),
+            open,
+            Origin::User,
+        )
+    }
+
+    /// [`NODES_DROP`], Storage's listener of `files.drop`: a single
+    /// `.enrol` file dropped opens the "Add a node" form with it; any
+    /// other drop goes on to the import.
+    pub(super) fn listen_enrolment_dropped(&mut self) {
+        let bus = self.core.app.handle().bus();
+        let listened = bus.listen::<FilesDrop>(
+            NODES_DROP,
+            ListenOpts::new()
+                .owner(NODES_DROP)
+                .after(egui_pop::api::bus::FILES_BROWSER)
+                .before(super::import::DROP_LISTENER),
+            |drop, did| {
+                let [path] = drop.paths.as_slice() else {
+                    return Ok(());
+                };
+                if !did.is_empty()
+                    || path
+                        .extension()
+                        .is_none_or(|e| e != helios_storage_ui::nodes::EXTENSION)
+                {
+                    return Ok(());
+                }
+                let Some(app) = egui_pop::api::bus::asking() else {
+                    return Err(HookError::failed("no application asking"));
+                };
+                let command =
+                    CommandId::new(ADD_NODE).map_err(|e| HookError::failed(e.to_string()))?;
+                app.run(command, json!({ "enrol": path }));
+                did.push(format!("{NODES_DROP}: an enrolment file"));
+                Ok(())
+            },
+        );
+        if let Err(e) = listened {
+            self.notes.push(format!("pop.files.drop: {e}"));
+        }
     }
 
     /// `library.storage`: opens the Settings app at Storage › Volumes,

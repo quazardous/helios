@@ -799,6 +799,9 @@ command-scopes-stops =
 command-scopes-waveform =
     .title = Scopes: waveform
 
+command-storage-nodes-add =
+    .title = Add a node… (`enrol`: the enrolment file, filled in)
+
 command-subworkspace-delete =
     .title = Delete a sub-workspace, its nodes kept in the network (`id`, `dry_run`)
 
