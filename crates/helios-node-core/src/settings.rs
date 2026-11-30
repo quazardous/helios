@@ -219,6 +219,7 @@ mod tests {
         "import.camera_photos",
         "interface.experimental.workshops",
         "agents.private_without_grant",
+        "library.remote.cache_max",
     ];
 
     #[test]
