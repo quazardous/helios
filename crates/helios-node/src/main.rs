@@ -2196,6 +2196,15 @@ fn exit_when_idle(
 fn main() -> ExitCode {
     // The node's `log` lines (its own and its crates') go to its log.
     helios_node::logger::install(log::LevelFilter::Info);
+    // `--version` alone, as `helios --version`: what a container image or
+    // a NAS package checks before it starts the node.
+    let raw: Vec<String> = std::env::args().skip(1).collect();
+    if let [flag] = raw.as_slice()
+        && (flag == "--version" || flag == "-V")
+    {
+        println!("helios-node {}", env!("CARGO_PKG_VERSION"));
+        return ExitCode::SUCCESS;
+    }
     let mut args = match parse_args() {
         Ok(a) => a,
         Err(e) => {

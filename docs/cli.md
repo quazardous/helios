@@ -652,6 +652,73 @@ or `helios-node --config node.toml --scan-every=off --scan-watch=off`.
 The folders are then scanned once at start and on `library.scan.now`
 only.
 
+### Appliance NAS (Synology, QNAP…)
+
+The Linux tarball and the AppImage need glibc 2.35 or newer, which many
+NAS systems (Synology DSM, QNAP QTS, Unraid…) do not have. Each release
+also ships the headless node alone, **static**: built for musl, it links
+no library at all and runs on any Linux of its architecture, whatever its
+libc.
+
+**With Docker** (Container Manager, Container Station, Unraid's Docker):
+the image `ghcr.io/quazardous/helios-node:X.Y.Z`, for linux/amd64 and
+linux/arm64. It runs as an unprivileged user (uid 65532), reads its
+config from `/etc/helios/node.toml`, keeps the library in `/library` and
+its socket in `/run/helios`, and takes backup disks under `/supports`.
+Photo folders the node only reads are mounted read-only where the config
+says.
+
+```toml
+# /volume1/docker/helios/node.toml, mounted at /etc/helios/node.toml
+library_root = "/library"
+listen = "/run/helios/node.sock"
+
+[[folders]]
+path = "/photos"           # mounted read-only
+
+[[supports]]
+path = "/supports/usb"
+role = "backup"
+class = "unsafe"
+```
+
+```sh
+docker run -d --name helios-node --restart unless-stopped \
+  -v /volume1/docker/helios/node.toml:/etc/helios/node.toml:ro \
+  -v /volume1/helios/library:/library \
+  -v /volume1/helios/run:/run/helios \
+  -v /volume1/photos:/photos:ro \
+  -v /volumeUSB1/usbshare:/supports/usb \
+  ghcr.io/quazardous/helios-node:X.Y.Z
+```
+
+- The folders mapped in must be writable by uid 65532 (`/library`,
+  `/run/helios`, the supports): `chown -R 65532:65532` them, or run the
+  container with `--user UID:GID` of a NAS user that owns them.
+- Flags replace the config: `docker run … ghcr.io/quazardous/helios-node:X.Y.Z
+  --library-root /library --listen /run/helios/node.sock --folder /photos`.
+- The container's health check asks the node for its state on its
+  socket (`helios inspect state`), so `docker ps` shows it healthy once
+  the node answers; keep `listen = "/run/helios/node.sock"` for it. The
+  `helios` command line is in the image:
+  `docker exec helios-node helios inspect state`.
+- The node serves its Unix socket and, over TCP, loopback only: the image
+  exposes no port. On the NAS, the socket is in the folder mapped to
+  `/run/helios`.
+
+**Without Docker**: the tarball
+`helios-node-X.Y.Z-linux-x86_64-musl.tar.gz` (or `-aarch64-musl` for an
+ARM NAS), checked against the release's `SHA256SUMS`, unpacked anywhere:
+
+```sh
+sha256sum -c --ignore-missing SHA256SUMS
+tar -xzf helios-node-X.Y.Z-linux-x86_64-musl.tar.gz
+./helios-node-X.Y.Z-linux-x86_64-musl/bin/helios-node --config node.toml
+```
+
+`bin/` holds `helios-node` and `helios`; start the node from the NAS's
+task scheduler at boot.
+
 ## The MCP server's roots
 
 `helios-mcp --read-root DIR` (repeatable) and `--write-root DIR` confine
