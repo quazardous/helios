@@ -49,7 +49,11 @@ const DATES: &str = "dates";
 /// The sources' drop-down list's width, as the Filters column's.
 const SOURCES_MENU_WIDTH: f32 = 280.0;
 
-/// The sources' drop-down list's height at most: it scrolls past it.
+/// The sources' drop-down list's height: it scrolls past it. Its
+/// content is given this height too, whatever the mode shows: egui sizes
+/// a popup once, when it opens, so a list opened on a short mode ("No
+/// folder yet") and switched to a longer one would keep the short height,
+/// its lower rows drawn past the popup, where a click closes it.
 const SOURCES_MENU_HEIGHT: f32 = 480.0;
 
 /// What a row stands for: what its hook and a click act on.
@@ -265,6 +269,8 @@ impl Library {
         let menu = ui
             .combo_box(combo, |ui| {
                 ui.set_min_width(SOURCES_MENU_WIDTH);
+                // One height for every mode (see SOURCES_MENU_HEIGHT).
+                ui.set_min_height(SOURCES_MENU_HEIGHT);
                 self.sources_panel(ui);
             })
             .response
