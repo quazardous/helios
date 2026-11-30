@@ -466,7 +466,7 @@ pub fn network<S: Store>(
     let online = |vault_id: &str| {
         nodes
             .iter()
-            .any(|(_, d)| d["vault_id"] == vault_id && d["state"] == "online")
+            .any(|(_, d)| d["vault_id"] == vault_id && reachable(d))
     };
     for (key, doc) in vault.shared_documents(helios_vault::shared::DOCS)? {
         if let Some(rest) = key.strip_prefix("photo\t") {
@@ -496,7 +496,7 @@ pub fn network<S: Store>(
         let Some(volume) = volumes.iter().find(|v| v.id.as_str() == id) else {
             continue;
         };
-        if about["state"] != "online" {
+        if !reachable(about) {
             let name = about["name"].as_str().unwrap_or(node);
             net.offline.insert(volume.id.clone(), name.to_string());
             continue;
@@ -513,6 +513,18 @@ pub fn network<S: Store>(
         }
     }
     Ok(net)
+}
+
+/// The key of a known node's record naming the listening node through
+/// which it was reached at its last ping, when not directly (a PC that
+/// does not listen, calling in at a NAS).
+pub const REACHABLE_VIA: &str = "reachable_via";
+
+/// Whether the known node of record `doc` was reachable at its last
+/// ping: online, or reached through a listening node it calls in at
+/// ([`REACHABLE_VIA`]). Its supports are placement targets then.
+pub fn reachable(doc: &serde_json::Value) -> bool {
+    doc["state"] == "online" || doc[REACHABLE_VIA].as_str().is_some_and(|v| !v.is_empty())
 }
 
 /// A photo's counted copies once `net` is applied: a location on an

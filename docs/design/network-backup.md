@@ -469,6 +469,13 @@ placement and backup flow (`nodes::push`); losing a node loses nothing,
 as a copy cut mid-way resumes from the target's part file and counts
 only once verified. How, in [protocol.md](../protocol.md), "Links
 brokered by a listening node".
+Follow-ups (2026-11-30): calling in and asking a link are bound to the
+node's own TLS certificate, so a node paired with the NAS cannot wait
+under another's vault id; a PC the NAS says called in lately counts as
+reachable for placement (`reachable_via` on its record, set by the
+ping), so the backup flow itself places copies on PC-B's supports; a PC
+follows the listening nodes it knows at runtime (read again every
+30 s). Pairing two PCs through the NAS is still to do.
 
 ## 12. What is reused, what changes
 

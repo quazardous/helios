@@ -6,7 +6,15 @@
 //! - **Calling in.** A node that does not listen keeps one control
 //!   stream open to each listening node it knows, and long-polls it
 //!   ([`WAIT`], at most [`WAIT_MAX`] a call): that is how the listener
-//!   can ask it anything. [`call_in`] runs it.
+//!   can ask it anything. [`call_in`] runs it, and follows the
+//!   listening nodes known as they change ([`REREAD`]).
+//! - **Bound to the caller.** Calling in, answering an offer and asking a
+//!   link are bound to the certificate the caller's TLS link presented
+//!   ([`answer`]): a node acts under its own vault id only.
+//! - **Who is reachable.** [`REACHABLE`] lists the nodes that called in
+//!   lately; a ping that finds a node offline asks it of each listening
+//!   node known ([`reachable_through`]), so the backup placement counts
+//!   that node reachable.
 //! - **The brokered direct link.** The dialing node asks the listener
 //!   ([`BROKER`], mode `direct`) for a link to the target's vault id. The
 //!   listener hands the target an offer through its pending wait; the
@@ -60,9 +68,12 @@ pub const WAIT: &str = "nodes.link.wait";
 /// The target's answer to a link offer: its temporary listener, or why
 /// not.
 pub const OFFER: &str = "nodes.link.offer";
+/// Which nodes called in at a listening node lately, and with which
+/// certificate: whom it can reach.
+pub const REACHABLE: &str = "nodes.link.reachable";
 
 /// The commands, in [`specs`]' order.
-pub const IDS: &[&str] = &[BROKER, WAIT, OFFER];
+pub const IDS: &[&str] = &[BROKER, WAIT, OFFER, REACHABLE];
 
 /// The longest a [`WAIT`] waits: below the control channel's read
 /// timeout ([`link::CONTROL_TIMEOUT`]).
@@ -81,6 +92,9 @@ pub const LINK_TTL: Duration = Duration::from_mins(2);
 /// How long the dialing node waits for each address of a temporary
 /// listener before it turns to the relay.
 pub const DIRECT_DIAL: Duration = Duration::from_secs(3);
+/// How often a node calling in reads its known listening nodes again,
+/// by default: one added or removed since is followed.
+pub const REREAD: Duration = Duration::from_secs(30);
 /// The first and the longest pause before calling in again after a
 /// failure.
 const BACKOFF_MIN: Duration = Duration::from_secs(1);
@@ -116,6 +130,12 @@ pub fn specs() -> Vec<CommandSpec> {
             token(),
             text("from", "the vault id of the node asking", true),
             text("to", "the vault id of the node to reach", true),
+            text(
+                "to_fingerprint",
+                "the certificate fingerprint the asking node pinned for the node to \
+                 reach: refused when it called in with another",
+                false,
+            ),
             (
                 "mode",
                 json!({ "type": "string", "enum": ["direct", "relay"],
@@ -164,6 +184,19 @@ pub fn specs() -> Vec<CommandSpec> {
                 false,
             ),
         ])),
+        spec(
+            REACHABLE,
+            "List the nodes that called in at a listening node lately",
+        )
+        .params(object(&[
+            token(),
+            (
+                "vault_ids",
+                json!({ "type": "array", "items": { "type": "string" },
+                        "description": "only these vault ids; all when left out" }),
+                false,
+            ),
+        ])),
     ]
 }
 
@@ -173,20 +206,29 @@ pub fn specs() -> Vec<CommandSpec> {
 /// # Errors
 /// As [`answer`].
 pub fn run<S: Store>(vault: &Vault<S>, id: &str, params: &Value) -> Result<Value, String> {
-    answer(vault, id, params, None)
+    answer(vault, id, params, None, None)
 }
 
 /// Answers a broker request another node sent on the control channel,
-/// from `peer` (the address its stream came from, when known).
+/// from `peer` (the address its stream came from, when known), whose
+/// link presented the certificate of fingerprint `caller` (over TLS).
+///
+/// Calling in, answering an offer and asking a link are bound to
+/// `caller`: a node calls in under its own vault id only (the
+/// certificate this node pinned for it when it knows it, else the one it
+/// called in with first, while it keeps calling in), and only that
+/// certificate answers its offers.
 ///
 /// # Errors
-/// A plain reason: the wrong token, this node does not listen, the
-/// target has not called in, refused or did not answer.
+/// A plain reason: the wrong token, this node does not listen, no
+/// certificate or another one than the vault id's, the target has not
+/// called in, refused or did not answer.
 pub fn answer<S: Store>(
     vault: &Vault<S>,
     method: &str,
     params: &Value,
     peer: Option<SocketAddr>,
+    caller: Option<&str>,
 ) -> Result<Value, String> {
     let text = |key: &str| params[key].as_str().unwrap_or_default().to_string();
     let identity = nodes::identity(vault)?;
@@ -206,15 +248,61 @@ pub fn answer<S: Store>(
         .unwrap_or_default()
         .to_string();
     match method {
-        WAIT => wait(&me, &text("vault_id"), params["wait_ms"].as_u64()),
-        BROKER => broker(
-            &me,
-            &text("from"),
-            &text("to"),
-            params["mode"].as_str().unwrap_or("direct"),
-        ),
-        OFFER => offer(&me, params, peer),
+        WAIT => {
+            let vault_id = text("vault_id");
+            let caller = bound(caller, &vault_id, pinned(vault, &vault_id)?.as_deref())?;
+            wait(&me, &vault_id, caller, params["wait_ms"].as_u64())
+        }
+        BROKER => {
+            let from = text("from");
+            let caller = bound(caller, &from, pinned(vault, &from)?.as_deref())?;
+            broker(
+                &me,
+                &Ask {
+                    from: &from,
+                    caller,
+                    to: &text("to"),
+                    to_pin: params["to_fingerprint"].as_str(),
+                },
+                params["mode"].as_str().unwrap_or("direct"),
+            )
+        }
+        OFFER => offer(&me, params, peer, caller),
+        REACHABLE => Ok(reachable_here(&me, params["vault_ids"].as_array())),
         other => Err(format!("no command `{other}` here")),
+    }
+}
+
+/// The certificate fingerprint this node pinned for the node of vault
+/// `vault_id`, when it knows it.
+fn pinned<S: Store>(vault: &Vault<S>, vault_id: &str) -> Result<Option<String>, String> {
+    Ok(vault
+        .known_nodes()?
+        .into_iter()
+        .find(|(_, doc)| !vault_id.is_empty() && doc["vault_id"] == vault_id)
+        .and_then(|(_, doc)| doc["fingerprint"].as_str().map(str::to_string)))
+}
+
+/// The caller's certificate, when it may act as vault `vault_id`: it
+/// presented one, and the one pinned for that vault when there is one.
+fn bound<'a>(
+    caller: Option<&'a str>,
+    vault_id: &str,
+    pinned: Option<&str>,
+) -> Result<&'a str, String> {
+    let Some(caller) = caller.filter(|c| !c.is_empty()) else {
+        return Err(
+            "calling in or asking a link needs the node's own certificate on a TLS link: \
+             this link presented none"
+                .into(),
+        );
+    };
+    match pinned {
+        Some(pin) if pin != caller => Err(format!(
+            "this link presents certificate {caller}, not the one of node {vault_id} \
+             (pinned {pin}): a node calls in and asks links under its own vault id only"
+        )),
+        _ => Ok(caller),
     }
 }
 
@@ -235,18 +323,34 @@ struct Board {
 
 struct Target {
     seen: Instant,
+    /// The certificate it calls in with: its offers go to that one only.
+    fingerprint: String,
     offers: Vec<Value>,
 }
 
 struct Session {
     to: String,
+    /// The certificate the target called in with: the only one that
+    /// answers the offer.
+    fingerprint: String,
     answer: Option<Result<Value, String>>,
 }
 
 struct Relay {
     from: String,
+    /// The certificate of the node that asked the relay.
+    from_fingerprint: String,
     to: String,
     expires: Instant,
+}
+
+/// A link asked: by the node of vault `from` presenting certificate
+/// `caller`, to the node of vault `to`, pinned `to_pin` there.
+struct Ask<'a> {
+    from: &'a str,
+    caller: &'a str,
+    to: &'a str,
+    to_pin: Option<&'a str>,
 }
 
 impl Board {
@@ -262,6 +366,7 @@ impl Board {
             .entry(to.to_string())
             .or_insert_with(|| Target {
                 seen: Instant::now(),
+                fingerprint: String::new(),
                 offers: Vec::new(),
             })
             .offers
@@ -325,33 +430,91 @@ fn wait_until<T>(
     }
 }
 
-fn wait(me: &str, vault_id: &str, wait_ms: Option<u64>) -> Result<Value, String> {
+fn wait(me: &str, vault_id: &str, caller: &str, wait_ms: Option<u64>) -> Result<Value, String> {
     if vault_id.is_empty() {
         return Err("`vault_id` is needed".into());
+    }
+    // Whoever called in first under this vault id, while it keeps calling
+    // in, holds it: another certificate is refused.
+    let taken = change(me, |board| match board.targets.get_mut(vault_id) {
+        Some(t) if !t.fingerprint.is_empty() && t.fingerprint != caller => {
+            if t.seen.elapsed() < CALLED_IN {
+                true
+            } else {
+                // Gone quiet: the vault id is free again, its offers
+                // dropped with it.
+                t.fingerprint = caller.to_string();
+                t.offers.clear();
+                false
+            }
+        }
+        Some(t) => {
+            t.fingerprint = caller.to_string();
+            false
+        }
+        None => {
+            board.targets.insert(
+                vault_id.to_string(),
+                Target {
+                    seen: Instant::now(),
+                    fingerprint: caller.to_string(),
+                    offers: Vec::new(),
+                },
+            );
+            false
+        }
+    });
+    if taken {
+        return Err(format!(
+            "node {vault_id} is called in at this node with another certificate: a node \
+             calls in under its own vault id only"
+        ));
     }
     let max = u64::try_from(WAIT_MAX.as_millis()).unwrap_or(u64::MAX);
     let until = Instant::now() + Duration::from_millis(wait_ms.unwrap_or(max).min(max));
     let offers = wait_until(me, until, |board| {
-        let target = board
-            .targets
-            .entry(vault_id.to_string())
-            .or_insert_with(|| Target {
-                seen: Instant::now(),
-                offers: Vec::new(),
-            });
+        let target = board.targets.get_mut(vault_id)?;
+        if target.fingerprint != caller {
+            // Taken over meanwhile: this wait ends empty.
+            return Some(Vec::new());
+        }
         target.seen = Instant::now();
         (!target.offers.is_empty()).then(|| std::mem::take(&mut target.offers))
     })
     .unwrap_or_default();
     change(me, |board| {
-        if let Some(target) = board.targets.get_mut(vault_id) {
+        if let Some(target) = board.targets.get_mut(vault_id)
+            && target.fingerprint == caller
+        {
             target.seen = Instant::now();
         }
     });
     Ok(json!({ "offers": offers }))
 }
 
-fn broker(me: &str, from: &str, to: &str, mode: &str) -> Result<Value, String> {
+/// The nodes that called in here within [`CALLED_IN`], of `only` when
+/// given: `{called_in: [{vault_id, fingerprint, seen_ms}]}`.
+fn reachable_here(me: &str, only: Option<&Vec<Value>>) -> Value {
+    let wanted = |vault_id: &str| only.is_none_or(|ids| ids.iter().any(|v| v == vault_id));
+    let mut called: Vec<Value> = change(me, |board| {
+        board
+            .targets
+            .iter()
+            .filter(|(id, t)| {
+                !t.fingerprint.is_empty() && t.seen.elapsed() < CALLED_IN && wanted(id)
+            })
+            .map(|(id, t)| {
+                json!({ "vault_id": id, "fingerprint": t.fingerprint,
+                        "seen_ms": ms(t.seen.elapsed()) })
+            })
+            .collect()
+    });
+    called.sort_by(|a, b| a["vault_id"].as_str().cmp(&b["vault_id"].as_str()));
+    json!({ "called_in": called })
+}
+
+fn broker(me: &str, ask: &Ask<'_>, mode: &str) -> Result<Value, String> {
+    let (from, to) = (ask.from, ask.to);
     if from.is_empty() || to.is_empty() {
         return Err("`from` and `to` are needed".into());
     }
@@ -365,13 +528,22 @@ fn broker(me: &str, from: &str, to: &str, mode: &str) -> Result<Value, String> {
         board
             .targets
             .get(to)
-            .is_some_and(|t| t.seen.elapsed() < CALLED_IN)
+            .filter(|t| t.seen.elapsed() < CALLED_IN && !t.fingerprint.is_empty())
+            .map(|t| t.fingerprint.clone())
     });
-    if !called {
+    let Some(target_print) = called else {
         return Err(format!(
             "node {to} has not called in at this node within {} s: it is offline, or does \
              not use this node as its broker",
             CALLED_IN.as_secs()
+        ));
+    };
+    if let Some(pin) = ask.to_pin
+        && pin != target_print
+    {
+        return Err(format!(
+            "node {to} called in at this node with certificate {target_print}, not the one \
+             pinned for it ({pin}): refused"
         ));
     }
     match mode {
@@ -382,6 +554,7 @@ fn broker(me: &str, from: &str, to: &str, mode: &str) -> Result<Value, String> {
                     ticket.clone(),
                     Relay {
                         from: from.to_string(),
+                        from_fingerprint: ask.caller.to_string(),
                         to: to.to_string(),
                         expires: Instant::now() + RELAY_TTL,
                     },
@@ -400,12 +573,14 @@ fn broker(me: &str, from: &str, to: &str, mode: &str) -> Result<Value, String> {
                     session.clone(),
                     Session {
                         to: to.to_string(),
+                        fingerprint: target_print.clone(),
                         answer: None,
                     },
                 );
                 board.offer_to(
                     to,
-                    json!({ "kind": "link", "session": session, "from": from }),
+                    json!({ "kind": "link", "session": session, "from": from,
+                            "from_fingerprint": ask.caller }),
                 );
             });
             let answered = wait_until(me, Instant::now() + ANSWER_WAIT, |board| {
@@ -446,7 +621,12 @@ fn reachable(address: &str, peer: Option<SocketAddr>) -> String {
     }
 }
 
-fn offer(me: &str, params: &Value, peer: Option<SocketAddr>) -> Result<Value, String> {
+fn offer(
+    me: &str,
+    params: &Value,
+    peer: Option<SocketAddr>,
+    caller: Option<&str>,
+) -> Result<Value, String> {
     let vault_id = params["vault_id"].as_str().unwrap_or_default().to_string();
     let session = params["session"].as_str().unwrap_or_default().to_string();
     let answer = if let Some(why) = params["refused"].as_str() {
@@ -472,6 +652,10 @@ fn offer(me: &str, params: &Value, peer: Option<SocketAddr>) -> Result<Value, St
         }
     };
     change(me, |board| match board.sessions.get_mut(&session) {
+        Some(s) if s.to == vault_id && caller != Some(s.fingerprint.as_str()) => Err(format!(
+            "this link does not present the certificate node {vault_id} called in with: \
+             only that node answers its offers"
+        )),
         Some(s) if s.to == vault_id => {
             s.answer = Some(answer);
             Ok(json!({ "answered": session }))
@@ -513,9 +697,9 @@ pub(crate) fn relay_channel<S: Store>(vault: &Vault<S>, mut stream: tls::Served,
                 board
                     .relays
                     .get(&ticket)
-                    .map(|r| (r.from.clone(), r.to.clone()))
+                    .map(|r| (r.from.clone(), r.from_fingerprint.clone(), r.to.clone()))
             });
-            let Some((from, to)) = relay else {
+            let Some((from, from_fingerprint, to)) = relay else {
                 refuse(&mut stream, "the relay ticket is unknown or expired");
                 return;
             };
@@ -524,7 +708,8 @@ pub(crate) fn relay_channel<S: Store>(vault: &Vault<S>, mut stream: tls::Served,
                 board.joins.insert(conn.clone(), None);
                 board.offer_to(
                     &to,
-                    json!({ "kind": "relay", "ticket": ticket, "conn": conn, "from": from }),
+                    json!({ "kind": "relay", "ticket": ticket, "conn": conn, "from": from,
+                            "from_fingerprint": from_fingerprint }),
                 );
             });
             let joined = wait_until(&me, Instant::now() + ANSWER_WAIT * 2, |board| {
@@ -686,6 +871,9 @@ struct Listener {
     reach: Reach,
     pin: Option<String>,
     token: String,
+    /// This node's certificate, presented on the control streams so the
+    /// listener knows which node calls (over TLS).
+    own: Option<Arc<tls::NodeCertificate>>,
 }
 
 impl Listener {
@@ -697,15 +885,40 @@ impl Listener {
         }
     }
 
+    /// Whether `other` is the same listener reached the same way.
+    fn same_as(&self, other: &Listener) -> bool {
+        self.id == other.id
+            && self.reach == other.reach
+            && self.pin == other.pin
+            && self.token == other.token
+    }
+
+    /// A control stream of its own, this node's certificate presented
+    /// over TLS.
+    fn control(&self) -> Result<Box<dyn Duplex>, link::LinkError> {
+        if matches!(self.reach, Reach::Tls { .. }) {
+            return tls::dial_as(
+                &self.reach,
+                self.pin.as_deref(),
+                &json!({ "channel": Channel::Control.name() }),
+                link::CONTROL_TIMEOUT,
+                Channel::Control,
+                self.own.as_deref(),
+            )
+            .map(|opened| opened.stream);
+        }
+        link::registry()
+            .driver(&self.reach)
+            .and_then(|driver| driver.open(&self.peer(), Channel::Control))
+            .map(|opened| opened.stream)
+    }
+
     /// One control request, on a stream of its own.
     fn request(&self, method: &str, mut params: Value) -> Result<Value, String> {
         params["token"] = json!(self.token);
-        let opened = link::registry()
-            .driver(&self.reach)
-            .and_then(|driver| driver.open(&self.peer(), Channel::Control))
-            .map_err(|e| e.reason)?;
+        let stream = self.control().map_err(|e| e.reason)?;
         let answer = link::request(
-            opened.stream,
+            stream,
             &json!({ "jsonrpc": "2.0", "id": 1, "method": method, "params": params }),
         )
         .map_err(|e| e.to_string())?;
@@ -724,6 +937,7 @@ fn rpc_result(answer: &Value) -> Result<Value, String> {
 /// `except`: those not refused, with a pairing token.
 fn listeners<S: Store>(vault: &Vault<S>, except: &str) -> Result<Vec<Listener>, String> {
     let mut found = Vec::new();
+    let mut own = None;
     for (id, doc) in vault.known_nodes()? {
         if id == except || doc["listen"] != true || doc["state"] == "refused" {
             continue;
@@ -734,11 +948,15 @@ fn listeners<S: Store>(vault: &Vault<S>, except: &str) -> Result<Vec<Listener>, 
         let Some(token) = vault.node_secret(&id)? else {
             continue;
         };
+        if own.is_none() {
+            own = Some(Arc::new(tls::certificate(vault)?));
+        }
         found.push(Listener {
             id,
             reach,
             pin: doc["fingerprint"].as_str().map(str::to_string),
             token,
+            own: own.clone(),
         });
     }
     Ok(found)
@@ -839,7 +1057,7 @@ impl Routed {
     fn through(&self, listener: &Listener, pin: &str) -> Result<Box<dyn Duplex>, String> {
         let link = listener.request(
             BROKER,
-            json!({ "from": self.from, "to": self.to, "mode": "direct" }),
+            json!({ "from": self.from, "to": self.to, "to_fingerprint": pin, "mode": "direct" }),
         )?;
         let ticket = link["ticket"].as_str().unwrap_or_default().to_string();
         let until = until_of(&link["expires_at"]);
@@ -872,7 +1090,8 @@ impl Routed {
         let relay = listener
             .request(
                 BROKER,
-                json!({ "from": self.from, "to": self.to, "mode": "relay" }),
+                json!({ "from": self.from, "to": self.to, "to_fingerprint": pin,
+                        "mode": "relay" }),
             )
             .map_err(|e| format!("brokered: {failed}; relay: {e}"))?;
         let ticket = relay["ticket"].as_str().unwrap_or_default().to_string();
@@ -953,6 +1172,49 @@ pub fn routed<S: Store>(vault: &Vault<S>, remote: &str) -> Result<(Routed, Strin
         },
         token,
     ))
+}
+
+/// Sends one control request `method` to the listening node `listener`
+/// (a known node's id) as this node: its pairing token added, this
+/// node's certificate presented over TLS.
+///
+/// # Errors
+/// Not a listening node known here, not reached, or its refusal.
+pub fn ask<S: Store>(
+    vault: &Vault<S>,
+    listener: &str,
+    method: &str,
+    params: Value,
+) -> Result<Value, String> {
+    listeners(vault, "")?
+        .into_iter()
+        .find(|l| l.id == listener)
+        .ok_or_else(|| format!("node `{listener}` is not a listening node known here"))?
+        .request(method, params)
+}
+
+/// The listening node known here through which the known node `remote`
+/// can be reached: one it called in at within [`CALLED_IN`], with the
+/// certificate pinned for it here. `None` when none says so.
+pub fn reachable_through<S: Store>(vault: &Vault<S>, remote: &str) -> Option<String> {
+    let doc = vault.known_node(remote).ok()??;
+    let vault_id = doc["vault_id"].as_str().filter(|v| !v.is_empty())?;
+    let pin = doc["fingerprint"].as_str()?;
+    listeners(vault, remote)
+        .ok()?
+        .into_iter()
+        .find(|listener| {
+            listener
+                .request(REACHABLE, json!({ "vault_ids": [vault_id] }))
+                .ok()
+                .and_then(|answer| answer["called_in"].as_array().cloned())
+                .is_some_and(|called| {
+                    called
+                        .iter()
+                        .any(|c| c["vault_id"] == vault_id && c["fingerprint"] == pin)
+                })
+        })
+        .map(|listener| listener.id)
 }
 
 /// Records on known node `remote`'s record the route its last copy took
@@ -1071,6 +1333,8 @@ pub struct CallOptions {
     pub ttl: Duration,
     /// How long each call in waits for an offer.
     pub wait: Duration,
+    /// How often the listening nodes known are read again ([`REREAD`]).
+    pub reread: Duration,
 }
 
 impl Default for CallOptions {
@@ -1080,21 +1344,26 @@ impl Default for CallOptions {
             advertise: None,
             ttl: LINK_TTL,
             wait: WAIT_MAX,
+            reread: REREAD,
         }
     }
 }
 
-/// The calls in running, one thread per listening node: stopped when
-/// dropped (each within one wait).
+/// The calls in running, one thread per listening node, and the thread
+/// that follows the listening nodes known: stopped when dropped (each
+/// within one wait).
 pub struct Caller {
     stop: Arc<AtomicBool>,
-    brokers: Vec<String>,
+    brokers: Arc<Mutex<Vec<String>>>,
 }
 
 impl Caller {
-    /// The listening nodes called in at.
-    pub fn brokers(&self) -> &[String] {
-        &self.brokers
+    /// The listening nodes called in at, as last read.
+    pub fn brokers(&self) -> Vec<String> {
+        self.brokers
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
     }
 }
 
@@ -1106,7 +1375,9 @@ impl Drop for Caller {
 
 /// Calls in at every listening node `vault` knows, each on a thread of
 /// its own, answering their offers with `service`: a temporary listener
-/// for a node this vault knows, a relay joined.
+/// for a node this vault knows, a relay joined. The listening nodes are
+/// read again every [`CallOptions::reread`]: one paired since is called
+/// in at, one removed (or no longer listening) is left.
 ///
 /// # Errors
 /// The vault refused, or its certificate cannot be had.
@@ -1121,24 +1392,91 @@ pub fn call_in<S: Store + Send + 'static>(
         .to_string();
     let config = tls::server_config(vault).map_err(|e| e.to_string())?;
     let stop = Arc::new(AtomicBool::new(false));
-    let mut brokers = Vec::new();
-    for listener in listeners(vault, "")? {
-        brokers.push(listener.id.clone());
-        let call = Call {
-            vault: vault.clone(),
-            service: service.clone(),
-            config: config.clone(),
-            own: own.clone(),
-            options: options.clone(),
-            stop: stop.clone(),
-            listener,
-        };
-        std::thread::Builder::new()
-            .name("helios-node-call-in".into())
-            .spawn(move || call.run())
-            .map_err(|e| e.to_string())?;
-    }
+    let brokers = Arc::new(Mutex::new(Vec::new()));
+    let mut follow = Follow {
+        vault: vault.clone(),
+        service: service.clone(),
+        config,
+        own,
+        options: options.clone(),
+        brokers: brokers.clone(),
+        running: Vec::new(),
+    };
+    follow.read()?;
+    let parent = stop.clone();
+    std::thread::Builder::new()
+        .name("helios-node-call-in-follow".into())
+        .spawn(move || {
+            while !parent.load(Ordering::SeqCst) {
+                pause(&parent, follow.options.reread);
+                if parent.load(Ordering::SeqCst) {
+                    break;
+                }
+                if let Err(e) = follow.read() {
+                    log::info!(target: "helios::node", "reading the listening nodes: {e}");
+                }
+            }
+            follow.stop_all();
+        })
+        .map_err(|e| e.to_string())?;
     Ok(Caller { stop, brokers })
+}
+
+/// Follows the listening nodes known: one call-in thread each.
+struct Follow<S: Store> {
+    vault: Arc<Vault<S>>,
+    service: objects::Service<S>,
+    config: Arc<ServerConfig>,
+    own: String,
+    options: CallOptions,
+    brokers: Arc<Mutex<Vec<String>>>,
+    /// The listeners called in at, and the stop of each one's thread.
+    running: Vec<(Listener, Arc<AtomicBool>)>,
+}
+
+impl<S: Store + Send + 'static> Follow<S> {
+    /// Reads the listening nodes known: starts calling in at the new
+    /// ones, stops at those gone or changed.
+    fn read(&mut self) -> Result<(), String> {
+        let found = listeners(&self.vault, "")?;
+        self.running.retain(|(listener, stop)| {
+            let kept = found.iter().any(|f| f.same_as(listener));
+            if !kept {
+                log::info!(target: "helios::node", "no longer calling in at {}", listener.id);
+                stop.store(true, Ordering::SeqCst);
+            }
+            kept
+        });
+        for listener in found {
+            if self.running.iter().any(|(r, _)| r.same_as(&listener)) {
+                continue;
+            }
+            let stop = Arc::new(AtomicBool::new(false));
+            let call = Call {
+                vault: self.vault.clone(),
+                service: self.service.clone(),
+                config: self.config.clone(),
+                own: self.own.clone(),
+                options: self.options.clone(),
+                stop: stop.clone(),
+                listener: listener.clone(),
+            };
+            std::thread::Builder::new()
+                .name("helios-node-call-in".into())
+                .spawn(move || call.run())
+                .map_err(|e| e.to_string())?;
+            self.running.push((listener, stop));
+        }
+        *self.brokers.lock().unwrap_or_else(PoisonError::into_inner) =
+            self.running.iter().map(|(l, _)| l.id.clone()).collect();
+        Ok(())
+    }
+
+    fn stop_all(&mut self) {
+        for (_, stop) in self.running.drain(..) {
+            stop.store(true, Ordering::SeqCst);
+        }
+    }
 }
 
 struct Call<S: Store> {
@@ -1180,11 +1518,8 @@ impl<S: Store + Send + 'static> Call<S> {
         let mut backoff = BACKOFF_MIN;
         while !self.stop.load(Ordering::SeqCst) {
             if control.is_none() {
-                let opened = link::registry()
-                    .driver(&self.listener.reach)
-                    .and_then(|driver| driver.open(&self.listener.peer(), Channel::Control));
-                match opened {
-                    Ok(opened) => control = Some(BufReader::new(opened.stream)),
+                match self.listener.control() {
+                    Ok(stream) => control = Some(BufReader::new(stream)),
                     Err(e) => {
                         log::info!(target: "helios::node", "calling in at {}: {}", self.listener.id, e.reason);
                         pause(&self.stop, backoff);
@@ -1230,25 +1565,37 @@ impl<S: Store + Send + 'static> Call<S> {
         }
     }
 
-    /// Whether this vault knows the node of vault `vault_id`.
-    fn knows(&self, vault_id: &str) -> bool {
-        !vault_id.is_empty()
-            && self
-                .vault
-                .known_nodes()
-                .unwrap_or_default()
-                .iter()
-                .any(|(_, doc)| doc["vault_id"] == vault_id)
+    /// Why this node refuses an offer from the node `offer` names, if it
+    /// does: it does not know that vault, or the listener says it asked
+    /// with another certificate than the one pinned for it here.
+    fn refuses(&self, offer: &Value) -> Option<String> {
+        let from = offer["from"].as_str().unwrap_or_default();
+        let Some((_, doc)) = self
+            .vault
+            .known_nodes()
+            .unwrap_or_default()
+            .into_iter()
+            .find(|(_, doc)| !from.is_empty() && doc["vault_id"] == from)
+        else {
+            return Some(format!("this node does not know node {from}"));
+        };
+        let presented = offer["from_fingerprint"].as_str().unwrap_or_default();
+        match doc["fingerprint"].as_str() {
+            Some(pin) if pin != presented => Some(format!(
+                "the node asking as {from} presents another certificate than the one \
+                 paired here"
+            )),
+            _ => None,
+        }
     }
 
     /// The answer to a link offer: a temporary listener, or why not.
     fn link_offer(&self, offer: &Value) -> Value {
-        let from = offer["from"].as_str().unwrap_or_default();
         let mut answer = json!({
             "token": self.listener.token, "vault_id": self.own, "session": offer["session"],
         });
-        if !self.knows(from) {
-            answer["refused"] = json!(format!("this node does not know node {from}"));
+        if let Some(why) = self.refuses(offer) {
+            answer["refused"] = json!(why);
             return answer;
         }
         match self.temporary() {
@@ -1317,9 +1664,8 @@ impl<S: Store + Send + 'static> Call<S> {
     /// Dials the listener's relay back for `offer`, and answers the
     /// dialing node's objects inside it.
     fn join_relay(&self, offer: &Value) {
-        let from = offer["from"].as_str().unwrap_or_default();
-        if !self.knows(from) {
-            log::info!(target: "helios::node", "a relay offer from node {from}, not known here");
+        if let Some(why) = self.refuses(offer) {
+            log::info!(target: "helios::node", "a relay offer refused: {why}");
             return;
         }
         let ticket = offer["ticket"].as_str().unwrap_or_default().to_string();

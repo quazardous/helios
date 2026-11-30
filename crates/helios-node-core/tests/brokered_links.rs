@@ -6,18 +6,28 @@
 //! but cannot dial it: PC-B's own reach answers nothing. PC-B calls in at
 //! the NAS; PC-A's copies to PC-B's support go through a temporary
 //! listener the NAS brokered, or through the NAS's relay when that
-//! listener cannot be dialed.
+//! listener cannot be dialed. Calling in is bound to the caller's
+//! certificate; the backup placement counts PC-B reachable through the
+//! NAS and places a copy there.
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::{Duration, Instant};
 
+use helios_core::Bus;
+use helios_core::jobs::Jobs;
 use helios_inspect::reach::Reach;
+use helios_library::backup;
+use helios_library::import;
 use helios_node_core::broker::{self, BrokeredLink, CallOptions, Route};
 use helios_node_core::link::{self, Channel, Peer};
-use helios_node_core::{enrol, nodes, objects, tls};
-use helios_storage::{Identity, Role, Volume, VolumeId, VolumeKind, detect};
+use helios_node_core::{enrol, nodes, objects, placement, shared, tls};
+use helios_storage::strategy::{self, Scope, Strategy, Trigger};
+use helios_storage::{
+    Identity, Role, SupportClass, SupportTerms, Volume, VolumeId, VolumeKind, Volumes, detect,
+    levels, registry,
+};
 use helios_vault::{ImageId, MemoryStore, Vault};
 use serde_json::{Value, json};
 
@@ -30,12 +40,23 @@ struct Node {
     dir: PathBuf,
     disk: PathBuf,
     support: String,
+    /// Its backup disk, when it has one.
+    volume: Option<Volume>,
     vault: Arc<Vault<MemoryStore>>,
     service: objects::Service<MemoryStore>,
 }
 
 impl Node {
     fn new(name: &str) -> Self {
+        Self::build(name, true)
+    }
+
+    /// A node with no disk of its own.
+    fn bare(name: &str) -> Self {
+        Self::build(name, false)
+    }
+
+    fn build(name: &str, with_disk: bool) -> Self {
         static N: AtomicU32 = AtomicU32::new(0);
         let dir = std::env::temp_dir().join(format!(
             "hl-brk-{}-{}-{name}",
@@ -58,11 +79,16 @@ impl Node {
             roles: [Role::Backup].into_iter().collect(),
             ..detect::weak(&support, None)
         };
-        helios_storage::registry::remember(&vault, &volume, 1).unwrap();
+        let volumes = if with_disk {
+            helios_storage::registry::remember(&vault, &volume, 1).unwrap();
+            vec![volume.clone()]
+        } else {
+            Vec::new()
+        };
         let service = objects::service(
             vault.clone(),
             objects::Options {
-                volumes: Arc::new(vec![volume]),
+                volumes: Arc::new(volumes),
                 map_dirs: Vec::new(),
                 catalogue_kept: helios_node_core::catalogue::KEPT_PER_SUPPORT,
             },
@@ -71,6 +97,7 @@ impl Node {
             dir,
             disk,
             support,
+            volume: with_disk.then_some(volume),
             vault,
             service,
         }
@@ -148,7 +175,10 @@ struct Nas {
 
 impl Nas {
     fn new() -> Self {
-        let node = Node::new("nas");
+        Self::of(Node::new("nas"))
+    }
+
+    fn of(node: Node) -> Self {
         let tls = tls::serve(
             node.vault.clone(),
             node.service.clone(),
@@ -165,24 +195,25 @@ impl Nas {
     }
 }
 
-/// Sends one control request to known node `id` of `vault`.
-fn rpc(
-    vault: &Vault<MemoryStore>,
-    id: &str,
-    method: &str,
-    mut params: Value,
-) -> Result<Value, String> {
-    let doc = vault.known_node(id).unwrap().unwrap();
-    let reach = Reach::parse(doc["reach"].as_str().unwrap()).unwrap();
-    params["token"] = json!(vault.node_secret(id).unwrap().unwrap());
+/// Sends one control request to the listening node `id` of `vault`, as
+/// that vault's node (its certificate presented).
+fn rpc(vault: &Vault<MemoryStore>, id: &str, method: &str, params: Value) -> Result<Value, String> {
+    broker::ask(vault, id, method, params)
+}
+
+/// Sends one control request to the TLS port of `nas`, presenting no
+/// certificate.
+fn anonymous(nas: &Nas, method: &str, mut params: Value) -> Result<Value, String> {
+    let reach = Reach::parse(&format!("tls://{}", nas.tls.addr())).unwrap();
+    params["token"] = nas.node.pairing()["token"].clone();
     let opened = link::registry()
         .driver(&reach)
         .and_then(|d| {
             d.open(
                 &Peer {
-                    id,
+                    id: "anonymous",
                     reach: &reach,
-                    pin: doc["fingerprint"].as_str(),
+                    pin: Some(nas.tls.fingerprint()),
                 },
                 Channel::Control,
             )
@@ -199,22 +230,24 @@ fn rpc(
     }
 }
 
-/// Waits until `target` has called in at the NAS (a relay ticket asked
-/// for it is given).
+/// Whether `target` called in at the NAS lately, as the NAS says.
+fn has_called_in(nas: &Nas, target: &Node) -> bool {
+    let token = nas.node.pairing()["token"].clone();
+    let answer = broker::run(
+        &nas.node.vault,
+        broker::REACHABLE,
+        &json!({ "token": token, "vault_ids": [target.vault_id()] }),
+    )
+    .unwrap();
+    answer["called_in"][0]["vault_id"] == json!(target.vault_id())
+}
+
+/// Waits until `target` has called in at the NAS.
 fn called_in(nas: &Nas, target: &Node) {
     let deadline = Instant::now() + Duration::from_secs(10);
-    let token = nas.node.pairing()["token"].clone();
-    loop {
-        let asked = broker::run(
-            &nas.node.vault,
-            broker::BROKER,
-            &json!({ "token": token, "from": "probe", "to": target.vault_id(), "mode": "relay" }),
-        );
-        match asked {
-            Ok(_) => return,
-            Err(e) if Instant::now() > deadline => panic!("never called in: {e}"),
-            Err(_) => std::thread::sleep(Duration::from_millis(50)),
-        }
+    while !has_called_in(nas, target) {
+        assert!(Instant::now() < deadline, "never called in");
+        std::thread::sleep(Duration::from_millis(50));
     }
 }
 
@@ -440,4 +473,250 @@ fn a_refused_broker_gives_its_plain_reason() {
     )
     .unwrap_err();
     assert!(err.contains("does not broker links"), "{err}");
+}
+
+#[test]
+fn a_node_calling_in_under_another_nodes_vault_id_is_refused() {
+    let t = three(&CallOptions {
+        bind: "127.0.0.1".parse().unwrap(),
+        ..CallOptions::default()
+    });
+    // PC-X, paired with the NAS too, calls in as PC-B with its own
+    // certificate while PC-B keeps calling in.
+    let x = Node::new("pcx");
+    let nas_on_x = x.pair_listener(&t.nas);
+    let err = rpc(
+        &x.vault,
+        &nas_on_x,
+        broker::WAIT,
+        json!({ "vault_id": t.b.vault_id(), "wait_ms": 0 }),
+    )
+    .unwrap_err();
+    assert!(
+        err.contains(&format!(
+            "node {} is called in at this node with another certificate",
+            t.b.vault_id()
+        )),
+        "{err}"
+    );
+    // A node the NAS knows is pinned: PC-X cannot call in nor ask a link
+    // as PC-A, even before PC-A ever called in.
+    t.nas.node.know_unreachable(&t.a);
+    for (method, params) in [
+        (
+            broker::WAIT,
+            json!({ "vault_id": t.a.vault_id(), "wait_ms": 0 }),
+        ),
+        (
+            broker::BROKER,
+            json!({ "from": t.a.vault_id(), "to": t.b.vault_id() }),
+        ),
+    ] {
+        let err = rpc(&x.vault, &nas_on_x, method, params).unwrap_err();
+        assert!(
+            err.contains(&format!("not the one of node {}", t.a.vault_id())),
+            "{method}: {err}"
+        );
+    }
+    // A link that presents no certificate calls in as no one.
+    let err = anonymous(
+        &t.nas,
+        broker::WAIT,
+        json!({ "vault_id": x.vault_id(), "wait_ms": 0 }),
+    )
+    .unwrap_err();
+    assert!(err.contains("this link presented none"), "{err}");
+    // PC-B is still the one called in, and PC-A's copies still reach it.
+    let (file, _, hash) = t.a.photo("x.jpg", 2000);
+    let copy = nodes::push(
+        &t.a.vault,
+        &t.b_on_a,
+        &t.b.support,
+        Path::new("Helios Backup/x.jpg"),
+        &file,
+    )
+    .unwrap();
+    assert_eq!(copy.route, Route::Brokered, "{copy:?}");
+    assert!(t.b.vault.locations(&hash).unwrap()[0].present());
+}
+
+#[test]
+fn a_listening_node_paired_after_the_start_is_called_in_at_and_one_removed_is_left() {
+    let nas = Nas::new();
+    let b = Node::new("pcb");
+    let caller = broker::call_in(
+        &b.vault,
+        &b.service,
+        &CallOptions {
+            bind: "127.0.0.1".parse().unwrap(),
+            reread: Duration::from_millis(200),
+            ..CallOptions::default()
+        },
+    )
+    .unwrap();
+    assert!(caller.brokers().is_empty());
+    let nas_on_b = b.pair_listener(&nas);
+    called_in(&nas, &b);
+    assert_eq!(caller.brokers(), [nas_on_b.clone()]);
+    nodes::run(&b.vault, nodes::REMOVE, &json!({ "id": nas_on_b })).unwrap();
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while !caller.brokers().is_empty() {
+        assert!(Instant::now() < deadline, "still calling in at the NAS");
+        std::thread::sleep(Duration::from_millis(50));
+    }
+}
+
+/// The PC's disks plugged in.
+struct Plugged(Vec<Volume>);
+
+impl Volumes for Plugged {
+    fn volumes(&self) -> Vec<Volume> {
+        self.0.clone()
+    }
+}
+
+/// The design note's default rule: `2 × normal` OR `1 × protected`, then
+/// `1 × normal + 1 × protected` OR `2 × protected`.
+fn default_rule() -> levels::Rule {
+    use SupportClass::{Normal, Protected};
+    levels::Rule {
+        name: "Default".into(),
+        query: String::new(),
+        minimum: vec![
+            levels::Alternative::of(&[(Normal, 2)]),
+            levels::Alternative::of(&[(Protected, 1)]),
+        ],
+        target: vec![
+            levels::Alternative::of(&[(Normal, 1), (Protected, 1)]),
+            levels::Alternative::of(&[(Protected, 2)]),
+        ],
+    }
+}
+
+/// `node` imports one photo into its library disk (in `plugged`), tied
+/// to it as a scan does, under the default rule: its id.
+fn imports(node: &Node, jobs: &Jobs, plugged: &Plugged, into: &Path) -> ImageId {
+    let roll = node.dir.join("roll");
+    std::fs::create_dir_all(&roll).unwrap();
+    let bytes: Vec<u8> = (0..20_000u32).map(|i| (i % 251) as u8).collect();
+    std::fs::write(roll.join("p.raf"), bytes).unwrap();
+    let options = import::Options {
+        placement: import::Placement::Copy {
+            into: Some(into.to_path_buf()),
+        },
+        signals: false,
+        ..import::Options::default()
+    };
+    import::import(
+        &*node.vault,
+        jobs,
+        &[roll],
+        &options,
+        100,
+        &mut |_: &Value| {},
+    )
+    .unwrap();
+    helios_storage::scan::scan(&*node.vault, &plugged.volumes(), "pca", 20, None).unwrap();
+    for v in plugged.volumes() {
+        registry::save(&*node.vault, &v).unwrap();
+    }
+    let s = Strategy {
+        triggers: [Trigger::ByHand].into(),
+        rules: vec![default_rule()],
+        ..Strategy::default()
+    };
+    strategy::save(&*node.vault, &Scope::Library, Some(&s)).unwrap();
+    node.vault.images().unwrap()[0].id
+}
+
+#[test]
+fn the_backup_places_a_copy_on_a_pc_that_does_not_listen_through_the_nas() {
+    // The NAS brokers only: no disk of its own, so PC-B's is the target.
+    let nas = Nas::of(Node::bare("nas"));
+    let a = Node::bare("pca");
+    let b = Node::new("pcb");
+    let library = a.pairing()["library_id"].clone();
+    for vault in [&nas.node.vault, &b.vault] {
+        nodes::run(vault, nodes::JOIN, &json!({ "library_id": library })).unwrap();
+    }
+    // PC-B's disk is a protected backup support of the library.
+    let protected = Volume {
+        support: Some(SupportTerms {
+            quota: None,
+            class: SupportClass::Protected,
+            preferred: false,
+        }),
+        ..b.volume.clone().unwrap()
+    };
+    registry::save(&*b.vault, &protected).unwrap();
+    // PC-A: its library disk, one photo imported under the default rule.
+    let mount = a.dir.join("lib");
+    std::fs::create_dir_all(&mount).unwrap();
+    let lib = Volume {
+        id: VolumeId("uuid:pca-lib".into()),
+        identified_by: Identity::Uuid,
+        name: "pca-lib".into(),
+        kind: VolumeKind::External,
+        capacity: Some(1 << 40),
+        free: Some(1 << 30),
+        mount: Some(mount.clone()),
+        roles: [Role::Library].into_iter().collect(),
+        ..detect::weak("uuid:pca-lib", None)
+    };
+    registry::record(&*a.vault, std::slice::from_ref(&lib), "pca", 10, None).unwrap();
+    registry::save(&*a.vault, &lib).unwrap();
+    let plugged = Plugged(vec![lib]);
+    let jobs = Jobs::new(Arc::new(Bus::new()));
+    let id = imports(&a, &jobs, &plugged, &mount.join("Library"));
+
+    // Paired with the NAS; PC-A and PC-B know each other; PC-B calls in.
+    let nas_on_a = a.pair_listener(&nas);
+    let nas_on_b = b.pair_listener(&nas);
+    let b_on_a = a.know_unreachable(&b);
+    b.know_unreachable(&a);
+    let _caller = broker::call_in(
+        &b.vault,
+        &b.service,
+        &CallOptions {
+            bind: "127.0.0.1".parse().unwrap(),
+            ..CallOptions::default()
+        },
+    )
+    .unwrap();
+    called_in(&nas, &b);
+    // The library documents meet at the NAS: PC-B's support reaches PC-A.
+    shared::sync(&b.vault, &nas_on_b, None).unwrap();
+    shared::sync(&a.vault, &nas_on_a, None).unwrap();
+
+    // PC-B answers nothing directly, but the NAS says it called in.
+    let ping = nodes::run(&a.vault, nodes::PING, &json!({ "id": b_on_a })).unwrap();
+    assert_eq!(ping["online"], false, "{ping}");
+    assert_eq!(ping[nodes::REACHABLE_VIA], json!(nas_on_a), "{ping}");
+
+    let reports = placement::run(
+        &a.vault,
+        &jobs,
+        &plugged,
+        Trigger::ByHand,
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_secs(),
+        None,
+        backup::OFFLINE_COPY_MAX_AGE_DAYS,
+    )
+    .unwrap();
+    let [report] = reports.as_slice() else {
+        panic!("one target: {reports:?}")
+    };
+    assert_eq!(report.destination, Some(VolumeId(b.support.clone())));
+    assert_eq!((report.copied, report.failed), (1, 0), "{report:?}");
+    // On PC-B: the copy, recorded. On PC-A: the way it went.
+    assert!(
+        b.vault.locations(&id).unwrap().iter().any(|l| l.present()),
+        "PC-B recorded the copy"
+    );
+    let doc = a.vault.known_node(&b_on_a).unwrap().unwrap();
+    assert_eq!(doc["route"]["path"], "brokered", "{doc}");
+    assert_eq!(doc["route"]["via"], json!(nas_on_a));
 }

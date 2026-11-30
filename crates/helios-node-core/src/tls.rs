@@ -23,6 +23,12 @@
 //!   the node's bus (`crate::bus_link`). The relay channel,
 //!   `{"channel":"relay"}`, joins two nodes that do not listen through
 //!   this one (`crate::broker`).
+//! - **The caller's certificate.** The port asks a client certificate and
+//!   takes any one, or none: what most channels need is the pairing
+//!   token. A node calling in at a listening one, or asking it for a link
+//!   (`crate::broker`), presents its own ([`dial_as`]); the listener reads
+//!   its fingerprint ([`peer_fingerprint`]) so that a node acts under its
+//!   own vault id only.
 
 use std::io::{self, Read, Write};
 use std::net::{SocketAddr, TcpListener, TcpStream, ToSocketAddrs};
@@ -35,9 +41,10 @@ use helios_vault::{Store, Vault};
 use rustls::client::danger::{HandshakeSignatureValid, ServerCertVerified, ServerCertVerifier};
 use rustls::crypto::{CryptoProvider, WebPkiSupportedAlgorithms};
 use rustls::pki_types::{CertificateDer, PrivateKeyDer, PrivatePkcs8KeyDer, ServerName, UnixTime};
+use rustls::server::danger::{ClientCertVerified, ClientCertVerifier};
 use rustls::{
-    ClientConfig, ClientConnection, DigitallySignedStruct, ServerConfig, ServerConnection,
-    SignatureScheme, StreamOwned,
+    ClientConfig, ClientConnection, DigitallySignedStruct, DistinguishedName, ServerConfig,
+    ServerConnection, SignatureScheme, StreamOwned,
 };
 use serde_json::{Value, json};
 use sha2::Digest;
@@ -191,6 +198,64 @@ impl ServerCertVerifier for Pinned {
     }
 }
 
+/// Takes any client certificate, or none: the port reads the one
+/// presented ([`peer_fingerprint`]) where it matters. The handshake's
+/// signature is still checked against the presented certificate's key,
+/// so a certificate cannot be presented without its private key.
+#[derive(Debug)]
+struct AnyClient {
+    algorithms: WebPkiSupportedAlgorithms,
+}
+
+impl ClientCertVerifier for AnyClient {
+    fn client_auth_mandatory(&self) -> bool {
+        false
+    }
+
+    fn root_hint_subjects(&self) -> &[DistinguishedName] {
+        &[]
+    }
+
+    fn verify_client_cert(
+        &self,
+        _end_entity: &CertificateDer<'_>,
+        _intermediates: &[CertificateDer<'_>],
+        _now: UnixTime,
+    ) -> Result<ClientCertVerified, rustls::Error> {
+        Ok(ClientCertVerified::assertion())
+    }
+
+    fn verify_tls12_signature(
+        &self,
+        message: &[u8],
+        cert: &CertificateDer<'_>,
+        dss: &DigitallySignedStruct,
+    ) -> Result<HandshakeSignatureValid, rustls::Error> {
+        rustls::crypto::verify_tls12_signature(message, cert, dss, &self.algorithms)
+    }
+
+    fn verify_tls13_signature(
+        &self,
+        message: &[u8],
+        cert: &CertificateDer<'_>,
+        dss: &DigitallySignedStruct,
+    ) -> Result<HandshakeSignatureValid, rustls::Error> {
+        rustls::crypto::verify_tls13_signature(message, cert, dss, &self.algorithms)
+    }
+
+    fn supported_verify_schemes(&self) -> Vec<SignatureScheme> {
+        self.algorithms.supported_schemes()
+    }
+}
+
+/// The fingerprint of the certificate the client of `conn` presented,
+/// once the handshake is done: `None` when it presented none.
+pub(crate) fn peer_fingerprint(conn: &ServerConnection) -> Option<String> {
+    conn.peer_certificates()
+        .and_then(|certs| certs.first())
+        .map(|cert| fingerprint(cert))
+}
+
 /// The `tls` driver: the client side.
 #[derive(Default)]
 pub struct TlsClient {
@@ -205,13 +270,15 @@ impl TlsClient {
 }
 
 /// The TLS client handshake over `sock`, the certificate pinned to `pin`
-/// (any one with no pin, while pairing): the stream, and the fingerprint
-/// presented. `what` names the remote in the reasons.
+/// (any one with no pin, while pairing), presenting `client` when given:
+/// the stream, and the fingerprint presented. `what` names the remote in
+/// the reasons.
 fn client_handshake<T: Read + Write>(
     sock: T,
     host: &str,
     pin: Option<&str>,
     what: &str,
+    client: Option<&NodeCertificate>,
 ) -> Result<(StreamOwned<ClientConnection, T>, Option<String>), LinkError> {
     let provider = provider();
     let seen = Arc::new(Mutex::new(None));
@@ -220,12 +287,20 @@ fn client_handshake<T: Read + Write>(
         seen: seen.clone(),
         algorithms: provider.signature_verification_algorithms,
     };
-    let config = ClientConfig::builder_with_provider(provider)
+    let builder = ClientConfig::builder_with_provider(provider)
         .with_safe_default_protocol_versions()
         .map_err(|e| LinkError::down(e.to_string()))?
         .dangerous()
-        .with_custom_certificate_verifier(Arc::new(verifier))
-        .with_no_client_auth();
+        .with_custom_certificate_verifier(Arc::new(verifier));
+    let config = match client {
+        Some(cert) => builder
+            .with_client_auth_cert(
+                vec![CertificateDer::from(cert.der.clone())],
+                PrivateKeyDer::Pkcs8(PrivatePkcs8KeyDer::from(cert.key.clone())),
+            )
+            .map_err(|e| LinkError::down(format!("this node's certificate: {e}")))?,
+        None => builder.with_no_client_auth(),
+    };
     let name = ServerName::try_from(host.to_string())
         .map_err(|e| LinkError::down(format!("{host}: {e}")))?;
     let conn = ClientConnection::new(Arc::new(config), name)
@@ -260,6 +335,22 @@ pub(crate) fn dial(
     connect: Duration,
     channel: Channel,
 ) -> Result<Opened, LinkError> {
+    dial_as(reach, pin, line, connect, channel, None)
+}
+
+/// [`dial`], presenting `client` (this node's certificate) when given,
+/// so the remote knows which node dials.
+///
+/// # Errors
+/// As [`dial`].
+pub(crate) fn dial_as(
+    reach: &Reach,
+    pin: Option<&str>,
+    line: &Value,
+    connect: Duration,
+    channel: Channel,
+    client: Option<&NodeCertificate>,
+) -> Result<Opened, LinkError> {
     let Reach::Tls { host, port } = reach else {
         return Err(LinkError::down(format!("{reach} is not over TLS")));
     };
@@ -289,7 +380,7 @@ pub(crate) fn dial(
     tcp.set_read_timeout(Some(timeout)).map_err(io_down)?;
     tcp.set_write_timeout(Some(timeout)).map_err(io_down)?;
     let _ = tcp.set_nodelay(true);
-    let (mut stream, presented) = client_handshake(tcp, host, pin, &reach.to_string())?;
+    let (mut stream, presented) = client_handshake(tcp, host, pin, &reach.to_string(), client)?;
     let mut line = serde_json::to_vec(line).map_err(|e| LinkError::down(e.to_string()))?;
     line.push(b'\n');
     stream
@@ -317,7 +408,7 @@ pub(crate) fn client_over(
     pin: &str,
     what: &str,
 ) -> Result<Box<dyn link::Duplex>, LinkError> {
-    let (stream, _) = client_handshake(stream, "helios-node", Some(pin), what)?;
+    let (stream, _) = client_handshake(stream, "helios-node", Some(pin), what, None)?;
     Ok(Box::new(stream))
 }
 
@@ -328,10 +419,14 @@ pub(crate) fn client_over(
 /// The certificate cannot be had, or is refused by TLS.
 pub(crate) fn server_config<S: Store>(vault: &Vault<S>) -> io::Result<Arc<ServerConfig>> {
     let cert = certificate(vault).map_err(io::Error::other)?;
-    let config = ServerConfig::builder_with_provider(provider())
+    let provider = provider();
+    let clients = AnyClient {
+        algorithms: provider.signature_verification_algorithms,
+    };
+    let config = ServerConfig::builder_with_provider(provider)
         .with_safe_default_protocol_versions()
         .map_err(io::Error::other)?
-        .with_no_client_auth()
+        .with_client_cert_verifier(Arc::new(clients))
         .with_single_cert(
             vec![CertificateDer::from(cert.der)],
             PrivateKeyDer::Pkcs8(PrivatePkcs8KeyDer::from(cert.key)),
@@ -511,7 +606,10 @@ fn connection<S: Store + Send + 'static>(
         return;
     };
     match channel["channel"].as_str() {
-        Some("control") => link::answer_control_from(vault, &mut stream, peer),
+        Some("control") => {
+            let caller = peer_fingerprint(&stream.conn);
+            link::answer_control_as(vault, &mut stream, peer, caller.as_deref());
+        }
         Some("relay") => {
             // The relay owns the stream until both ends are done.
             crate::broker::relay_channel(vault, stream, &channel);

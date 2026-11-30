@@ -1185,7 +1185,42 @@ long-polls it: `nodes.link.wait {token, vault_id, wait_ms?}` (`token`
 the listener's pairing token, `vault_id` its own, at most 8 s a call)
 answers `{offers}` as soon as one waits, or an empty list. A node that
 called in within 30 s is reachable through the listener. A failed call
-in is tried again after 1 s, doubling to 1 min.
+in is tried again after 1 s, doubling to 1 min. The node reads the
+listening nodes it knows again every 30 s: it calls in at one paired
+since, and stops at one removed or no longer listening.
+
+**Bound to the caller's certificate.** The TLS port asks a client
+certificate and takes any one, or none. A node calling in, or asking a
+link, presents its own (the one its pairing fingerprint names), and the
+listener binds the request to it:
+
+- `nodes.link.wait` and `nodes.link.broker` (as `from`) are refused on a
+  link with no certificate (`this link presented none`);
+- for a vault id the listener knows (a known node with a fingerprint),
+  only that certificate may call in or ask under it (`this link presents
+  certificate …, not the one of node …`);
+- for one it does not know, the first certificate that calls in under it
+  holds it while it keeps calling in (30 s): another is refused (`node …
+  is called in at this node with another certificate`);
+- `nodes.link.offer` is taken only from the certificate the target
+  called in with.
+
+The asking node sends `to_fingerprint`, the target's certificate it
+pinned; the listener refuses when the target called in with another.
+Each offer carries `from_fingerprint`, the asking node's certificate,
+and the target refuses an offer whose certificate is not the one it
+pinned for `from`.
+
+**Who called in.** `nodes.link.reachable {token, vault_ids?}` answers
+`{called_in: [{vault_id, fingerprint, seen_ms}]}`: the nodes that called
+in within 30 s, with the certificate each called in with. A node that
+pings a known node and finds it offline asks each listening node it
+knows; when one says the node called in there with the certificate
+pinned for it, the ping records `reachable_via: <listening node's id>`
+on the known node's record (shown by `nodes.list` and in the ping's
+answer), and drops it once the node is reached directly or no longer
+called in. The backup placement counts such a node reachable: its
+supports are targets, and the copies go by the routes below.
 
 **The brokered direct link.** The dialing node asks the listener
 `nodes.link.broker {token, from, to, mode: "direct"}` (`from` its own
@@ -1237,9 +1272,11 @@ within 30 s; the target refused the link (`this node does not know node
 **Trust.** The listener never holds the target's pairing token, and
 every object request carries it; the dialing node pins the target's
 own certificate, so a listener lying about addresses can only make the
-link fail. Any node paired with the listener may call in under any
-vault id and so receive another's offers: it can delay a link, never
-read or write a copy.
+link fail. A node paired with the listener calls in under its own vault
+id only (its certificate), so it cannot take another's offers. A node
+calling in first under the vault id of a node the listener does not
+know can hold that id until it stops calling in; the asking node's
+`to_fingerprint` then makes the link refused, never misrouted.
 
 ## Moving photos between nodes
 
