@@ -247,6 +247,7 @@ fn default_rule() -> levels::Rule {
             levels::Alternative::of(&[(Protected, 1)]),
         ],
         target: vec![levels::Alternative::of(&[(Protected, 1)])],
+        contents: levels::LevelContents::default(),
     }
 }
 

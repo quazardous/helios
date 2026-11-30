@@ -493,6 +493,11 @@ pub struct Card {
     /// waiting to leave this machine ([`crate::temp`]).
     #[serde(default, skip_serializing_if = "is_zero")]
     pub waiting: u64,
+    /// Files on it whose photo's rule asks for no backup copy of them
+    /// (a pair's JPEG under `raw_only`): kept by their library copy
+    /// alone (`docs/design/raw-jpeg-pairs.md`, section 6.4).
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub kept_single: u64,
     pub safe_to_format: bool,
     /// The library folder its photos were copied into.
     pub root: PathBuf,
@@ -553,6 +558,14 @@ impl Card {
 /// verified backup copies, from the images' locations in the vault. An import computes it
 /// at its end; it is computed again when a backup job ends, for the cards
 /// still inserted.
+///
+/// With rules of its own, the strategy judges each file by **its photo's
+/// rule** (`docs/design/raw-jpeg-pairs.md`, section 6.4): a pair's JPEG
+/// by its RAW's rule, a file its rule's contents ask for against the
+/// rule's minimum, and a file they do not ask for (the JPEG under
+/// `raw_only`) kept once its library copy is there
+/// ([`Card::kept_single`]). The card is safe only when every file the
+/// rule asks for meets it.
 pub fn card_safety<S: Store>(
     vault: &Vault<S>,
     root: &Path,
@@ -569,7 +582,11 @@ pub fn card_safety<S: Store>(
         None => Default::default(),
     };
     let spool = crate::temp::Spool::load(vault)?;
-    let (mut missing, mut short, mut waiting) = (0, 0, 0);
+    let by_rule = match &strategy {
+        Some(s) if s.has_rules() => Some(RuleOfFiles::new(vault, s)?),
+        _ => None,
+    };
+    let (mut missing, mut short, mut waiting, mut kept_single) = (0, 0, 0, 0);
     for (_, id) in &files {
         // A file whose image is not in the Library is not held by it.
         // A photo's JPEG is held by the Library as its raw is.
@@ -589,10 +606,23 @@ pub fn card_safety<S: Store>(
         let on_temp = locations.iter().filter(here).any(|l| spool.holds(&l.path));
         // A copy on temp counts for nothing: the strategy is measured
         // without it.
-        let met = strategy.as_ref().map(|s| {
-            let kept = crate::temp::counted(&locations, &spool);
-            helios_storage::strategy::status(&kept, &volumes, verified.get(&id), Some(s)).met()
-        });
+        let kept = crate::temp::counted(&locations, &spool);
+        // Which levels of its photo's rule ask for this file.
+        let asked = by_rule
+            .as_ref()
+            .map(|by| by.asked(vault, &id))
+            .transpose()?;
+        let single = asked.is_some_and(|a| !a.minimum);
+        // Its copies against its rule's minimum, asked or not.
+        let measured = match (&strategy, &by_rule) {
+            (_, Some(by)) => Some(by.met(&id, &kept, &volumes, &verified)),
+            (Some(s), None) => Some(
+                helios_storage::strategy::status(&kept, &volumes, verified.get(&id), Some(s)).met(),
+            ),
+            (None, None) => None,
+        };
+        // A file its rule does not ask for is kept by its library copy.
+        let met = measured.map(|m| m || single);
         if !local && on_temp {
             // Only on temp: waiting to leave this machine, the card holds
             // its other copy.
@@ -601,12 +631,14 @@ pub fn card_safety<S: Store>(
         }
         // Left this machine from temp: held by the copies it left for.
         let left = locations.iter().any(|l| spool.holds(&l.path));
-        if !(local || (left && met == Some(true))) {
+        if !(local || (left && measured == Some(true))) {
             missing += 1;
             continue;
         }
         if met == Some(false) {
             short += 1;
+        } else if single {
+            kept_single += 1;
         }
     }
     Ok(Card {
@@ -617,10 +649,73 @@ pub fn card_safety<S: Store>(
         want: strategy.as_ref().map_or(0, |s| s.copies),
         short,
         waiting,
+        kept_single,
         safe_to_format: missing == 0 && short == 0 && waiting == 0,
         root: root.to_path_buf(),
         files,
     })
+}
+
+/// Each held file's rule and contents, for [`card_safety`]: the rule of
+/// the photo it is a file of, read once per card.
+struct RuleOfFiles {
+    rules: Vec<helios_storage::levels::Rule>,
+    rule_of: BTreeMap<ImageId, usize>,
+}
+
+impl RuleOfFiles {
+    fn new<S: Store>(
+        vault: &Vault<S>,
+        strategy: &helios_storage::strategy::Strategy,
+    ) -> Result<Self, String> {
+        let rules = strategy.rules();
+        let rule_of = helios_storage::strategy::rule_of_images(vault, &rules)?;
+        Ok(Self { rules, rule_of })
+    }
+
+    /// The rule of `id`'s photo.
+    fn rule(&self, id: &ImageId) -> &helios_storage::levels::Rule {
+        let i = self
+            .rule_of
+            .get(id)
+            .copied()
+            .unwrap_or(self.rules.len() - 1);
+        &self.rules[i]
+    }
+
+    /// Which levels of its photo's rule ask for copies of `id`.
+    fn asked<S: Store>(
+        &self,
+        vault: &Vault<S>,
+        id: &ImageId,
+    ) -> Result<helios_storage::levels::Asked, String> {
+        use helios_storage::levels::Member;
+        use helios_vault::FileRole;
+        let member = match vault.photo_of(id)? {
+            Some(row) => match row.role {
+                FileRole::Camera => Member::Camera,
+                FileRole::Master => Member::Master { camera: false },
+                FileRole::Variant | FileRole::Attachment => Member::Other,
+            },
+            None => Member::Master {
+                camera: vault.files(id)?.iter().any(|f| f.role == FileRole::Camera),
+            },
+        };
+        Ok(self.rule(id).contents.asked(member))
+    }
+
+    /// Whether `id`, with the locations `kept` (temp copies left out),
+    /// meets its photo's rule's minimum.
+    fn met(
+        &self,
+        id: &ImageId,
+        kept: &[Location],
+        volumes: &[helios_storage::Volume],
+        verified: &helios_storage::strategy::Verified,
+    ) -> bool {
+        let copies = helios_storage::strategy::level_copies(kept, volumes, verified.get(id));
+        helios_storage::levels::meets(&self.rule(id).minimum, &copies)
+    }
 }
 
 impl Report {

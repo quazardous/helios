@@ -152,6 +152,7 @@ fn default_rule() -> levels::Rule {
             levels::Alternative::of(&[(Normal, 1), (Protected, 1)]),
             levels::Alternative::of(&[(Protected, 2)]),
         ],
+        contents: levels::LevelContents::default(),
     }
 }
 
