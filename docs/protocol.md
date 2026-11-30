@@ -1016,7 +1016,21 @@ helios run nodes.ping --vault library.db --param id=node-…
 `nodes.ping` (`id`) answers `online`, `state`, `latency_ms`, `version`,
 `vault_id`, `last_seen` and, when not online, `reason`. A node with a
 vault pings every known node every 30 s (`HELIOS_NODES_PING_S`, `0` for
-only when asked), so each is seen going offline and coming back.
+only when asked), so each is seen going offline and coming back. A ping
+writes the vault only when the node's state, reason or version changes,
+or its recorded `last_seen` is over an hour old: an idle node's pings
+write nothing, and `last_seen` is the sighting recorded, up to an hour
+old.
+
+A node that stops (SIGTERM, SIGINT, its machine powering off) tells
+every known node it last saw online that it is going away
+(`nodes.goodbye`, `token` and its `vault_id`, on the control channel
+of each one's transport, all told side by side within 3 s). The node
+told marks it
+`asleep`: offline as expected, with no reason, its copies still
+counted. It stays `asleep` while pings do not reach it, and turns
+`online` again when one does. The notice reaches only nodes that know
+the one stopping, so pair both ways to have it.
 `nodes.remove` (`id`) forgets a node, its token and its tunnel.
 
 Not yet: exchanging supports between nodes
@@ -1038,7 +1052,7 @@ The `local` and `ssh` drivers are Unix only (no Windows named pipes).
 carries both services: after the TLS handshake the client sends one
 line, `{"channel":"control"}` or `{"channel":"objects"}`, and the stream
 then carries that channel exactly as the Unix sockets do. The control
-channel answers `nodes.hello` and `nodes.enrol` only; any other method is refused, so no
+channel answers `nodes.hello`, `nodes.goodbye` and `nodes.enrol` only; any other method is refused, so no
 other command of the node is reachable from the network. The objects
 channel is the object frame above, its token checked on every request.
 The node prints `tls tls://ADDRESS:PORT` once it listens.

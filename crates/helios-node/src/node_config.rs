@@ -22,9 +22,17 @@
 //! class = "protected"
 //! preferred = true
 //!
+//! [power]
+//! busy_flag = "/run/helios/busy"
+//!
 //! [settings]
 //! "import.automatic.paused" = false
 //! ```
+//!
+//! `[power] busy_flag` (off by default) names a file the node keeps only
+//! while it does real work (a backup received or verified, a scan, an
+//! import, an object transfer): a script that powers an idle machine off
+//! skips its turn while the file is there (`docs/cli.md`).
 //!
 //! - **Precedence**: a flag wins over the file, the file over the
 //!   defaults; a list given by flags (`--folder`, `--support`…) replaces
@@ -437,6 +445,8 @@ pub struct Flags {
     pub scan_every: Option<String>,
     /// `--scan-watch`: `on` or `off`.
     pub scan_watch: Option<String>,
+    /// `--busy-flag`.
+    pub busy_flag: Option<PathBuf>,
 }
 
 /// The file, as written.
@@ -457,6 +467,8 @@ struct File {
     #[serde(default)]
     supports: Option<Vec<FileSupport>>,
     listen: Option<FileListen>,
+    #[serde(default)]
+    power: Option<FilePower>,
     settings: Option<toml::Table>,
 }
 
@@ -466,6 +478,13 @@ struct File {
 enum FileListen {
     One(String),
     Many(Vec<String>),
+}
+
+/// The file's `[power]` table.
+#[derive(Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct FilePower {
+    busy_flag: Option<PathBuf>,
 }
 
 #[derive(Deserialize)]
@@ -526,6 +545,9 @@ pub struct NodeConfig {
     pub listen: Sourced<Option<String>>,
     /// The node-to-node TLS port (`tls://…`), if served.
     pub tls: Sourced<Option<SocketAddr>>,
+    /// The file kept while the node does real work (`[power]
+    /// busy_flag`); none by default.
+    pub busy_flag: Sourced<Option<PathBuf>>,
     /// The file's `[settings]` table, as TOML text.
     pub settings: Option<String>,
 }
@@ -725,6 +747,13 @@ impl NodeConfig {
             ),
             (None, None, None) => Sourced::new(None, Origin::Default),
         };
+        let busy_flag = pick(
+            flags.busy_flag.as_deref().map(|p| absolute(p, None)),
+            file.power
+                .as_ref()
+                .and_then(|p| p.busy_flag.as_ref())
+                .map(in_file),
+        );
         let settings = match file.settings {
             None => None,
             Some(table) => Some(toml::to_string(&table).map_err(|e| format!("[settings]: {e}"))?),
@@ -739,6 +768,7 @@ impl NodeConfig {
             supports,
             listen,
             tls,
+            busy_flag,
             settings,
         })
     }
@@ -837,6 +867,14 @@ impl NodeConfig {
             self.tls.value.map(|a| format!("tls://{a}")),
             self.tls.origin,
         );
+        if self.busy_flag.value.is_some() {
+            one(
+                &mut out,
+                "power.busy_flag",
+                path(&self.busy_flag.value),
+                self.busy_flag.origin,
+            );
+        }
         let _ = writeln!(
             out,
             "folders = {}  ({})",

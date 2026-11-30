@@ -548,6 +548,9 @@ path = "/volumeUSB1/usbshare"
 role = "backup"
 class = "unsafe"       # a USB disk
 
+[power]
+busy_flag = "/run/helios/busy"   # there only while the node works (off by default)
+
 [settings]             # the global settings layer, as --global would load it
 "system.scheduler.workers" = 2
 ```
@@ -560,6 +563,7 @@ class = "unsafe"       # a USB disk
 | `[scan]` | `--scan-every 6h\|off`, `--scan-watch on\|off` (or `--scan-every=off`) | `every = "6h"`, `workers = 1`, `watch = true` |
 | `supports` | `--support PATH,role=backup,quota=2TB,class=protected,preferred`, repeatable | none |
 | `listen` | `--listen ADDRESS`, once per kind (`--socket PATH` for the socket) | `node.sock` under the library root, no TLS port |
+| `[power] busy_flag` | `--busy-flag FILE` | none |
 | `[settings]` | `--global FILE` (not both) | the defaults |
 
 - `listen` takes one address or a list, read by its scheme: a bare path
@@ -866,6 +870,48 @@ the flags that change. A value you leave out keeps its current setting.
 A list you give (`--scan`, `--support`) replaces the current list, so
 repeat the supports you keep when you add one. Then restart the service
 with `sudo systemctl restart helios-node.service`.
+
+### A NAS that powers itself off
+
+Some NAS run a script, often hourly from root's cron, that powers the
+machine off when its disks were quiet for a while. Helios lets such a
+script skip its turn while the node works, and stops cleanly when the
+machine goes down.
+
+Add one line near the top of the script, before it measures anything:
+
+```sh
+helios-node status --busy --config /etc/helios/node.toml && exit 0
+# or, with [power] busy_flag set:
+[[ -f /run/helios/busy ]] && exit 0
+```
+
+- **Busy** means real work: a job running (receiving or verifying a
+  backup, a scan, an import, a health run), an import by rule at work,
+  or an object transfer with another node. Clients connected and pings
+  are not work.
+- `helios-node status --busy` asks the running node through its local
+  socket (`--listen`, `--config` or `--library-root` find it, as for the
+  node; the `tls://` port is for other nodes and is not asked), reading
+  its inspect entity `power`. It prints `busy` and exits 0 while the node works, prints
+  `idle` and exits 1 when it does not or when no node answers, and exits
+  2 for a wrong use.
+- The busy flag (`[power] busy_flag`, `--busy-flag FILE`) exists only
+  while the node works. It is removed once the node is idle again, at
+  start-up if a crash left it, and as the node stops. Checking it costs
+  the node no disk write.
+- **Idle means quiet disks.** With nothing to do the node writes nothing
+  to its vault: pings of the other nodes record a change of state, and
+  the last sighting at most once an hour.
+- **A clean stop.** SIGTERM or SIGINT (`systemctl stop`, `poweroff`)
+  stops the node within 50 s (set the unit's `TimeoutStopSec=60`):
+  clients no longer find it, the other nodes it knows are told it goes
+  away, its jobs are stopped and what they did is recorded (an object
+  put cut keeps its part file and resumes from it next time), then the
+  vault is flushed and marked closed cleanly. A
+  node told marks the one stopping `asleep`: offline as expected, no
+  warning, its copies still counted. The notice reaches only nodes that
+  know the one stopping, so pair both ways.
 
 ## The MCP server's roots
 

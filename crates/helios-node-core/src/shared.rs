@@ -277,7 +277,10 @@ pub fn follow_link<S: Store>(
             (id, old.path, location)
         })
         .collect();
-    vault.update_locations(&updates)?;
+    // Nothing moved, nothing written: an idle node's pings write nothing.
+    if !updates.is_empty() {
+        vault.update_locations(&updates)?;
+    }
     Ok(updates.len())
 }
 

@@ -1987,6 +1987,7 @@ fn parse_args() -> Result<Args, String> {
                 ));
                 flags.folders.push(folder);
             }
+            "--busy-flag" => flags.busy_flag = Some(PathBuf::from(value()?)),
             "--support" => flags.supports.push(Support::parse_flag(&value()?)?),
             "--print-config" => print_config = true,
             "--scan-every" => flags.scan_every = Some(value()?),
@@ -2190,7 +2191,20 @@ fn config(args: &Args, vault: Option<&Vault>) -> Result<Config, String> {
 /// The node of `--vault`, stopped once: by a signal, as `main` ends, or
 /// idle; its rendezvous file removed first.
 #[derive(Clone, Default)]
-struct Stopper(Arc<Mutex<Option<VaultNode>>>, Arc<Mutex<Option<PathBuf>>>);
+struct Stopper(
+    Arc<Mutex<Option<VaultNode>>>,
+    Arc<Mutex<Option<PathBuf>>>,
+    Arc<Mutex<Option<PathBuf>>>,
+);
+
+/// How long a stop asked by a signal may take before the process ends
+/// anyway: under systemd's stop timeout (`TimeoutStopSec`, 90 s by
+/// default; 60 s advised for a NAS that powers itself off).
+#[cfg(unix)]
+const STOP_WITHIN: Duration = Duration::from_secs(50);
+
+/// How long each linked node is given to hear that this one goes away.
+const GOODBYE_WITHIN: Duration = Duration::from_secs(3);
 
 impl Stopper {
     fn hold(&self, node: VaultNode) {
@@ -2208,8 +2222,18 @@ impl Stopper {
             .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(file);
     }
 
-    /// Stops the node, if it is running: its jobs settled, the vault
-    /// closed cleanly.
+    /// The busy flag to remove as the node stops.
+    fn busy_flag(&self, file: PathBuf) {
+        *self
+            .2
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(file);
+    }
+
+    /// Stops the node, if it is running: no client finds it any more,
+    /// the linked nodes are told it goes away (they mark it asleep), its
+    /// jobs are settled (an object put cut keeps its part file, resumed
+    /// at the next start), then the vault is closed cleanly.
     fn stop(&self) {
         // No client finds the node any more once it starts stopping.
         let rendezvous = self
@@ -2226,8 +2250,20 @@ impl Stopper {
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .take();
         if let Some(node) = node {
+            let told = helios_node::nodes::say_goodbye(node.vault(), GOODBYE_WITHIN);
+            if told > 0 {
+                eprintln!("helios-node: {told} linked node(s) told it goes away");
+            }
             node.stop();
             eprintln!("helios-node: the vault is closed");
+        }
+        let flag = self
+            .2
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .take();
+        if let Some(flag) = flag {
+            helios_node::power::remove_flag(&flag);
         }
     }
 
@@ -2248,6 +2284,18 @@ impl Stopper {
                     std::thread::sleep(Duration::from_millis(100));
                 }
                 eprintln!("helios-node: stopping");
+                // Bounded: a stop that hangs past its time ends the
+                // process anyway; the vault is checked at the next start.
+                let _ = std::thread::Builder::new()
+                    .name("helios-node-stop-deadline".into())
+                    .spawn(|| {
+                        std::thread::sleep(STOP_WITHIN);
+                        eprintln!(
+                            "helios-node: the stop took over {} s; ending now",
+                            STOP_WITHIN.as_secs()
+                        );
+                        std::process::exit(1);
+                    });
                 me.stop();
                 std::process::exit(0);
             });
@@ -2332,12 +2380,16 @@ fn main() -> ExitCode {
     if std::env::args().skip(1).any(|a| a == "enrol") {
         return enrol_command();
     }
+    if std::env::args().nth(1).as_deref() == Some("status") {
+        return status(std::env::args().skip(2).collect());
+    }
     let mut args = match parse_args() {
         Ok(a) => a,
         Err(e) => {
             eprintln!(
                 "helios-node: {e}
-usage: helios-node [--config FILE] [--print-config] [--graph FILE] [--listen PATH|unix://PATH|tcp://127.0.0.1:PORT|tls://HOST:PORT]... [--socket PATH] [--library-root DIR] [--folder DIR]... [--scan-every 6h|off] [--scan-watch on|off] [--map-dir DIR]... [--auto-import-dir DIR]... [--support PATH,role=backup,quota=2TB,class=protected,preferred]... [--global FILE] [--project DIR] [--user FILE] [--vault FILE] [--runs-vault FILE] [--set KEY=VALUE]... [--control PATH] [--batch-control PATH] [--token-file FILE] [--idle-exit SECONDS]"
+usage: helios-node [--config FILE] [--print-config] [--graph FILE] [--listen PATH|unix://PATH|tcp://127.0.0.1:PORT|tls://HOST:PORT]... [--socket PATH] [--library-root DIR] [--folder DIR]... [--scan-every 6h|off] [--scan-watch on|off] [--map-dir DIR]... [--auto-import-dir DIR]... [--busy-flag FILE] [--support PATH,role=backup,quota=2TB,class=protected,preferred]... [--global FILE] [--project DIR] [--user FILE] [--vault FILE] [--runs-vault FILE] [--set KEY=VALUE]... [--control PATH] [--batch-control PATH] [--token-file FILE] [--idle-exit SECONDS]
+       helios-node status --busy [--config FILE | --listen PATH | --library-root DIR]"
             );
             return ExitCode::from(2);
         }
@@ -2456,6 +2508,78 @@ fn enrol_command() -> ExitCode {
         }
         Err(e) => {
             eprintln!("helios-node: {e}");
+            ExitCode::from(1)
+        }
+    }
+}
+
+/// `helios-node status --busy [--config FILE | --listen PATH | --library-root
+/// DIR] [--token-file FILE]`: asks the running node whether it does real
+/// work. Exit 0 while it is busy, 1 when idle or when no node answers, 2
+/// for a wrong use. For a script that powers an idle machine off:
+/// `helios-node status --busy && exit 0`.
+fn status(args: Vec<String>) -> ExitCode {
+    const USAGE: &str = "usage: helios-node status --busy [--config FILE | --listen PATH | --library-root DIR] [--token-file FILE]";
+    let mut flags = NodeFlags::default();
+    let mut busy = false;
+    let mut token_file = None;
+    let mut args = args.into_iter();
+    while let Some(arg) = args.next() {
+        let mut value = || args.next().ok_or(format!("{arg} needs a value"));
+        let parsed: Result<(), String> = match arg.as_str() {
+            "--busy" => {
+                busy = true;
+                Ok(())
+            }
+            "--config" => value().map(|v| flags.config = Some(PathBuf::from(v))),
+            "--listen" | "--socket" => value().map(|v| flags.listen = Some(v)),
+            "--library-root" => value().map(|v| flags.library_root = Some(PathBuf::from(v))),
+            "--token-file" => value().map(|v| token_file = Some(PathBuf::from(v))),
+            other => Err(format!("unknown argument `{other}`")),
+        };
+        if let Err(e) = parsed {
+            eprintln!("helios-node status: {e}\n{USAGE}");
+            return ExitCode::from(2);
+        }
+    }
+    if !busy {
+        eprintln!("helios-node status: only --busy is asked for now\n{USAGE}");
+        return ExitCode::from(2);
+    }
+    let listen = match NodeConfig::resolve(&flags).map(|n| n.listen.value) {
+        Ok(Some(listen)) => listen,
+        Ok(None) => {
+            eprintln!("helios-node status: no socket: give --listen, --config or --library-root");
+            return ExitCode::from(2);
+        }
+        Err(e) => {
+            eprintln!("helios-node status: {e}");
+            return ExitCode::from(2);
+        }
+    };
+    let token = token_file
+        .and_then(|f| std::fs::read_to_string(f).ok())
+        .or_else(|| std::env::var("HELIOS_TOKEN").ok())
+        .map(|t| t.trim().to_string());
+    let address = match helios_inspect::transport::Address::parse(&listen, token) {
+        Ok(a) => a,
+        Err(e) => {
+            eprintln!("helios-node status: {e}");
+            return ExitCode::from(2);
+        }
+    };
+    match helios_node::power::ask_busy(&address) {
+        Ok(true) => {
+            println!("busy");
+            ExitCode::SUCCESS
+        }
+        Ok(false) => {
+            println!("idle");
+            ExitCode::from(1)
+        }
+        Err(e) => {
+            println!("idle");
+            eprintln!("helios-node status: {e}");
             ExitCode::from(1)
         }
     }
@@ -2719,7 +2843,18 @@ fn serve(args: &Args, stopper: &Stopper) -> ExitCode {
             })
             .expect("a thread for the batches' watch");
     }
+    // What a script that powers an idle machine off reads: the inspect
+    // entity `power` (`helios-node status --busy`), and the busy flag.
+    let work = helios_node::power::Work::new(
+        node.jobs.clone(),
+        node.importer.as_ref().map(|i| i.promises().clone()),
+    );
+    if let Some(flag) = args.node.as_ref().and_then(|n| n.busy_flag.value.clone()) {
+        helios_node::power::keep_flag(work.clone(), flag.clone());
+        stopper.busy_flag(flag);
+    }
     let inspector = inspector
+        .with(helios_node::power::ENTITY, Arc::new(work))
         .with("graph", node.graph.clone())
         .with("workflow", workflows)
         .with("engine", node.engine.clone())

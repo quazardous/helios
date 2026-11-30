@@ -116,6 +116,8 @@ pub struct Jobs {
     bus: Arc<Bus>,
     cancels: Arc<Mutex<BTreeMap<String, Cancel>>>,
     pauses: Arc<Mutex<BTreeMap<String, Pause>>>,
+    /// The jobs started and not ended, by id, cancellable or not.
+    running: Arc<Mutex<BTreeMap<String, usize>>>,
 }
 
 impl fmt::Debug for Jobs {
@@ -133,6 +135,7 @@ impl Jobs {
             bus,
             cancels: Arc::default(),
             pauses: Arc::default(),
+            running: Arc::default(),
         }
     }
 
@@ -149,6 +152,12 @@ impl Jobs {
     /// what this returns until it ends; dropped without an end, it fails.
     pub fn start(&self, start: Start) -> Report {
         let kind = start.kind.clone();
+        *self
+            .running
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .entry(start.id.clone())
+            .or_default() += 1;
         self.bus.publish_value(SOURCE, None, STARTED, start.data());
         Report {
             jobs: self.clone(),
@@ -194,6 +203,16 @@ impl Jobs {
     /// The running jobs that can be cancelled, by id.
     pub fn cancellable(&self) -> Vec<String> {
         self.cancels().keys().cloned().collect()
+    }
+
+    /// The jobs running now (started and not ended), cancellable or not.
+    pub fn running(&self) -> Vec<String> {
+        self.running
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .keys()
+            .cloned()
+            .collect()
     }
 }
 
@@ -473,6 +492,19 @@ impl Report {
         }
         self.jobs.cancels().remove(&self.id);
         self.jobs.pauses().remove(&self.id);
+        {
+            let mut running = self
+                .jobs
+                .running
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner);
+            if let Some(n) = running.get_mut(&self.id) {
+                *n -= 1;
+                if *n == 0 {
+                    running.remove(&self.id);
+                }
+            }
+        }
         data["kind"] = json!(self.kind);
         data["seconds"] = json!(self.seconds());
         self.publish(kind, data);

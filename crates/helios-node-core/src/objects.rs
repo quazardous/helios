@@ -52,7 +52,7 @@ use std::io::{self, BufRead, BufReader, Read, Seek, SeekFrom, Write};
 #[cfg(unix)]
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Component, Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
@@ -283,6 +283,32 @@ pub fn serve_service<S: Store + Send + 'static>(
     })
 }
 
+/// The object transfers this process runs now: requests served here and
+/// puts or gets it sends to another node.
+static TRANSFERS: AtomicUsize = AtomicUsize::new(0);
+
+/// How many object transfers run now in this process, served or sent: a
+/// node with one is busy (`helios-node status --busy`).
+pub fn transfers() -> usize {
+    TRANSFERS.load(Ordering::SeqCst)
+}
+
+/// One object transfer counted in [`transfers`] while it lives.
+pub(crate) struct Transfer(());
+
+impl Transfer {
+    pub(crate) fn begin() -> Self {
+        TRANSFERS.fetch_add(1, Ordering::SeqCst);
+        Self(())
+    }
+}
+
+impl Drop for Transfer {
+    fn drop(&mut self) {
+        TRANSFERS.fetch_sub(1, Ordering::SeqCst);
+    }
+}
+
 struct Shared<S: Store> {
     vault: Arc<Vault<S>>,
     options: Options,
@@ -342,6 +368,7 @@ impl<S: Store> Shared<S> {
 
     /// Answers one request on `stream`, whichever transport gave it.
     fn stream<T: Read + Write>(&self, stream: T) {
+        let _transfer = Transfer::begin();
         let mut io = BufReader::new(stream);
         let answer = match read_header(&mut io) {
             Ok(header) => self.request(&header, &mut io),
