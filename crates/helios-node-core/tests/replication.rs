@@ -9,7 +9,12 @@
 //! - concurrent writes to one field converge on the last writer
 //!   everywhere, and the conflict is kept on the nodes that saw it;
 //! - concurrent writes to different fields both survive;
-//! - a write made after seeing another is no conflict.
+//! - a write made after seeing another is no conflict;
+//! - a virtual folder made on one node, filled on another and renamed on
+//!   a third converges, and a removal (a link, a folder) propagates;
+//! - keywords and album members are add-wins sets: concurrent adds on two
+//!   nodes both survive, a remove takes only what it saw;
+//! - losing a node loses none of it.
 
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU32, Ordering};
@@ -17,6 +22,7 @@ use std::time::Duration;
 
 use helios_node_core::{nodes, shared};
 use helios_vault::fields::Command;
+use helios_vault::vfolders::{FolderId, ROOT};
 use helios_vault::{ImageId, MemoryStore, Vault};
 use serde_json::{Value, json};
 
@@ -74,6 +80,55 @@ impl Node {
             .get(name)
             .cloned()
             .unwrap_or(Value::Null)
+    }
+
+    /// The virtual folder at `path`, if it is here.
+    fn folder(&self, path: &str) -> Option<FolderId> {
+        self.vault.vfolder_tree().unwrap().at(path)
+    }
+
+    /// The photos of the folder at `path`, sorted.
+    fn folder_photos(&self, path: &str) -> Vec<ImageId> {
+        let id = self
+            .folder(path)
+            .unwrap_or_else(|| panic!("no folder {path}"));
+        let mut photos = self.vault.vfolder_photos(id, false, 0, 1000).unwrap().0;
+        photos.sort();
+        photos
+    }
+
+    /// The names of the folders in the root.
+    fn top_folders(&self) -> Vec<String> {
+        self.vault
+            .vfolder_list(ROOT)
+            .unwrap()
+            .into_iter()
+            .map(|e| e.folder.name)
+            .collect()
+    }
+
+    fn album(&self, name: &str) -> Vec<String> {
+        let mut images = self
+            .vault
+            .albums()
+            .unwrap()
+            .into_iter()
+            .find(|a| a.name == name)
+            .unwrap_or_else(|| panic!("no album {name}"))
+            .images;
+        images.sort();
+        images
+    }
+
+    /// A set field's elements, sorted.
+    fn set(&self, id: ImageId, name: &str) -> Vec<String> {
+        let mut items: Vec<String> = self.field(id, name).as_array().map_or_else(Vec::new, |l| {
+            l.iter()
+                .filter_map(|v| v.as_str().map(str::to_string))
+                .collect()
+        });
+        items.sort();
+        items
     }
 
     fn sync(&self, other: &Node) {
@@ -197,6 +252,161 @@ fn a_write_made_after_seeing_another_is_no_conflict() {
     assert_eq!(a.field(id, "rating"), json!(1));
     assert!(shared::conflicts(&a.vault).unwrap().is_empty());
     assert!(shared::conflicts(&b.vault).unwrap().is_empty());
+}
+
+fn sorted(mut ids: Vec<ImageId>) -> Vec<ImageId> {
+    ids.sort();
+    ids
+}
+
+#[test]
+fn a_virtual_folder_made_on_one_node_filled_on_another_and_renamed_on_a_third_converges() {
+    let (a, b, c) = three();
+    let ids = a.imports(&[("one.jpg", b"first photo"), ("two.jpg", b"second photo")]);
+    let (trip, _) = a.vault.create_vfolder(ROOT, "Trip").unwrap();
+    a.vault.create_vfolder(trip.id, "Day 1").unwrap();
+    mesh(&[&a, &b, &c]);
+    let on_b = b.folder("Trip").expect("the folder reached B");
+    b.vault.add_to_vfolder(on_b, &ids).unwrap();
+    let day = b.folder("Trip/Day 1").expect("and its child");
+    b.vault.add_to_vfolder(day, &ids[..1]).unwrap();
+    mesh(&[&a, &b, &c]);
+    let on_c = c.folder("Trip").unwrap();
+    c.vault.rename_vfolder(on_c, "Rome").unwrap();
+    mesh(&[&a, &b, &c]);
+    for node in [&a, &b, &c] {
+        assert_eq!(node.folder("Trip"), None);
+        assert_eq!(node.folder_photos("Rome"), sorted(ids.clone()));
+        assert_eq!(node.folder_photos("Rome/Day 1"), vec![ids[0]]);
+        assert_eq!(
+            node.top_folders().iter().filter(|n| *n == "Rome").count(),
+            1,
+            "one folder, not one per node: {:?}",
+            node.top_folders()
+        );
+    }
+    // Settled: another round moves nothing.
+    let again = shared::sync_with(&b.vault, &c.vault).unwrap();
+    assert_eq!(again.received, 0, "{again:?}");
+    assert!(shared::conflicts(&a.vault).unwrap().is_empty());
+}
+
+#[test]
+fn a_removal_propagates() {
+    let (a, b, c) = three();
+    let ids = a.imports(&[("one.jpg", b"first photo"), ("two.jpg", b"second photo")]);
+    let (trip, _) = a.vault.create_vfolder(ROOT, "Trip").unwrap();
+    a.vault.add_to_vfolder(trip.id, &ids).unwrap();
+    let (old, _) = a.vault.create_vfolder(ROOT, "Old").unwrap();
+    a.vault.add_to_vfolder(old.id, &ids[..1]).unwrap();
+    mesh(&[&a, &b, &c]);
+    // B takes a photo out of Trip; C deletes Old, unlinking its photo.
+    b.vault
+        .remove_from_vfolder(b.folder("Trip").unwrap(), &ids[..1])
+        .unwrap();
+    c.vault
+        .delete_vfolder(c.folder("Old").unwrap(), true)
+        .unwrap();
+    mesh(&[&a, &b, &c]);
+    for node in [&a, &b, &c] {
+        assert_eq!(node.folder_photos("Trip"), vec![ids[1]]);
+        assert_eq!(node.folder("Old"), None, "{:?}", node.top_folders());
+    }
+    // Gone for good: nothing brings them back.
+    mesh(&[&a, &b, &c]);
+    for node in [&a, &b, &c] {
+        assert_eq!(node.folder_photos("Trip"), vec![ids[1]]);
+        assert_eq!(node.folder("Old"), None);
+    }
+}
+
+#[test]
+fn concurrent_keyword_and_album_adds_on_two_nodes_both_survive() {
+    let (a, b, c) = three();
+    let ids = a.imports(&[
+        ("one.jpg", b"first photo"),
+        ("two.jpg", b"second photo"),
+        ("three.jpg", b"third photo"),
+    ]);
+    a.mark(&[Command::add(ids[0], "tags", "Sea")]);
+    let album = a.vault.create_album(None, "Best", &ids[..1]).unwrap();
+    mesh(&[&a, &b, &c]);
+    // Apart: B adds Rome, C adds Paris and removes Sea; each adds a photo
+    // to the album.
+    b.mark(&[Command::add(ids[0], "tags", "Rome")]);
+    c.mark(&[
+        Command::add(ids[0], "tags", "Paris"),
+        Command::remove(ids[0], "tags", "Sea"),
+    ]);
+    let id = |node: &Node| {
+        node.vault
+            .albums()
+            .unwrap()
+            .into_iter()
+            .find(|x| x.name == "Best")
+            .unwrap()
+            .id
+    };
+    let _ = album;
+    b.vault.add_to_album(&id(&b), &ids[1..2]).unwrap();
+    std::thread::sleep(Duration::from_millis(3));
+    c.vault.add_to_album(&id(&c), &ids[2..3]).unwrap();
+    mesh(&[&a, &b, &c]);
+    for node in [&a, &b, &c] {
+        assert_eq!(
+            node.set(ids[0], "tags"),
+            ["Paris", "Rome"],
+            "both adds survive, the remove took what it saw"
+        );
+        let mut all: Vec<String> = ids.iter().map(ImageId::hex).collect();
+        all.sort();
+        assert_eq!(node.album("Best"), all);
+    }
+    // A remove of an element never seen changes nothing: B, which never
+    // had Lisbon, writes its keywords without it while A adds it.
+    a.mark(&[Command::add(ids[0], "tags", "Lisbon")]);
+    b.mark(&[Command::set(ids[0], "tags", json!(["Rome", "Paris"]))]);
+    mesh(&[&a, &b, &c]);
+    for node in [&a, &b, &c] {
+        assert_eq!(node.set(ids[0], "tags"), ["Lisbon", "Paris", "Rome"]);
+    }
+    assert!(shared::conflicts(&a.vault).unwrap().is_empty());
+}
+
+#[test]
+fn losing_a_node_loses_none_of_the_folders_sets_and_free_fields() {
+    let (a, b, c) = three();
+    let ids = a.imports(&[("one.jpg", b"first photo"), ("two.jpg", b"second photo")]);
+    a.mark(&[
+        Command::add(ids[0], "tags", "Sea"),
+        Command::set(ids[0], "title", json!("At the beach")),
+        Command::set(ids[0], "description", json!("Low tide")),
+        Command::set(ids[0], "creator", json!("Ann")),
+        Command::set(ids[1], "rotation", json!(1)),
+    ]);
+    let (trip, _) = a.vault.create_vfolder(ROOT, "Trip").unwrap();
+    let (day, _) = a.vault.create_vfolder(trip.id, "Day 1").unwrap();
+    a.vault.add_to_vfolder(day.id, &ids).unwrap();
+    // B learns from A, C only from B; then A is gone.
+    b.sync(&a);
+    drop(a);
+    c.sync(&b);
+    for node in [&b, &c] {
+        assert_eq!(node.field(ids[0], "tags"), json!(["Sea"]));
+        assert_eq!(node.field(ids[0], "title"), json!("At the beach"));
+        assert_eq!(node.field(ids[0], "description"), json!("Low tide"));
+        assert_eq!(node.field(ids[0], "creator"), json!("Ann"));
+        assert_eq!(node.field(ids[1], "rotation"), json!(1));
+        assert_eq!(node.folder_photos("Trip/Day 1"), sorted(ids.clone()));
+    }
+    // B and C go on without A: C's edit reaches B.
+    c.mark(&[Command::set(ids[0], "title", json!("Beach"))]);
+    c.vault
+        .rename_vfolder(c.folder("Trip").unwrap(), "Holiday")
+        .unwrap();
+    c.sync(&b);
+    assert_eq!(b.field(ids[0], "title"), json!("Beach"));
+    assert_eq!(b.folder_photos("Holiday/Day 1"), sorted(ids));
 }
 
 #[test]

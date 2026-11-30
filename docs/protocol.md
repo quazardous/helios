@@ -1381,8 +1381,10 @@ node imported. They travel on the object socket, as one more verb:
 | `copy` | `<image>\t<volume>\t<path>` | `verified_at` (seconds) | `storage/verified` |
 | `rule` | scope (`library`) | the strategy | `storage/strategies` |
 | `photo` | `<image>\t<vault id>` | `image`, `name`, `size`, `partial`, `modified`, `node`, `support`, `path` (on the support), `thumb` (its thumbnail object's hash) | the Library |
-| `field` | `<image>\t<field>` | the field's value (`null`: cleared); the fields are `rating`, `rejected`, `picked`, `labels` and `tags` (keywords) | the photo's field, audited as `sync:<writer>` |
-| `album` | a collection id | the collection (album, smart album, set or quick collection; `null`: deleted) | `library/collections` |
+| `field` | `<image>\t<field>` | the field's value (`null`: cleared); the fields are `rating`, `rejected`, `picked`, `labels`, `tags` (keywords), `title`, `description`, `creator`, `copyright` and `rotation`; `labels` and `tags` are add-wins sets, `{"orset": {element: {writer: [add, removed]}}}` | the photo's field, audited as `sync:<writer>` |
+| `album` | a collection id | the collection (album, smart album, set or quick collection; `null`: deleted); beside the value, `members`, its images as an add-wins set | `library/collections` |
+| `vfolder` | a folder's global key (`<vault id>:<local id>`; the root is `root`) | `parent` (its key), `name`, `position` (`null`: deleted) | the `vfolders` table |
+| `vlink` | `<folder key>\t<image>` | `true` while linked (`null`: unlinked) | the `vfolder_photos` table |
 
 Only library-wide data replicates: each kind is declared with what it
 mirrors in `helios_vault::shared::REPLICATED`, and a test refuses one
@@ -1392,7 +1394,8 @@ Each change carries its write: `writer` (a vault id), `seq` (that
 writer's counter, kept in the writer's vault), `at` (ms) and `base` (the
 `writer` and `seq` of the write it replaced on its node, `null` for a
 first write). **The last writer wins**, by `(at, writer)`, so a tie
-goes to the greater vault id on every node. A remote write whose `base`
+goes to the greater vault id on every node. The sets merge instead: a
+merge neither side held whole is written again as the merging node's. A remote write whose `base`
 is not the write held here, from another writer and with another value,
 was made without seeing it: a **conflict**, resolved by the same rule
 and kept in `shared/conflicts` (the document, the winner and the loser,
