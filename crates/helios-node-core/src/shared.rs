@@ -175,9 +175,26 @@ pub fn join<S: Store>(vault: &Vault<S>, library_id: &str) -> Result<Value, Strin
             ));
         }
         state["library_id"] = json!(library_id);
+        state["joined"] = json!(true);
         tx.set(STATE, STATE_KEY, Some(&state))?;
         Ok(json!({ "library_id": library_id, "joined": true }))
     })
+}
+
+/// Whether this vault belongs to its library already: it joined it, or
+/// has exchanged with another of its nodes. A vault that does not is
+/// alone in the library it minted, and may still join another.
+///
+/// # Errors
+/// The vault's.
+pub fn belongs<S: Store>(vault: &Vault<S>) -> Result<bool, String> {
+    let own = own_vault(vault)?;
+    let state = state(vault)?;
+    Ok(state["joined"] == json!(true)
+        || state["exchanged"] == json!(true)
+        || state["seen"]
+            .as_object()
+            .is_some_and(|seen| seen.keys().any(|w| *w != own)))
 }
 
 /// A seen vector, from its JSON.

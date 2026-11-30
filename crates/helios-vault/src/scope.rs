@@ -286,6 +286,12 @@ pub const SCOPES: &[Entry] = &[
         "the id sequence of this node's promises",
     ),
     ns(
+        "nodes/enrolments",
+        Node,
+        VAULT,
+        "this node's pending enrolment tokens (hashes only)",
+    ),
+    ns(
         "nodes/known",
         Library,
         VAULT,

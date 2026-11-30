@@ -2231,6 +2231,9 @@ fn main() -> ExitCode {
         println!("helios-node {}", env!("CARGO_PKG_VERSION"));
         return ExitCode::SUCCESS;
     }
+    if std::env::args().skip(1).any(|a| a == "enrol") {
+        return enrol_command();
+    }
     let mut args = match parse_args() {
         Ok(a) => a,
         Err(e) => {
@@ -2255,6 +2258,109 @@ usage: helios-node [--config FILE] [--print-config] [--graph FILE] [--listen PAT
     // A start that failed past the vault's opening still closes it cleanly.
     stopper.stop();
     code
+}
+
+/// `helios-node --vault FILE enrol --out FILE [--valid 24h] [--uses 1]
+/// [--name NAME] [--address tls://HOST:PORT]...`: writes a one-time
+/// enrolment file for this vault's node (`helios_node::enrol`). The token
+/// is in the file only, never on stdout. A vault a running node holds is
+/// refused: that node's `nodes.enrolment.create` writes the file.
+fn enrol_command() -> ExitCode {
+    let parsed = (|| -> Result<(PathBuf, helios_node::enrol::Create), String> {
+        let mut vault = None;
+        let mut create = helios_node::enrol::Create {
+            out: PathBuf::new(),
+            valid_s: helios_node::enrol::DEFAULT_VALID_S,
+            uses: 1,
+            name: None,
+            addresses: None,
+        };
+        let mut args = std::env::args().skip(1);
+        while let Some(arg) = args.next() {
+            let mut value = || args.next().ok_or(format!("{arg} needs a value"));
+            match arg.as_str() {
+                "enrol" => {}
+                "--vault" => vault = Some(PathBuf::from(value()?)),
+                "--out" => create.out = PathBuf::from(value()?),
+                "--valid" => create.valid_s = helios_node::enrol::parse_valid(&value()?)?,
+                "--uses" => {
+                    let v = value()?;
+                    create.uses = v
+                        .parse()
+                        .ok()
+                        .filter(|n| *n > 0)
+                        .ok_or(format!("--uses takes a count from 1, got `{v}`"))?;
+                }
+                "--name" => create.name = Some(value()?),
+                "--address" => create.addresses.get_or_insert_with(Vec::new).push(value()?),
+                other => return Err(format!("unknown argument `{other}`")),
+            }
+        }
+        if create.out.as_os_str().is_empty() {
+            return Err("missing --out FILE".into());
+        }
+        Ok((vault.ok_or("missing --vault FILE")?, create))
+    })();
+    let (path, create) = match parsed {
+        Ok(p) => p,
+        Err(e) => {
+            eprintln!(
+                "helios-node: {e}\nusage: helios-node --vault FILE enrol --out FILE [--valid 24h] [--uses 1] [--name NAME] [--address tls://HOST:PORT]..."
+            );
+            return ExitCode::from(2);
+        }
+    };
+    let files = helios_inspect::discovery::files(&path);
+    let _lock = match helios_inspect::discovery::Lock::try_take(&files.lock) {
+        Ok(Some(lock)) => lock,
+        Ok(None) => {
+            eprintln!(
+                "helios-node: {}: a running node holds this vault: ask it (`nodes.enrolment.create`)",
+                path.display()
+            );
+            return ExitCode::from(1);
+        }
+        Err(e) => {
+            eprintln!("helios-node: {}: {e}", files.lock.display());
+            return ExitCode::from(1);
+        }
+    };
+    let written = helios_vault_sqlite::SqliteStore::open(&path)
+        .map(Vault::new)
+        .map_err(|e| format!("{}: {e}", path.display()))
+        .and_then(|vault| {
+            let file = helios_node::enrol::create(&vault, &create)?;
+            vault.flush()?;
+            Ok(file)
+        });
+    match written {
+        Ok(file) => {
+            // What the file says, without its token.
+            let _ = writeln!(
+                std::io::stdout(),
+                "enrolment {}\nnode {} (vault {})\nfingerprint {}\naddresses {}\nuses {}, valid {} s",
+                file["path"].as_str().unwrap_or_default(),
+                file["name"].as_str().unwrap_or_default(),
+                file["vault_id"].as_str().unwrap_or_default(),
+                file["fingerprint"].as_str().unwrap_or_default(),
+                file["addresses"]
+                    .as_array()
+                    .map(|a| a
+                        .iter()
+                        .filter_map(|v| v.as_str())
+                        .collect::<Vec<_>>()
+                        .join(" "))
+                    .unwrap_or_default(),
+                create.uses,
+                create.valid_s,
+            );
+            ExitCode::SUCCESS
+        }
+        Err(e) => {
+            eprintln!("helios-node: {e}");
+            ExitCode::from(1)
+        }
+    }
 }
 
 /// Runs the node `args` describe; returns only when it cannot start.
@@ -2676,6 +2782,11 @@ fn serve(args: &Args, stopper: &Stopper) -> ExitCode {
                         server.fingerprint()
                     );
                     let _ = writeln!(std::io::stdout(), "tls tls://{}", server.addr());
+                    // The `listen` role option, seeded from the port served.
+                    if let Err(e) = helios_node::enrol::seed_listen(importer.vault(), server.addr())
+                    {
+                        log::warn!(target: "helios::node", "the listen option: {e}");
+                    }
                     Some(server)
                 }
                 Err(e) => {

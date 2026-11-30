@@ -439,6 +439,13 @@ and nodes on one machine. Over TLS, pairing pins the remote node's
 self-signed certificate by its SHA-256 fingerprint, and one port carries
 the control and objects channels: [protocol.md](../protocol.md),
 "Linking nodes over TLS".
+**Enrolment** (decided 2026-11-29): the listening node writes a
+one-time file (name, vault id, addresses, certificate fingerprint, a
+token it keeps the hash of, expiry, uses); the PC adds the node with it,
+the certificate checked against the file before the token is sent, and
+the node joins the PC's library in the same step. Whether a node listens
+is a separate per-node option (`listen`), not given by enrolment:
+[protocol.md](../protocol.md), "Enrolling with a one-time file".
 How photos move between nodes (slice B2) is in the same file,
 "Moving photos between nodes".
 
