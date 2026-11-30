@@ -35,12 +35,30 @@
 //!
 //!   Either side refuses with `{"refused": code, "message"}` and closes:
 //!   `unpaired` (the wrong token), `unknown` (a node not paired here),
-//!   `vault` (another vault than the one paired with).
+//!   `vault` (another vault than the one paired with), `linked` (the two
+//!   nodes are linked the other way already: see "One link per pair").
 //! - **Origin.** A fact taken in carries the origin `node:<vault id>`
 //!   ([`origin`]), the vault id coming from this node's own record of
 //!   the peer (its known node, checked by the handshake), never from
 //!   what the peer writes: bus-bridge sets the link's configured origin
 //!   on every entry taken in.
+//!
+//! - **One link per pair, opened by the node.** A node serving its bus
+//!   channel also dials every node it knows ([`Links`]), so two nodes
+//!   paired both ways would link twice. Of the two links, the one dialed
+//!   by the smaller vault id is kept ([`Mesh`]): the other side refuses
+//!   the second (`linked`) or drops its own, and dials again only once
+//!   the kept link is gone. A node that can be reached one way only (a
+//!   PC behind a router) is still linked, by the node that reaches it.
+//! - **Gentle.** A peer that cannot be reached is dialed again after a
+//!   growing wait ([`Backoff`]: 1 s, doubling, at most a minute), and the
+//!   known nodes are read again on a slow period, never in a busy loop.
+//!   On the sending side, progress facts about one job are merged (the
+//!   latest of a batch is sent) and capped per link and per second
+//!   ([`Thinning`]); what is held back is counted, never queued.
+//! - **Closed at shutdown.** [`Links::close`] (the node's stop, before its
+//!   vault closes) ends the dialing, drops every link both ways and
+//!   refuses new ones.
 //!
 //! bus-bridge is used as published, with its peer policy `any` on these
 //! streams only: the check it would make (a user id) is replaced by the
@@ -139,6 +157,168 @@ pub fn private_gate<S: Store + Send + 'static>(vault: Arc<Vault<S>>, node: Strin
 // ---------------------------------------------------------------------
 // The crossable view of a bus.
 
+// ---------------------------------------------------------------------
+// What a node says it speaks (`nodes.hello`).
+
+/// The crossable points of this process's node bus, as `nodes.hello`
+/// lists them ([`advertise`]).
+static ADVERTISED: Mutex<Vec<Value>> = Mutex::new(Vec::new());
+
+/// The crossable points of `bus`, each `{point, version, private}`,
+/// sorted by point: what the other side of a link can expect to hear.
+pub fn crossable_points_of(bus: &dyn Bus) -> Vec<Value> {
+    let mut points: Vec<Value> = bus
+        .points()
+        .into_iter()
+        .filter(|p| p.declared && helios_core::is_crossable(&p.facets))
+        .map(|p| {
+            json!({
+                "point": p.id,
+                "version": p.version,
+                "private": helios_core::is_private(&p.facets),
+            })
+        })
+        .collect();
+    points.sort_by(|a, b| a["point"].as_str().cmp(&b["point"].as_str()));
+    points
+}
+
+/// Records `bus`'s crossable points as the ones this node answers in
+/// `nodes.hello` ([`crossable_points`]); done by [`service`].
+pub fn advertise(bus: &dyn Bus) {
+    *ADVERTISED.lock().unwrap_or_else(PoisonError::into_inner) = crossable_points_of(bus);
+}
+
+/// The crossable points this node answers in `nodes.hello`: none until
+/// its bus channel is served ([`advertise`]).
+pub fn crossable_points() -> Value {
+    Value::Array(
+        ADVERTISED
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone(),
+    )
+}
+
+// ---------------------------------------------------------------------
+// Thinning what a link sends.
+
+/// The facts merged on a link's sending side: of each kind, the field
+/// whose value names what the fact is about (a job's `id`). In one batch
+/// read from the journal, only the latest of each is sent.
+pub const MERGED_KINDS: &[(&str, &str)] = &[(helios_core::jobs::PROGRESS, "id")];
+
+/// The most facts of a merged kind ([`MERGED_KINDS`]) one link sends in a
+/// second; past it they are dropped (and counted), never queued. The
+/// other facts are rare (a decision, an export) and always go, counted
+/// against it all the same.
+pub const FACTS_PER_SECOND: usize = 100;
+
+/// What a link's sending side held back so far.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Thinned {
+    /// Facts merged into a later one about the same thing.
+    pub merged: u64,
+    /// Facts dropped over [`FACTS_PER_SECOND`].
+    pub dropped: u64,
+}
+
+/// The sending side's merge and cap, one per link.
+#[derive(Debug)]
+pub struct Thinning {
+    kinds: HashMap<String, String>,
+    cap: usize,
+    window: Mutex<(Instant, usize)>,
+    merged: std::sync::atomic::AtomicU64,
+    dropped: std::sync::atomic::AtomicU64,
+}
+
+impl Default for Thinning {
+    fn default() -> Self {
+        Self::new(MERGED_KINDS, FACTS_PER_SECOND)
+    }
+}
+
+impl Thinning {
+    /// Merging the kinds `kinds` (kind, field), at most `cap` facts of
+    /// them a second.
+    pub fn new(kinds: &[(&str, &str)], cap: usize) -> Self {
+        Self {
+            kinds: kinds
+                .iter()
+                .map(|(k, f)| ((*k).to_string(), (*f).to_string()))
+                .collect(),
+            cap,
+            window: Mutex::new((Instant::now(), 0)),
+            merged: std::sync::atomic::AtomicU64::new(0),
+            dropped: std::sync::atomic::AtomicU64::new(0),
+        }
+    }
+
+    /// What it held back so far.
+    pub fn thinned(&self) -> Thinned {
+        Thinned {
+            merged: self.merged.load(Ordering::Relaxed),
+            dropped: self.dropped.load(Ordering::Relaxed),
+        }
+    }
+
+    /// What a merged entry is about: its kind and the value of its field.
+    fn key_of(&self, entry: &RelayedEntry) -> Option<(String, String)> {
+        let field = self.kinds.get(&entry.kind)?;
+        let value: Value = serde_json::from_str(&entry.text).ok()?;
+        let about = value.get(field.as_str())?;
+        Some((entry.kind.clone(), about.to_string()))
+    }
+
+    /// Thins a batch about to be sent, at `now`: of the merged kinds,
+    /// only the latest entry about each thing stays, and those over the
+    /// cap of the current second are dropped. The order of what stays is
+    /// kept.
+    pub fn thin(&self, entries: &mut Vec<RelayedEntry>, now: Instant) {
+        if entries.is_empty() {
+            return;
+        }
+        let keys: Vec<Option<(String, String)>> = entries.iter().map(|e| self.key_of(e)).collect();
+        let mut latest: HashMap<&(String, String), usize> = HashMap::new();
+        for (i, key) in keys.iter().enumerate() {
+            if let Some(key) = key {
+                latest.insert(key, i);
+            }
+        }
+        let mut window = self.window.lock().unwrap_or_else(PoisonError::into_inner);
+        if now.duration_since(window.0) >= Duration::from_secs(1) {
+            *window = (now, 0);
+        }
+        let (mut merged, mut dropped) = (0u64, 0u64);
+        let mut i = 0;
+        entries.retain(|_| {
+            let at = i;
+            i += 1;
+            match &keys[at] {
+                None => {
+                    window.1 += 1;
+                    true
+                }
+                Some(key) if latest.get(key) != Some(&at) => {
+                    merged += 1;
+                    false
+                }
+                Some(_) if window.1 >= self.cap => {
+                    dropped += 1;
+                    false
+                }
+                Some(_) => {
+                    window.1 += 1;
+                    true
+                }
+            }
+        });
+        self.merged.fetch_add(merged, Ordering::Relaxed);
+        self.dropped.fetch_add(dropped, Ordering::Relaxed);
+    }
+}
+
 /// How a declared point crosses: not at all, or crossable, private or
 /// not.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -158,6 +338,8 @@ pub struct CrossableBus {
     kinds: Mutex<HashMap<String, Crossing>>,
     /// Whether private crossable facts may be sent; `None`: never.
     private: Option<PrivateGate>,
+    /// The merge and cap of what it sends.
+    thinning: Arc<Thinning>,
 }
 
 impl CrossableBus {
@@ -169,7 +351,20 @@ impl CrossableBus {
             inner: bus,
             kinds: Mutex::new(HashMap::new()),
             private: None,
+            thinning: Arc::new(Thinning::default()),
         }
+    }
+
+    /// The same view, thinning what it sends with `thinning`.
+    #[must_use]
+    pub fn with_thinning(mut self, thinning: Arc<Thinning>) -> Self {
+        self.thinning = thinning;
+        self
+    }
+
+    /// The merge and cap of what it sends.
+    pub fn thinning(&self) -> &Arc<Thinning> {
+        &self.thinning
     }
 
     /// The same view, sending its private crossable facts whenever `gate`
@@ -253,6 +448,7 @@ impl Relay for CrossableBus {
                 *private_ok.get_or_insert_with(|| self.private.as_ref().is_some_and(|gate| gate()))
             }
         });
+        self.thinning.thin(&mut resumed.entries, Instant::now());
         resumed
     }
 
@@ -575,11 +771,14 @@ impl std::fmt::Display for HandshakeError {
 }
 
 /// The serving side's handshake on `stream`: the id here and the vault id
-/// of the known node that dialed, or the refusal sent.
-fn accept_handshake<S: Store>(
+/// of the known node that dialed, with what `admit` gave for it, or the
+/// refusal sent. `admit` refuses a node already linked the other way
+/// (`linked`, [`Mesh::admit`]).
+fn accept_handshake<S: Store, T>(
     vault: &Vault<S>,
     stream: &mut dyn Duplex,
-) -> Result<(String, String), HandshakeError> {
+    admit: impl FnOnce(&str) -> Option<T>,
+) -> Result<(String, String, T), HandshakeError> {
     let deadline = Instant::now() + HANDSHAKE;
     let identity = crate::nodes::identity(vault).map_err(|e| HandshakeError::new("vault", e))?;
     let refuse = |stream: &mut dyn Duplex, code: &str, message: &str| {
@@ -621,8 +820,15 @@ fn accept_handshake<S: Store>(
             "this node has not paired with the node dialing: pair both ways",
         );
     };
+    let Some(admitted) = admit(from) else {
+        return refuse(
+            stream,
+            "linked",
+            "this node is linked with the node dialing already, the other way",
+        );
+    };
     write_line(stream, &json!({ "accepted": true })).map_err(HandshakeError::link)?;
-    Ok((id, from.to_string()))
+    Ok((id, from.to_string(), admitted))
 }
 
 /// What the dialing side needs to open the bus channel to a known node,
@@ -726,6 +932,262 @@ impl Target {
 }
 
 // ---------------------------------------------------------------------
+// The links of a node, both ways.
+
+/// How long a dialer that failed waits before it dials again: `first`,
+/// doubling at each failure, at most `max`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Backoff {
+    pub first: Duration,
+    pub max: Duration,
+}
+
+impl Default for Backoff {
+    fn default() -> Self {
+        Self {
+            first: Duration::from_secs(1),
+            max: Duration::from_secs(60),
+        }
+    }
+}
+
+impl Backoff {
+    /// The wait before a dial that follows `failures` failed ones.
+    pub fn delay(&self, failures: u32) -> Duration {
+        if failures == 0 {
+            return Duration::ZERO;
+        }
+        let doubled = self
+            .first
+            .checked_mul(1u32 << (failures - 1).min(16))
+            .unwrap_or(self.max);
+        doubled.min(self.max)
+    }
+}
+
+/// How often a node whose link the other side keeps looks again whether
+/// that link is still there.
+const YIELD_CHECK: Duration = Duration::from_secs(1);
+
+/// A link this node dialed, by the known node's id.
+struct Outbound {
+    vault_id: String,
+    link: Arc<NodeBus>,
+}
+
+/// A link a node dialed here, while it lasts.
+struct Inbound {
+    token: u64,
+    vault_id: String,
+    thinning: Arc<Thinning>,
+}
+
+#[derive(Default)]
+struct MeshState {
+    closing: bool,
+    outbound: HashMap<String, Outbound>,
+    inbound: Vec<Inbound>,
+    next_token: u64,
+}
+
+/// This node's bus links with the others, both ways: the ones it dialed
+/// ([`Links`]) and the ones it answers ([`Service`]). It keeps one link
+/// per pair of nodes (the one dialed by the smaller vault id), and closes
+/// them all at once ([`Mesh::close`]).
+pub struct Mesh {
+    own: String,
+    state: Mutex<MeshState>,
+    changed: Condvar,
+}
+
+impl std::fmt::Debug for Mesh {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Mesh")
+            .field("own", &self.own)
+            .finish_non_exhaustive()
+    }
+}
+
+/// An inbound link counted in its [`Mesh`] until dropped.
+struct Admitted {
+    mesh: Arc<Mesh>,
+    token: u64,
+}
+
+impl Drop for Admitted {
+    fn drop(&mut self) {
+        let mut state = self.mesh.lock();
+        state.inbound.retain(|i| i.token != self.token);
+        drop(state);
+        self.mesh.changed.notify_all();
+    }
+}
+
+impl Mesh {
+    /// The links of the node of vault `own`.
+    pub fn new(own: impl Into<String>) -> Arc<Self> {
+        Arc::new(Self {
+            own: own.into(),
+            state: Mutex::new(MeshState::default()),
+            changed: Condvar::new(),
+        })
+    }
+
+    fn lock(&self) -> std::sync::MutexGuard<'_, MeshState> {
+        self.state.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Whether it is closing: no link is opened any more.
+    pub fn closing(&self) -> bool {
+        self.lock().closing
+    }
+
+    /// Waits `wait`, or less when it closes: whether it is still open.
+    fn sleep(&self, wait: Duration) -> bool {
+        let state = self.lock();
+        if state.closing || wait.is_zero() {
+            return !state.closing;
+        }
+        let (state, _) = self
+            .changed
+            .wait_timeout_while(state, wait, |s| !s.closing)
+            .unwrap_or_else(PoisonError::into_inner);
+        !state.closing
+    }
+
+    /// Whether the link this node dialed to `vault_id` is up.
+    fn outbound_up(state: &MeshState, vault_id: &str) -> bool {
+        state
+            .outbound
+            .values()
+            .any(|o| o.vault_id == vault_id && o.link.stats().connected)
+    }
+
+    /// How many links the node of `vault_id` dialed here are up.
+    fn inbound(state: &MeshState, vault_id: &str) -> usize {
+        state
+            .inbound
+            .iter()
+            .filter(|i| i.vault_id == vault_id)
+            .count()
+    }
+
+    /// Whether this node leaves the dialing to the node of `vault_id`
+    /// now: that node's link here is up and it is the one kept.
+    fn yields_to(&self, vault_id: &str) -> bool {
+        let state = self.lock();
+        *self.own > *vault_id && Self::inbound(&state, vault_id) > 0
+    }
+
+    /// Admits a link the node of `vault_id` dialed here, sending with
+    /// `thinning`: refused while closing, or when this node's own link to
+    /// it is up and is the one kept; this node's own link is dropped when
+    /// the new one is kept instead.
+    fn admit(self: &Arc<Self>, vault_id: &str, thinning: Arc<Thinning>) -> Option<Admitted> {
+        let mut state = self.lock();
+        if state.closing {
+            return None;
+        }
+        let ours_up = Self::outbound_up(&state, vault_id);
+        if ours_up && *self.own < *vault_id {
+            return None;
+        }
+        if ours_up {
+            for out in state.outbound.values().filter(|o| o.vault_id == vault_id) {
+                out.link.endpoint.disconnect();
+            }
+        }
+        state.next_token += 1;
+        let token = state.next_token;
+        state.inbound.push(Inbound {
+            token,
+            vault_id: vault_id.to_string(),
+            thinning,
+        });
+        Some(Admitted {
+            mesh: self.clone(),
+            token,
+        })
+    }
+
+    /// Closes every link, both ways, and refuses new ones.
+    pub fn close(&self) {
+        let outbound = {
+            let mut state = self.lock();
+            state.closing = true;
+            std::mem::take(&mut state.outbound)
+        };
+        self.changed.notify_all();
+        for out in outbound.values() {
+            out.link.endpoint.close();
+        }
+        drop(outbound);
+        // The links answered here end on their own once they see it
+        // closing ([`Service::answer`]); wait a little for them.
+        let until = Instant::now() + Duration::from_secs(2);
+        let mut state = self.lock();
+        while !state.inbound.is_empty() && Instant::now() < until {
+            state = self
+                .changed
+                .wait_timeout(state, Duration::from_millis(50))
+                .unwrap_or_else(PoisonError::into_inner)
+                .0;
+        }
+    }
+
+    /// The links now, as the inspect entity [`ENTITY`] shows them.
+    pub fn status(&self) -> Value {
+        let state = self.lock();
+        let mut dialed: Vec<Value> = state
+            .outbound
+            .iter()
+            .map(|(id, out)| {
+                let stats = out.link.stats();
+                let thinned = out.link.thinned();
+                json!({
+                    "node": id,
+                    "vault_id": out.vault_id,
+                    "connected": stats.connected,
+                    "connections": stats.connections,
+                    "lost": stats.lost,
+                    "saturated": stats.saturated,
+                    "merged": thinned.merged,
+                    "dropped": thinned.dropped,
+                })
+            })
+            .collect();
+        dialed.sort_by(|a, b| a["node"].as_str().cmp(&b["node"].as_str()));
+        let answered: Vec<Value> = state
+            .inbound
+            .iter()
+            .map(|i| {
+                let thinned = i.thinning.thinned();
+                json!({
+                    "vault_id": i.vault_id,
+                    "merged": thinned.merged,
+                    "dropped": thinned.dropped,
+                })
+            })
+            .collect();
+        json!({
+            "vault_id": self.own,
+            "closing": state.closing,
+            "dialed": dialed,
+            "answered": answered,
+        })
+    }
+}
+
+impl helios_core::Describe for Mesh {
+    fn describe(&self) -> Value {
+        self.status()
+    }
+}
+
+/// The inspect entity of a node's bus links ([`Mesh::status`]).
+pub const ENTITY: &str = "bus_links";
+
+// ---------------------------------------------------------------------
 // The two ends.
 
 /// The bus-bridge configuration of a link to the node of vault
@@ -735,14 +1197,32 @@ fn config(name: &str, vault_id: &str) -> Config {
     Config::new(name, origin(vault_id)).peer_policy(PeerPolicy::Any)
 }
 
-/// The dialing side's connections: the first one opened by [`connect`],
-/// the next ones (reconnections) opened again, handshake included.
-struct NodeDial {
-    target: Target,
+/// The dialing side's connections: the first one opened by [`connect`]
+/// if any, the next ones (reconnections) opened again, handshake
+/// included, after the [`Backoff`] of the failures before, and not while
+/// the other side's link is the one kept ([`Mesh::yields_to`]).
+struct NodeDial<S: Store> {
+    vault: Arc<Vault<S>>,
+    node: String,
+    vault_id: String,
+    mesh: Arc<Mesh>,
+    backoff: Backoff,
+    failures: std::sync::atomic::AtomicU32,
     first: Mutex<Option<Piped>>,
 }
 
-impl Dial for NodeDial {
+impl<S: Store + Send + 'static> NodeDial<S> {
+    fn closed() -> io::Error {
+        io::Error::new(io::ErrorKind::NotConnected, "the node's links are closed")
+    }
+
+    fn failed(&self, e: impl std::fmt::Display) -> io::Error {
+        self.failures.fetch_add(1, Ordering::Relaxed);
+        io::Error::new(io::ErrorKind::ConnectionRefused, e.to_string())
+    }
+}
+
+impl<S: Store + Send + 'static> Dial for NodeDial<S> {
     fn dial(&self) -> io::Result<Box<dyn Stream>> {
         if let Some(first) = self
             .first
@@ -752,10 +1232,22 @@ impl Dial for NodeDial {
         {
             return Ok(Box::new(first));
         }
-        let stream = self
-            .target
-            .open()
-            .map_err(|e| io::Error::new(io::ErrorKind::ConnectionRefused, e.to_string()))?;
+        let wait = self.backoff.delay(self.failures.load(Ordering::Relaxed));
+        if !self.mesh.sleep(wait) {
+            return Err(Self::closed());
+        }
+        while self.mesh.yields_to(&self.vault_id) {
+            if !self.mesh.sleep(YIELD_CHECK) {
+                return Err(Self::closed());
+            }
+        }
+        let stream = Target::of(&self.vault, &self.node)
+            .and_then(|target| target.open())
+            .map_err(|e| self.failed(e))?;
+        if self.mesh.closing() {
+            return Err(Self::closed());
+        }
+        self.failures.store(0, Ordering::Relaxed);
         Ok(Box::new(pipe(stream)?))
     }
 }
@@ -766,6 +1258,7 @@ impl Dial for NodeDial {
 pub struct NodeBus {
     endpoint: Endpoint,
     vault_id: String,
+    crossable: Arc<CrossableBus>,
 }
 
 impl std::fmt::Debug for NodeBus {
@@ -788,16 +1281,56 @@ impl NodeBus {
         self.endpoint.stats()
     }
 
+    /// What its sending side held back ([`Thinning`]).
+    pub fn thinned(&self) -> Thinned {
+        self.crossable.thinning().thinned()
+    }
+
     /// The bus-bridge end, for its events.
     pub fn endpoint(&self) -> &Endpoint {
         &self.endpoint
     }
 }
 
+/// The endpoint linking `bus` to the known node `node`, dialing with
+/// `first` first if given.
+fn dial<S: Store + Send + 'static>(
+    vault: &Arc<Vault<S>>,
+    bus: Arc<dyn Bus>,
+    target: &Target,
+    mesh: Arc<Mesh>,
+    backoff: Backoff,
+    first: Option<Piped>,
+) -> Result<NodeBus, HandshakeError> {
+    let crossable = Arc::new(
+        CrossableBus::new(bus).with_private(private_gate(vault.clone(), target.id.clone())),
+    );
+    let endpoint = Endpoint::new(
+        crossable.clone() as Arc<dyn Bus>,
+        config(&target.own_vault_id, &target.vault_id),
+    )
+    .map_err(|e| HandshakeError::new("bus", e.to_string()))?;
+    endpoint.connect(NodeDial {
+        vault: vault.clone(),
+        node: target.id.clone(),
+        vault_id: target.vault_id.clone(),
+        mesh,
+        backoff,
+        failures: std::sync::atomic::AtomicU32::new(0),
+        first: Mutex::new(first),
+    });
+    Ok(NodeBus {
+        endpoint,
+        vault_id: target.vault_id.clone(),
+        crossable,
+    })
+}
+
 /// Links `bus` to the known node `node`'s over its bus channel: opens it
 /// once, so a refusal is reported here, then keeps it open (reconnecting
-/// as bus-bridge does). This node's private crossable facts go to it only
-/// as [`sends_private`] says.
+/// after the default [`Backoff`]). This node's private crossable facts go
+/// to it only as [`sends_private`] says. A node serving its bus channel
+/// links to its known nodes by itself ([`Service::links`]).
 ///
 /// # Errors
 /// The node is not known or paired, cannot be reached, or refused the
@@ -809,16 +1342,8 @@ pub fn connect<S: Store + Send + 'static>(
 ) -> Result<NodeBus, HandshakeError> {
     let target = Target::of(vault, node)?;
     let first = pipe(target.open()?).map_err(HandshakeError::link)?;
-    let vault_id = target.vault_id.clone();
-    let crossable =
-        CrossableBus::new(bus).with_private(private_gate(vault.clone(), node.to_string()));
-    let endpoint = Endpoint::new(Arc::new(crossable), config(&target.own_vault_id, &vault_id))
-        .map_err(|e| HandshakeError::new("bus", e.to_string()))?;
-    endpoint.connect(NodeDial {
-        target,
-        first: Mutex::new(Some(first)),
-    });
-    Ok(NodeBus { endpoint, vault_id })
+    let mesh = Mesh::new(target.own_vault_id.clone());
+    dial(vault, bus, &target, mesh, Backoff::default(), Some(first))
 }
 
 /// An `Accept` that hands over one connection, then ends.
@@ -834,10 +1359,12 @@ impl Accept for Once {
 }
 
 /// The serving side of the bus channel: the vault that knows the linked
-/// nodes, and the bus whose crossable facts they share.
+/// nodes, the bus whose crossable facts they share, and the node's links
+/// ([`Mesh`]).
 pub struct Service<S: Store> {
     vault: Arc<Vault<S>>,
     bus: Arc<dyn Bus>,
+    mesh: Arc<Mesh>,
 }
 
 impl<S: Store> Clone for Service<S> {
@@ -845,30 +1372,194 @@ impl<S: Store> Clone for Service<S> {
         Self {
             vault: self.vault.clone(),
             bus: self.bus.clone(),
+            mesh: self.mesh.clone(),
         }
     }
 }
 
-/// The bus channel of `vault`'s node, sharing `bus`'s crossable facts.
+/// The bus channel of `vault`'s node, sharing `bus`'s crossable facts;
+/// `bus`'s crossable points are the ones its `nodes.hello` lists
+/// ([`advertise`]).
 pub fn service<S: Store>(vault: Arc<Vault<S>>, bus: Arc<dyn Bus>) -> Service<S> {
-    Service { vault, bus }
+    advertise(&*bus);
+    let own = crate::nodes::identity(&vault)
+        .ok()
+        .and_then(|i| i["vault_id"].as_str().map(str::to_string))
+        .unwrap_or_default();
+    Service {
+        vault,
+        bus,
+        mesh: Mesh::new(own),
+    }
+}
+
+/// How a node links to its known nodes ([`Service::links`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct LinkOptions {
+    /// How often the known nodes are read again, for a node added or
+    /// removed.
+    pub rescan: Duration,
+    /// The wait after a failed dial.
+    pub backoff: Backoff,
+}
+
+impl Default for LinkOptions {
+    fn default() -> Self {
+        Self {
+            rescan: Duration::from_secs(30),
+            backoff: Backoff::default(),
+        }
+    }
+}
+
+/// The links a node dials to every node it knows, kept up on a thread of
+/// their own; closed by [`Links::close`] or when dropped.
+pub struct Links {
+    mesh: Arc<Mesh>,
+    thread: Mutex<Option<std::thread::JoinHandle<()>>>,
+}
+
+impl std::fmt::Debug for Links {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Links")
+            .field("mesh", &self.mesh)
+            .finish_non_exhaustive()
+    }
+}
+
+impl Links {
+    /// The node's links, both ways, for their status
+    /// ([`Mesh::status`], the inspect entity [`ENTITY`]).
+    pub fn mesh(&self) -> &Arc<Mesh> {
+        &self.mesh
+    }
+
+    /// Closes every link, both ways, and stops dialing: what the node's
+    /// stop runs before its vault closes. Once only; later calls do
+    /// nothing.
+    pub fn close(&self) {
+        self.mesh.close();
+        let thread = self
+            .thread
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .take();
+        if let Some(thread) = thread {
+            let _ = thread.join();
+        }
+    }
+}
+
+impl Drop for Links {
+    fn drop(&mut self) {
+        self.close();
+    }
+}
+
+impl<S: Store + Send + 'static> Service<S> {
+    /// The node's links ([`Mesh`]), shared with [`Service::links`].
+    pub fn mesh(&self) -> &Arc<Mesh> {
+        &self.mesh
+    }
+
+    /// Dials every node the vault knows and keeps the links up: a node
+    /// added is linked at the next read of the known nodes, a node
+    /// removed is unlinked, a link that drops is dialed again after its
+    /// [`Backoff`].
+    ///
+    /// # Errors
+    /// No thread for it.
+    pub fn links(&self, options: LinkOptions) -> io::Result<Links> {
+        let service = self.clone();
+        let thread = std::thread::Builder::new()
+            .name("helios-bus-dial".into())
+            .spawn(move || {
+                loop {
+                    service.sync(options.backoff);
+                    if !service.mesh.sleep(options.rescan) {
+                        return;
+                    }
+                }
+            })?;
+        Ok(Links {
+            mesh: self.mesh.clone(),
+            thread: Mutex::new(Some(thread)),
+        })
+    }
+
+    /// Opens a link to each known node not linked yet, and closes the
+    /// links of the nodes no longer known.
+    fn sync(&self, backoff: Backoff) {
+        let known = match self.vault.known_nodes() {
+            Ok(known) => known,
+            Err(e) => {
+                log::warn!(target: "helios::node", "bus links: the known nodes: {e}");
+                return;
+            }
+        };
+        let linked: Vec<String> = self.mesh.lock().outbound.keys().cloned().collect();
+        let gone: Vec<Outbound> = {
+            let mut state = self.mesh.lock();
+            let ids: Vec<String> = state
+                .outbound
+                .keys()
+                .filter(|id| !known.iter().any(|(k, _)| k == *id))
+                .cloned()
+                .collect();
+            ids.iter()
+                .filter_map(|id| state.outbound.remove(id))
+                .collect()
+        };
+        drop(gone);
+        for (id, _) in known.iter().filter(|(id, _)| !linked.contains(id)) {
+            let target = match Target::of(&self.vault, id) {
+                Ok(target) => target,
+                Err(e) => {
+                    log::info!(target: "helios::node", "bus link to {id}: {e}");
+                    continue;
+                }
+            };
+            match dial(
+                &self.vault,
+                self.bus.clone(),
+                &target,
+                self.mesh.clone(),
+                backoff,
+                None,
+            ) {
+                Ok(link) => {
+                    let mut state = self.mesh.lock();
+                    if state.closing {
+                        return;
+                    }
+                    state.outbound.insert(
+                        id.clone(),
+                        Outbound {
+                            vault_id: target.vault_id.clone(),
+                            link: Arc::new(link),
+                        },
+                    );
+                }
+                Err(e) => log::warn!(target: "helios::node", "bus link to {id}: {e}"),
+            }
+        }
+    }
 }
 
 impl<S: Store + Send + 'static> Service<S> {
     /// Answers one connection on `stream` (its reads timing out after
-    /// [`TICK`]): the handshake, then the link, until it ends.
+    /// [`TICK`]): the handshake, then the link, until it ends or the
+    /// node's links close.
     pub fn answer(&self, mut stream: Box<dyn Duplex>) {
-        let (node, vault_id) = match accept_handshake(&self.vault, &mut *stream) {
+        let thinning = Arc::new(Thinning::default());
+        let admit = |from: &str| self.mesh.admit(from, thinning.clone());
+        let (node, vault_id, _admitted) = match accept_handshake(&self.vault, &mut *stream, admit) {
             Ok(known) => known,
             Err(refused) => {
                 log::info!(target: "helios::node", "bus link refused: {refused}");
                 return;
             }
         };
-        let own = crate::nodes::identity(&self.vault)
-            .ok()
-            .and_then(|i| i["vault_id"].as_str().map(str::to_string))
-            .unwrap_or_default();
         let piped = match pipe(stream) {
             Ok(piped) => piped,
             Err(e) => {
@@ -877,8 +1568,9 @@ impl<S: Store + Send + 'static> Service<S> {
             }
         };
         let crossable = CrossableBus::new(self.bus.clone())
-            .with_private(private_gate(self.vault.clone(), node));
-        let endpoint = match Endpoint::new(Arc::new(crossable), config(&own, &vault_id)) {
+            .with_private(private_gate(self.vault.clone(), node))
+            .with_thinning(thinning.clone());
+        let endpoint = match Endpoint::new(Arc::new(crossable), config(&self.mesh.own, &vault_id)) {
             Ok(endpoint) => endpoint,
             Err(e) => {
                 log::warn!(target: "helios::node", "bus link: {e}");
@@ -887,10 +1579,10 @@ impl<S: Store + Send + 'static> Service<S> {
         };
         endpoint.accept(Once(Mutex::new(Some(piped))));
         // The link lives as long as its connection: once up, until it
-        // drops; never up, until the handshake's time is out.
+        // drops; never up, until the handshake's time is out. The node's
+        // links closing end it too.
         let started = Instant::now();
-        loop {
-            std::thread::sleep(Duration::from_millis(50));
+        while self.mesh.sleep(Duration::from_millis(50)) {
             let stats = endpoint.stats();
             if stats.connections > 0 && !stats.connected {
                 break;
@@ -899,6 +1591,7 @@ impl<S: Store + Send + 'static> Service<S> {
                 break;
             }
         }
+        endpoint.close();
     }
 }
 
@@ -933,7 +1626,7 @@ impl Drop for Server {
 /// Always where there are no Unix sockets: the TLS transport serves the
 /// bus channel there (`crate::tls::serve_with`).
 #[cfg(not(unix))]
-pub fn serve<S: Store + Send + Sync + 'static>(
+pub fn serve<S: Store + Send + 'static>(
     service: Service<S>,
     path: &Path,
 ) -> io::Result<Server> {
@@ -950,7 +1643,7 @@ pub fn serve<S: Store + Send + Sync + 'static>(
 /// # Errors
 /// The socket cannot be bound.
 #[cfg(unix)]
-pub fn serve<S: Store + Send + Sync + 'static>(
+pub fn serve<S: Store + Send + 'static>(
     service: Service<S>,
     path: &Path,
 ) -> io::Result<Server> {
@@ -997,6 +1690,121 @@ pub fn serve<S: Store + Send + Sync + 'static>(
 mod tests {
     use super::*;
     use helios_vault::MemoryStore;
+
+    fn entry(seq: u64, kind: &str, text: &str) -> RelayedEntry {
+        RelayedEntry::new(seq, kind, text)
+    }
+
+    fn seqs(entries: &[RelayedEntry]) -> Vec<u64> {
+        entries.iter().map(|e| e.seq).collect()
+    }
+
+    #[test]
+    fn progress_facts_of_one_batch_are_merged_to_the_latest_per_job() {
+        let thinning = Thinning::new(&[("job.progress", "id")], 100);
+        let mut batch = vec![
+            entry(1, "job.progress", r#"{"id":"a","done":1}"#),
+            entry(2, "job.progress", r#"{"id":"b","done":1}"#),
+            entry(3, "decision.waiting", r#"{"id":"a"}"#),
+            entry(4, "job.progress", r#"{"id":"a","done":2}"#),
+            entry(5, "job.progress", r#"{"id":"a","done":3}"#),
+            // Not JSON, or without the field: never merged.
+            entry(6, "job.progress", "not json"),
+            entry(7, "job.progress", r#"{"done":9}"#),
+            entry(8, "job.progress", r#"{"done":9}"#),
+        ];
+        thinning.thin(&mut batch, Instant::now());
+        // b's only one, the other kind, a's latest, the unkeyed ones: in
+        // their order.
+        assert_eq!(seqs(&batch), [2, 3, 5, 6, 7, 8]);
+        assert_eq!(
+            thinning.thinned(),
+            Thinned {
+                merged: 2,
+                dropped: 0
+            }
+        );
+        // A job's id may be a number: merged by its value all the same.
+        let mut batch = vec![
+            entry(9, "job.progress", r#"{"id":7,"done":1}"#),
+            entry(10, "job.progress", r#"{"id":7,"done":2}"#),
+        ];
+        thinning.thin(&mut batch, Instant::now());
+        assert_eq!(seqs(&batch), [10]);
+        assert_eq!(thinning.thinned().merged, 3);
+    }
+
+    #[test]
+    fn a_link_sends_at_most_its_cap_of_progress_a_second_and_counts_the_rest() {
+        let thinning = Thinning::new(&[("job.progress", "id")], 3);
+        let start = Instant::now();
+        let progress = |seq: u64| entry(seq, "job.progress", &format!(r#"{{"id":"j{seq}"}}"#));
+        // Two other facts count against the cap but always go.
+        let mut batch = vec![
+            entry(1, "decision.waiting", "{}"),
+            progress(2),
+            entry(3, "decision.waiting", "{}"),
+            progress(4),
+            progress(5),
+        ];
+        thinning.thin(&mut batch, start);
+        assert_eq!(seqs(&batch), [1, 2, 3]);
+        assert_eq!(thinning.thinned().dropped, 2);
+        // Within the same second, the other facts still go, progress not.
+        let mut batch = vec![progress(6), entry(7, "decision.waiting", "{}")];
+        thinning.thin(&mut batch, start + Duration::from_millis(500));
+        assert_eq!(seqs(&batch), [7]);
+        assert_eq!(thinning.thinned().dropped, 3);
+        // A new second, a new allowance.
+        let mut batch = vec![progress(8), progress(9)];
+        thinning.thin(&mut batch, start + Duration::from_millis(1001));
+        assert_eq!(seqs(&batch), [8, 9]);
+        assert_eq!(
+            thinning.thinned(),
+            Thinned {
+                merged: 0,
+                dropped: 3
+            }
+        );
+    }
+
+    #[test]
+    fn the_job_progress_fact_is_merged_by_default_and_the_backoff_grows_to_its_cap() {
+        assert!(
+            MERGED_KINDS.contains(&(helios_core::jobs::PROGRESS, "id")),
+            "{MERGED_KINDS:?}"
+        );
+        let backoff = Backoff::default();
+        let waits: Vec<u64> = (0..10).map(|f| backoff.delay(f).as_secs()).collect();
+        assert_eq!(waits, [0, 1, 2, 4, 8, 16, 32, 60, 60, 60]);
+        assert_eq!(backoff.delay(u32::MAX), backoff.max);
+    }
+
+    #[test]
+    fn of_two_links_between_two_nodes_the_one_dialed_by_the_smaller_vault_id_is_kept() {
+        let thinning = || Arc::new(Thinning::default());
+        // Node "b" is dialed by "a" (smaller): admitted, and "b" leaves
+        // the dialing to it while it is up.
+        let b = Mesh::new("b");
+        let from_a = b.admit("a", thinning()).expect("admitted");
+        assert!(b.yields_to("a"));
+        drop(from_a);
+        assert!(!b.yields_to("a"));
+        // Node "a" dialed by "c" (larger): admitted when "a" has no link
+        // of its own up, and "a" still dials it (its link is the one kept).
+        let a = Mesh::new("a");
+        let from_c = a.admit("c", thinning()).expect("admitted");
+        assert!(!a.yields_to("c"));
+        let status = a.status();
+        assert_eq!(status["answered"][0]["vault_id"], "c", "{status}");
+        drop(from_c);
+        assert_eq!(a.status()["answered"], json!([]));
+        // Closing: nothing more admitted.
+        a.close();
+        assert!(a.closing());
+        assert!(a.admit("c", thinning()).is_none());
+        assert!(!a.sleep(Duration::from_secs(5)));
+    }
 
     #[test]
     fn private_facts_go_to_a_node_granted_them_or_to_all_with_the_switch() {

@@ -2223,6 +2223,7 @@ struct Stopper(
     Arc<Mutex<Option<VaultNode>>>,
     Arc<Mutex<Option<PathBuf>>>,
     Arc<Mutex<Option<PathBuf>>>,
+    Arc<Mutex<Option<helios_node::bus_link::Links>>>,
 );
 
 /// How long a stop asked by a signal may take before the process ends
@@ -2258,9 +2259,17 @@ impl Stopper {
             .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(file);
     }
 
+    /// The bus links to close as the node stops.
+    fn links(&self, links: helios_node::bus_link::Links) {
+        *self
+            .3
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(links);
+    }
+
     /// Stops the node, if it is running: no client finds it any more,
     /// the linked nodes are told it goes away (they mark it asleep), its
-    /// jobs are settled (an object put cut keeps its part file, resumed
+    /// bus links are closed both ways, its jobs are settled (an object put cut keeps its part file, resumed
     /// at the next start), then the vault is closed cleanly.
     fn stop(&self) {
         // No client finds the node any more once it starts stopping.
@@ -2281,6 +2290,15 @@ impl Stopper {
             let told = helios_node::nodes::say_goodbye(node.vault(), GOODBYE_WITHIN);
             if told > 0 {
                 eprintln!("helios-node: {told} linked node(s) told it goes away");
+            }
+            let links = self
+                .3
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .take();
+            if let Some(links) = links {
+                links.close();
+                eprintln!("helios-node: the bus links are closed");
             }
             node.stop();
             eprintln!("helios-node: the vault is closed");
@@ -2919,6 +2937,17 @@ fn serve(args: &Args, stopper: &Stopper) -> ExitCode {
         helios_node::power::keep_flag(work.clone(), flag.clone());
         stopper.busy_flag(flag);
     }
+    // The crossable bus facts, shared with the nodes paired with this
+    // one (`helios_node::bus_link`); its links shown by the inspect
+    // entity `bus_links`.
+    let bus_service = node
+        .importer
+        .as_ref()
+        .map(|importer| helios_node::bus_link::service(importer.vault().clone(), hooks.clone()));
+    let mut inspector = inspector;
+    if let Some(service) = &bus_service {
+        inspector = inspector.with(helios_node::bus_link::ENTITY, service.mesh().clone());
+    }
     let inspector = inspector
         .with(helios_node::power::ENTITY, Arc::new(work))
         .with("graph", node.graph.clone())
@@ -3070,6 +3099,28 @@ fn serve(args: &Args, stopper: &Stopper) -> ExitCode {
             },
         )
     });
+    // The crossable bus facts: served beside the object socket and on
+    // the TLS port, and dialed to every known node, kept up until the
+    // node stops.
+    let _bus_socket = match (&bus_service, &batch_socket) {
+        (Some(service), Some(helios_inspect::transport::Address::Unix(batch))) => {
+            let path = helios_node::bus_link::socket_of(batch);
+            match helios_node::bus_link::serve(service.clone(), &path) {
+                Ok(server) => Some(server),
+                Err(e) => {
+                    log::warn!(target: "helios::node", "no bus socket at {}: {e}", path.display());
+                    None
+                }
+            }
+        }
+        _ => None,
+    };
+    if let Some(service) = &bus_service {
+        match service.links(helios_node::bus_link::LinkOptions::default()) {
+            Ok(links) => stopper.links(links),
+            Err(e) => log::warn!(target: "helios::node", "no bus links: {e}"),
+        }
+    }
     let _objects = match (&objects_service, &batch_socket) {
         (Some(service), Some(helios_inspect::transport::Address::Unix(batch))) => {
             let path = helios_node::objects::socket_of(batch);
@@ -3086,7 +3137,12 @@ fn serve(args: &Args, stopper: &Stopper) -> ExitCode {
     // The node-to-node link over TLS: hello and objects on one port.
     let _tls = match (&node.importer, &objects_service, args.listen) {
         (Some(importer), Some(service), Some(listen)) => {
-            match helios_node::tls::serve(importer.vault().clone(), service.clone(), listen) {
+            match helios_node::tls::serve_with(
+                importer.vault().clone(),
+                service.clone(),
+                bus_service.clone(),
+                listen,
+            ) {
                 Ok(server) => {
                     log::info!(
                         target: "helios::node",
