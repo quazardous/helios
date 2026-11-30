@@ -1106,11 +1106,31 @@ dialing node sends `{"token"}` (the serving node's pairing token) and
 gets `{"vault_id"}`, which must be the vault it paired with; it then
 sends `{"from", "from_token"}` (its own vault id and pairing token) and
 gets `{"accepted": true}` only from a node that paired with it too.
-Otherwise `{"refused": "unpaired" | "unknown", "message"}` and the stream
-closes. A fact taken in carries the origin `node:<vault id>`, from the
-node's own record of the peer, never from the peer; it is read-only
-there (journaled and heard, never sent on). The node binary does not
-open the channel yet.
+Otherwise `{"refused": "unpaired" | "unknown" | "linked", "message"}`
+and the stream closes. A fact taken in carries the origin
+`node:<vault id>`, from the node's own record of the peer, never from the
+peer; it is read-only there (journaled and heard, never sent on).
+
+**Links kept by the node** (slice F1). A node with a vault serves the
+bus channel (beside its object socket and on its TLS port) and dials it
+to every node it knows, reading its known nodes again every 30 s. Two
+nodes paired both ways would link twice: the link dialed by the smaller
+vault id is kept, the other side refuses the second one (`linked`) or
+drops its own, and dials again only once the kept link is gone; a node
+reachable one way only is still linked by the node that reaches it. A
+peer that cannot be reached is dialed again after 1 s, doubling up to a
+minute. On the sending side, `helios.job.progress` facts about one job
+are merged (only the latest of a batch goes), and a link sends at most
+100 of them a second; the merged and dropped ones are counted, never
+queued. The inspect entity `bus_links` shows each link (`dialed`: node,
+vault id, connected, connections, lost, saturated, merged, dropped;
+`answered`: vault id, merged, dropped). The node's stop says goodbye to
+its peers, then closes every link both ways before its vault closes.
+
+`nodes.hello` answers the node's crossable points beside its vault id
+and version: `crossable: [{point, version, private}]`, so a peer can
+tell what the other side speaks; a ping keeps the list on the known
+node's record (`crossable`, shown by `nodes.list`).
 
 **Crossable facts** (slice F1): decisions waiting and proposed
 (`helios.decision.pending`, `helios.decision.proposed`) and library

@@ -68,7 +68,7 @@ pub use helios_node_core::objects;
 pub use helios_node_core::promises;
 pub use helios_node_core::shared;
 /// The node-to-node transports (`helios_node_core::link`, `helios_node_core::tls`).
-pub use helios_node_core::{link, tls};
+pub use helios_node_core::{bus_link, link, tls};
 pub mod caps;
 pub mod mcp;
 pub mod reset_cli;

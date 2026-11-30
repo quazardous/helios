@@ -26,7 +26,10 @@
 //!   reason when it is not online. A node answering another vault id
 //!   than the one recorded is refused.
 //! - `nodes.hello` (`token`) is what another node asks this one: it
-//!   answers this vault's id and version to the right pairing token only.
+//!   answers this vault's id, version and crossable bus points
+//!   (`crossable`: `[{point, version, private}]`, `crate::bus_link`) to
+//!   the right pairing token only. A ping keeps the list on the known
+//!   node's record.
 //! - `nodes.pairing` answers this node's own vault id, pairing token and
 //!   TLS certificate fingerprint, to give once to the node that adds it.
 //! - `nodes.add {enrol: PATH}` pairs with a one-time enrolment file
@@ -253,6 +256,7 @@ pub fn run<S: Store>(vault: &Vault<S>, id: &str, params: &Value) -> Result<Value
             Ok(json!({
                 "vault_id": identity["vault_id"],
                 "version": env!("CARGO_PKG_VERSION"),
+                "crossable": crate::bus_link::crossable_points(),
             }))
         }
         PAIRING => {
@@ -432,11 +436,15 @@ fn ping<S: Store>(vault: &Vault<S>, id: &str) -> Result<Value, String> {
             doc["last_seen"] = json!(now);
             doc["latency_ms"] = json!(latency.as_millis());
             doc["version"] = hello["version"].clone();
+            // What its bus speaks: its crossable points and their
+            // versions (none from a node older than the list).
+            doc["crossable"] = hello.get("crossable").cloned().unwrap_or(json!([]));
             if let Some(fields) = doc.as_object_mut() {
                 fields.remove("reason");
             }
             answer["latency_ms"] = json!(latency.as_millis());
             answer["version"] = hello["version"].clone();
+            answer["crossable"] = doc["crossable"].clone();
             answer["vault_id"] = hello["vault_id"].clone();
         }
         Ok(hello) => {

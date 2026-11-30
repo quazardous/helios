@@ -11,7 +11,12 @@
 //!   refused its bus channel;
 //! - a point crossable with private data crosses only to a node granted
 //!   it (`nodes.grant.set`), or to every node with the person's switch
-//!   `nodes.private_without_grant` on.
+//!   `nodes.private_without_grant` on;
+//! - two nodes link by themselves from their known-node records
+//!   (`Service::links`), one link per pair; the link comes back after
+//!   one node restarts, and closing the links ends them both ways;
+//! - `nodes.hello` lists the crossable points, and a ping keeps the list
+//!   on the known node's record.
 #![cfg(unix)]
 
 use std::io::{BufRead, BufReader, Write};
@@ -75,6 +80,7 @@ struct Node {
     kernel: Arc<Kernel>,
     _journal: Arc<BusJournal>,
     command: PathBuf,
+    service: bus_link::Service<MemoryStore>,
     _bus_socket: bus_link::Server,
     tls: tls::Server,
 }
@@ -89,7 +95,12 @@ impl Node {
         ));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
-        let vault = Arc::new(Vault::new(MemoryStore::default()));
+        Self::on(dir, Arc::new(Vault::new(MemoryStore::default())))
+    }
+
+    /// The node of `vault` in `dir`, its sockets there: a node started
+    /// again on the vault of one stopped.
+    fn on(dir: PathBuf, vault: Arc<Vault<MemoryStore>>) -> Self {
         let facts = Arc::new(Bus::new());
         facts.declare([FACTS]);
         let (kernel, journal) = BusJournal::attach(
@@ -100,6 +111,7 @@ impl Node {
         let refused = journal.declare(&*kernel, [FACTS]);
         assert!(refused.is_empty(), "{refused:?}");
         let command = dir.join("node.sock");
+        let _ = std::fs::remove_file(&command);
         let listener = UnixListener::bind(&command).unwrap();
         {
             let vault = vault.clone();
@@ -124,7 +136,7 @@ impl Node {
         let tls = tls::serve_with(
             vault.clone(),
             objects,
-            Some(service),
+            Some(service.clone()),
             "127.0.0.1:0".parse().unwrap(),
         )
         .unwrap();
@@ -135,9 +147,36 @@ impl Node {
             kernel,
             _journal: journal,
             command,
+            service,
             _bus_socket: bus_socket,
             tls,
         }
+    }
+
+    /// Starts its links to every node it knows, quick to dial again.
+    fn links(&self) -> bus_link::Links {
+        self.service
+            .links(bus_link::LinkOptions {
+                rescan: Duration::from_millis(100),
+                backoff: bus_link::Backoff {
+                    first: Duration::from_millis(50),
+                    max: Duration::from_millis(200),
+                },
+            })
+            .unwrap()
+    }
+
+    /// Its links connected now: the ones it dialed, and the ones it
+    /// answers.
+    fn connected(&self) -> (usize, usize) {
+        let status = self.service.mesh().status();
+        let dialed = status["dialed"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|l| l["connected"] == true)
+            .count();
+        (dialed, status["answered"].as_array().unwrap().len())
     }
 
     fn pairing(&self) -> Value {
@@ -211,8 +250,23 @@ impl Node {
 
 impl Drop for Node {
     fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.dir);
+        // A node started again on this one's folder keeps it.
+        if !self.dir.join("keep").exists() {
+            let _ = std::fs::remove_dir_all(&self.dir);
+        }
     }
+}
+
+/// Waits until `check` holds, at most `within`.
+fn until(within: Duration, mut check: impl FnMut() -> bool) -> bool {
+    let end = Instant::now() + within;
+    while Instant::now() < end {
+        if check() {
+            return true;
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    check()
 }
 
 fn crosses_both_ways(tls: bool) {
@@ -412,4 +466,117 @@ fn a_private_fact_crosses_only_to_a_node_granted_it_or_with_the_switch_on() {
     assert!(nas.wait_for(Crossing::KIND, &from_pc));
     assert_eq!(nas.count(Private::KIND, &from_pc), 0);
     drop(link);
+}
+
+/// One link between the two nodes, whichever dialed it: one side dialed
+/// and connected, the other answering it.
+fn one_link(a: &Node, b: &Node) -> bool {
+    let (ad, aa) = a.connected();
+    let (bd, ba) = b.connected();
+    (ad, aa, bd, ba) == (1, 0, 0, 1) || (ad, aa, bd, ba) == (0, 1, 1, 0)
+}
+
+#[test]
+fn two_nodes_link_by_themselves_once_reconnect_after_a_restart_and_close_cleanly() {
+    let pc = Node::new("pc5");
+    let nas = Node::new("nas5");
+    pc.pair(&nas, false);
+    nas.pair(&pc, false);
+    let (from_nas, from_pc) = (
+        format!("node:{}", nas.vault_id()),
+        format!("node:{}", pc.vault_id()),
+    );
+    // Both nodes dial each other from their known-node records; one link
+    // is kept.
+    let pc_links = pc.links();
+    let nas_links = nas.links();
+    assert!(
+        until(SOON, || one_link(&pc, &nas)),
+        "{} {}",
+        pc.service.mesh().status(),
+        nas.service.mesh().status()
+    );
+    // Once settled, a public fact crosses each way, once.
+    std::thread::sleep(Duration::from_millis(300));
+    assert!(one_link(&pc, &nas));
+    nas.facts.publish("nas.jobs", None, &Crossing { n: 1 });
+    pc.facts.publish("pc.jobs", None, &Crossing { n: 2 });
+    assert!(pc.wait_for(Crossing::KIND, &from_nas));
+    assert!(nas.wait_for(Crossing::KIND, &from_pc));
+    std::thread::sleep(Duration::from_millis(200));
+    assert_eq!(pc.count(Crossing::KIND, &from_nas), 1);
+    assert_eq!(nas.count(Crossing::KIND, &from_pc), 1);
+
+    // The NAS stops (its links closed, its sockets gone), then starts
+    // again on the same vault: the link comes back by itself.
+    let (dir, vault) = (nas.dir.clone(), nas.vault.clone());
+    std::fs::write(dir.join("keep"), b"").unwrap();
+    let closing = Instant::now();
+    nas_links.close();
+    drop(nas_links);
+    assert!(closing.elapsed() < Duration::from_secs(3));
+    drop(nas);
+    assert!(
+        until(SOON, || pc.connected() == (0, 0)),
+        "{}",
+        pc.service.mesh().status()
+    );
+    let nas = Node::on(dir.clone(), vault);
+    std::fs::remove_file(dir.join("keep")).unwrap();
+    let nas_links = nas.links();
+    assert!(
+        until(SOON, || one_link(&pc, &nas)),
+        "{} {}",
+        pc.service.mesh().status(),
+        nas.service.mesh().status()
+    );
+    nas.facts.publish("nas.jobs", None, &Crossing { n: 3 });
+    assert!(pc.wait_count(Crossing::KIND, &from_nas, 2));
+
+    // The PC stops its links: they end both ways, none is opened again,
+    // and its facts stay home.
+    let closing = Instant::now();
+    pc_links.close();
+    assert!(closing.elapsed() < Duration::from_secs(3));
+    assert!(pc.service.mesh().closing());
+    assert_eq!(pc.connected(), (0, 0));
+    assert!(
+        until(SOON, || nas.connected() == (0, 0)),
+        "{}",
+        nas.service.mesh().status()
+    );
+    std::thread::sleep(Duration::from_millis(500));
+    assert_eq!(pc.connected(), (0, 0));
+    let before = nas.count(Crossing::KIND, &from_pc);
+    pc.facts.publish("pc.jobs", None, &Crossing { n: 4 });
+    std::thread::sleep(Duration::from_millis(300));
+    assert_eq!(nas.count(Crossing::KIND, &from_pc), before);
+    drop(nas_links);
+}
+
+#[test]
+fn hello_lists_the_crossable_points_and_a_ping_keeps_them_on_the_record() {
+    let pc = Node::new("pc6");
+    let nas = Node::new("nas6");
+    let hello = nodes::run(&nas.vault, nodes::HELLO, &json!({ "token": nas.token() })).unwrap();
+    let points = hello["crossable"].as_array().unwrap();
+    let find = |kind: &str| points.iter().find(|p| p["point"] == kind).cloned();
+    assert_eq!(
+        find(Crossing::KIND),
+        Some(json!({ "point": Crossing::KIND, "version": 1, "private": false }))
+    );
+    assert_eq!(find(Private::KIND).unwrap()["private"], true);
+    assert_eq!(find(Staying::KIND), None, "{hello}");
+    let nas_here = pc.pair(&nas, false);
+    let ping = nodes::run(&pc.vault, nodes::PING, &json!({ "id": nas_here })).unwrap();
+    assert_eq!(ping["online"], true, "{ping}");
+    let record = pc.vault.known_node(&nas_here).unwrap().unwrap();
+    assert!(
+        record["crossable"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|p| p["point"] == Crossing::KIND),
+        "{record}"
+    );
 }
