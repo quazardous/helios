@@ -203,9 +203,9 @@ fn a_write_made_after_seeing_another_is_no_conflict() {
 fn replication_backs_off_while_quiet_and_waits_while_busy() {
     let pace = shared::Pace::new(Duration::from_secs(30));
     assert_eq!(pace.wait(0), Duration::from_secs(30));
-    assert_eq!(pace.wait(1), Duration::from_secs(60));
-    assert_eq!(pace.wait(3), Duration::from_secs(240));
-    assert_eq!(pace.wait(40), Duration::from_secs(30 * 16), "capped");
+    assert_eq!(pace.wait(1), Duration::from_mins(1));
+    assert_eq!(pace.wait(3), Duration::from_mins(4));
+    assert_eq!(pace.wait(40), Duration::from_mins(8), "capped");
     assert!(pace.busy(7.0, 8));
     assert!(!pace.busy(2.0, 8));
 }
