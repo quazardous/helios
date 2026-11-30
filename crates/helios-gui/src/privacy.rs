@@ -200,9 +200,10 @@ pub const PHOTO_FIELDS: &[(&str, &[&str])] = &[
 ];
 
 /// Search terms naming people or places that no photo field shows: an
-/// album (album names are private, `library.collection.list`) and an
-/// import session (its source or account, `import.history.list`).
-pub const PRIVATE_TERMS: &[&str] = &["album", "import"];
+/// album (album names are private, `library.collection.list`), a virtual
+/// folder (its path is named by the user, like an album) and an import
+/// session (its source or account, `import.history.list`).
+pub const PRIVATE_TERMS: &[&str] = &["album", "vfolder", "import"];
 
 /// Search terms that name no file, person or place: marks, dates, the
 /// camera and its settings, where the copies are, backups and culling.
