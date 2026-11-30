@@ -47,6 +47,9 @@ contents:
   - src: "@BIN@/helios"
     dst: /usr/bin/helios
     file_info: { mode: 0755 }
+  - src: "@HERE@/helios-node-setup.sh"
+    dst: /usr/bin/helios-node-setup
+    file_info: { mode: 0755 }
   - src: "@HERE@/helios-node.service"
     dst: /usr/lib/systemd/system/helios-node.service
     file_info: { mode: 0644 }
