@@ -58,6 +58,10 @@ pub fn show(ui: &mut egui::Ui, kind: Kind, phase: &Phase, now: Instant, stuck_af
 
 /// As [`show`], with the version given (a snapshot's stays the same
 /// from one build to the next).
+#[expect(
+    clippy::disallowed_methods,
+    reason = "the splash's background, painted before any panel of the shell exists"
+)]
 pub fn show_as(
     ui: &mut egui::Ui,
     kind: Kind,

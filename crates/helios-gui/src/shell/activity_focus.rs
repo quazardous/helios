@@ -416,6 +416,10 @@ impl Jobs {
         self.promises.iter().find(|p| &p.id == id)
     }
 
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "hand-drawn, to replace by egui-pop's widgets::Splitter (widget audit, see docs/design/ui-responsibilities.md)"
+    )]
     fn window_ui(&mut self, ui: &mut egui::Ui) {
         let full = ui.available_rect_before_wrap();
         let left_w = (full.width() * 0.45).clamp(280.0, 520.0);
@@ -503,6 +507,10 @@ impl Jobs {
     }
 
     /// One job's row; whether the pointer is over it.
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "hand-drawn, to replace by egui-pop's views::list::ListView and views::item::ListItem (widget audit, see docs/design/ui-responsibilities.md)"
+    )]
     fn row_ui(&mut self, ui: &mut egui::Ui, p: &Promise) -> bool {
         let selected = self.selected.as_ref() == Some(&p.id);
         let (rect, response) =

@@ -542,6 +542,38 @@ still have callers (`set_width`, `set_min_width`, `set_max_width`,
 ratchet tool stays until a slice retires it; with an empty list it only
 keeps a new file from starting one.
 
+Hand painting joined the list on 2026-11-30: the widget bans let
+hand-drawn rows, dividers, splits and badges through, made with a
+painter and a hand-sized rect. The list now also forbids the painting
+entry points (`Ui::painter`, `painter_at`, `allocate_painter`,
+`Context::layer_painter` and `debug_painter`, `Painter::new`), the
+hand-sized rects (`Ui::allocate_exact_size`, `allocate_at_least`,
+`allocate_rect`, `allocate_space`) and the `Painter`'s drawing calls
+(lines, rects, circles, text, images, shapes), each reason naming the
+egui-pop part to use. The rule covers every Helios UI crate, not only
+the shell: helios-gui, helios-ui, helios-storage-ui, helios-rack and
+helios-feature-host hold the same `clippy.toml` (Clippy reads the
+nearest one and has no include), and `cargo xtask check` fails when a
+copy differs. The developer tools (the controls gallery, the i18n
+extractor) keep the workspace's settings, without the UI rule.
+
+Existing sites carry an `#[expect(clippy::disallowed_methods, reason =
+"..")]` on their function, never on a file or a crate:
+
+- **To-do**: the reason reads "hand-drawn, to replace by <part> (widget
+  audit, see docs/design/ui-responsibilities.md)" (the Activity and Calibrate focus splits and job rows, the
+  Library's filter split and drop outline, the import window, wizard and
+  profiles bodies, the macro curve, and in helios-ui the restriction
+  chip's raw tooltip and middle cut). Each goes when its screen moves to
+  the part.
+- **Permanent**: drawing over the image (the viewport's stand-in, the
+  mask overlays in its paint hooks, the calibration shot), the mask
+  tree's operator glyph (the operator's own result, no part draws it),
+  the splash background, and helios-ui's scroll preset, which wraps
+  egui's scroll area.
+
+`grep -rn "widget audit" crates` lists the to-dos.
+
 ### Dependency rules
 
 Checked by `cargo xtask deps-worlds` over `cargo metadata` (built

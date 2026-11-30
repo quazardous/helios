@@ -1207,6 +1207,7 @@ impl Viewport {
     /// Draws the large thumbnail of the image being opened, scaled to fit
     /// `rect`, until the render of what the viewport shows is complete
     /// (every exact tile on screen, none stale).
+    #[expect(clippy::disallowed_methods, reason = "the viewport draws the image")]
     fn draw_stand_in(&mut self, ui: &Ui, rect: egui::Rect) {
         let Some(s) = &self.stand_in else { return };
         if s.sourced && self.state.tiles_complete() {

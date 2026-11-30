@@ -14,6 +14,10 @@ use egui_pop::views::library::tags::TagChip;
 /// cut in its middle ("Folder: C:\Users\…\raw"), the whole text in its
 /// tooltip and its remove button's name: the chip, and its remove button
 /// at its end, stay within the line instead of stretching it.
+#[expect(
+    clippy::disallowed_methods,
+    reason = "raw tooltip, to replace by egui-pop's tip (TooltipExt::tip) (widget audit, see docs/design/ui-responsibilities.md)"
+)]
 pub fn restriction(ui: &mut Ui, text: &str) -> bool {
     // The chip's padding and remove button, around its text.
     let chrome = 3.0 * ui.spacing().interact_size.y;
@@ -31,6 +35,10 @@ pub fn restriction(ui: &mut Ui, text: &str) -> bool {
 
 /// `text`, or its start and end around an ellipsis, as wide as `room` at
 /// most in the body font (its start and end kept: what it is and where).
+#[expect(
+    clippy::disallowed_methods,
+    reason = "hand-measured, to replace by an egui-pop middle ellipsis (gap G6; widget audit, see docs/design/ui-responsibilities.md)"
+)]
 fn fit_middle(ui: &Ui, text: &str, room: f32) -> String {
     let font = TextStyle::Body.resolve(ui.style());
     let width = |s: &str| {

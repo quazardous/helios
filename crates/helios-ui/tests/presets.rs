@@ -248,6 +248,10 @@ fn a_restriction_wider_than_its_line_is_cut_in_its_middle_and_stays_removable() 
 }
 
 #[test]
+#[expect(
+    clippy::disallowed_methods,
+    reason = "a test's plain text beside the control under test, not a Helios screen"
+)]
 fn a_late_value_keeps_its_room_and_says_its_state() {
     let mut h = harness(
         (Late::<String>::Pending, None, false),
@@ -349,6 +353,10 @@ fn progress_is_a_bar_when_the_work_counts_and_a_spinner_when_it_does_not() {
 }
 
 #[test]
+#[expect(
+    clippy::disallowed_methods,
+    reason = "a test's plain lines inside the scroll under test, not a Helios screen"
+)]
 fn a_scroll_shows_its_content_and_a_tail_section_dialog_or_form_stays_bounded() {
     for kind in Scroll::ALL {
         let h = harness(kind, |ui, kind| {

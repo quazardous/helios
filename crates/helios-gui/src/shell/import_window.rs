@@ -2149,6 +2149,10 @@ impl ImportWindow {
 
     /// The window's body: its status bar at the bottom, the three columns
     /// and the footer above.
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "hand-drawn, to replace by egui-pop's DialogLayout body and widgets::Splitter (widget audit, see docs/design/ui-responsibilities.md)"
+    )]
     fn window_ui(
         &mut self,
         outer: &mut egui::Ui,

@@ -189,6 +189,10 @@ impl ImportWindow {
 
     /// The editor, in the window's body; whether Into's folder chooser is
     /// asked.
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "hand-drawn, to replace by egui-pop's DialogLayout body and widgets::Splitter (widget audit, see docs/design/ui-responsibilities.md)"
+    )]
     pub(super) fn manager_ui(&mut self, ui: &mut egui::Ui, words: &ChoiceWords) -> bool {
         let Some(texts) = self.texts.clone() else {
             return false;

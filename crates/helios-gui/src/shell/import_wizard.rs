@@ -296,6 +296,10 @@ impl ImportWindow {
 
     /// The wizard in the window's room: its step, then Back, Next and
     /// Cancel. Esc cancels it.
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "hand-drawn, to replace by egui-pop's DialogLayout body (widget audit, see docs/design/ui-responsibilities.md)"
+    )]
     pub(super) fn wizard_ui(&mut self, ui: &mut egui::Ui, app: &egui_pop::api::app::AppHandle) {
         let Some(texts) = self.texts.clone() else {
             return;
