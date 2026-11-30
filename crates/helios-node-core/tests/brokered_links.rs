@@ -356,7 +356,17 @@ fn with_the_direct_dial_blocked_a_copy_goes_through_the_relay_and_nothing_lands_
     assert_eq!(copy.route, Route::Relay, "{copy:?}");
     assert_eq!(copy.via.as_deref(), Some(t.nas_on_a.as_str()));
     assert!(t.b.vault.locations(&hash).unwrap()[0].present());
-    assert!(broker::relayed() >= relayed + content.len() as u64);
+    // The pump counts the bytes once both ends are done, a moment after
+    // the copy's answer came back.
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while broker::relayed() < relayed + content.len() as u64 {
+        assert!(
+            Instant::now() < deadline,
+            "the relay counted {}",
+            broker::relayed()
+        );
+        std::thread::sleep(Duration::from_millis(20));
+    }
     // The NAS passed the bytes on and kept nothing.
     assert!(t.nas.node.vault.locations(&hash).unwrap().is_empty());
     assert!(
