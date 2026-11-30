@@ -4475,9 +4475,11 @@ fn the_explorer_mode_is_switched_by_its_command_an_unknown_one_refused() {
     );
     // The panel shows the mode: the Keywords' line (no keyword yet).
     h.get_by_label("No keyword yet: write levels with | (Animals|Dog)");
-    let refused = h
-        .state_mut()
-        .run("library.explorer", json!({ "mode": "nowhere" }), Origin::User);
+    let refused = h.state_mut().run(
+        "library.explorer",
+        json!({ "mode": "nowhere" }),
+        Origin::User,
+    );
     assert!(refused.is_err(), "{refused:?}");
     assert_eq!(
         h.state().library().explorer(),
