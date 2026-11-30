@@ -965,6 +965,116 @@ fn backup_placement_puts_a_pair_s_files_on_one_support() {
     assert_eq!(plan.shortfall, backup::Shortfall::default());
 }
 
+/// A raw and its JPEG renamed apart (`CAM_0001.NEF`, `holiday-001.JPG`)
+/// are one shot by their capture time (0.3 s apart) and camera, as their
+/// EXIF says (written here: the stand-in files carry none). "Pair
+/// RAW+JPEG Files" makes them one photo, and backup placement then puts
+/// both files on one support: disk A, preferred, has room for one file
+/// only, so the pair goes whole to disk B; the lone JPEG takes A.
+#[test]
+fn backup_placement_puts_a_renamed_pair_s_files_on_one_support() {
+    use helios_storage::SupportClass::Normal;
+    let p = Place::new("renamed-place-b");
+    let b = disk("uuid:b", &p.join("B"), &[Role::Archive]);
+    let w = world("renamed-place", 0);
+    let roll = w.p.join("roll");
+    photo(&roll.join("CAM_0001.NEF"), 1);
+    photo(&roll.join("holiday-001.JPG"), 2);
+    photo(&roll.join("IMG_2.JPG"), 3);
+    let report = import_into(&w.vault, &w.jobs, &[roll], &w.p.join("libdisk/Library"));
+    assert_eq!((report.added, report.paired), (3, 0), "{report:?}");
+    let at = |name: &str| {
+        w.vault
+            .images()
+            .unwrap()
+            .into_iter()
+            .map(|i| i.id)
+            .find(|id| {
+                w.vault
+                    .locations(id)
+                    .unwrap()
+                    .iter()
+                    .any(|l| l.path.ends_with(name))
+            })
+            .unwrap_or_else(|| panic!("no {name}"))
+    };
+    let (raw, jpeg, lone) = (at("CAM_0001.NEF"), at("holiday-001.JPG"), at("IMG_2.JPG"));
+    let exif = |taken: f64| {
+        serde_json::json!({
+            "taken": taken,
+            "taken_from": "exif",
+            "maker": "NIKON CORPORATION",
+            "model": "NIKON Z 8",
+        })
+        .as_object()
+        .unwrap()
+        .clone()
+    };
+    w.vault
+        .merge_signals(&[(raw, exif(1_000.0)), (jpeg, exif(1_000.3))], None)
+        .unwrap();
+    let (paired, _) = helios_library::pairs::pair(&w.vault, None, false, "user", 1).unwrap();
+    assert_eq!(paired.len(), 1, "{paired:?}");
+    let files = w.vault.files(&raw).unwrap();
+    assert_eq!(
+        files.iter().map(|f| f.image).collect::<Vec<_>>(),
+        [raw, jpeg]
+    );
+    for id in [raw, lone] {
+        w.vault
+            .apply(
+                &[helios_vault::Command::set(
+                    id,
+                    "rating",
+                    serde_json::json!(5),
+                )],
+                "user",
+                None,
+                1,
+            )
+            .unwrap();
+    }
+    let favourites = levels::Rule {
+        name: "Favourites".into(),
+        query: "rating:>=4".into(),
+        minimum: vec![levels::Alternative::of(&[(Normal, 2)])],
+        target: vec![levels::Alternative::of(&[(Normal, 2)])],
+        contents: levels::LevelContents::default(),
+    };
+    let original = levels::Rule {
+        name: "Default".into(),
+        query: String::new(),
+        minimum: vec![levels::Alternative::of(&[(Normal, 1)])],
+        target: vec![levels::Alternative::of(&[(Normal, 1)])],
+        contents: levels::LevelContents::default(),
+    };
+    rules_strategy(&w, vec![favourites, original], std::slice::from_ref(&b));
+    let small_a = Volume {
+        support: Some(SupportTerms {
+            quota: Some(30_000),
+            ..SupportTerms::default()
+        }),
+        ..w.backup.clone()
+    };
+    registry::save(&w.vault, &small_a).unwrap();
+    w.plugged.pull("uuid:a");
+    w.plugged.plug(small_a);
+    let known = registry::merged(&w.vault, &w.plugged.volumes()).unwrap();
+    let s = strategy::load(&w.vault, &Scope::Library).unwrap().unwrap();
+    let plan = backup::plan(&w.vault, &known, &s).unwrap();
+    let on = |id: &ImageId| -> Vec<&str> {
+        plan.minimum
+            .iter()
+            .filter(|(_, ids)| ids.contains(id))
+            .map(|(v, _)| v.as_str())
+            .collect()
+    };
+    assert_eq!(on(&raw), ["uuid:b"], "{plan:?}");
+    assert_eq!(on(&jpeg), ["uuid:b"], "{plan:?}");
+    assert_eq!(on(&lone), ["uuid:a"], "{plan:?}");
+    assert_eq!(plan.shortfall, backup::Shortfall::default());
+}
+
 /// The library folder of [`pair_world`], and its import's files as a
 /// card would list them, each with its image.
 fn pair_card(w: &World) -> (PathBuf, Vec<(PathBuf, Option<ImageId>)>) {

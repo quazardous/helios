@@ -62,6 +62,7 @@ section 1 are now cited.
 | "Safe to format" asks `holds`: a card's JPEG of a paired photo counts as held, and is measured on its own copies | built |
 | Copy contents per level (`levels::Contents`: `full`, `raw_only`, `jpeg_only`; `low_res` waits for the rendition) in each rule, measured and placed per file (slice 6c) | built |
 | "Safe to format" judges each card file by its photo's rule and contents; a file not asked for is kept by its library copy (`Card::kept_single`) | built (a strategy without rules keeps its `copies` count) |
+| A JPEG's EXIF (capture time, sub-seconds, offset, maker, model) read through rawler's JFIF reader (`helios_load::jpeg`), so a camera JPEG is dated like a raw; renamed pairs (capture time within 0.5 s, same camera) found after the copy (`pairs::find`) and before placement (`pairs::renamed`), placed whole (slice 6e) | built (HEIF's EXIF not read) |
 | Import window: one entry per pair with an "R+J" chip; "Raw only" / "JPEG only" as a type filter of the window (not a profile option) | built |
 | `pairs` profile option (`one_photo`, `raw_only`, `jpeg_only`), "left by choice" | not built |
 | Library badge, `roles` fact, `has:jpeg`, files list (slice 4) | not built |
@@ -88,15 +89,17 @@ Gaps found in what is built (the first two fixed by slices 6a and 6b):
   off: the RAW can go to the library folder and its JPEG to temp.
   Pairing runs after the copy, so the photo is still one, but its files
   sit in two places. The fix is in section 6, under "Whole folders".
-- **Pairs renamed apart are never found by time (2026-11-30).** Rule 2
-  of section 4 (capture time within 0.5 s, same camera) needs both
-  files' EXIF time, but `helios_load::look` reads EXIF from raws only: a
-  JPEG's signals are dated by its file time (`taken_from: file`), so
-  `pairs::find` never matches it by moment, after the copy or before
-  placement. Placing renamed pairs whole first needs a JPEG/HEIF EXIF
-  reader (time, subseconds, maker, model); detection before placement
-  then reads only the files left unpaired by name, in folders holding
-  both sides.
+- **Pairs renamed apart were never found by time (2026-11-30; fixed
+  by slice 6e).** Rule 2 of section 4 (capture time within 0.5 s, same
+  camera) needs both files' EXIF time, but `helios_load::look` read
+  EXIF from raws only: a JPEG's signals were dated by its file time
+  (`taken_from: file`), so `pairs::find` never matched it by moment.
+  Now `helios_load::jpeg` reads a JPEG's EXIF from its header only
+  (rawler's `Jfif`), `look` and the cheap `helios_load::shot` return
+  it, and the import's placement runs `pairs::renamed` over the files
+  left unpaired by name, in folders holding both sides, so a renamed
+  pair gets one virtual folder and one place. HEIF's EXIF is still not
+  read: a renamed RAW+HEIF pair is not found by time.
 
 ## 1. What established applications do
 
@@ -664,6 +667,15 @@ Each slice is one PR, with its node command and its tests.
      contents; the batch proposal for originals once the Decisions
      panel exists (S5). Tests: no degrade under `full` / `full`; never
      the last copy; an offline copy asking.
+   - **6e, renamed pairs** (a fix, section 0's last gap): a JPEG's
+     EXIF read (time, sub-seconds, offset, maker, model), the renamed
+     rule before placement. *Built 2026-11-30:* `helios_load::jpeg`
+     through rawler's JFIF reader, `helios_load::shot`,
+     `pairs::renamed` in the import's `paired_files`; a picture's
+     signals keep `hashed: picture`. Tests: the EXIF read from a JPEG
+     made in the test; renamed files 0.3 s apart of one camera pair,
+     0.8 s apart or another camera do not; a renamed pair placed whole
+     by a backup.
 7. **Per-file trash.** `roles` on the trash job, the two commands, the
    restore re-attaching. Tests: the `Bin` folder fixture, the job
    replayed after a kill, refusals.

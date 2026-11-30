@@ -23,6 +23,7 @@
 pub mod capture;
 mod colour;
 pub mod embedded;
+pub mod jpeg;
 pub mod sparse;
 
 pub use colour::{Colour, ColourTag};
@@ -428,6 +429,9 @@ pub struct Shot {
     pub taken: Option<String>,
     /// The fraction of a second after `taken`, as digits (`25` is 0.25 s).
     pub subsec: Option<String>,
+    /// The clock's offset from UTC, as written (`+02:00`), when the
+    /// camera writes one.
+    pub offset: Option<String>,
     /// Seconds.
     pub exposure_time: Option<f64>,
     /// f-number.
@@ -445,7 +449,8 @@ pub struct Look {
     /// The embedded preview of a raw file, a picture itself: in the
     /// working space; `None` for a raw without a preview.
     pub preview: Option<Image>,
-    /// How a raw was shot; `None` for a picture.
+    /// How it was shot: a raw's metadata, a JPEG's EXIF ([`jpeg`]);
+    /// `None` for another picture, or a JPEG without EXIF.
     pub shot: Option<Shot>,
 }
 
@@ -455,7 +460,7 @@ pub fn look(path: &Path) -> Result<Look, String> {
     if Kind::of(path) == Kind::Picture {
         return Ok(Look {
             preview: Some(load(path)?.image),
-            shot: None,
+            shot: jpeg::shot_of(path),
         });
     }
     let bytes = preview_bytes(path)?;
@@ -473,36 +478,57 @@ pub fn look(path: &Path) -> Result<Look, String> {
     .into_iter()
     .find_map(|r| r.ok().flatten())
     .map(|img| preview_working(&img, space));
-    let shot = metadata.map(|m| {
-        let exif = &m.exif;
-        let unsigned = |r: Option<rawler::formats::tiff::Rational>| {
-            r.filter(|r| r.d != 0)
-                .map(|r| ratio(f64::from(r.n), f64::from(r.d)))
-        };
-        Shot {
-            maker: m.make.trim().to_string(),
-            model: m.model.trim().to_string(),
-            taken: exif
-                .date_time_original
-                .clone()
-                .or_else(|| exif.create_date.clone()),
-            subsec: exif.sub_sec_time_original.clone(),
-            exposure_time: unsigned(exif.exposure_time),
-            aperture: unsigned(exif.fnumber),
-            iso: exif
-                .iso_speed
-                .or(exif.recommended_exposure_index)
-                .map(f64::from)
-                .or(exif.iso_speed_ratings.map(f64::from)),
-            exposure_bias: exif
-                .exposure_bias
-                .filter(|r| r.d != 0)
-                .map(|r| ratio(f64::from(r.n), f64::from(r.d))),
-            frame: exif.image_number,
-            serial: exif.serial_number.clone(),
-        }
-    });
+    let shot = metadata.map(|m| shot_from(&m.make, &m.model, &m.exif));
     Ok(Look { preview, shot })
+}
+
+/// How a file was shot, from its maker, model and EXIF as rawler reads
+/// them (a raw's metadata, or a JPEG's EXIF directory).
+pub(crate) fn shot_from(maker: &str, model: &str, exif: &rawler::exif::Exif) -> Shot {
+    let unsigned = |r: Option<rawler::formats::tiff::Rational>| {
+        r.filter(|r| r.d != 0)
+            .map(|r| ratio(f64::from(r.n), f64::from(r.d)))
+    };
+    Shot {
+        maker: maker.trim().to_string(),
+        model: model.trim().to_string(),
+        taken: exif
+            .date_time_original
+            .clone()
+            .or_else(|| exif.create_date.clone()),
+        subsec: exif.sub_sec_time_original.clone(),
+        offset: exif.offset_time_original.clone(),
+        exposure_time: unsigned(exif.exposure_time),
+        aperture: unsigned(exif.fnumber),
+        iso: exif
+            .iso_speed
+            .or(exif.recommended_exposure_index)
+            .map(f64::from)
+            .or(exif.iso_speed_ratings.map(f64::from)),
+        exposure_bias: exif
+            .exposure_bias
+            .filter(|r| r.d != 0)
+            .map(|r| ratio(f64::from(r.n), f64::from(r.d))),
+        frame: exif.image_number,
+        serial: exif.serial_number.clone(),
+    }
+}
+
+/// How a file was shot, read cheaply: a raw's metadata (no preview
+/// decoded), a JPEG's EXIF (its header only, [`jpeg::shot_of`]); `None`
+/// when the file says nothing Helios reads. What an import reads before
+/// it copies a file, to date it and to pair a raw with its renamed JPEG.
+pub fn shot(path: &Path) -> Option<Shot> {
+    if Kind::of(path) == Kind::Picture {
+        return jpeg::shot_of(path);
+    }
+    let bytes = preview_bytes(path).ok()?;
+    let source = RawSource::new_from_shared_vec(bytes);
+    let decoder = rawler::get_decoder(&source).ok()?;
+    let m = decoder
+        .raw_metadata(&source, &RawDecodeParams::default())
+        .ok()?;
+    Some(shot_from(&m.make, &m.model, &m.exif))
 }
 
 /// The depth of an image's samples when they are integers.

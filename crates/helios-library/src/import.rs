@@ -2172,12 +2172,17 @@ impl<S: Store> Run<'_, S> {
     }
 }
 
-/// Each file of a RAW+JPEG pair among `files` (found by name), with its
-/// raw: the camera file's raw, and the raw itself.
+/// Each file of a RAW+JPEG pair among `files`, with its raw: the camera
+/// file's raw, and the raw itself. Found by name, then, among the files
+/// left, by capture time and camera (renamed copies, their EXIF read
+/// before the copy: [`crate::pairs::renamed`]).
 fn paired_files(files: &Files) -> HashMap<PathBuf, PathBuf> {
     let paths: Vec<PathBuf> = files.iter().map(|(_, p)| p.clone()).collect();
+    let mut found = crate::pairs::by_name(&paths);
+    let renamed = crate::pairs::renamed(&paths, &found, crate::pairs::moment);
+    found.extend(renamed);
     let mut out = HashMap::new();
-    for (camera, raw) in crate::pairs::by_name(&paths) {
+    for (camera, raw) in found {
         out.insert(raw.clone(), raw.clone());
         out.insert(camera, raw);
     }
@@ -2185,18 +2190,13 @@ fn paired_files(files: &Files) -> HashMap<PathBuf, PathBuf> {
 }
 
 /// The virtual folder a file will most likely be filed in, read cheaply
-/// before it is copied: its raw's capture time, else its modification
-/// time, as [`signals::measure`] dates a picture. A guess that differs
-/// from the copy's own date only moves that file.
+/// before it is copied: its capture time (a raw's metadata, a JPEG's
+/// EXIF), else its modification time, as [`signals::measure`] dates a
+/// picture. A guess that differs from the copy's own date only moves
+/// that file.
 fn guess_folder(path: &Path, layout: Layout) -> PathBuf {
-    let taken = if helios_load::Kind::of(path) == helios_load::Kind::Picture {
-        None
-    } else {
-        helios_load::look(path)
-            .ok()
-            .and_then(|l| l.shot)
-            .and_then(|s| signals::exif_time(s.taken.as_deref()?, s.subsec.as_deref()))
-    };
+    let taken = helios_load::shot(path)
+        .and_then(|s| signals::exif_time(s.taken.as_deref()?, s.subsec.as_deref()));
     let taken = taken.or_else(|| {
         let t = std::fs::metadata(path).ok()?.modified().ok()?;
         Some(t.duration_since(std::time::UNIX_EPOCH).ok()?.as_secs_f64())

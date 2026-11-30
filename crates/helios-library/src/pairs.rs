@@ -77,6 +77,27 @@ impl Candidate {
         }
     }
 
+    fn file(&self) -> File<'_, ImageId> {
+        File {
+            key: self.image,
+            path: &self.path,
+            taken: self.taken,
+            camera: self.camera.as_deref(),
+        }
+    }
+}
+
+/// A file as the matcher sees it: its key (an image, or the file itself
+/// before an import copies it), where it is, and what its EXIF says.
+#[derive(Clone, Copy)]
+struct File<'a, K> {
+    key: K,
+    path: &'a Path,
+    taken: Option<f64>,
+    camera: Option<&'a str>,
+}
+
+impl<K> File<'_, K> {
     fn folder(&self) -> &Path {
         self.path.parent().unwrap_or_else(|| Path::new(""))
     }
@@ -88,8 +109,8 @@ impl Candidate {
             .unwrap_or_default()
     }
 
-    fn same_moment(&self, other: &Candidate) -> bool {
-        match (self.taken, other.taken, &self.camera, &other.camera) {
+    fn same_moment<L>(&self, other: &File<'_, L>) -> bool {
+        match (self.taken, other.taken, self.camera, other.camera) {
             (Some(a), Some(b), Some(c), Some(d)) => (a - b).abs() < SAME_MOMENT && c == d,
             _ => false,
         }
@@ -100,56 +121,129 @@ impl Candidate {
 /// (`(raw, jpeg)`), each image in one pair at most, in the order the raws
 /// come.
 pub fn find(candidates: &[Candidate]) -> Vec<(ImageId, ImageId)> {
-    type Sides<'a> = (Vec<&'a Candidate>, Vec<&'a Candidate>);
-    let mut by_folder: BTreeMap<&Path, Sides> = BTreeMap::new();
-    for c in candidates {
+    let files: Vec<File<'_, ImageId>> = candidates.iter().map(Candidate::file).collect();
+    matched(&files)
+}
+
+/// The pairs among `files` (`(raw, camera file)`, by key): in each
+/// folder, by name first, then by the moment and the camera when only
+/// one of each fits (renamed copies).
+fn matched<K: Copy + PartialEq>(files: &[File<'_, K>]) -> Vec<(K, K)> {
+    type Sides<'f, 'a, K> = (Vec<&'f File<'a, K>>, Vec<&'f File<'a, K>>);
+    let mut by_folder: BTreeMap<&Path, Sides<'_, '_, K>> = BTreeMap::new();
+    for c in files {
         let entry = by_folder.entry(c.folder()).or_default();
-        match side_of(&c.path) {
+        match side_of(c.path) {
             Some(Side::Raw) => entry.0.push(c),
             Some(Side::Camera) => entry.1.push(c),
             None => {}
         }
     }
     let mut pairs = Vec::new();
-    let mut used: Vec<ImageId> = Vec::new();
+    let mut used: Vec<K> = Vec::new();
     for (raws, jpegs) in by_folder.values() {
         // By name first.
         for raw in raws {
-            if used.contains(&raw.image) {
+            if used.contains(&raw.key) {
                 continue;
             }
             let stem = raw.stem();
             if let Some(jpeg) = jpegs
                 .iter()
-                .find(|j| !used.contains(&j.image) && j.image != raw.image && j.stem() == stem)
+                .find(|j| !used.contains(&j.key) && j.key != raw.key && j.stem() == stem)
             {
-                used.extend([raw.image, jpeg.image]);
-                pairs.push((raw.image, jpeg.image));
+                used.extend([raw.key, jpeg.key]);
+                pairs.push((raw.key, jpeg.key));
             }
         }
         // Then by the moment and the camera, when only one of each fits.
         for raw in raws {
-            if used.contains(&raw.image) {
+            if used.contains(&raw.key) {
                 continue;
             }
-            let fits: Vec<&&Candidate> = jpegs
+            let fits: Vec<&&File<'_, K>> = jpegs
                 .iter()
-                .filter(|j| !used.contains(&j.image) && j.same_moment(raw))
+                .filter(|j| !used.contains(&j.key) && j.same_moment(raw))
                 .collect();
             let [jpeg] = fits.as_slice() else {
                 continue;
             };
             let rivals = raws
                 .iter()
-                .filter(|r| !used.contains(&r.image) && r.same_moment(jpeg))
+                .filter(|r| !used.contains(&r.key) && r.same_moment(jpeg))
                 .count();
-            if rivals == 1 && jpeg.image != raw.image {
-                used.extend([raw.image, jpeg.image]);
-                pairs.push((raw.image, jpeg.image));
+            if rivals == 1 && jpeg.key != raw.key {
+                used.extend([raw.key, jpeg.key]);
+                pairs.push((raw.key, jpeg.key));
             }
         }
     }
     pairs
+}
+
+/// When a file was taken (seconds, read as UTC like
+/// [`crate::signals::exif_time`]) and by which camera (`maker model`, as
+/// [`Signals::camera`] says it), read from its EXIF before it is copied
+/// ([`helios_load::shot`]: a raw's metadata, a JPEG's header); `None`
+/// when it says neither.
+pub fn moment(path: &Path) -> Option<(f64, String)> {
+    let shot = helios_load::shot(path)?;
+    let taken = crate::signals::exif_time(shot.taken.as_deref()?, shot.subsec.as_deref())?;
+    let signals = Signals {
+        maker: Some(shot.maker).filter(|m| !m.is_empty()),
+        model: Some(shot.model).filter(|m| !m.is_empty()),
+        ..Signals::default()
+    };
+    Some((taken, signals.camera()?))
+}
+
+/// The pairs renamed apart among an import's `files`, found before the
+/// copy (`camera file -> raw`): among the files [`by_name`] left alone
+/// (`named`), in the folders holding both a raw and a camera file, the
+/// ones whose capture time is within half a second and whose camera is
+/// the same, with no rival at that moment. `read` gives a file's moment
+/// ([`moment`]); only those files are read. With [`by_name`]'s, they are
+/// what the import's placement keeps whole.
+pub fn renamed(
+    files: &[PathBuf],
+    named: &BTreeMap<PathBuf, PathBuf>,
+    read: impl Fn(&Path) -> Option<(f64, String)>,
+) -> BTreeMap<PathBuf, PathBuf> {
+    let taken: std::collections::HashSet<&PathBuf> = named.keys().chain(named.values()).collect();
+    let mut by_folder: BTreeMap<&Path, (bool, bool, Vec<&PathBuf>)> = BTreeMap::new();
+    for path in files.iter().filter(|p| !taken.contains(p)) {
+        let Some(side) = side_of(path) else { continue };
+        let entry = by_folder
+            .entry(path.parent().unwrap_or_else(|| Path::new("")))
+            .or_default();
+        match side {
+            Side::Raw => entry.0 = true,
+            Side::Camera => entry.1 = true,
+        }
+        entry.2.push(path);
+    }
+    let read: Vec<(&PathBuf, Option<(f64, String)>)> = by_folder
+        .into_values()
+        .filter(|(raw, camera, _)| *raw && *camera)
+        .flat_map(|(_, _, paths)| paths)
+        .map(|p| (p, read(p)))
+        .collect();
+    let files: Vec<File<'_, &PathBuf>> = read
+        .iter()
+        .filter_map(|(path, moment)| {
+            let (taken, camera) = moment.as_ref()?;
+            Some(File {
+                key: *path,
+                path,
+                taken: Some(*taken),
+                camera: Some(camera),
+            })
+        })
+        .collect();
+    matched(&files)
+        .into_iter()
+        .map(|(raw, camera)| (camera.clone(), raw.clone()))
+        .collect()
 }
 
 /// The pairs among an import's `files`, found by name before anything is
@@ -157,8 +251,7 @@ pub fn find(candidates: &[Candidate]) -> Vec<(ImageId, ImageId)> {
 /// (JPEG or HEIF) with its raw. The import's placement keeps a pair
 /// whole with it (`docs/design/raw-jpeg-pairs.md`, section 6.3): one
 /// virtual folder, the raw's, and one place, the library folder or temp.
-/// Pairs renamed apart are found by their capture time after the copy,
-/// as before.
+/// Pairs renamed apart are found by their capture time ([`renamed`]).
 pub fn by_name(files: &[PathBuf]) -> BTreeMap<PathBuf, PathBuf> {
     // By folder and name (case ignored): the raws and the camera files,
     // in the order they come; one lookup per file.
@@ -347,6 +440,87 @@ mod tests {
         assert!(found.is_empty());
         // No time read from the file: no pair by moment.
         assert!(find(&[at(1, "/l/a.cr3"), at(2, "/l/b.jpg")]).is_empty());
+    }
+
+    /// Renamed files found before the copy: by their moment and camera,
+    /// as `read` gives them, only among what the names left alone.
+    #[test]
+    fn renamed_files_pair_within_half_a_second_of_the_same_camera() {
+        let files: Vec<PathBuf> = [
+            "/c/CAM_0001.CR3",
+            "/c/holiday-001.jpg",
+            "/c/CAM_0002.CR3",
+            "/c/holiday-002.jpg",
+            "/c/CAM_0003.CR3",
+            "/c/holiday-003.jpg",
+            "/c/CAM_0004.CR3",
+            "/c/CAM_0004.JPG",
+            "/d/lone.jpg",
+        ]
+        .iter()
+        .map(PathBuf::from)
+        .collect();
+        let moments: BTreeMap<&str, (f64, &str)> = [
+            // 0.3 s apart, the same camera: a pair.
+            ("/c/CAM_0001.CR3", (100.0, "Canon EOS R5")),
+            ("/c/holiday-001.jpg", (100.3, "Canon EOS R5")),
+            // 0.8 s apart: two shots.
+            ("/c/CAM_0002.CR3", (200.0, "Canon EOS R5")),
+            ("/c/holiday-002.jpg", (200.8, "Canon EOS R5")),
+            // The same moment, another camera: two shots.
+            ("/c/CAM_0003.CR3", (300.0, "Canon EOS R5")),
+            ("/c/holiday-003.jpg", (300.1, "NIKON Z 8")),
+        ]
+        .into_iter()
+        .collect();
+        let named = by_name(&files);
+        assert_eq!(named.len(), 1, "{named:?}");
+        let asked = std::cell::RefCell::new(Vec::new());
+        let read = |p: &Path| {
+            let p = p.to_str().unwrap();
+            asked.borrow_mut().push(p.to_string());
+            moments.get(p).map(|(t, c)| (*t, (*c).to_string()))
+        };
+        let found = renamed(&files, &named, read);
+        assert_eq!(
+            found,
+            BTreeMap::from([(
+                PathBuf::from("/c/holiday-001.jpg"),
+                PathBuf::from("/c/CAM_0001.CR3")
+            )])
+        );
+        // Neither the pair found by name nor a folder without a raw is read.
+        let asked = asked.into_inner();
+        assert!(
+            !asked
+                .iter()
+                .any(|p| p.contains("CAM_0004") || p.contains("lone")),
+            "{asked:?}"
+        );
+        assert_eq!(asked.len(), 6, "{asked:?}");
+        // Unreadable files pair by nothing.
+        assert!(renamed(&files, &named, |_| None).is_empty());
+    }
+
+    /// The same rule after the copy, from the signals: 0.3 s apart and
+    /// the same camera pair; 0.8 s apart, or another camera, do not.
+    #[test]
+    fn renamed_photos_pair_by_their_signals_within_half_a_second() {
+        let found = find(&[
+            timed(1, "/l/CAM_0001.CR3", 100.0, "R5"),
+            timed(2, "/l/holiday-001.jpg", 100.3, "R5"),
+        ]);
+        assert_eq!(found, vec![(id(1), id(2))]);
+        let found = find(&[
+            timed(1, "/l/CAM_0001.CR3", 100.0, "R5"),
+            timed(2, "/l/holiday-001.jpg", 100.8, "R5"),
+        ]);
+        assert!(found.is_empty());
+        let found = find(&[
+            timed(1, "/l/CAM_0001.CR3", 100.0, "R5"),
+            timed(2, "/l/holiday-001.jpg", 100.3, "Z 8"),
+        ]);
+        assert!(found.is_empty());
     }
 
     #[test]

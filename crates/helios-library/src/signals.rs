@@ -286,10 +286,11 @@ pub fn name_frame(path: &Path) -> Option<u32> {
 /// mosaic) hashed and measured, how it was shot, and when.
 pub fn measure(path: &Path) -> Result<Signals, String> {
     let look = helios_load::look(path)?;
-    let (image, hashed) = match (look.preview, &look.shot) {
-        (Some(p), Some(_)) => (p, "preview"),
-        (Some(p), None) => (p, "picture"),
-        (None, _) => (helios_load::load(path)?.image, "decode"),
+    let picture = helios_load::Kind::of(path) == helios_load::Kind::Picture;
+    let (image, hashed) = match look.preview {
+        Some(p) if picture => (p, "picture"),
+        Some(p) => (p, "preview"),
+        None => (helios_load::load(path)?.image, "decode"),
     };
     let (w, h, values) = grey(&image, SHARP_SIDE);
     let mut signals = Signals {
