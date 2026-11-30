@@ -1223,7 +1223,7 @@ impl<S: Store + Send + 'static> Call<S> {
                     }
                     Some("relay") => self.join_relay(&offer),
                     other => {
-                        log::info!(target: "helios::node", "an offer of no known kind: {other:?}")
+                        log::info!(target: "helios::node", "an offer of no known kind: {other:?}");
                     }
                 }
             }
