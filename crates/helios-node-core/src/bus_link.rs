@@ -48,7 +48,10 @@
 //!   paired both ways would link twice. Of the two links, the one dialed
 //!   by the smaller vault id is kept ([`Mesh`]): the other side refuses
 //!   the second (`linked`) or drops its own, and dials again only once
-//!   the kept link is gone. A node that can be reached one way only (a
+//!   the kept link is gone. Two nodes dialing each other at once (one
+//!   started again) can each answer the other before their own link is
+//!   up: both are looked at again while they last, and the same one is
+//!   dropped on each side ([`Mesh`]). A node that can be reached one way only (a
 //!   PC behind a router) is still linked, by the node that reaches it.
 //! - **Gentle.** A peer that cannot be reached is dialed again after a
 //!   growing wait ([`Backoff`]: 1 s, doubling, at most a minute), and the
@@ -1107,6 +1110,32 @@ impl Mesh {
         })
     }
 
+    /// Whether the link the node of `vault_id` dialed here stays, looked
+    /// at again while it lasts (`up`: its bus-bridge handshake is done).
+    /// [`Mesh::admit`] decides on the links up when the handshake is
+    /// answered, but two nodes dialing each other at once (a node started
+    /// again, both dialing) each answer the other before their own link
+    /// is up, and both are admitted. Of the two links then up, the one
+    /// dialed by the smaller vault id stays: here, this one ends when
+    /// this node's own link is kept and up; this node's own link is
+    /// dropped when this one is kept and up (and dials again only once
+    /// this one is gone, [`Mesh::yields_to`]).
+    fn settle(&self, vault_id: &str, up: bool) -> bool {
+        let state = self.lock();
+        if !Self::outbound_up(&state, vault_id) {
+            return true;
+        }
+        if *self.own < *vault_id {
+            return false;
+        }
+        if up {
+            for out in state.outbound.values().filter(|o| o.vault_id == vault_id) {
+                out.link.endpoint.disconnect();
+            }
+        }
+        true
+    }
+
     /// Closes every link, both ways, and refuses new ones.
     pub fn close(&self) {
         let outbound = {
@@ -1584,6 +1613,10 @@ impl<S: Store + Send + 'static> Service<S> {
             if stats.connections > 0 && !stats.connected {
                 break;
             }
+            if !self.mesh.settle(&vault_id, stats.connected) {
+                log::info!(target: "helios::node", "bus link from {vault_id}: this node's own link to it is kept");
+                break;
+            }
             if stats.connections == 0 && started.elapsed() > HANDSHAKE {
                 break;
             }
@@ -1795,6 +1828,102 @@ mod tests {
         assert!(a.closing());
         assert!(a.admit("c", thinning()).is_none());
         assert!(!a.sleep(Duration::from_secs(5)));
+    }
+
+    /// Hands over one in-memory connection, then none.
+    struct OneMemory(Mutex<Option<bus_bridge::transport::memory::MemoryStream>>);
+
+    impl OneMemory {
+        fn take(&self) -> Option<Box<dyn Stream>> {
+            let stream = self.0.lock().unwrap().take()?;
+            Some(Box::new(stream))
+        }
+    }
+
+    impl Dial for OneMemory {
+        fn dial(&self) -> io::Result<Box<dyn Stream>> {
+            self.take()
+                .ok_or_else(|| io::Error::other("one connection only"))
+        }
+    }
+
+    impl Accept for OneMemory {
+        fn accept(&self, _wait: Duration) -> io::Result<Option<Box<dyn Stream>>> {
+            Ok(self.take())
+        }
+    }
+
+    fn bus() -> Arc<dyn Bus> {
+        let facts = Arc::new(helios_core::Bus::new());
+        let (kernel, _journal) = helios_core::BusJournal::attach(
+            facts,
+            |j| {
+                egui_pop_hooks::Kernel::new()
+                    .with_journal(j.clone())
+                    .with_relay(j)
+            },
+            egui_pop_hooks::Kernel::declaration,
+        );
+        kernel
+    }
+
+    /// The link `mesh` dialed to the node of `peer`, up, as the outbound
+    /// link of its known node `node`; the other end is returned.
+    fn dialed(mesh: &Mesh, node: &str, peer: &str) -> Endpoint {
+        let (near, far) = bus_bridge::transport::memory::connection();
+        let crossable = Arc::new(CrossableBus::new(bus()));
+        let endpoint =
+            Endpoint::new(crossable.clone() as Arc<dyn Bus>, config(&mesh.own, peer)).unwrap();
+        let other = Endpoint::new(bus(), config(peer, &mesh.own)).unwrap();
+        other.accept(OneMemory(Mutex::new(Some(far))));
+        endpoint.connect(OneMemory(Mutex::new(Some(near))));
+        assert!(endpoint.wait_connected(Duration::from_secs(5)));
+        mesh.lock().outbound.insert(
+            node.to_string(),
+            Outbound {
+                vault_id: peer.to_string(),
+                link: Arc::new(NodeBus {
+                    endpoint,
+                    vault_id: peer.to_string(),
+                    crossable,
+                }),
+            },
+        );
+        other
+    }
+
+    #[test]
+    fn two_links_admitted_at_once_between_two_nodes_settle_on_the_one_dialed_by_the_smaller_id() {
+        let thinning = || Arc::new(Thinning::default());
+        // Each node answered the other's link before its own was up (a
+        // node started again, both dialing at once): both admitted.
+        let (a, b) = (Mesh::new("a"), Mesh::new("b"));
+        let from_b = a.admit("b", thinning()).expect("admitted");
+        let from_a = b.admit("a", thinning()).expect("admitted");
+        let _a_to_b = dialed(&a, "node-b", "b");
+        let _b_to_a = dialed(&b, "node-a", "a");
+        let up = |mesh: &Mesh| mesh.status()["dialed"][0]["connected"] == true;
+        assert!(up(&a) && up(&b));
+        // "a" dialed the link kept: it ends the one "b" dialed, and its
+        // own stays up.
+        assert!(!a.settle("b", true));
+        assert!(up(&a));
+        // "b" keeps the one "a" dialed, once that one is up, and drops
+        // its own; it dials again only once the kept one is gone.
+        assert!(b.settle("a", false));
+        assert!(up(&b), "not dropped before the kept link is up");
+        assert!(b.settle("a", true));
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while up(&b) && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert!(!up(&b), "{}", b.status());
+        assert!(b.yields_to("a"));
+        drop((from_a, from_b));
+        assert!(!b.yields_to("a"));
+        // A link from a node this node has no link to stays.
+        assert!(a.settle("c", true));
+        assert!(b.settle("c", true));
     }
 
     #[test]
