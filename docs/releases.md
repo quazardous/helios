@@ -182,16 +182,27 @@ The release workflow checks the tag against the workspace version, then:
    and `THIRD-PARTY-LICENSES.txt` (the crates built in, by license, from
    `cargo deny list`). The AppImage tools (appimagetool and its static
    runtime) come from their GitHub releases, pinned by version and
-   SHA-256; and the headless node's `helios-node-X.Y.Z-1.x86_64.rpm` and
-   `helios-node_X.Y.Z_amd64.deb` for a NAS (`packaging/node/release.sh`,
-   nfpm pinned by version and SHA-256, `SHA256SUMS-node`; see
-   [nas.md](nas.md)), whose glibc floor of 2.35 is the runner's;
+   SHA-256; the desktop's `helios_X.Y.Z_amd64.deb` and
+   `helios-X.Y.Z-1.x86_64.rpm` from the tarball
+   (`packaging/linux/packages.sh`, `SHA256SUMS-packages`; see "The .deb
+   and the .rpm" below); and the headless node's
+   `helios-node-X.Y.Z-1.x86_64.rpm` and `helios-node_X.Y.Z_amd64.deb` for
+   a NAS (`packaging/node/release.sh`, `SHA256SUMS-node`; see
+   [nas.md](nas.md)). Both pairs are built by nfpm, downloaded once
+   (`packaging/linux/nfpm.sh`, pinned by version and SHA-256), with the
+   same glibc floor of 2.35, the runner's;
 3. tests them (`packaging/linux/smoke.sh`): in a bare Ubuntu 22.04
    container, with no Vulkan loader and no GPU, the tarball's `helios`
    says its version, imports a picture into a new vault and exports it as
    a JPEG through a network on the CPU; the AppImage starts and says its
-   version; the node's packages install in clean Fedora 42, Rocky Linux 10
-   and Debian 12 containers and are refused by Rocky Linux 9
+   version; the desktop's .deb and .rpm install with the distribution's
+   apt or dnf (which must resolve the declared dependencies) in clean
+   Debian 13, Ubuntu 22.04 and 24.04 (the .deb), Fedora 44 and Rocky
+   Linux 10 (the .rpm) containers, run the tarball's smoke test from
+   `/opt/helios`, are removed with nothing left behind, and the .rpm is
+   refused by Rocky Linux 9 (`packaging/linux/smoke-containers.sh`); the
+   node's packages install in clean Fedora 42, Rocky Linux 10 and Debian
+   12 containers and are refused by Rocky Linux 9
    (`packaging/node/smoke-containers.sh`);
 4. builds the same programs for Windows x86_64 (MSVC, `windows-latest`)
    and packages them (`packaging/windows/release.ps1`):
@@ -199,7 +210,7 @@ The release workflow checks the tag against the workspace version, then:
    unpacked, with `COPYING`, `THIRD-PARTY-LICENSES.txt` and `README.md`,
    and `helios-X.Y.Z-windows-x86_64-setup.exe`, an installer of the same
    folder (see "The Windows installer" below);
-5. tests the zip (`packaging/windows/smoke.ps1`) on a Windows runner,
+6. tests the zip (`packaging/windows/smoke.ps1`) on a Windows runner,
    which has no GPU: `helios.exe` and `helios-gui.exe` say their version,
    `helios.exe` imports a picture into a new vault and exports it as a
    JPEG on the CPU; then the installer
@@ -207,7 +218,7 @@ The release workflow checks the tag against the workspace version, then:
    temporary folder, the same tests from the installed folder, a silent
    uninstall, and a check that the files, the Start menu entry and the
    entry in Settings are gone;
-6. builds the Flatpak (`packaging/flatpak/build.sh`) from the same
+7. builds the Flatpak (`packaging/flatpak/build.sh`) from the same
    source, as a single-file bundle
    `io.github.quazardous.Helios-X.Y.Z-x86_64.flatpak`, and tests it in
    the same job (`packaging/flatpak/smoke.sh`), with no GPU and no
@@ -259,7 +270,9 @@ gh workflow run release.yml -R quazardous/helios --ref next -f tag=v0.0.0-dry
 ```
 
 Each package's files, the Flatpak bundle among them (artefact
-`helios-X.Y.Z-flatpak-x86_64`), are then the run's artefacts.
+`helios-X.Y.Z-flatpak-x86_64`) and the desktop's and the node's .deb and
+.rpm (in artefact `helios-X.Y.Z-linux-x86_64`), are then the run's
+artefacts.
 
 ## When GitHub's CI is down
 
@@ -268,6 +281,43 @@ release branch=next`): survival, the CHANGELOG section, the bump and
 Cargo.lock, tested, as `out/release.patch`, which is committed as
 "Release X.Y.Z" on a branch from `next` and merged into it. The release
 workflow can also run by hand, as above, once Actions is back.
+
+## The .deb and the .rpm
+
+`helios_X.Y.Z_amd64.deb` (Debian, Ubuntu) and `helios-X.Y.Z-1.x86_64.rpm`
+(Fedora, RHEL and its rebuilds) hold the tarball's folder as it is, built
+by [nfpm](https://nfpm.goreleaser.com) from `packaging/linux/nfpm.yaml`:
+
+- `/opt/helios`: the programs in `bin/`, `COPYING`,
+  `THIRD-PARTY-LICENSES.txt`, `README.md`;
+- `/usr/bin/helios` and `/usr/bin/helios-gui`: links to them;
+- `/usr/share/applications`, `/usr/share/icons/hicolor` and
+  `/usr/share/metainfo`: the desktop entry, the icons and the AppStream
+  metainfo.
+
+The package is named `helios` and installs beside the Flatpak and the
+AppImage. It conflicts with the node's package `helios-node`
+([nas.md](nas.md)), which ships its own `/usr/bin/helios`; the desktop's
+package holds `helios-node` too, in `/opt/helios/bin`. Helios links no
+library of darktable's, so nothing clashes with the distribution's
+darktable.
+
+The programs link only the C library and libgcc_s; the window's program
+loads the rest when it starts: the Vulkan and EGL loaders, the Wayland and
+X11 client libraries, xkbcommon. The packages require them, by package
+name in the .deb, by soname in the .rpm (the same on Fedora and RHEL), and
+require glibc 2.35, the node's floor: Fedora 36+, RHEL / Rocky / Alma
+10, Debian 12, Ubuntu 22.04. The .rpm requires it by the glibc package's
+version as well as by the soname, as RHEL 9's glibc 2.34 exports
+backported 2.35 symbols: Rocky Linux 9 refuses the package, which the
+smoke test checks. `packages.sh` refuses programs that need a newer
+glibc (`packaging/node/glibc-floor.sh`). They recommend `xdg-desktop-portal` (the file
+dialogs) and `mesa-vulkan-drivers`. The smoke test checks each library is
+present once the package is installed in a clean container.
+
+There is no apt or dnf repository yet: a new version is installed by
+downloading it again (`sudo apt install ./helios_X.Y.Z_amd64.deb`,
+`sudo dnf install ./helios-X.Y.Z-1.x86_64.rpm`).
 
 ## The Windows installer
 
