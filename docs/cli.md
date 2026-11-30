@@ -719,6 +719,141 @@ tar -xzf helios-node-X.Y.Z-linux-x86_64-musl.tar.gz
 `bin/` holds `helios-node` and `helios`; start the node from the NAS's
 task scheduler at boot.
 
+## Setting up a NAS node
+
+`helios-node-setup` turns a Linux NAS or server into a node that runs as
+a systemd service. The packages install it as `/usr/bin/helios-node-setup`
+and the tarball ships it in `bin/`, next to `helios-node`. It writes the
+config file above, then the unit or drop-in that runs the node, and
+reloads systemd. It never writes under a scanned folder.
+
+On a terminal it asks for anything the flags leave out, and offers the
+current setup as the default answers. Without a terminal it takes flags
+only:
+
+```sh
+helios-node-setup [--mode system|user:NAME|user-unit] [--library-root DIR]
+    [--scan DIR]... [--support DIR:CLASS[:QUOTA]]... [--listen ADDRESS]
+    [--enable] [--dry-run]
+```
+
+- `--scan DIR`: a photo folder, scanned and imported in place, read only.
+  The flag can be repeated.
+- `--support DIR:CLASS[:QUOTA]`: a backup support. The class is
+  `temporary`, `unsafe`, `normal` or `protected`, and the optional quota
+  is a size such as `500GB` or `2TB`. The flag can be repeated.
+- `--listen`: the node's address, for example `tcp://0.0.0.0:7879` for
+  desktops on the network. Without it the node uses its local socket.
+- `--enable`: also runs `systemctl enable --now`. Without it, the script
+  prints the command.
+- `--dry-run`: prints every file it would write and every command it
+  would run, checks the config with the node, and changes nothing.
+
+### Pick your mode
+
+| Your NAS | Mode | Runs as | Writes |
+|---|---|---|---|
+| The photos belong to a regular user, often the admin's own account | `user:NAME` | that user, under the package's unit | `/etc/helios/node.toml`, drop-in `user.conf` (`User=`, `Group=`, `ReadWritePaths=`) |
+| The photos are shared, or you want a service account | `system` | the package's `helios` user | `/etc/helios/node.toml`, drop-in `paths.conf` (`ReadWritePaths=`) |
+| No package, no root (the tarball) | `user-unit` | you, with lingering | `~/.config/helios/node.toml`, `~/.config/systemd/user/helios-node.service` |
+
+When `--mode` is not given, the current mode is kept. On a first run,
+the scanned folders' owner picks it instead. If they all belong to one
+regular user (uid 1000 and up), the mode is that user's `user:NAME`.
+Otherwise it is `system`. The first two modes write
+under `/etc`, so run them with `sudo`. Run `user-unit` as the user
+itself, not as root.
+
+Before it writes anything, the script checks:
+
+- **rights, as the service's user.** It runs `test` through `runuser`,
+  so ACLs count. That user must be able to read each scanned folder and
+  write the library root and each support. A failure prints the fix: a
+  `setfacl` line for a folder that exists, or `install -d -o … -g …` for
+  one to create.
+- **free space**, on the library root, and on each support against its
+  quota.
+- **the port**, through `ss`: is it already in use?
+- **the firewall.** If `firewall-cmd` or `ufw` is installed, the script
+  prints the command that opens the port.
+- **the unit.** The system modes need the package's `helios-node.service`.
+
+A failed check stops the run before anything is written, with exit code
+1. A bad flag stops it with exit code 2. The config is checked with
+`helios-node --print-config --config FILE`. If the node refuses it, the
+previous file is put back and the unit is left alone.
+
+Running it again is safe. A file that would not change is left alone,
+and systemd is only reloaded when a unit or drop-in changed. The
+`[scan]` and `[settings]` tables you added to the config are kept.
+Switching modes removes the other mode's drop-in.
+
+### Walk-through: `user:NAME` on a Fedora NAS
+
+The NAS runs Fedora. Its photos are under `/data/photos`, owned by the
+admin's own account, `admin` (uid 1000). The library goes on the same
+disk, and the backups go on a mirrored volume mounted at `/backup`.
+
+1. Install the `helios-node` package, with `sudo dnf install
+   ./helios-node-*.rpm`. It brings the unit, the `helios` user and
+   `helios-node-setup`.
+2. Look before writing:
+
+   ```sh
+   sudo helios-node-setup --dry-run \
+       --library-root /data/helios/library \
+       --scan /data/photos \
+       --support /backup/helios:protected:2TB \
+       --listen tcp://0.0.0.0:7879
+   ```
+
+   The photos belong to `admin`, so the mode is `user:admin`. The
+   service runs as the account that already owns the files, so no ACL is
+   needed. The output lists the config and the drop-in it would write:
+
+   ```text
+   mode: user:admin
+   library root: /data/helios/library
+   scan (read only): /data/photos
+   support: /backup/helios class protected quota 2TB
+   listen: tcp://0.0.0.0:7879
+   would write /etc/helios/node.toml:
+     | # Written by helios-node-setup; run it again to change it.
+     | library_root = "/data/helios/library"
+     ...
+   checked: /usr/bin/helios-node --print-config reads it
+   would write /etc/systemd/system/helios-node.service.d/user.conf:
+     | # Written by helios-node-setup --mode user:admin.
+     | [Service]
+     | User=admin
+     | Group=admin
+     | ReadWritePaths=/data/helios/library /backup/helios
+   would run: systemctl daemon-reload
+   hint: firewall: firewall-cmd --permanent --add-port=7879/tcp && firewall-cmd --reload
+   ```
+
+   If `admin` cannot write `/backup`, the run stops on `problem: admin:
+   cannot write /backup` with its `fix:` lines. Apply them, then run the
+   dry run again.
+3. Write it and start the node:
+
+   ```sh
+   sudo helios-node-setup --enable \
+       --library-root /data/helios/library --scan /data/photos \
+       --support /backup/helios:protected:2TB --listen tcp://0.0.0.0:7879
+   sudo firewall-cmd --permanent --add-port=7879/tcp && sudo firewall-cmd --reload
+   ```
+
+4. Add the node from the desktop, in Storage, Nodes, "Add a node". When
+   the node knows the `enrol` command, the script's last line says how to
+   write its enrolment file and open it on the PC.
+
+To change the setup later, run `sudo helios-node-setup` again with only
+the flags that change. A value you leave out keeps its current setting.
+A list you give (`--scan`, `--support`) replaces the current list, so
+repeat the supports you keep when you add one. Then restart the service
+with `sudo systemctl restart helios-node.service`.
+
 ## The MCP server's roots
 
 `helios-mcp --read-root DIR` (repeatable) and `--write-root DIR` confine

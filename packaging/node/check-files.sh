@@ -83,6 +83,7 @@ installs() {
 installs helios-node.service /usr/lib/systemd/system/helios-node.service
 installs helios-node.sysusers /usr/lib/sysusers.d/helios-node.conf
 installs node.toml /etc/helios/node.toml
+installs helios-node-setup.sh /usr/bin/helios-node-setup
 floor="$(sed -n 's/^floor=//p' "$here/packages.sh")"
 expect '[ "$floor" = 2.35 ]' "packages.sh's glibc floor is 2.35" "packages.sh's floor is '$floor'"
 requires() { grep -qF -- "- \"$1\"" "$nfpm"; }

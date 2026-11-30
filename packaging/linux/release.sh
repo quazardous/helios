@@ -57,6 +57,8 @@ for p in $programs; do
   install -m755 "$build/$p" "$tree/bin/$p"
   strip "$tree/bin/$p"
 done
+# The NAS setup helper; it finds helios-node beside itself (docs/cli.md).
+install -m755 "$root/packaging/node/helios-node-setup.sh" "$tree/bin/helios-node-setup"
 install -Dm644 "$here/$id.desktop" "$tree/share/applications/$id.desktop"
 install -Dm644 "$here/$id.metainfo.xml" "$tree/share/metainfo/$id.metainfo.xml"
 install -Dm644 "$here/icons/$id.svg" "$tree/share/icons/hicolor/scalable/apps/$id.svg"
