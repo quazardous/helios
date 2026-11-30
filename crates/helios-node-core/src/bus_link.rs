@@ -296,10 +296,6 @@ impl Thinning {
             let at = i;
             i += 1;
             match &keys[at] {
-                None => {
-                    window.1 += 1;
-                    true
-                }
                 Some(key) if latest.get(key) != Some(&at) => {
                     merged += 1;
                     false
@@ -308,7 +304,8 @@ impl Thinning {
                     dropped += 1;
                     false
                 }
-                Some(_) => {
+                // A fact without a key is kept and counted, never merged or dropped.
+                None | Some(_) => {
                     window.1 += 1;
                     true
                 }
@@ -946,7 +943,7 @@ impl Default for Backoff {
     fn default() -> Self {
         Self {
             first: Duration::from_secs(1),
-            max: Duration::from_secs(60),
+            max: Duration::from_mins(1),
         }
     }
 }
@@ -1626,10 +1623,7 @@ impl Drop for Server {
 /// Always where there are no Unix sockets: the TLS transport serves the
 /// bus channel there (`crate::tls::serve_with`).
 #[cfg(not(unix))]
-pub fn serve<S: Store + Send + 'static>(
-    service: Service<S>,
-    path: &Path,
-) -> io::Result<Server> {
+pub fn serve<S: Store + Send + 'static>(service: Service<S>, path: &Path) -> io::Result<Server> {
     let _ = (service, path);
     Err(io::Error::new(
         io::ErrorKind::Unsupported,
@@ -1643,10 +1637,7 @@ pub fn serve<S: Store + Send + 'static>(
 /// # Errors
 /// The socket cannot be bound.
 #[cfg(unix)]
-pub fn serve<S: Store + Send + 'static>(
-    service: Service<S>,
-    path: &Path,
-) -> io::Result<Server> {
+pub fn serve<S: Store + Send + 'static>(service: Service<S>, path: &Path) -> io::Result<Server> {
     use std::os::unix::fs::PermissionsExt;
     let _ = std::fs::remove_file(path);
     let listener = UnixListener::bind(path)?;
