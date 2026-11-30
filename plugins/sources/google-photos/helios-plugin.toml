@@ -28,7 +28,7 @@ one_source_per_account = true
 limits = { per_minute = 120, per_day = 10000, parallel = 2, day_reset = "us-pacific" }
 
 [compat]
-helios = ">=0.92.0, <0.93.0"
+helios = ">=0.93.0, <0.94.0"
 interfaces = { protocol = 1, "import.source" = 1, health = 1, ui = 1 }
 
 # Where the Picker API answers; only tests change it.
