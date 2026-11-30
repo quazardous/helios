@@ -441,6 +441,7 @@ fn ping<S: Store>(vault: &Vault<S>, id: &str) -> Result<Value, String> {
             doc["crossable"] = hello.get("crossable").cloned().unwrap_or(json!([]));
             if let Some(fields) = doc.as_object_mut() {
                 fields.remove("reason");
+                fields.remove(REACHABLE_VIA);
             }
             answer["latency_ms"] = json!(latency.as_millis());
             answer["version"] = hello["version"].clone();
@@ -464,6 +465,19 @@ fn ping<S: Store>(vault: &Vault<S>, id: &str) -> Result<Value, String> {
             link::registry().close(id);
             doc["state"] = json!(failed.state());
             doc["reason"] = json!(failed.reason());
+            // Not reached directly: perhaps through a listening node it
+            // calls in at (`crate::broker`).
+            let via = matches!(failed, Failed::Offline(_))
+                .then(|| crate::broker::reachable_through(vault, id))
+                .flatten();
+            match via {
+                Some(via) => doc[REACHABLE_VIA] = json!(via),
+                None => {
+                    if let Some(fields) = doc.as_object_mut() {
+                        fields.remove(REACHABLE_VIA);
+                    }
+                }
+            }
         }
     }
     if worth_writing(&before, &doc, now) {
@@ -483,8 +497,18 @@ fn ping<S: Store>(vault: &Vault<S>, id: &str) -> Result<Value, String> {
     if let Some(reason) = doc.get("reason") {
         answer["reason"] = reason.clone();
     }
+    if let Some(via) = doc.get(REACHABLE_VIA) {
+        answer[REACHABLE_VIA] = via.clone();
+    }
     Ok(answer)
 }
+
+/// The key of a known node's record naming the listening node through
+/// which it was reached at the last ping, when it was not reached
+/// directly: it called in there lately (`crate::broker`). Copies go to
+/// it through that node; [`helios_library::backup::reachable`] counts it
+/// reachable.
+pub const REACHABLE_VIA: &str = helios_library::backup::REACHABLE_VIA;
 
 /// How stale a known node's recorded last sighting may grow before a
 /// ping that changes nothing else writes it again.
@@ -1035,15 +1059,26 @@ mod tests {
             json!({ "out":"/tmp/nas.enrol", "valid_s": 3600, "uses": 2 }),
             json!({ "token": "t", "library_id": "lib", "vault_id": "v" }),
             json!({ "node": "self", "on": true }),
-            json!({ "token": "t", "from": "va", "to": "vb", "mode": "relay" }),
+            json!({ "token": "t", "from": "va", "to": "vb", "to_fingerprint": "ab12",
+                    "mode": "relay" }),
             json!({ "token": "t", "vault_id": "vb", "wait_ms": 8000 }),
             json!({ "token": "t", "vault_id": "vb", "session": "s",
                     "addresses": ["tls://0.0.0.0:40001"], "ticket": "k",
                     "expires_at": 1_700_000_000_000u64 }),
             json!({ "token": "t", "vault_id": "vb", "session": "s",
                     "refused": "this node does not know node va" }),
+            json!({ "token": "t", "vault_ids": ["vb"] }),
         ];
-        for (spec, example) in specs().iter().zip(examples) {
+        // The offer has two examples: a listener, a refusal.
+        let specs: Vec<_> = specs()
+            .into_iter()
+            .flat_map(|spec| {
+                let twice = spec.id == crate::broker::OFFER;
+                std::iter::repeat_n(spec, if twice { 2 } else { 1 })
+            })
+            .collect();
+        assert_eq!(specs.len(), examples.len(), "one example per command");
+        for (spec, example) in specs.iter().zip(examples) {
             validate(&spec.params, &example)
                 .unwrap_or_else(|e| panic!("{}: its example does not fit: {e}", spec.id));
         }

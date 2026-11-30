@@ -507,6 +507,18 @@ pub fn answer_control_from<S: helios_vault::Store>(
     stream: impl Read + Write,
     peer: Option<std::net::SocketAddr>,
 ) {
+    answer_control_as(vault, stream, peer, None);
+}
+
+/// [`answer_control_from`], knowing the fingerprint of the certificate
+/// the caller presented (`caller`, over TLS): the link broker binds
+/// calling in and asking a link to it (`crate::broker`).
+pub fn answer_control_as<S: helios_vault::Store>(
+    vault: &helios_vault::Vault<S>,
+    stream: impl Read + Write,
+    peer: Option<std::net::SocketAddr>,
+    caller: Option<&str>,
+) {
     let mut io = BufReader::new(stream);
     while let Ok(request) = read_line(&mut io) {
         let id = request.get("id").cloned().unwrap_or(Value::Null);
@@ -514,7 +526,7 @@ pub fn answer_control_from<S: helios_vault::Store>(
         // `nodes.hello`, `nodes.goodbye` and `nodes.enrol` only: a token
         // is all they take.
         let answer = if crate::broker::IDS.contains(&method) {
-            match crate::broker::answer(vault, method, &request["params"], peer) {
+            match crate::broker::answer(vault, method, &request["params"], peer, caller) {
                 Ok(result) => json!({ "jsonrpc": "2.0", "id": id, "result": result }),
                 Err(message) => json!({
                     "jsonrpc": "2.0", "id": id,
