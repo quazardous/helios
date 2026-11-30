@@ -567,7 +567,7 @@ fn a_config_node_answers_commands_on_its_listen_socket_and_starts_clean() {
     assert_eq!(mode, 0o600, "the command endpoint is this user's alone");
 
     // The command answers within the test's deadline.
-    let end = Instant::now() + Duration::from_secs(60);
+    let end = Instant::now() + Duration::from_mins(1);
     let status = loop {
         let run = Command::new(env!("CARGO_BIN_EXE_helios"))
             .args(["run", "library.scan.status", "--node"])
