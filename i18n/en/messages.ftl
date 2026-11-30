@@ -1495,8 +1495,6 @@ gui-library-badge-missing = missing
 
 gui-library-badge-no-backup = no backup
 
-gui-library-badge-offline = offline
-
 gui-library-badge-quick = quick
 
 gui-library-badge-soft = soft focus
@@ -1546,6 +1544,8 @@ gui-library-cull-unmeasured = not measured
 gui-library-culling-strip = Culling filmstrip
 
 gui-library-delete-rejected = Delete Rejected…
+
+gui-library-disk-unplugged = On { $disk }, unplugged
 
 gui-library-drop-add = Add { $count } photos
 
@@ -1716,6 +1716,8 @@ gui-library-metadata = Metadata
 gui-library-missing-note = Missing: its file is not where it was, and no other copy is known
 
 gui-library-no-cursor = No image under the cursor
+
+gui-library-node-offline-since = On { $node }, offline since { $time }
 
 gui-library-none = No images
 
