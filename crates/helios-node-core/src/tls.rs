@@ -18,7 +18,9 @@
 //! - **One port, two channels.** After the handshake the client sends one
 //!   line, `{"channel":"control"}` or `{"channel":"objects"}`; then the
 //!   stream carries that channel's protocol, exactly as on the Unix
-//!   sockets. The control channel answers `nodes.hello` only.
+//!   sockets. The control channel answers `nodes.hello` only. The bus
+//!   channel, `{"channel":"bus"}`, is served when [`serve_with`] is given
+//!   the node's bus (`crate::bus_link`).
 
 use std::io::{self, Read, Write};
 use std::net::{SocketAddr, TcpListener, TcpStream, ToSocketAddrs};
@@ -39,7 +41,7 @@ use serde_json::{Value, json};
 use sha2::Digest;
 
 use crate::link::{self, Channel, LinkError, Opened, Peer, States, Transport};
-use crate::objects;
+use crate::{bus_link, objects};
 
 /// The certificate document's format.
 pub const FORMAT: u64 = 1;
@@ -262,6 +264,10 @@ impl TlsClient {
             .write_all(&line)
             .and_then(|()| stream.flush())
             .map_err(io_down)?;
+        stream
+            .sock
+            .set_read_timeout(Some(channel.read_timeout()))
+            .map_err(io_down)?;
         Ok(Opened {
             stream: Box::new(stream),
             fingerprint: presented,
@@ -337,6 +343,20 @@ pub fn serve<S: Store + Send + 'static>(
     objects: objects::Service<S>,
     listen: SocketAddr,
 ) -> io::Result<Server> {
+    serve_with(vault, objects, None, listen)
+}
+
+/// [`serve`], with the bus channel too when `bus` is given
+/// (`crate::bus_link`): a linked node's crossable facts, both ways.
+///
+/// # Errors
+/// The certificate cannot be had, or the port bound.
+pub fn serve_with<S: Store + Send + 'static>(
+    vault: Arc<Vault<S>>,
+    objects: objects::Service<S>,
+    bus: Option<bus_link::Service<S>>,
+    listen: SocketAddr,
+) -> io::Result<Server> {
     let cert = certificate(&vault).map_err(io::Error::other)?;
     let config = ServerConfig::builder_with_provider(provider())
         .with_safe_default_protocol_versions()
@@ -360,11 +380,13 @@ pub fn serve<S: Store + Send + 'static>(
                 while !stop.load(Ordering::SeqCst) {
                     match listener.accept() {
                         Ok((tcp, _)) => {
-                            let (vault, objects, config) =
-                                (vault.clone(), objects.clone(), config.clone());
+                            let (vault, objects, bus, config) =
+                                (vault.clone(), objects.clone(), bus.clone(), config.clone());
                             let _ = std::thread::Builder::new()
                                 .name("helios-tls-link".into())
-                                .spawn(move || connection(&vault, &objects, config, tcp));
+                                .spawn(move || {
+                                    connection(&vault, &objects, bus.as_ref(), config, tcp);
+                                });
                         }
                         Err(_) => std::thread::sleep(ACCEPT_POLL),
                     }
@@ -379,9 +401,10 @@ pub fn serve<S: Store + Send + 'static>(
     })
 }
 
-fn connection<S: Store>(
+fn connection<S: Store + Send + 'static>(
     vault: &Vault<S>,
     objects: &objects::Service<S>,
+    bus: Option<&bus_link::Service<S>>,
     config: Arc<ServerConfig>,
     tcp: TcpStream,
 ) {
@@ -412,6 +435,20 @@ fn connection<S: Store>(
     match channel["channel"].as_str() {
         Some("control") => link::answer_control(vault, &mut stream),
         Some("objects") => objects.answer(&mut stream),
+        Some("bus") => match bus {
+            Some(bus) => {
+                if stream
+                    .sock
+                    .set_read_timeout(Some(Channel::Bus.read_timeout()))
+                    .is_ok()
+                {
+                    // The pump owns the stream until the link ends.
+                    bus.answer(Box::new(stream));
+                }
+                return;
+            }
+            None => log::info!(target: "helios::node", "a TLS link asked the bus, not served here"),
+        },
         other => {
             log::info!(target: "helios::node", "a TLS link asked no known channel: {other:?}");
         }

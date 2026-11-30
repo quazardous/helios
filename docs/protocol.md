@@ -1095,6 +1095,22 @@ helios run nodes.ping --vault library.db --param id=node-…
 Open the port to the PC only (the NAS's firewall): the token guards
 every request, but the port need not face the internet.
 
+**The bus channel** (`helios_node_core::bus_link`;
+`docs/design/federated-bus.md`, slice F0). A third channel, `bus`
+(`{"channel":"bus"}` on the TLS port, `<command socket>.bus` for the
+`local` and `ssh` drivers), carries the facts of the points marked
+**crossable** (`FactDecl::crossable`, off by default; `relayable` alone
+stays between the processes of one machine), both ways, as bus-bridge
+frames. Before them, a handshake of JSON lines checks both nodes: the
+dialing node sends `{"token"}` (the serving node's pairing token) and
+gets `{"vault_id"}`, which must be the vault it paired with; it then
+sends `{"from", "from_token"}` (its own vault id and pairing token) and
+gets `{"accepted": true}` only from a node that paired with it too.
+Otherwise `{"refused": "unpaired" | "unknown", "message"}` and the stream
+closes. A fact taken in carries the origin `node:<vault id>`, from the
+node's own record of the peer, never from the peer. No Helios fact is
+crossable yet, and the node binary does not open the channel yet.
+
 ### Enrolling with a one-time file
 
 Rather than copying a pairing token and a fingerprint by hand, the

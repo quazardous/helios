@@ -15,6 +15,10 @@
 //!   channel, kept open between calls;
 //! - `tls`: the node's TLS port (`crate::tls`), the remote certificate
 //!   pinned by its SHA-256 fingerprint.
+//!
+//! Channels: [`Channel::Control`], [`Channel::Objects`] and
+//! [`Channel::Bus`] (the crossable bus facts, `crate::bus_link`), each its
+//! own stream, so a large object never delays a fact.
 
 use std::collections::HashMap;
 use std::io::{self, BufRead, BufReader, Read, Write};
@@ -46,6 +50,9 @@ pub enum Channel {
     Control,
     /// The node's object frames (`crate::objects`).
     Objects,
+    /// The node's crossable bus facts, bus-bridge frames after a
+    /// handshake of its own (`crate::bus_link`).
+    Bus,
 }
 
 impl Channel {
@@ -54,14 +61,27 @@ impl Channel {
         match self {
             Channel::Control => "control",
             Channel::Objects => "objects",
+            Channel::Bus => "bus",
         }
     }
 
-    /// A read or a write on this channel's streams waits this long.
+    /// A read or a write on this channel's streams waits this long while
+    /// the stream opens (a TLS handshake, the channel line).
     pub fn timeout(self) -> Duration {
         match self {
-            Channel::Control => CONTROL_TIMEOUT,
+            Channel::Control | Channel::Bus => CONTROL_TIMEOUT,
             Channel::Objects => objects::IDLE,
+        }
+    }
+
+    /// A read on this channel's streams waits this long once it is open:
+    /// [`Channel::timeout`], except for the bus channel, whose stream is
+    /// read and written by one pump in turn (`crate::bus_link`), so a read
+    /// with nothing to read gives way after a tick.
+    pub fn read_timeout(self) -> Duration {
+        match self {
+            Channel::Bus => crate::bus_link::TICK,
+            other => other.timeout(),
         }
     }
 }
@@ -276,10 +296,9 @@ fn unsupported() -> LinkError {
 fn unix(path: &Path, channel: Channel) -> Result<Opened, LinkError> {
     let stream = UnixStream::connect(path)
         .map_err(|e| LinkError::down(format!("{}: {e}", path.display())))?;
-    let timeout = Some(channel.timeout());
     stream
-        .set_read_timeout(timeout)
-        .and_then(|()| stream.set_write_timeout(timeout))
+        .set_read_timeout(Some(channel.read_timeout()))
+        .and_then(|()| stream.set_write_timeout(Some(channel.timeout())))
         .map_err(|e| LinkError::down(e.to_string()))?;
     Ok(Opened {
         stream: Box::new(stream),
@@ -292,6 +311,7 @@ fn channel_socket(socket: &Path, channel: Channel) -> PathBuf {
     match channel {
         Channel::Control => socket.to_path_buf(),
         Channel::Objects => objects::socket_of(socket),
+        Channel::Bus => crate::bus_link::socket_of(socket),
     }
 }
 
@@ -375,6 +395,7 @@ impl Ssh {
         let name = match channel {
             Channel::Control => format!("{}.sock", peer.id),
             Channel::Objects => format!("{}.objects.sock", peer.id),
+            Channel::Bus => format!("{}.bus.sock", peer.id),
         };
         let tunnel = Tunnel::open(&there, &self.dir.join(name), CONTROL_TIMEOUT)
             .map_err(|e| LinkError::down(e.to_string()))?;
@@ -417,6 +438,7 @@ impl Transport for Ssh {
         let mut tunnels = self.tunnels.lock().unwrap_or_else(PoisonError::into_inner);
         tunnels.remove(&(id.to_string(), Channel::Control));
         tunnels.remove(&(id.to_string(), Channel::Objects));
+        tunnels.remove(&(id.to_string(), Channel::Bus));
         self.states.forget(id);
     }
 }

@@ -84,6 +84,33 @@ fn listen<E: Event + 'static>(k: &Kernel, id: &str, opts: ListenOpts, heard: &He
 }
 
 #[test]
+fn crossable_is_a_mark_beside_relayable_and_off_by_default() {
+    let relayable = FactDecl::of::<Saved>("A photo was saved").relayable();
+    let crossable = FactDecl::of::<Saved>("A photo was saved").crossable();
+    let plain = FactDecl::of::<Saved>("A photo was saved");
+    let facets = |d: FactDecl| d.point.unwrap().facets;
+    // Relayable between processes does not cross between nodes.
+    assert!(codec(facets(relayable)).is_some());
+    assert!(!helios_core::is_crossable(facets(relayable)));
+    assert!(!helios_core::is_crossable(facets(plain)));
+    // Crossable is relayable too (it needs the codec), and journaled.
+    assert!(codec(facets(crossable)).is_some());
+    assert!(is_journaled(facets(crossable)));
+    assert!(helios_core::is_crossable(facets(crossable)));
+    // A kernel with a relay takes the mark (its contract is crossing's).
+    let bus = Arc::new(Bus::new());
+    let (kernel, journal) = BusJournal::attach(
+        bus,
+        |j| Kernel::new().with_journal(j.clone()).with_relay(j),
+        Kernel::declaration,
+    );
+    let table: &[FactDecl] = &[crossable];
+    assert!(journal.declare(&*kernel, [table]).is_empty());
+    let (_, spec) = kernel.declaration(Saved::KIND).unwrap();
+    assert!(helios_core::is_crossable(&spec.facets));
+}
+
+#[test]
 fn a_typed_kind_is_a_journaled_event_point_and_the_others_are_facts_only() {
     let (k, _) = kernel();
     let points: Vec<PointDecl> = helios_core::journal::points([FACTS]);

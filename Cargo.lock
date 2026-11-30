@@ -3089,6 +3089,7 @@ name = "helios-node-core"
 version = "0.94.0"
 dependencies = [
  "blake3",
+ "bus-bridge",
  "bus-contract",
  "egui-pop-hooks",
  "helios-cache",
