@@ -412,16 +412,19 @@ pub enum Goes {
     Temp,
 }
 
-/// Splits an import's files, grouped by virtual folder in import order
-/// (each folder its files with their sizes), between the library folder,
-/// with `local` bytes of room, and temp, with `temp` (`None`: no limit).
+/// Splits an import's photos, grouped by virtual folder in import order
+/// (each folder its photos with their sizes, a RAW+JPEG pair one photo
+/// of both files' bytes), between the library folder, with `local` bytes
+/// of room, and temp, with `temp` (`None`: no limit). The photo is the
+/// unit: its files are never parted (`docs/design/raw-jpeg-pairs.md`,
+/// section 6.3).
 ///
 /// With `together` (`keep_folders_together`, the default), each folder
 /// goes whole: to the library folder while it fits, in import order,
 /// else whole to temp. A folder is split only when it alone exceeds both
-/// rooms: its files go local while they fit, the rest to temp. Without
-/// `together`, file by file. Never fails: what fits nowhere goes to temp,
-/// whose booking then waits.
+/// rooms: its photos go local while they fit, the rest to temp. Without
+/// `together`, photo by photo. Never fails: what fits nowhere goes to
+/// temp, whose booking then waits.
 pub fn split(
     folders: &[Vec<u64>],
     local: u64,

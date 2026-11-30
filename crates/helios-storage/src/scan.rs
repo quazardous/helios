@@ -90,7 +90,10 @@ pub fn scan<S: Store>(
         ..ScanReport::default()
     };
     let mut updates = Vec::new();
-    for (id, old) in vault.all_locations()? {
+    // The Library's photos with their other files (a pair's JPEG).
+    let mut all = vault.all_locations()?;
+    all.extend(crate::strategy::photo_files_locations(vault)?);
+    for (id, old) in all {
         // A file on another node: its presence follows the node's link
         // (`helios_node_core::shared::follow_link`), not this machine's disks.
         if old.is_remote() {

@@ -304,7 +304,8 @@ pub struct Options {
     pub promise: Option<String>,
     /// When the library folder is short of room: keep each virtual
     /// folder whole, local or on temp (the default), rather than split it
-    /// file by file ([`crate::temp::split`]).
+    /// photo by photo ([`crate::temp::split`]; a RAW+JPEG pair is never
+    /// parted).
     pub keep_folders_together: bool,
 }
 
@@ -1059,6 +1060,12 @@ struct Run<'a, S: Store> {
     to_temp: std::collections::HashSet<PathBuf>,
     /// Their booking on temp and the staging folder there.
     temp: Option<TempRun>,
+    /// Each file of a RAW+JPEG pair found by name among the import's
+    /// files ([`crate::pairs::by_name`]), with its raw (the raw itself
+    /// for the raw): a pair is placed whole, in one folder.
+    pair_of: HashMap<PathBuf, PathBuf>,
+    /// The virtual folder of each pair met so far, by its raw.
+    pair_folders: HashMap<PathBuf, PathBuf>,
 }
 
 /// An import's overflow on temp: its booking, freed when the import ends,
@@ -1328,7 +1335,7 @@ impl<S: Store> Run<'_, S> {
         let new = if let Some(root) = &base {
             let none = Signals::default();
             let signals = measured.as_ref().unwrap_or(&none);
-            let folder = root.join(self.options.layout.folder(signals.date()));
+            let folder = root.join(self.folder_of(path, signals));
             let stem = path.file_stem().and_then(|s| s.to_str()).unwrap_or("image");
             let ext = path.extension().and_then(|e| e.to_str()).unwrap_or("");
             let name = match &self.options.rename {
@@ -1705,6 +1712,8 @@ fn run_import<S: Store>(
         places: places.to_vec(),
         to_temp: std::collections::HashSet::new(),
         temp: None,
+        pair_of: paired_files(&files),
+        pair_folders: HashMap::new(),
     };
     if let Some(root) = run.root.clone() {
         run.plan_overflow(&root, &files, &job, &id);
@@ -1880,6 +1889,8 @@ impl<S: Store> Run<'_, S> {
         id: &str,
     ) {
         use crate::temp::{Purpose, Refused, Spool, split};
+        // A photo and its files: a RAW+JPEG pair is one photo.
+        type Unit = (PathBuf, Vec<(PathBuf, u64)>);
         let local = match library_room(self.vault, root, self.options) {
             Ok(Some(room)) => room,
             Ok(None) => return,
@@ -1888,16 +1899,32 @@ impl<S: Store> Run<'_, S> {
                 return;
             }
         };
-        // Grouped by the virtual folder each file lands in, in import order.
-        let mut groups: Vec<(PathBuf, Vec<(PathBuf, u64)>)> = Vec::new();
+        // Grouped by the virtual folder each photo lands in, in import
+        // order, each photo its files: a RAW+JPEG pair is one photo, in
+        // its raw's folder, and goes whole to one place.
+        let mut groups: Vec<(PathBuf, Vec<Unit>)> = Vec::new();
+        // Where each pair's photo is: its group and its place there.
+        let mut unit_at: HashMap<PathBuf, (usize, usize)> = HashMap::new();
         let mut total = 0u64;
         for (_, path) in files.iter() {
             let size = std::fs::metadata(path).map_or(0, |m| m.len());
             total += size;
-            let folder = guess_folder(path, self.options.layout);
-            match groups.iter_mut().find(|(f, _)| *f == folder) {
-                Some((_, list)) => list.push((path.clone(), size)),
-                None => groups.push((folder, vec![(path.clone(), size)])),
+            let photo = self.pair_of.get(path).unwrap_or(path);
+            if let Some(&(g, u)) = unit_at.get(photo) {
+                groups[g].1[u].1.push((path.clone(), size));
+                continue;
+            }
+            let folder = guess_folder(photo, self.options.layout);
+            let unit = (photo.clone(), vec![(path.clone(), size)]);
+            let g = if let Some(g) = groups.iter().position(|(f, _)| *f == folder) {
+                g
+            } else {
+                groups.push((folder, Vec::new()));
+                groups.len() - 1
+            };
+            groups[g].1.push(unit);
+            if self.pair_of.contains_key(path) {
+                unit_at.insert(photo.clone(), (g, groups[g].1.len() - 1));
             }
         }
         if total <= local {
@@ -1913,16 +1940,23 @@ impl<S: Store> Run<'_, S> {
         let room = spool.room_for(Purpose::ImportOverflow).ok().flatten();
         let sizes: Vec<Vec<u64>> = groups
             .iter()
-            .map(|(_, list)| list.iter().map(|(_, n)| *n).collect())
+            .map(|(_, units)| {
+                units
+                    .iter()
+                    .map(|(_, files)| files.iter().map(|(_, n)| *n).sum())
+                    .collect()
+            })
             .collect();
         let goes = split(&sizes, local, room, self.options.keep_folders_together);
         let mut bytes = 0;
         let mut to_temp = std::collections::HashSet::new();
-        for ((_, list), goes) in groups.iter().zip(goes) {
-            for ((path, size), g) in list.iter().zip(goes) {
+        for ((_, units), goes) in groups.iter().zip(goes) {
+            for ((_, files), g) in units.iter().zip(goes) {
                 if g == crate::temp::Goes::Temp {
-                    bytes += size;
-                    to_temp.insert(path.clone());
+                    for (path, size) in files {
+                        bytes += size;
+                        to_temp.insert(path.clone());
+                    }
                 }
             }
         }
@@ -2011,6 +2045,36 @@ fn library_room<S: Store>(
         (Some(l), Some(f)) => Some(l.min(f)),
         (l, f) => l.or(f),
     })
+}
+
+impl<S: Store> Run<'_, S> {
+    /// The virtual folder `path`'s copy is filed in: its own date's, as
+    /// `signals` say, but for a file of a RAW+JPEG pair, which goes to
+    /// its pair's one folder: its raw's, read from the raw's capture time
+    /// ([`guess_folder`], the folder the overflow planned it in), the
+    /// same whichever file of the pair comes first.
+    fn folder_of(&mut self, path: &Path, signals: &Signals) -> PathBuf {
+        let layout = self.options.layout;
+        let Some(raw) = self.pair_of.get(path) else {
+            return layout.folder(signals.date());
+        };
+        self.pair_folders
+            .entry(raw.clone())
+            .or_insert_with(|| guess_folder(raw, layout))
+            .clone()
+    }
+}
+
+/// Each file of a RAW+JPEG pair among `files` (found by name), with its
+/// raw: the camera file's raw, and the raw itself.
+fn paired_files(files: &Files) -> HashMap<PathBuf, PathBuf> {
+    let paths: Vec<PathBuf> = files.iter().map(|(_, p)| p.clone()).collect();
+    let mut out = HashMap::new();
+    for (camera, raw) in crate::pairs::by_name(&paths) {
+        out.insert(raw.clone(), raw.clone());
+        out.insert(camera, raw);
+    }
+    out
 }
 
 /// The virtual folder a file will most likely be filed in, read cheaply

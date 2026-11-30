@@ -437,7 +437,9 @@ pub fn level_copies(
 
 /// For each image, the index in `rules` of the first rule whose query
 /// takes it (the default rule for the rest): one vault query per rule
-/// with a query.
+/// with a query. A photo's file (its camera JPEG, a variant) is not in
+/// the Library on its own, so no query takes it: it takes its photo's
+/// rule (`docs/design/raw-jpeg-pairs.md`, section 6.1).
 pub fn rule_of_images<S: Store>(
     vault: &Vault<S>,
     rules: &[levels::Rule],
@@ -457,24 +459,63 @@ pub fn rule_of_images<S: Store>(
         taken.push(Some(ids?.into_iter().collect()));
     }
     let default = rules.len().saturating_sub(1);
-    Ok(vault
-        .images()?
-        .into_iter()
-        .map(|image| {
+    let mut ids: Vec<ImageId> = vault.images()?.into_iter().map(|i| i.id).collect();
+    let photo_of = photo_of_files(vault, &ids)?;
+    ids.extend(photo_of.keys().copied());
+    Ok(ids
+        .iter()
+        .map(|id| {
+            let photo = photo_of.get(id).unwrap_or(id);
             let index = taken
                 .iter()
-                .position(|t| t.as_ref().is_none_or(|ids| ids.contains(&image.id)))
+                .position(|t| t.as_ref().is_none_or(|ids| ids.contains(photo)))
                 .unwrap_or(default);
-            (image.id, index)
+            (*id, index)
         })
         .collect())
 }
 
-/// One photo against its rule.
+/// The files of the photos `photos` other than their masters (a pair's
+/// camera JPEG), each with the photo it belongs to. The Library lists
+/// masters only: these are the files it holds besides them.
+fn photo_of_files<S: Store>(
+    vault: &Vault<S>,
+    photos: &[ImageId],
+) -> Result<BTreeMap<ImageId, ImageId>, String> {
+    Ok(vault
+        .files_of(photos)?
+        .into_iter()
+        .map(|row| (row.image, row.photo))
+        .collect())
+}
+
+/// The locations of the Library photos' other files (a pair's camera
+/// JPEG): [`Vault::all_locations`] lists the Library's masters only.
+///
+/// # Errors
+/// The vault's.
+pub fn photo_files_locations<S: Store>(
+    vault: &Vault<S>,
+) -> Result<Vec<(ImageId, Location)>, String> {
+    let photos: Vec<ImageId> = vault.images()?.into_iter().map(|i| i.id).collect();
+    let mut out = Vec::new();
+    for file in photo_of_files(vault, &photos)?.keys() {
+        out.extend(vault.locations(file)?.into_iter().map(|l| (*file, l)));
+    }
+    Ok(out)
+}
+
+/// One file of the vault against its photo's rule.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PhotoLevel {
-    /// Its rule's index in [`Strategy::rules`].
+    /// Its rule's index in [`Strategy::rules`]: its photo's rule.
     pub rule: usize,
+    /// The photo it is a file of: its own id for a master (or a one-file
+    /// photo), the master's for a camera JPEG or another file.
+    pub photo: ImageId,
+    /// For a master, its photo's state: the lowest among the photo's
+    /// files (copies are counted per file, the lowest wins). For another
+    /// file, that file's own state.
     pub state: levels::LevelState,
     /// Its copies as levels count them ([`level_copies`]).
     pub copies: Vec<levels::Copy>,
@@ -483,8 +524,20 @@ pub struct PhotoLevel {
     pub locations: Vec<Location>,
 }
 
-/// Every photo of the Library against its rule in `strategy` (its own
-/// rules, or the default rule migrated from `copies`).
+impl PhotoLevel {
+    /// Whether it is a photo's master (or a one-file photo), not one of
+    /// its other files.
+    pub fn is_master(&self, id: &ImageId) -> bool {
+        self.photo == *id
+    }
+}
+
+/// Every file of the Library's photos (each master and its other files)
+/// against its photo's rule in `strategy` (its
+/// own rules, or the default rule migrated from `copies`): a photo's
+/// files all take the photo's rule ([`rule_of_images`]), and a master's
+/// state is the lowest of its photo's files' states
+/// (`docs/design/raw-jpeg-pairs.md`, section 6.1).
 pub fn photo_levels<S: Store>(
     vault: &Vault<S>,
     volumes: &[Volume],
@@ -503,7 +556,17 @@ pub fn photo_levels<S: Store>(
             e.1.push(location);
         }
     }
-    Ok(by_image
+    // The photos' other files, off the Library on their own: measured
+    // too, each against its photo's rule.
+    let ids: Vec<ImageId> = by_image.keys().copied().collect();
+    let photo_of = photo_of_files(vault, &ids)?;
+    for file in photo_of.keys() {
+        let Some(image) = vault.image(file)? else {
+            continue;
+        };
+        by_image.insert(*file, (image.size, vault.locations(file)?));
+    }
+    let mut levels: BTreeMap<ImageId, PhotoLevel> = by_image
         .into_iter()
         .map(|(id, (size, locations))| {
             let copies = level_copies(&locations, volumes, verified.get(&id));
@@ -511,6 +574,7 @@ pub fn photo_levels<S: Store>(
             let state = levels::evaluate(&rules[rule], &copies);
             let level = PhotoLevel {
                 rule,
+                photo: photo_of.get(&id).copied().unwrap_or(id),
                 state,
                 copies,
                 size,
@@ -518,7 +582,17 @@ pub fn photo_levels<S: Store>(
             };
             (id, level)
         })
-        .collect())
+        .collect();
+    // The photo's state: the lowest of its files'.
+    for (file, photo) in &photo_of {
+        let Some(state) = levels.get(file).map(|l| l.state) else {
+            continue;
+        };
+        if let Some(master) = levels.get_mut(photo) {
+            master.state = master.state.min(state);
+        }
+    }
+    Ok(levels)
 }
 
 /// One rule's counts, what the Storage page shows of it.
@@ -542,7 +616,11 @@ pub fn rule_counts(strategy: &Strategy, photos: &BTreeMap<ImageId, PhotoLevel>) 
             ..RuleCount::default()
         })
         .collect();
-    for p in photos.values() {
+    for (id, p) in photos {
+        // A photo counts once: its other files are in its master's state.
+        if !p.is_master(id) {
+            continue;
+        }
         let Some(c) = counts.get_mut(p.rule) else {
             continue;
         };
