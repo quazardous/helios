@@ -682,6 +682,7 @@ pub fn plan_catalogue(
         .collect();
     let snapshot = Photo {
         id,
+        photo: id,
         size,
         rule: strategy.catalogue_rule(),
         copies: Vec::new(),
