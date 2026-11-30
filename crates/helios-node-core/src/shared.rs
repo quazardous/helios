@@ -16,17 +16,33 @@
 //!   `normal`, `avoid`), mirrored from and to `storage/node_placement`;
 //! - `photo` (`<image>\t<vault id>`): a photo a node imported, with its
 //!   file's name, size and modification time, where its original is
-//!   (`node`, `support`, `path`) and its thumbnail object's hash.
+//!   (`node`, `support`, `path`) and its thumbnail object's hash;
+//! - `field` (`<image>\t<field>`): one of a photo's marks, its rating,
+//!   pick, reject, colour labels or keywords
+//!   (`helios_vault::shared::FIELDS`), mirrored from and to the `fields`
+//!   table, with an audit row naming the writer (`sync:<vault id>`);
+//! - `album` (a collection id): an album, smart album, set or quick
+//!   collection, mirrored from and to `library/collections`.
+//!
+//! What replicates is declared in `helios_vault::shared::REPLICATED`,
+//! library-wide data only (`helios_vault::scope`).
 //!
 //! Each document carries its last write: `writer` (the vault id that
-//! wrote it), `seq` (that writer's change counter) and `at` (ms). A write
-//! wins when its `(at, writer)` is the greater; a remote write that wins
-//! is journaled (`shared/journal`: who wrote it, when, and through which
-//! link it came).
+//! wrote it), `seq` (that writer's change counter), `at` (ms) and `base`
+//! (the write it replaced on its node). A write wins when its `(at,
+//! writer)` is the greater, so a tie goes to the greater vault id, the
+//! same on every node; a remote write that wins is journaled
+//! (`shared/journal`: who wrote it, when, and through which link it
+//! came). A remote write made without seeing the one held here (its
+//! `base` is another) is a conflict: resolved by the same rule, both
+//! sides kept in `shared/conflicts`.
 //!
 //! **Publishing.** Before each exchange, a node compares its storage
-//! documents and its Library with what it last published, and writes a
-//! document, with its next `seq`, for each that changed.
+//! documents, its collections and its Library with what it last
+//! published, and writes a document, with its next `seq`, for each that
+//! changed. The marks are published incrementally: the field changes
+//! recorded in the audit since the last publish (`audit` in
+//! `shared/state`), each compared with its document.
 //!
 //! **The cursor** is a version vector: for each writer, the highest
 //! `seq` this vault has seen (`shared/state`, `seen`). An exchange sends
@@ -57,7 +73,11 @@ use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use helios_core::ContentHash;
-use helios_vault::shared::{DOCS, JOURNAL, STATE, STATE_KEY, SharedTx, THUMBS};
+use helios_vault::collections::COLLECTIONS;
+use helios_vault::shared::{
+    CONFLICTS, DOCS, FIELDS, JOURNAL, STATE, STATE_KEY, SharedTx, Stamp, THUMBS, concurrent, raise,
+    unseen,
+};
 use helios_vault::storage::{
     NODE_PLACEMENT, STRATEGIES, STRATEGY_FORMAT, VERIFIED, VOLUME_FORMAT, VOLUMES, VolumeId,
 };
@@ -69,16 +89,15 @@ use crate::objects;
 /// The object socket's verb for an exchange.
 pub const EXCHANGE: &str = "library.exchange";
 
-/// A support's terms.
-pub const SUPPORT: &str = "support";
-/// A verified copy.
-pub const COPY: &str = "copy";
-/// A backup strategy rule.
-pub const RULE: &str = "rule";
-/// A photo record.
-pub const PHOTO: &str = "photo";
-/// A node's placement preference.
-pub const NODE: &str = "node";
+pub use helios_vault::shared::{ALBUM, COPY, FIELD, NODE, PHOTO, RULE, SUPPORT};
+
+/// Who a remote write of a field is recorded as in the audit.
+pub fn sync_writer(vault_id: &str) -> String {
+    format!("sync:{vault_id}")
+}
+
+/// Field changes read from the audit per publishing transaction.
+const FIELD_PAGE: usize = 2000;
 
 /// The prefix of a location on another node: `helios-node:<vault id>/…`.
 pub const REMOTE: &str = helios_vault::REMOTE;
@@ -197,16 +216,7 @@ pub fn belongs<S: Store>(vault: &Vault<S>) -> Result<bool, String> {
             .is_some_and(|seen| seen.keys().any(|w| *w != own)))
 }
 
-/// A seen vector, from its JSON.
-fn seen_of(seen: &Value) -> BTreeMap<String, u64> {
-    seen.as_object()
-        .map(|o| {
-            o.iter()
-                .filter_map(|(k, v)| Some((k.clone(), v.as_u64()?)))
-                .collect()
-        })
-        .unwrap_or_default()
-}
+use helios_vault::shared::seen_of;
 
 fn doc_key(kind: &str, key: &str) -> String {
     format!("{kind}\t{key}")
@@ -328,6 +338,9 @@ fn current<S: Store>(
     for (node, doc) in tx.documents(NODE_PLACEMENT)? {
         docs.insert(doc_key(NODE, &node), (NODE.to_string(), node, doc));
     }
+    for (id, doc) in tx.documents(COLLECTIONS)? {
+        docs.insert(doc_key(ALBUM, &id), (ALBUM.to_string(), id, doc));
+    }
     for (scope, doc) in tx.documents(STRATEGIES)? {
         docs.insert(
             doc_key(RULE, &scope),
@@ -388,50 +401,129 @@ pub fn publish<S: Store>(vault: &Vault<S>) -> Result<usize, String> {
             Ok((image, locations))
         })
         .collect::<Result<Vec<_>, String>>()?;
-    vault.shared_transaction(|tx| {
-        let published: BTreeMap<String, Value> = tx.documents(DOCS)?.into_iter().collect();
-        let now = current(&library, tx, &own, &published)?;
-        let mut state = state_of(tx)?;
-        let mut seq = state["seq"].as_u64().unwrap_or(0);
-        let at = now_ms();
-        let mut written = 0;
-        let mut write = |tx: &mut SharedTx<'_, S>, kind: &str, key: &str, value: Value| {
-            seq += 1;
-            written += 1;
-            tx.set(
-                DOCS,
-                &doc_key(kind, key),
-                Some(&json!({
-                    "kind": kind, "key": key, "value": value,
-                    "writer": own, "seq": seq, "at": at,
-                })),
-            )
-        };
-        for (doc, (kind, key, value)) in &now {
-            if published.get(doc).map(|d| &d["value"]) != Some(value) {
-                write(tx, kind, key, value.clone())?;
-            }
-        }
-        // Gone here: a support or rule forgotten, a photo of this node's
-        // no longer in its Library. A copy is never unpublished.
-        let suffix = format!("\t{own}");
-        for (doc, old) in &published {
-            let kind = old["kind"].as_str().unwrap_or_default();
-            let key = old["key"].as_str().unwrap_or_default();
-            let mine = match kind {
-                SUPPORT | RULE => true,
-                PHOTO => key.ends_with(&suffix),
-                _ => false,
+    vault
+        .shared_transaction(|tx| {
+            let published: BTreeMap<String, Value> = tx.documents(DOCS)?.into_iter().collect();
+            let now = current(&library, tx, &own, &published)?;
+            let mut state = state_of(tx)?;
+            let mut seq = state["seq"].as_u64().unwrap_or(0);
+            let at = now_ms();
+            let mut written = 0;
+            let mut write = |tx: &mut SharedTx<'_, S>, kind: &str, key: &str, value: Value| {
+                seq += 1;
+                written += 1;
+                let doc = doc_key(kind, key);
+                let base = published
+                    .get(&doc)
+                    .and_then(Stamp::of)
+                    .map_or(Value::Null, |s| s.as_base());
+                tx.set(
+                    DOCS,
+                    &doc,
+                    Some(&json!({
+                        "kind": kind, "key": key, "value": value,
+                        "writer": own, "seq": seq, "at": at, "base": base,
+                    })),
+                )
             };
-            if mine && !old["value"].is_null() && !now.contains_key(doc) {
-                write(tx, kind, key, Value::Null)?;
+            for (doc, (kind, key, value)) in &now {
+                if published.get(doc).map(|d| &d["value"]) != Some(value) {
+                    write(tx, kind, key, value.clone())?;
+                }
             }
+            // Gone here: a support or rule forgotten, a photo of this node's
+            // no longer in its Library. A copy is never unpublished.
+            let suffix = format!("\t{own}");
+            for (doc, old) in &published {
+                let kind = old["kind"].as_str().unwrap_or_default();
+                let key = old["key"].as_str().unwrap_or_default();
+                let mine = match kind {
+                    SUPPORT | RULE | ALBUM => true,
+                    PHOTO => key.ends_with(&suffix),
+                    _ => false,
+                };
+                if mine && !old["value"].is_null() && !now.contains_key(doc) {
+                    write(tx, kind, key, Value::Null)?;
+                }
+            }
+            state["seq"] = json!(seq);
+            state["seen"][&own] = json!(seq);
+            tx.set(STATE, STATE_KEY, Some(&state))?;
+            Ok(written)
+        })
+        .and_then(|written| Ok(written + publish_fields(vault, &own)?))
+}
+
+/// Publishes the replicated fields changed since the last publish, read
+/// from the audit page by page: the number of documents written. A field
+/// whose value is its document's already (a remote write applied here)
+/// is not written again.
+fn publish_fields<S: Store>(vault: &Vault<S>, own: &str) -> Result<usize, String> {
+    let mut written = 0;
+    loop {
+        let after = vault
+            .shared_documents(STATE)?
+            .into_iter()
+            .find(|(k, _)| k == STATE_KEY)
+            .and_then(|(_, d)| d["audit"].as_u64())
+            .unwrap_or(0);
+        let page = vault.audit_after(after, FIELD_PAGE)?;
+        let Some(last) = page.last().map(|e| e.seq) else {
+            return Ok(written);
+        };
+        let full = page.len() == FIELD_PAGE;
+        let keys: BTreeSet<(ImageId, String)> = page
+            .into_iter()
+            .filter(|e| FIELDS.contains(&e.field.as_str()))
+            .map(|e| (e.image, e.field))
+            .collect();
+        written += vault.shared_transaction(|tx| {
+            let mut state = state_of(tx)?;
+            // Another publish moved the cursor meanwhile: read again.
+            if state["audit"].as_u64().unwrap_or(0) != after {
+                return Ok(0);
+            }
+            let mut seq = state["seq"].as_u64().unwrap_or(0);
+            let at = now_ms();
+            let mut written = 0;
+            for (image, field) in &keys {
+                if !tx.knows(image)? {
+                    continue;
+                }
+                // Read in this transaction: a remote write applied since
+                // the page was read is what is compared.
+                let value = tx.field(image, field)?.unwrap_or(Value::Null);
+                let key = format!("{}\t{field}", image.hex());
+                let doc = doc_key(FIELD, &key);
+                let held = tx.document(DOCS, &doc)?;
+                if held.as_ref().map_or(&Value::Null, |d| &d["value"]) == &value {
+                    continue;
+                }
+                let base = held
+                    .as_ref()
+                    .and_then(Stamp::of)
+                    .map_or(Value::Null, |s| s.as_base());
+                seq += 1;
+                written += 1;
+                tx.set(
+                    DOCS,
+                    &doc,
+                    Some(&json!({
+                        "kind": FIELD, "key": key, "value": value,
+                        "writer": own, "seq": seq, "at": at, "base": base,
+                    })),
+                )?;
+            }
+            state["seq"] = json!(seq);
+            state["seen"][own] = json!(seq);
+            state["audit"] = json!(last);
+            tx.set(STATE, STATE_KEY, Some(&state))?;
+            Ok(written)
+        })?;
+        if !full {
+            return Ok(written);
         }
-        state["seq"] = json!(seq);
-        state["seen"][&own] = json!(seq);
-        tx.set(STATE, STATE_KEY, Some(&state))?;
-        Ok(written)
-    })
+    }
 }
 
 /// The documents above what `seen` says of their writers, in
@@ -445,8 +537,11 @@ fn changes_since<S: Store>(
         .into_iter()
         .map(|(_, d)| d)
         .filter(|d| {
-            let writer = d["writer"].as_str().unwrap_or_default();
-            d["seq"].as_u64().unwrap_or(0) > seen.get(writer).copied().unwrap_or(0)
+            unseen(
+                seen,
+                d["writer"].as_str().unwrap_or_default(),
+                d["seq"].as_u64().unwrap_or(0),
+            )
         })
         .collect();
     docs.sort_by(|a, b| {
@@ -469,6 +564,8 @@ fn changes_since<S: Store>(
 enum After {
     Photo(Value),
     Copy(String, Value),
+    /// A field of a photo not known here yet: written once its record is.
+    Field(ImageId),
 }
 
 /// Applies `changes` from another node, come through `via`: the number
@@ -488,21 +585,28 @@ fn apply<S: Store>(vault: &Vault<S>, changes: &[Value], via: &str) -> Result<usi
             ) else {
                 continue;
             };
-            let seen = state["seen"][writer].as_u64().unwrap_or(0);
-            state["seen"][writer] = json!(seen.max(seq));
+            raise(&mut state["seen"], writer, seq);
             if writer == own {
                 continue;
             }
             let at = change["at"].as_u64().unwrap_or(0);
             let doc = doc_key(kind, key);
+            let incoming = Stamp { at, writer, seq };
             if let Some(old) = tx.document(DOCS, &doc)? {
-                let old_at = old["at"].as_u64().unwrap_or(0);
-                if (old_at, old["writer"].as_str().unwrap_or_default()) >= (at, writer) {
+                let held = Stamp::of(&old);
+                // This write, or a later one of its writer, is held already.
+                if held.is_some_and(|h| h.writer == writer && h.seq >= seq) {
+                    continue;
+                }
+                if concurrent(change, &old) {
+                    conflict(tx, kind, key, change, &old, via)?;
+                }
+                if held.is_some_and(|h| !incoming.wins(&h)) {
                     continue;
                 }
             }
             let value = &change["value"];
-            mirror(tx, kind, key, value, &mut after)?;
+            mirror(tx, kind, key, value, writer, at, &mut after)?;
             tx.set(DOCS, &doc, Some(change))?;
             let applied = now_ms();
             tx.set(
@@ -519,13 +623,111 @@ fn apply<S: Store>(vault: &Vault<S>, changes: &[Value], via: &str) -> Result<usi
         tx.set(STATE, STATE_KEY, Some(&state))?;
         Ok(won)
     })?;
+    let mut photos = BTreeSet::new();
     for effect in after {
         match effect {
-            After::Photo(value) => remote_photo(vault, &own, &value)?,
+            After::Photo(value) => {
+                if let Some(id) = remote_photo(vault, &own, &value)? {
+                    photos.insert(id);
+                }
+            }
             After::Copy(key, value) => remote_copy(vault, &own, &key, &value)?,
+            After::Field(id) => {
+                photos.insert(id);
+            }
         }
     }
+    held_fields(vault, &photos)?;
     Ok(won)
+}
+
+/// Records a conflict: `change` came without seeing `held`, the write
+/// this node has of the same document. Both sides are kept, the winner
+/// named, for the Decisions panel.
+fn conflict<S: Store>(
+    tx: &mut SharedTx<'_, S>,
+    kind: &str,
+    key: &str,
+    change: &Value,
+    held: &Value,
+    via: &str,
+) -> Result<(), String> {
+    let (Some(new), Some(old)) = (Stamp::of(change), Stamp::of(held)) else {
+        return Ok(());
+    };
+    let (winner, loser) = if new.wins(&old) {
+        (change, held)
+    } else {
+        (held, change)
+    };
+    let side = |d: &Value| {
+        json!({
+            "writer": d["writer"], "seq": d["seq"], "at": d["at"], "value": d["value"],
+        })
+    };
+    tx.set(
+        CONFLICTS,
+        &format!(
+            "{kind}\t{key}\t{}\t{}",
+            loser["writer"].as_str().unwrap_or_default(),
+            loser["seq"].as_u64().unwrap_or(0)
+        ),
+        Some(&json!({
+            "kind": kind, "key": key,
+            "winner": side(winner), "loser": side(loser),
+            "via": via, "seen_at": now_ms(),
+        })),
+    )
+}
+
+/// The conflicts this node has seen, oldest key first: each with its
+/// document (`kind`, `key`), the `winner` and the `loser` (writer, seq,
+/// at, value).
+///
+/// # Errors
+/// The vault's.
+pub fn conflicts<S: Store>(vault: &Vault<S>) -> Result<Vec<Value>, String> {
+    Ok(vault
+        .shared_documents(CONFLICTS)?
+        .into_iter()
+        .map(|(_, d)| d)
+        .collect())
+}
+
+/// Writes the held field documents of `photos` into their fields: the
+/// marks that came before their photo's record did.
+fn held_fields<S: Store>(vault: &Vault<S>, photos: &BTreeSet<ImageId>) -> Result<(), String> {
+    if photos.is_empty() {
+        return Ok(());
+    }
+    let docs: Vec<Value> = vault
+        .shared_documents(DOCS)?
+        .into_iter()
+        .map(|(_, d)| d)
+        .filter(|d| d["kind"] == FIELD)
+        .collect();
+    vault.shared_transaction(|tx| {
+        for d in &docs {
+            let Some((id, field)) = d["key"].as_str().and_then(field_key) else {
+                continue;
+            };
+            if !photos.contains(&id) || !tx.knows(&id)? {
+                continue;
+            }
+            let value = Some(&d["value"]).filter(|v| !v.is_null());
+            let who = sync_writer(d["writer"].as_str().unwrap_or("?"));
+            tx.set_field(&id, field, value, &who, d["at"].as_u64().unwrap_or(0))?;
+        }
+        Ok(())
+    })
+}
+
+/// A field document's key: the photo and the field, when it is one that
+/// replicates.
+fn field_key(key: &str) -> Option<(ImageId, &str)> {
+    let (image, field) = key.split_once('\t')?;
+    let id = ImageId::from_hex(image).ok()?;
+    FIELDS.contains(&field).then_some((id, field))
 }
 
 /// Writes a document that won into the storage namespace it mirrors.
@@ -534,9 +736,24 @@ fn mirror<S: Store>(
     kind: &str,
     key: &str,
     value: &Value,
+    writer: &str,
+    at: u64,
     after: &mut Vec<After>,
 ) -> Result<(), String> {
     match kind {
+        FIELD => {
+            let Some((id, field)) = field_key(key) else {
+                return Ok(());
+            };
+            if tx.knows(&id)? {
+                let value = Some(value).filter(|v| !v.is_null());
+                tx.set_field(&id, field, value, &sync_writer(writer), at)?;
+            } else {
+                after.push(After::Field(id));
+            }
+            Ok(())
+        }
+        ALBUM => tx.set(COLLECTIONS, key, (!value.is_null()).then_some(value)),
         SUPPORT => {
             if value.is_null() {
                 return tx.set(VOLUMES, key, None);
@@ -587,17 +804,21 @@ fn mirror<S: Store>(
     }
 }
 
-/// A remote node's photo record made a photo of this Library.
-fn remote_photo<S: Store>(vault: &Vault<S>, own: &str, value: &Value) -> Result<(), String> {
+/// A remote node's photo record made a photo of this Library: its id.
+fn remote_photo<S: Store>(
+    vault: &Vault<S>,
+    own: &str,
+    value: &Value,
+) -> Result<Option<ImageId>, String> {
     let node = value["node"].as_str().unwrap_or_default();
     if node.is_empty() || node == own {
-        return Ok(());
+        return Ok(None);
     }
     let Some(id) = value["image"]
         .as_str()
         .and_then(|h| ImageId::from_hex(h).ok())
     else {
-        return Ok(());
+        return Ok(None);
     };
     let partial = value["partial"]
         .as_str()
@@ -621,7 +842,8 @@ fn remote_photo<S: Store>(vault: &Vault<S>, own: &str, value: &Value) -> Result<
         size: location.size,
         partial,
     };
-    vault.know_remote_photo(&image, &location).map(drop)
+    vault.know_remote_photo(&image, &location)?;
+    Ok(Some(id))
 }
 
 /// A copy verified on another node's support, as a location of its image
@@ -727,6 +949,49 @@ pub fn sync<S: Store>(
             return Err(e);
         }
     };
+    let (mut synced, remote_vault) = rounds(vault, remote, &format!("node {remote}"), |header| {
+        let mut header = header.clone();
+        header["token"] = json!(token);
+        objects::exchange(&link, &header).map_err(|e| {
+            crate::nodes::object_link_failed(remote, &e);
+            if e.code == "offline"
+                && let Err(down) = crate::nodes::link_down(vault, remote)
+            {
+                return format!("{remote}: {e}; {down}");
+            }
+            format!("{remote}: {e}")
+        })
+    })?;
+    crate::nodes::link_up(vault, remote)?;
+    if let Some(dir) = thumbs {
+        synced.thumbs = fetch_thumbs(vault, remote, &remote_vault, dir)?;
+    }
+    Ok(synced)
+}
+
+/// The same exchange with a vault of this process, answered as its
+/// object socket would (`library.exchange`): what tests of three nodes
+/// and more use, with no link to open.
+///
+/// # Errors
+/// The other vault refused, or holds another library.
+pub fn sync_with<S: Store, T: Store>(vault: &Vault<S>, other: &Vault<T>) -> Result<Synced, String> {
+    let label = format!("vault {}", own_vault(other)?);
+    rounds(vault, &label, &label, |header| {
+        answer(other, header).map_err(|e| format!("{}: {}", e.code, e.message))
+    })
+    .map(|(synced, _)| synced)
+}
+
+/// The rounds of one exchange with `name`, each message sent by `send`,
+/// the changes received journaled as come `via`: what was sent and
+/// received, and the other side's vault id.
+fn rounds<S: Store>(
+    vault: &Vault<S>,
+    name: &str,
+    via: &str,
+    mut send: impl FnMut(&Value) -> Result<Value, String>,
+) -> Result<(Synced, String), String> {
     let library = library_id(vault)?;
     let own = own_vault(vault)?;
     publish(vault)?;
@@ -739,22 +1004,13 @@ pub fn sync<S: Store>(
             None => (Vec::new(), true),
         };
         let header = json!({
-            "op": EXCHANGE, "token": token, "library_id": library, "from": own,
+            "op": EXCHANGE, "library_id": library, "from": own,
             "seen": state(vault)?["seen"], "changes": outgoing,
         });
-        let answer = match objects::exchange(&link, &header) {
-            Ok(answer) => answer,
-            Err(e) => {
-                crate::nodes::object_link_failed(remote, &e);
-                if e.code == "offline" {
-                    crate::nodes::link_down(vault, remote)?;
-                }
-                return Err(format!("{remote}: {e}"));
-            }
-        };
+        let answer = send(&header)?;
         if answer["library_id"] != json!(library) {
             return Err(format!(
-                "{remote} holds another library ({})",
+                "{name} holds another library ({})",
                 answer["library_id"].as_str().unwrap_or("?")
             ));
         }
@@ -765,18 +1021,73 @@ pub fn sync<S: Store>(
             .clone_into(&mut remote_vault);
         synced.sent += outgoing.len();
         let changes = answer["changes"].as_array().cloned().unwrap_or_default();
-        synced.received += apply(vault, &changes, &format!("node {remote}"))?;
+        synced.received += apply(vault, &changes, via)?;
         theirs = Some(seen_of(&answer["seen"]));
         let in_more = answer["more"] == json!(true);
         if !in_more && !out_more && outgoing.is_empty() {
             break;
         }
     }
-    crate::nodes::link_up(vault, remote)?;
-    if let Some(dir) = thumbs {
-        synced.thumbs = fetch_thumbs(vault, remote, &remote_vault, dir)?;
+    Ok((synced, remote_vault))
+}
+
+/// How gently the library replicates: the exchanges with a node back
+/// off while they bring nothing, and wait while the machine is busy.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Pace {
+    /// The watch's period: the shortest wait between two exchanges.
+    pub every: std::time::Duration,
+    /// The longest wait, however long a node has been quiet.
+    pub max_backoff: u32,
+    /// The load per CPU above which the machine is busy (1.0: every CPU
+    /// at work).
+    pub busy_load: f64,
+}
+
+impl Pace {
+    /// The watch's default: back off up to 16 periods, busy above 0.75
+    /// of the CPUs.
+    pub fn new(every: std::time::Duration) -> Self {
+        Self {
+            every,
+            max_backoff: 16,
+            busy_load: 0.75,
+        }
     }
-    Ok(synced)
+
+    /// The wait before the next exchange with a node whose last `quiet`
+    /// exchanges brought nothing: the period, doubled with each quiet
+    /// one, at most `max_backoff` periods.
+    pub fn wait(&self, quiet: u32) -> std::time::Duration {
+        let factor = 1u32
+            .checked_shl(quiet.min(31))
+            .unwrap_or(u32::MAX)
+            .min(self.max_backoff.max(1));
+        self.every * factor
+    }
+
+    /// Whether a machine with `load` (the 1-minute load average) on
+    /// `cpus` CPUs is too busy to replicate now.
+    pub fn busy(&self, load: f64, cpus: usize) -> bool {
+        load / cpus.max(1) as f64 > self.busy_load
+    }
+
+    /// Whether this machine is busy now: its load average, where the
+    /// system gives one (`/proc/loadavg`); never busy elsewhere.
+    pub fn busy_now(&self) -> bool {
+        let Ok(text) = std::fs::read_to_string("/proc/loadavg") else {
+            return false;
+        };
+        let Some(load) = text
+            .split_whitespace()
+            .next()
+            .and_then(|l| l.parse::<f64>().ok())
+        else {
+            return false;
+        };
+        let cpus = std::thread::available_parallelism().map_or(1, std::num::NonZero::get);
+        self.busy(load, cpus)
+    }
 }
 
 /// Fetches the thumbnails of `remote`'s photos this node does not hold

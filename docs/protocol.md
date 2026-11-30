@@ -1324,10 +1324,23 @@ node imported. They travel on the object socket, as one more verb:
 | `copy` | `<image>\t<volume>\t<path>` | `verified_at` (seconds) | `storage/verified` |
 | `rule` | scope (`library`) | the strategy | `storage/strategies` |
 | `photo` | `<image>\t<vault id>` | `image`, `name`, `size`, `partial`, `modified`, `node`, `support`, `path` (on the support), `thumb` (its thumbnail object's hash) | the Library |
+| `field` | `<image>\t<field>` | the field's value (`null`: cleared); the fields are `rating`, `rejected`, `picked`, `labels` and `tags` (keywords) | the photo's field, audited as `sync:<writer>` |
+| `album` | a collection id | the collection (album, smart album, set or quick collection; `null`: deleted) | `library/collections` |
+
+Only library-wide data replicates: each kind is declared with what it
+mirrors in `helios_vault::shared::REPLICATED`, and a test refuses one
+whose table or namespace is node-local (`helios_vault::scope`).
 
 Each change carries its write: `writer` (a vault id), `seq` (that
-writer's counter, kept in the writer's vault) and `at` (ms). **The last
-writer wins**, by `(at, writer)`; a remote write that wins is mirrored
+writer's counter, kept in the writer's vault), `at` (ms) and `base` (the
+`writer` and `seq` of the write it replaced on its node, `null` for a
+first write). **The last writer wins**, by `(at, writer)`, so a tie
+goes to the greater vault id on every node. A remote write whose `base`
+is not the write held here, from another writer and with another value,
+was made without seeing it: a **conflict**, resolved by the same rule
+and kept in `shared/conflicts` (the document, the winner and the loser,
+each with writer, seq, time and value) for the Decisions panel. A
+remote write that wins is mirrored
 into the storage document (the fields only this machine knows, its
 `mount` and `free`, are kept) and journaled in `shared/journal`: what,
 who wrote it, when, and through which link it came.
@@ -1338,8 +1351,9 @@ the caller's `seen` says of their writer, in `(writer, seq)` order,
 40 KiB at a time (`more: true` when some are left); a document
 superseded by another writer's is not sent, the newer one is. Before it
 answers, and before a caller asks, a node publishes what changed in its
-own storage documents and Library since it last did, each with its next
-`seq`.
+own storage documents, collections and Library since it last did, each
+with its next `seq`. The fields are read incrementally, from the audit
+rows above the last one published (`audit` in `shared/state`).
 
 ```text
 → {"op":"library.exchange","token":"…","library_id":"4be1…","from":"9a07…",
@@ -1352,7 +1366,11 @@ own storage documents and Library since it last did, each with its next
 
 The caller then sends its own changes above the answer's `seen`, until
 neither side has more. `nodes.sync` (`id`) runs one exchange now; the
-link watch runs one with each node it finds online.
+link watch runs one with each node it finds online. The watch is gentle:
+it publishes every period, but exchanges with a node whose exchanges
+brought nothing back off (twice the wait after each quiet one, up to 16
+periods), and none starts while the machine's load is above 0.75 of
+its CPUs.
 
 **One library.** A vault mints its library id the first time
 (`nodes.pairing` answers it with the vault id and token). Another node

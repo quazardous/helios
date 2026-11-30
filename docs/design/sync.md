@@ -4,6 +4,35 @@ Status: **decided** (2026-11-11). The owner took every default and every
 recommended answer of section 9 (Q1: the folder mailbox first, then the
 network link). Building is parked until sync is needed; the slices of
 section 8 are the plan when it is.
+
+**Un-parked, slice 1 built (2026-11-30)**, through the network backup
+work (`network-backup.md`, S6b): the owner's goal is that losing a whole
+node loses nothing of the library but its own preferences. The library
+exchange between paired nodes (`helios-node-core`'s `shared`, protocol
+`library.exchange`) already carried supports, copies, rules and photo
+records, last writer per document with a version vector per writer. It
+now also carries the person's marks and collections:
+
+- `field` documents, one per photo and field, for `rating`, `rejected`,
+  `picked`, `labels` and `tags` (keywords), published incrementally from
+  the audit and written with an audit row naming the writer;
+- `album` documents, one per collection (albums, smart albums, sets,
+  quick collections);
+- a `base` on every write, so a write made without seeing the one held
+  is detected as a conflict, resolved by last writer (ties by vault id)
+  and kept in `shared/conflicts`;
+- `helios_vault::shared::REPLICATED`, the one list of what replicates,
+  checked against the library-wide classification (`helios_vault::scope`);
+- a gentle watch: back-off while a node brings nothing, no exchange while
+  the machine is busy.
+
+This is not yet section 5's design: labels and tags are registers (the
+whole set, last writer wins), not add-wins sets; the stamp is the
+publishing time in ms, not a hybrid logical clock; an album is one
+register. Next slices: virtual folders (tables `vfolders`,
+`vfolder_photos`), the other free fields (title, description, creator,
+rotation), add-wins sets for labels, tags and album members, versions
+and stacks, then the conflicts in the Decisions panel.
 The inventory describes the code on `next` as of that date.
 
 ROADMAP 2.3 took git's *model* for the library (2026-10-10): content

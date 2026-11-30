@@ -867,6 +867,12 @@ pub fn fetch_with<S: Store>(
 /// into `thumbs`, when given. Before each round, the thumbnails of the
 /// photos this node imported since are rendered into its own cache
 /// (`thumbs`' parent) and published (`shared::render_thumbnails`).
+///
+/// Replication is gentle (`shared::Pace`): this node's own changes are
+/// published every round, but a node whose exchanges bring nothing is
+/// exchanged with less and less often (twice the wait after each quiet
+/// one, up to 16 periods), and no exchange starts while the machine is
+/// busy (its load above 0.75 of its CPUs).
 pub fn watch<S: Store + Send + 'static>(
     vault: &Arc<Vault<S>>,
     every: Duration,
@@ -878,9 +884,21 @@ pub fn watch<S: Store + Send + 'static>(
         .spawn(move || {
             // This node's own thumbnail cache, beside the one of the nodes'.
             let mut own: Option<helios_thumbs::ThumbCache> = None;
+            let pace = shared::Pace::new(every);
+            // Per node: the exchanges in a row that brought nothing, and
+            // when the next one is due.
+            let mut quiet: std::collections::BTreeMap<String, (u32, std::time::Instant)> =
+                std::collections::BTreeMap::new();
             loop {
                 std::thread::sleep(every);
                 let Some(vault) = vault.upgrade() else { return };
+                // Published every round: the stamps follow the writes.
+                if let Err(e) = shared::publish(&vault) {
+                    log::warn!(target: "helios::node", "library publish: {e}");
+                }
+                if pace.busy_now() {
+                    continue;
+                }
                 // Its photos imported since the last round get their
                 // thumbnails, published before the exchange.
                 if let Some(cache) = thumbs.as_deref().and_then(Path::parent) {
@@ -902,11 +920,26 @@ pub fn watch<S: Store + Send + 'static>(
                     .map(|(id, _)| id)
                     .collect();
                 for id in ids {
+                    let now = std::time::Instant::now();
+                    let (idle, due) = quiet.get(&id).copied().unwrap_or((0, now));
+                    if due > now {
+                        continue;
+                    }
                     match ping(&vault, &id) {
                         Ok(answer) if answer["online"] == json!(true) => {
-                            if let Err(e) = shared::sync(&vault, &id, thumbs.as_deref()) {
-                                log::warn!(target: "helios::node", "library with node {id}: {e}");
-                            }
+                            let idle = match shared::sync(&vault, &id, thumbs.as_deref()) {
+                                Ok(synced)
+                                    if synced.received + synced.sent + synced.thumbs == 0 =>
+                                {
+                                    idle + 1
+                                }
+                                Ok(_) => 0,
+                                Err(e) => {
+                                    log::warn!(target: "helios::node", "library with node {id}: {e}");
+                                    idle + 1
+                                }
+                            };
+                            quiet.insert(id, (idle, now + pace.wait(idle).saturating_sub(every)));
                         }
                         Ok(_) => {}
                         Err(e) => log::warn!(target: "helios::node", "pinging node {id}: {e}"),
