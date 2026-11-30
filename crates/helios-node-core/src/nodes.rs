@@ -68,8 +68,14 @@ pub const LIBRARY: &str = "nodes.library";
 /// Exchanges the library documents with a known node now.
 pub const SYNC: &str = "nodes.sync";
 
+/// Another node, presenting this node's pairing token, says it is going
+/// away (stopping, its machine powering off): it is marked [`ASLEEP`].
+pub const GOODBYE: &str = "nodes.goodbye";
+
 /// The commands, in [`specs`]' order, without [`crate::enrol::IDS`].
-pub const IDS: &[&str] = &[ADD, LIST, REMOVE, PING, HELLO, PAIRING, JOIN, LIBRARY, SYNC];
+pub const IDS: &[&str] = &[
+    ADD, LIST, REMOVE, PING, HELLO, PAIRING, JOIN, LIBRARY, SYNC, GOODBYE,
+];
 
 /// The format of a known node's document.
 pub const FORMAT: u64 = 1;
@@ -156,6 +162,14 @@ pub fn specs() -> Vec<CommandSpec> {
             .read_only(),
         spec(SYNC, "Exchange the library documents with a known node now")
             .params(object(&[id()])),
+        spec(GOODBYE, "Hear that a paired node is going away").params(object(&[
+            token("this node's pairing token"),
+            (
+                "vault_id",
+                json!({ "type": "string", "minLength": 1, "description": "the vault id of the node going away" }),
+                true,
+            ),
+        ])),
     ]
     .into_iter()
     .chain(crate::enrol::specs())
@@ -241,6 +255,16 @@ pub fn run<S: Store>(vault: &Vault<S>, id: &str, params: &Value) -> Result<Value
                 "sent": synced.sent,
                 "thumbs": synced.thumbs,
             }))
+        }
+        GOODBYE => {
+            let identity = identity(vault)?;
+            if !same(
+                identity["pairing"].as_str().unwrap_or_default(),
+                text("token"),
+            ) {
+                return Err("this node is not paired with the token presented".into());
+            }
+            asleep(vault, text("vault_id"))
         }
         other if crate::enrol::IDS.contains(&other) => crate::enrol::run(vault, other, params),
         other => Err(format!("no command `{other}` here")),
@@ -336,10 +360,18 @@ fn add<S: Store>(
 }
 
 /// Pings known node `id`, recording what was found.
+///
+/// The vault is written only when what is known of the node changes (its
+/// state, reason or version) or its last sighting is older than
+/// [`SEEN_EVERY`]: a node pinging peers with nothing else to do writes
+/// nothing, so a machine that powers itself off when its disks are quiet
+/// can. A node that said it went to sleep ([`GOODBYE`]) and does not
+/// answer stays `asleep`, with no reason: not a fault.
 fn ping<S: Store>(vault: &Vault<S>, id: &str) -> Result<Value, String> {
     let Some(mut doc) = vault.known_node(id)? else {
         return Err(format!("no known node `{id}`"));
     };
+    let before = doc.clone();
     let (reach, pin) = reach_of(&doc)?;
     let token = vault.node_secret(id)?.unwrap_or_default();
     let started = Instant::now();
@@ -356,10 +388,11 @@ fn ping<S: Store>(vault: &Vault<S>, id: &str) -> Result<Value, String> {
     });
     let latency = started.elapsed();
     let mut answer = json!({ "id": id });
+    let now = now_ms();
     match found {
         Ok(hello) if hello["vault_id"] == doc["vault_id"] => {
             doc["state"] = json!("online");
-            doc["last_seen"] = json!(now_ms());
+            doc["last_seen"] = json!(now);
             doc["latency_ms"] = json!(latency.as_millis());
             doc["version"] = hello["version"].clone();
             if let Some(fields) = doc.as_object_mut() {
@@ -379,13 +412,21 @@ fn ping<S: Store>(vault: &Vault<S>, id: &str) -> Result<Value, String> {
             ));
             answer["vault_id"] = hello["vault_id"].clone();
         }
+        Err(Failed::Offline(_)) if doc["state"] == ASLEEP => {
+            link::registry().close(id);
+        }
         Err(failed) => {
             link::registry().close(id);
             doc["state"] = json!(failed.state());
             doc["reason"] = json!(failed.reason());
         }
     }
-    vault.set_known_node(id, Some(&doc))?;
+    if worth_writing(&before, &doc, now) {
+        vault.set_known_node(id, Some(&doc))?;
+    } else {
+        // The sighting answered is the one recorded, as `nodes.list` shows.
+        doc["last_seen"] = before["last_seen"].clone();
+    }
     shared::follow_link(
         vault,
         doc["vault_id"].as_str().unwrap_or_default(),
@@ -398,6 +439,111 @@ fn ping<S: Store>(vault: &Vault<S>, id: &str) -> Result<Value, String> {
         answer["reason"] = reason.clone();
     }
     Ok(answer)
+}
+
+/// How stale a known node's recorded last sighting may grow before a
+/// ping that changes nothing else writes it again.
+pub const SEEN_EVERY: Duration = Duration::from_hours(1);
+
+/// The state of a known node that said it was going away (its machine
+/// stopping or powering off): offline, and expected so.
+pub const ASLEEP: &str = "asleep";
+
+/// Whether a known node's document `after` must be written over `before`
+/// at `now`: something but its latency and last sighting changed, or the
+/// recorded sighting is older than [`SEEN_EVERY`].
+fn worth_writing(before: &Value, after: &Value, now: u64) -> bool {
+    let strip = |doc: &Value| {
+        let mut doc = doc.clone();
+        if let Some(fields) = doc.as_object_mut() {
+            fields.remove("latency_ms");
+            fields.remove("last_seen");
+        }
+        doc
+    };
+    if strip(before) != strip(after) {
+        return true;
+    }
+    if before["last_seen"] == after["last_seen"] {
+        return false;
+    }
+    let seen = before["last_seen"].as_u64().unwrap_or(0);
+    let every = u64::try_from(SEEN_EVERY.as_millis()).unwrap_or(u64::MAX);
+    now.saturating_sub(seen) >= every
+}
+
+/// Tells every known node this one last saw online that it is going away
+/// (`nodes.goodbye`, on its control channel): each marks it [`ASLEEP`], a
+/// normal state. They are told side by side, all within `within`; one
+/// that does not answer by then is left as it is.
+pub fn say_goodbye<S: Store>(vault: &Vault<S>, within: Duration) -> usize {
+    let Ok(own) = identity(vault) else { return 0 };
+    let vault_id = own["vault_id"].clone();
+    let nodes = vault.known_nodes().unwrap_or_default();
+    let (sent, told) = std::sync::mpsc::channel();
+    let mut asked = 0;
+    for (id, doc) in nodes {
+        if doc["state"] != "online" {
+            continue;
+        }
+        let Ok((reach, Ok(pin))) = reach_of(&doc) else {
+            continue;
+        };
+        let token = vault.node_secret(&id).ok().flatten().unwrap_or_default();
+        let (sent, vault_id) = (sent.clone(), vault_id.clone());
+        let spawned = std::thread::Builder::new()
+            .name("helios-node-goodbye".into())
+            .spawn(move || {
+                let peer = Peer {
+                    id: &id,
+                    reach: &reach,
+                    pin: pin.as_deref(),
+                };
+                let said = goodbye(&peer, &token, &vault_id);
+                link::registry().close(&id);
+                let _ = sent.send((id, said));
+            });
+        if spawned.is_ok() {
+            asked += 1;
+        }
+    }
+    drop(sent);
+    let deadline = Instant::now() + within;
+    let mut ok = 0;
+    for _ in 0..asked {
+        let left = deadline.saturating_duration_since(Instant::now());
+        match told.recv_timeout(left) {
+            Ok((_, Ok(()))) => ok += 1,
+            Ok((id, Err(failed))) => {
+                log::info!(target: "helios::node", "node {id} not told of the stop: {}", failed.reason());
+            }
+            Err(_) => {
+                log::info!(target: "helios::node", "a linked node not told of the stop within {} s", within.as_secs());
+                break;
+            }
+        }
+    }
+    ok
+}
+
+/// Marks the known node holding vault `vault_id` [`ASLEEP`]: what
+/// [`GOODBYE`] does on the node told.
+fn asleep<S: Store>(vault: &Vault<S>, vault_id: &str) -> Result<Value, String> {
+    let Some((id, mut doc)) = vault
+        .known_nodes()?
+        .into_iter()
+        .find(|(_, d)| !vault_id.is_empty() && d["vault_id"] == vault_id)
+    else {
+        // A node that pairs one way only is not known here: nothing to mark.
+        return Ok(json!({ "known": false }));
+    };
+    doc["state"] = json!(ASLEEP);
+    if let Some(fields) = doc.as_object_mut() {
+        fields.remove("reason");
+    }
+    vault.set_known_node(&id, Some(&doc))?;
+    shared::follow_link(vault, vault_id, false)?;
+    Ok(json!({ "known": true, "id": id }))
 }
 
 /// A copy a remote node made and verified.
@@ -507,14 +653,18 @@ pub(crate) fn link_up<S: Store>(vault: &Vault<S>, id: &str) -> Result<(), String
     let Some(mut doc) = vault.known_node(id)? else {
         return Ok(());
     };
+    let before = doc.clone();
     if doc["state"] != "online" {
         doc["state"] = json!("online");
         if let Some(fields) = doc.as_object_mut() {
             fields.remove("reason");
         }
     }
-    doc["last_seen"] = json!(now_ms());
-    vault.set_known_node(id, Some(&doc))?;
+    let now = now_ms();
+    doc["last_seen"] = json!(now);
+    if worth_writing(&before, &doc, now) {
+        vault.set_known_node(id, Some(&doc))?;
+    }
     shared::follow_link(vault, doc["vault_id"].as_str().unwrap_or_default(), true).map(drop)
 }
 
@@ -540,6 +690,7 @@ pub fn push<S: Store>(
     path: &Path,
     file: &Path,
 ) -> Result<Copy, String> {
+    let _transfer = objects::Transfer::begin();
     let hash = helios_library::import::hash_file(file)?;
     let (socket, token) = remote_of(vault, remote)?;
     let refused = |e: objects::Refused| {
@@ -625,6 +776,7 @@ pub fn fetch_with<S: Store>(
     part: &Path,
     progress: &mut dyn FnMut(u64),
 ) -> Result<u64, String> {
+    let _transfer = objects::Transfer::begin();
     let (socket, token) = remote_of(vault, remote)?;
     let mut to = std::fs::OpenOptions::new()
         .create(true)
@@ -769,6 +921,27 @@ fn hello(peer: &Peer<'_>, token: &str) -> Result<(Value, Option<String>), Failed
     Ok((answer["result"].clone(), opened.fingerprint))
 }
 
+/// Tells `peer` (`nodes.goodbye`, with its pairing `token`) that the node
+/// of vault `vault_id` is going away.
+fn goodbye(peer: &Peer<'_>, token: &str, vault_id: &Value) -> Result<(), Failed> {
+    let opened = link::registry()
+        .driver(peer.reach)
+        .and_then(|driver| driver.open(peer, Channel::Control))?;
+    let request = json!({
+        "jsonrpc": "2.0", "id": 1, "method": GOODBYE,
+        "params": { "token": token, "vault_id": vault_id,
+                    "_meta": { "origin": "remote:node" } },
+    });
+    let answer =
+        link::request(opened.stream, &request).map_err(|e| Failed::Offline(e.to_string()))?;
+    match answer.get("error") {
+        Some(error) => Err(Failed::Refused(
+            error["message"].as_str().unwrap_or("refused").to_string(),
+        )),
+        None => Ok(()),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -790,6 +963,7 @@ mod tests {
             json!({ "library_id": "lib" }),
             json!({}),
             json!({ "id": "node-1" }),
+            json!({ "token": "t", "vault_id": "v" }),
             json!({ "out": "/tmp/nas.enrol", "valid_s": 3600, "uses": 2 }),
             json!({ "token": "t", "library_id": "lib", "vault_id": "v" }),
             json!({ "node": "self", "on": true }),

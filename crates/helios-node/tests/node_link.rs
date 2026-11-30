@@ -117,6 +117,12 @@ impl Node {
 
     /// A node on vault `vault`.db, its batch endpoint at `name`.sock.
     fn start_vault(place: &Place, vault: &str, name: &str) -> Self {
+        Self::start_pinging(place, vault, name, "0")
+    }
+
+    /// A node on vault `vault`.db pinging its known nodes every `ping_s`
+    /// seconds (`0`: only when asked).
+    fn start_pinging(place: &Place, vault: &str, name: &str, ping_s: &str) -> Self {
         let dir = &place.0;
         let batch = dir.join(format!("{name}.sock"));
         let mut child = Command::new(env!("CARGO_BIN_EXE_helios-node"))
@@ -130,7 +136,7 @@ impl Node {
             .arg(&batch)
             .env("HELIOS_SSH", dir.join("ssh"))
             .env("FAKE_SSH_LOG", dir.join("ssh.log"))
-            .env("HELIOS_NODES_PING_S", "0")
+            .env("HELIOS_NODES_PING_S", ping_s)
             .env_remove("HELIOS_DEBUG_CONTROL")
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
@@ -162,6 +168,27 @@ impl Node {
     fn stop(mut self) {
         let _ = self.child.kill();
         let _ = self.child.wait();
+    }
+
+    /// Stops it by SIGTERM, as systemd or a poweroff does, and waits.
+    fn terminate(mut self) {
+        let killed = Command::new("kill")
+            .args(["-TERM", &self.child.id().to_string()])
+            .status()
+            .unwrap();
+        assert!(killed.success());
+        let end = std::time::Instant::now() + Duration::from_mins(1);
+        let status = loop {
+            if let Some(status) = self.child.try_wait().unwrap() {
+                break status;
+            }
+            assert!(
+                std::time::Instant::now() < end,
+                "no stop in 60 s after SIGTERM"
+            );
+            std::thread::sleep(Duration::from_millis(50));
+        };
+        assert!(status.success(), "{status}");
     }
 }
 
@@ -296,4 +323,68 @@ fn the_wrong_token_and_another_vault_are_refused() {
         "{ping}"
     );
     drop(other);
+}
+
+/// The vault's files as they stand: size and last change of each.
+fn files_of(vault: &Path) -> Vec<(PathBuf, u64, std::time::SystemTime)> {
+    ["", "-wal"]
+        .iter()
+        .filter_map(|suffix| {
+            let mut name = vault.as_os_str().to_owned();
+            name.push(suffix);
+            let path = PathBuf::from(name);
+            let meta = std::fs::metadata(&path).ok()?;
+            Some((path, meta.len(), meta.modified().ok()?))
+        })
+        .collect()
+}
+
+/// A NAS that powers itself off: stopped by SIGTERM, it tells the PC it
+/// goes away; the PC marks it asleep (no reason, not a fault), keeps it
+/// asleep while its pings do not reach it, writes nothing to its vault
+/// meanwhile, and sees it online again once it is back.
+#[test]
+fn a_node_stopped_by_sigterm_is_asleep_for_its_peer_which_writes_nothing_meanwhile() {
+    let place = Place::new_named("asleep");
+    let pc = Node::start_pinging(&place, "pc", "pc", "1");
+    let nas = Node::start(&place, "nas");
+    // Paired both ways: the NAS knows the PC it tells.
+    let pair = |from: &Node, to: &Node, name: &str| {
+        let token = to.call("nodes.pairing", json!({})).unwrap()["token"]
+            .as_str()
+            .unwrap()
+            .to_string();
+        from.call(
+            "nodes.add",
+            json!({ "name": name, "reach": reach(&to.batch), "token": token }),
+        )
+        .unwrap()["id"]
+            .as_str()
+            .unwrap()
+            .to_string()
+    };
+    let id = pair(&pc, &nas, "NAS");
+    pair(&nas, &pc, "PC");
+
+    nas.terminate();
+    let listed = pc.call("nodes.list", json!({})).unwrap();
+    assert_eq!(listed["nodes"][0]["state"], "asleep", "{listed}");
+    assert!(listed["nodes"][0].get("reason").is_none(), "{listed}");
+    let ping = pc.call("nodes.ping", json!({ "id": id })).unwrap();
+    assert_eq!(ping["state"], "asleep", "not lost: {ping}");
+    assert!(ping.get("reason").is_none(), "{ping}");
+
+    // Pinged every second, still asleep: nothing written, once the
+    // asleep mark reached the main file (a checkpoint about 5 s later),
+    // before the first health run (30 s after the start).
+    std::thread::sleep(Duration::from_secs(7));
+    let vault = place.0.join("pc.db");
+    let before = files_of(&vault);
+    assert!(!before.is_empty());
+    std::thread::sleep(Duration::from_secs(4));
+    assert_eq!(files_of(&vault), before, "an idle node writes nothing");
+
+    let _nas = Node::start(&place, "nas");
+    let ping = pc.call("nodes.ping", json!({ "id": id })).unwrap();
+    assert_eq!(ping["state"], "online", "{ping}");
 }

@@ -53,6 +53,7 @@ pub mod connect;
 pub mod folder_scan;
 pub mod logger;
 pub mod node_config;
+pub mod power;
 /// The calibration's commands (`helios_node_core::calibrate`).
 pub use helios_node_core::calibrate;
 /// Reads at scale through cursors (`helios_node_core::cursor`).

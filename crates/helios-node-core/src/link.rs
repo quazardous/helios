@@ -464,7 +464,7 @@ pub fn request(stream: Box<dyn Duplex>, request: &Value) -> io::Result<Value> {
 }
 
 /// Answers the control requests on `stream` that a linked node may ask:
-/// `nodes.hello` and `nodes.enrol` only, line by line until the stream
+/// `nodes.hello`, `nodes.goodbye` and `nodes.enrol` only, line by line until the stream
 /// ends. What a
 /// transport serving its own connections (TLS) runs on its control
 /// channel: the rest of the node's commands are never reached from
@@ -477,8 +477,15 @@ pub fn answer_control<S: helios_vault::Store>(
     while let Ok(request) = read_line(&mut io) {
         let id = request.get("id").cloned().unwrap_or(Value::Null);
         let method = request["method"].as_str().unwrap_or_default();
-        // `nodes.hello` and `nodes.enrol` only: a token is all they take.
-        let answer = if method == crate::nodes::HELLO || method == crate::enrol::ENROL {
+        // `nodes.hello`, `nodes.goodbye` and `nodes.enrol` only: a token
+        // is all they take.
+        let answer = if [
+            crate::nodes::HELLO,
+            crate::nodes::GOODBYE,
+            crate::enrol::ENROL,
+        ]
+        .contains(&method)
+        {
             match crate::nodes::run(vault, method, &request["params"]) {
                 Ok(result) => json!({ "jsonrpc": "2.0", "id": id, "result": result }),
                 Err(message) => json!({

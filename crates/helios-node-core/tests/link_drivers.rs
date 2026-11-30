@@ -248,6 +248,11 @@ fn suite(driver: Driver) {
     assert_eq!(size, content.len() as u64);
     assert_eq!(std::fs::read(&back).unwrap(), content);
 
+    // Stopping, the PC tells the NAS it goes away: the goodbye crosses
+    // the control channel (the NAS, paired one way, knows no PC to mark).
+    let told = nodes::say_goodbye(&pc, std::time::Duration::from_secs(5));
+    assert_eq!(told, 1, "{driver:?}: the NAS heard the goodbye");
+
     nodes::run(&pc, nodes::REMOVE, &json!({ "id": id })).unwrap();
 }
 
