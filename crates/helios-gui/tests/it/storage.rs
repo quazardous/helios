@@ -1,7 +1,7 @@
 //! The Storage page (the Settings app's Storage and Backup scopes) and
 //! offline photos, over a temporary vault and fake
 //! volumes: the page lists an online and an offline volume, and saves a
-//! new name and a role; a photo on an unplugged disk shows its "offline"
+//! new name and a role; a photo on an unplugged disk shows its unplugged-disk
 //! badge and says which disk to plug in; plugging it in clears the badge.
 //! With a backup strategy: the import window's strategy line, each photo's
 //! backup badge and the `backup:` filters, and a card short of its backups
@@ -318,10 +318,12 @@ fn an_offline_photo_shows_its_badge_and_plugging_its_disk_in_clears_it() {
     let badges = |h: &Harness<'_, Shell>| h.state().library().badges_of(&h.ctx, &photo);
     assert!(badges(&h).is_empty(), "present: no badge");
 
-    // Unplugged: the "offline" badge, its note, the plug-in message.
+    // Unplugged: the plugs badge named by its disk ("On Backup,
+    // unplugged", a symbol with that tooltip, not the word "offline"),
+    // its note, the plug-in message.
     let studio = world2.studio.clone();
     world2.plug(&mut h, &[&studio], FIRST + DAY);
-    assert_eq!(badges(&h), ["offline"]);
+    assert_eq!(badges(&h), ["On Backup, unplugged"]);
     let note = h
         .state()
         .library()
