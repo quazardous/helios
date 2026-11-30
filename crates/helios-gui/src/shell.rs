@@ -3766,6 +3766,8 @@ impl Shell {
                 "Library",
             ),
             Box::new(|a, _| {
+                // A mode no mode names is refused at once, not at the frame.
+                crate::library::explorer::mode_of(a)?;
                 Ok(Action::LibraryView(
                     crate::library::explorer::EXPLORER_COMMAND,
                     a.clone(),

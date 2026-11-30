@@ -4469,11 +4469,15 @@ fn the_explorer_mode_is_switched_by_its_command_an_unknown_one_refused() {
     let root = temp("explorer-command");
     let path = vault_file(&root);
     let (mut h, mut persist) = window(&root, &path);
-    let said = h
-        .state_mut()
-        .run("library.explorer", json!({}), Origin::User)
-        .unwrap();
-    assert_eq!(said["mode"], "folders");
+    // Run at the frame, as the shell's other window commands: queued, the
+    // mode shown unchanged without `mode` (what it answers is the unit
+    // test's, `the_explorer_command_switches_the_mode_says_it_…`).
+    run(&mut h, "library.explorer", json!({}));
+    settle(&mut h, &mut persist, 0.5);
+    assert_eq!(
+        h.state().library().explorer(),
+        helios_gui::library::explorer::Explorer::Folders
+    );
     run(&mut h, "library.explorer", json!({ "mode": "keywords" }));
     settle(&mut h, &mut persist, 1.0);
     assert_eq!(
@@ -4487,7 +4491,9 @@ fn the_explorer_mode_is_switched_by_its_command_an_unknown_one_refused() {
         json!({ "mode": "nowhere" }),
         Origin::User,
     );
+    // Refused at once, the mode unchanged even after the frame.
     assert!(refused.is_err(), "{refused:?}");
+    settle(&mut h, &mut persist, 2.0);
     assert_eq!(
         h.state().library().explorer(),
         helios_gui::library::explorer::Explorer::Keywords

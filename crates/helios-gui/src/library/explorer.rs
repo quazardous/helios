@@ -86,19 +86,30 @@ pub fn explorer_command(
     library: &mut super::Library,
     args: &serde_json::Value,
 ) -> Result<serde_json::Value, String> {
-    if let Some(mode) = args.get("mode").filter(|v| !v.is_null()) {
-        let mode: Explorer = serde_json::from_value(mode.clone()).map_err(|_| {
-            format!(
-                "`mode`: {mode} is not one of {}",
-                Explorer::names().join(", ")
-            )
-        })?;
+    if let Some(mode) = mode_of(args)? {
         library.set_explorer(mode);
     }
     Ok(serde_json::json!({
         "mode": library.explorer(),
         "modes": Explorer::names(),
     }))
+}
+
+/// The mode [`EXPLORER_COMMAND`]'s `mode` names, none when it is not
+/// given.
+///
+/// # Errors
+/// `mode` names no mode.
+pub fn mode_of(args: &serde_json::Value) -> Result<Option<Explorer>, String> {
+    let Some(mode) = args.get("mode").filter(|v| !v.is_null()) else {
+        return Ok(None);
+    };
+    serde_json::from_value(mode.clone()).map(Some).map_err(|_| {
+        format!(
+            "`mode`: {mode} is not one of {}",
+            Explorer::names().join(", ")
+        )
+    })
 }
 
 /// A virtual folder dragged in the explorer (its path): another folder
