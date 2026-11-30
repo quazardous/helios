@@ -11,7 +11,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use egui_kittest::Harness;
-use egui_kittest::kittest::{By, Queryable as _};
+use egui_kittest::kittest::{By, NodeT as _, Queryable as _};
 use egui_pop::api::AppHandle;
 use egui_pop::api::admin::model::Manifest;
 use egui_pop::api::bus::bus_contract::Bus as ContractBus;
@@ -711,8 +711,9 @@ fn wizard(h: &mut H<'_>, id: &str, args: serde_json::Value) -> Result<serde_json
     out
 }
 
-/// The nodes the library knows are listed with their state in words and
-/// tone (online; offline since a day) and their listen role.
+/// The nodes the library knows are listed with their state as an icon
+/// named by its words (online; offline since a day) and their listen
+/// role.
 #[test]
 fn the_nodes_list_says_each_state_and_role() {
     let (world, mut h) = World::new("nodes-list", vec2(1600.0, 900.0));
@@ -743,12 +744,22 @@ fn the_nodes_list_says_each_state_and_role() {
         h.query_by_label("NAS").is_some() && h.query_by_label("Attic").is_some()
     });
     settle_reads(&mut h);
-    assert!(h.query_by_label("Online").is_some(), "the NAS is online");
+    // The state column is an icon cell named by its words: an image for
+    // screen readers and agents, its words the tooltip.
+    let online = h.query_by_label("Online").expect("the NAS is online");
+    assert_eq!(
+        online.accesskit_node().role(),
+        egui::accesskit::Role::Image,
+        "the NAS's state is an icon"
+    );
     assert!(h.query_by_label("Listens").is_some(), "the NAS listens");
-    assert!(
-        h.query_by_label_contains("Offline since 1970-01-1")
-            .is_some(),
-        "the attic is offline since its last day seen"
+    let offline = h
+        .query_by_label_contains("Offline since 1970-01-1")
+        .expect("the attic is offline since its last day seen");
+    assert_eq!(
+        offline.accesskit_node().role(),
+        egui::accesskit::Role::Image,
+        "the attic's state is an icon"
     );
     assert!(h.query_by_label("Add a node…").is_some());
 }

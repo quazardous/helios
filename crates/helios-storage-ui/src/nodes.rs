@@ -21,6 +21,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
 
+use egui_pop::api::admin::model::{CellText, IconCell, Tone};
 use helios_core::Message;
 use helios_shell::commands::CommandSpec;
 use serde_json::{Value, json};
@@ -146,27 +147,49 @@ pub fn read_enrolment(path: &Path) -> Result<Enrolment, Message> {
 
 /// A known node's row: `id`, `name`, `reach`, `state` (as `nodes.list`
 /// keeps it), `online`, `stateText` (online, or offline since a day, or
-/// asleep), `tone` (`success` online, none otherwise), `listen` and
+/// asleep, or refused, or not reached yet), `stateIcon` (the state as an
+/// icon cell: its icon, tone and `stateText` as its tip), `tone` (`success` online, none otherwise), `listen` and
 /// `listenText`.
 pub fn node_row(t: &dyn Fn(Message) -> String, node: &Value) -> Value {
     let id = node["id"].as_str().unwrap_or_default();
     let state = node["state"].as_str().unwrap_or("offline");
     let online = state == "online";
     let since = node["last_seen"].as_u64().map(|ms| day_of(ms / 1000));
-    let state_text = match (state, since) {
-        ("online", _) => t(Message::new("gui-nodes-online", "Online")),
-        ("asleep", Some(day)) => {
-            t(Message::new("gui-nodes-asleep", "Asleep since { $day }").with("day", day))
-        }
-        ("refused", _) => t(Message::new(
-            "gui-nodes-refused",
-            "Refused the link: it may have been set up again",
-        )),
-        (_, Some(day)) => {
-            t(Message::new("gui-nodes-offline", "Offline since { $day }").with("day", day))
-        }
-        (_, None) => t(Message::new("gui-nodes-never", "Not reached yet")),
+    // The state's icon and tone, its words the icon's tooltip and
+    // accessible name: the same branch picks all three.
+    let (icon, tone, state_text) = match (state, since) {
+        ("online", _) => (
+            "phosphor:cloud-check",
+            Tone::Success,
+            t(Message::new("gui-nodes-online", "Online")),
+        ),
+        ("asleep", Some(day)) => (
+            "phosphor:moon",
+            Tone::Muted,
+            t(Message::new("gui-nodes-asleep", "Asleep since { $day }").with("day", day)),
+        ),
+        ("refused", _) => (
+            "phosphor:prohibit",
+            Tone::Danger,
+            t(Message::new(
+                "gui-nodes-refused",
+                "Refused the link: it may have been set up again",
+            )),
+        ),
+        (_, Some(day)) => (
+            "phosphor:cloud-slash",
+            Tone::Muted,
+            t(Message::new("gui-nodes-offline", "Offline since { $day }").with("day", day)),
+        ),
+        (_, None) => (
+            "phosphor:hourglass",
+            Tone::Muted,
+            t(Message::new("gui-nodes-never", "Not reached yet")),
+        ),
     };
+    let state_icon = IconCell::new(icon)
+        .tone(tone)
+        .tip(CellText::plain(&state_text));
     let listen = node["listen"] == true;
     json!({
         "id": id,
@@ -175,6 +198,7 @@ pub fn node_row(t: &dyn Fn(Message) -> String, node: &Value) -> Value {
         "state": state,
         "online": online,
         "stateText": state_text,
+        "stateIcon": serde_json::to_value(state_icon).unwrap_or_default(),
         "tone": if online { json!("success") } else { Value::Null },
         "listen": listen,
         "listenText": if listen {
@@ -423,5 +447,35 @@ mod tests {
             "{off}"
         );
         assert_eq!(off["tone"], Value::Null);
+        // The state as an icon cell, its tip the same words.
+        assert_eq!(on["stateIcon"]["icon"], "phosphor:cloud-check");
+        assert_eq!(on["stateIcon"]["tone"], "success");
+        assert_eq!(on["stateIcon"]["tip"], "Online");
+        assert_eq!(off["stateIcon"]["icon"], "phosphor:cloud-slash");
+        assert_eq!(off["stateIcon"]["tone"], "muted");
+        assert_eq!(off["stateIcon"]["tip"], off["stateText"]);
+        let icon = |state: &str, seen: Value| {
+            node_row(
+                &english,
+                &json!({ "id": "n", "state": state, "last_seen": seen }),
+            )["stateIcon"]
+                .clone()
+        };
+        let asleep = icon("asleep", json!(86_400_000u64));
+        assert_eq!(
+            (asleep["icon"].as_str(), asleep["tone"].as_str()),
+            (Some("phosphor:moon"), Some("muted"))
+        );
+        let refused = icon("refused", Value::Null);
+        assert_eq!(
+            (refused["icon"].as_str(), refused["tone"].as_str()),
+            (Some("phosphor:prohibit"), Some("danger"))
+        );
+        let never = icon("offline", Value::Null);
+        assert_eq!(
+            (never["icon"].as_str(), never["tone"].as_str()),
+            (Some("phosphor:hourglass"), Some("muted"))
+        );
+        assert_eq!(never["tip"], "Not reached yet");
     }
 }
