@@ -1119,7 +1119,6 @@ gui-library-badge-crushed 1152f6fb562980fa
 gui-library-badge-edited 67abc6720572760e
 gui-library-badge-missing 5821c2953f0639df
 gui-library-badge-no-backup 2b3f93f60c5b31be
-gui-library-badge-offline 01064de9e41d67ce
 gui-library-badge-quick d3602fbd519917ca
 gui-library-badge-soft a3be16c56c2993f9
 gui-library-badge-versions e6e739b5295225ba
@@ -1145,6 +1144,7 @@ gui-library-cull-soft 77664a4fb499c495
 gui-library-cull-unmeasured cc20513cabdb8620
 gui-library-culling-strip 28da21ad10a6a95f
 gui-library-delete-rejected fea035c0029f3686
+gui-library-disk-unplugged 5747caed22422d36
 gui-library-drop-add bc4b76c3fcf7a86e
 gui-library-drop-move 9c13188c91346e2b
 gui-library-drop-set ec3d777987cd5744
@@ -1230,6 +1230,7 @@ gui-library-meta-title-tip a0e758dce2ab07d0
 gui-library-metadata 230b8e9c18c42446
 gui-library-missing-note 02e4f67d1be418c9
 gui-library-no-cursor 581a49943aeb231e
+gui-library-node-offline-since 19e733be7a816e36
 gui-library-none d2ff532108cdfbd6
 gui-library-not-duplicated 9a03a5f17f940d90
 gui-library-not-removed 6b58bff8c497ba91

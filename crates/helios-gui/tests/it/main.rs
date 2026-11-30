@@ -12,6 +12,7 @@
 //! One module alone: `--test it -E 'test(/^library_filter::/)'`; the box's
 //! `test=library_filter` maps to it (tools/bench/Benchfile).
 
+mod absence_symbols;
 mod accounts;
 mod activity_focus;
 mod area_kinds;

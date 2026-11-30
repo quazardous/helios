@@ -71,7 +71,7 @@ use crate::Shell;
 
 mod fixtures;
 use crate::dialogs::Level;
-use crate::library::{Change, Entry};
+use crate::library::{Change, Entry, NodeNote};
 
 /// A search filter's answer: the photos it takes and the facet counts.
 type Searched = (Vec<String>, helios_vault::Facets);
@@ -730,6 +730,7 @@ type Files = Vec<(String, PathBuf)>;
 /// Every image of a cursor as the library shows it, window by window.
 fn read_cursor(reader: &Reader, cursor: u64, count: usize) -> Result<(Vec<Entry>, Files), String> {
     let changed = changed_outside(reader)?;
+    let nodes = known_nodes(reader);
     let mut entries = Vec::with_capacity(count);
     let mut files = Vec::with_capacity(count);
     for offset in (0..count).step_by(PAGE) {
@@ -739,7 +740,7 @@ fn read_cursor(reader: &Reader, cursor: u64, count: usize) -> Result<(Vec<Entry>
                     "fields": SHOWN, "locations": true }),
         )?;
         for row in window["rows"].as_array().into_iter().flatten() {
-            let (entry, path) = entry_of(row_of(row)?, &changed);
+            let (entry, path) = entry_of(row_of(row)?, &changed, &nodes);
             if let Some(path) = path {
                 files.push((entry.id.clone(), path));
             }
@@ -780,6 +781,44 @@ fn changed_outside(reader: &Reader) -> Result<HashMap<String, u64>, String> {
         .collect())
 }
 
+/// The other nodes this one knows, by vault id: their name and when
+/// each was last reached (`nodes.list`, once per read). None when the
+/// node answers no list (a node with no vault): offline photos then name
+/// a disk.
+fn known_nodes(reader: &Reader) -> HashMap<String, NodeNote> {
+    let Ok(listed) = reader.read("nodes.list", json!({})) else {
+        return HashMap::new();
+    };
+    listed["nodes"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|n| {
+            let vault_id = n["vault_id"].as_str()?.to_string();
+            let name = n["name"]
+                .as_str()
+                .or_else(|| n["id"].as_str())
+                .unwrap_or(&vault_id)
+                .to_string();
+            let last_seen = n["last_seen"].as_u64();
+            Some((vault_id, NodeNote { name, last_seen }))
+        })
+        .collect()
+}
+
+/// The node vault id an offline copy is on, when it is on another node
+/// (its place `helios-node:<vault id>/…`, or the support `node:<vault
+/// id>` a copy with no volume names), not on a disk of this one.
+fn node_of_copy(location: &Location) -> Option<String> {
+    helios_node_core::shared::node_of(&location.path).or_else(|| {
+        location
+            .volume
+            .as_ref()
+            .and_then(|v| v.as_str().strip_prefix("node:"))
+            .map(str::to_string)
+    })
+}
+
 /// A row of a window (or of `library.fields.get`) read with its
 /// locations.
 fn row_of(row: &Value) -> Result<LibraryRow, String> {
@@ -814,21 +853,34 @@ fn row_of(row: &Value) -> Result<LibraryRow, String> {
 /// An image as the library shows it, and where it can be read: its first
 /// present copy, the node listing them in read order (the library's copy
 /// before a card's file, `helios_vault::ReadOrder`).
-fn entry_of(row: LibraryRow, changed: &HashMap<String, u64>) -> (Entry, Option<PathBuf>) {
+fn entry_of(
+    row: LibraryRow,
+    changed: &HashMap<String, u64>,
+    nodes: &HashMap<String, NodeNote>,
+) -> (Entry, Option<PathBuf>) {
     let presence = Presence::of(&row.locations);
-    // The volume to plug in, for an image with no copy at hand.
-    let offline_on = row
+    let offline = row
         .locations
         .iter()
-        .find(|l| l.presence == Presence::Offline)
+        .find(|l| l.presence == Presence::Offline);
+    // The volume to plug in, for an image with no copy at hand.
+    let offline_on = offline
         .and_then(|l| l.volume.as_ref())
         .map(|v| v.as_str().to_string());
+    // Or the node to reach, when that copy is on another node.
+    let offline_node = offline.and_then(node_of_copy).map(|id| {
+        nodes.get(&id).cloned().unwrap_or(NodeNote {
+            name: id,
+            last_seen: None,
+        })
+    });
     let present = row.locations.into_iter().find(Location::present);
     let id = row.id.hex();
     let mut entry = Entry {
         id: id.clone(),
         presence,
         offline_on,
+        offline_node,
         changed_outside: changed.get(&id).copied(),
         name: present
             .as_ref()
@@ -939,6 +991,7 @@ fn refresh(
             .cloned(),
     );
     let changed = changed_outside(reader)?;
+    let nodes = known_nodes(reader);
     let mut read = Vec::with_capacity(wanted.len());
     for ids in wanted.chunks(PAGE) {
         let rows = reader.read(
@@ -946,7 +999,7 @@ fn refresh(
             json!({ "images": ids, "fields": SHOWN, "locations": true }),
         )?;
         for row in rows["rows"].as_array().into_iter().flatten() {
-            let (entry, path) = entry_of(row_of(row)?, &changed);
+            let (entry, path) = entry_of(row_of(row)?, &changed, &nodes);
             match &path {
                 Some(path) => shown.files.insert(entry.id.clone(), path.clone()),
                 None => shown.files.remove(&entry.id),
