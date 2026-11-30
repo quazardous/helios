@@ -695,6 +695,15 @@ fn the_shell_runs_the_value_commands_with_their_origin() {
 /// at the point for a few frames, as `egui_stack` keeps a target it found for
 /// a moment before it takes the next one, then dropped.
 fn drag_tab(h: &mut egui_kittest::Harness<'_, Shell>, panel: &str, to: egui::Pos2) {
+    hold_tab(h, panel, to);
+    h.drop_at(to);
+    h.run();
+    h.run();
+}
+
+/// As [`drag_tab`], the button still held at the point: what the window
+/// shows before the tab is let go.
+fn hold_tab(h: &mut egui_kittest::Harness<'_, Shell>, panel: &str, to: egui::Pos2) {
     let body = h.state().target_rect(panel).unwrap();
     let from = egui::pos2(body.left() + 24.0, body.top() - 12.0);
     h.hover_at(from);
@@ -708,9 +717,6 @@ fn drag_tab(h: &mut egui_kittest::Harness<'_, Shell>, panel: &str, to: egui::Pos
     for _ in 0..4 {
         h.step();
     }
-    h.drop_at(to);
-    h.run();
-    h.run();
 }
 
 fn area_of(shell: &Shell, panel: &str) -> Option<Area> {
@@ -733,6 +739,49 @@ fn a_tab_dragged_to_another_area_moves_there_and_stays_after_a_restart() {
     let saved = h.state().layout();
     let again = Shell::new(helios_panels(), Some(saved.clone()));
     assert_eq!(again.layout(), saved);
+}
+
+#[test]
+fn a_tab_dropped_onto_a_detached_window_joins_it() {
+    let mut h = headless::harness(Shell::new(helios_panels(), None), vec2(1280.0, 800.0));
+    h.run();
+    h.state_mut()
+        .run("helios.log.detach", json!(null), Origin::User)
+        .unwrap();
+    h.run();
+    // Headless, the detached window is embedded in the main one: the
+    // drag from the vault's tab reaches it.
+    let to = h.state().target_rect("helios.log").unwrap().center();
+    hold_tab(&mut h, "helios.vault", to);
+    let app = h.state().app().handle().clone();
+    let over = app
+        .window_drop()
+        .expect("the detached window shows its drop zone");
+    assert_eq!(
+        (over.panel.clone(), over.window.clone()),
+        (id("helios.vault"), id("helios.log"))
+    );
+    assert!(over.refusal.is_none(), "{:?}", over.refusal);
+    assert!(
+        app.drop_hint().is_none(),
+        "the window shows it, not an area"
+    );
+    h.drop_at(to);
+    h.run();
+    h.run();
+    assert!(app.window_drop().is_none());
+    // The vault joins the log's window, in front, and leaves its area.
+    let layout = h.state().layout();
+    assert_eq!(area_of(h.state(), "helios.vault"), None);
+    let window = layout
+        .window_of(&id("helios.vault"))
+        .expect("in the window");
+    assert_eq!(window.panel, id("helios.log"));
+    assert_eq!(window.shown(), &id("helios.vault"));
+    assert_eq!(layout.auxiliary.len(), 1);
+    // A restart opens the window with both tabs.
+    let again = Shell::new(helios_panels(), Some(layout.clone()));
+    assert_eq!(again.layout(), layout);
 }
 
 #[test]
