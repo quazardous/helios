@@ -1943,7 +1943,11 @@ mod tests {
     /// before, two on the first support, the third on the next.
     #[test]
     fn a_folder_goes_whole_to_the_support_that_fits_it() {
-        let folder = || (1..=3).map(|b| photo_in(b, "2024/Japan")).collect::<Vec<_>>();
+        let folder = || {
+            (1..=3)
+                .map(|b| photo_in(b, "2024/Japan"))
+                .collect::<Vec<_>>()
+        };
         let plan = place(folder(), two_pools(25, 100));
         let at = placed(&plan);
         assert_eq!(at.len(), 3, "{plan:?}");
@@ -1989,12 +1993,19 @@ mod tests {
         let leaf: Vec<Photo> = (1..=3).map(|b| photo_in(b, "2024/c")).collect();
         let plan = place(leaf, two_pools(25, 25));
         assert_eq!(placed(&plan).len(), 3, "{plan:?}");
+        // `2024` holds only `c`: it splits by sub-folder, then `c` by photo.
         assert_eq!(
             plan.splits,
-            vec![Split {
-                folder: "2024/c".into(),
-                by: SplitBy::Photos
-            }]
+            vec![
+                Split {
+                    folder: "2024".into(),
+                    by: SplitBy::SubFolders
+                },
+                Split {
+                    folder: "2024/c".into(),
+                    by: SplitBy::Photos
+                },
+            ]
         );
     }
 

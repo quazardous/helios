@@ -513,8 +513,16 @@ fn temp_empties_by_whole_folders_unless_the_setting_is_off() {
     assert_eq!(folders.get(&waiting[0]), folders.get(&waiting[1]));
     assert!(folders.contains_key(&waiting[0]), "{folders:?}");
     // One of the two copied to the NAS by hand.
-    let one = backup::backup(&l.vault, &l.jobs, &plugged, &nas.id, &waiting[..1], 30, None)
-        .unwrap();
+    let one = backup::backup(
+        &l.vault,
+        &l.jobs,
+        &plugged,
+        &nas.id,
+        &waiting[..1],
+        30,
+        None,
+    )
+    .unwrap();
     assert_eq!(one.copied, 1, "{one:?}");
     let known = registry::merged(&l.vault, &plugged.0).unwrap();
     let together = Strategy {
