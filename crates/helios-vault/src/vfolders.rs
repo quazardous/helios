@@ -511,7 +511,7 @@ impl<S: Store> Vault<S> {
     /// Every link of a photo to a folder, read once: what backup
     /// placement groups photos by (`keep_folders_together`).
     pub fn vfolder_links(&self) -> Result<Vec<(FolderId, ImageId)>, String> {
-        self.read(|store| store.vfolder_links())
+        self.read(Store::vfolder_links)
     }
 
     /// The folders a photo is linked to, by id.
