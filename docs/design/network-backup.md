@@ -290,6 +290,10 @@ toward a "kept for viewing" level, never toward a rule's minimum or
 target: a photo with only low-res copies is viewable, not backed up.
 The low-res version is a durable file role of the photo,
 `rendition:low` (section 13, decision 6).
+What each of these means for a photo with several files (a RAW+JPEG
+pair), how degrading drops a JPEG twin, and how a pair is placed whole:
+[raw-jpeg-pairs.md](raw-jpeg-pairs.md), section 6 (analysis, not
+decided, 2026-11-30).
 
 ## 7. Disaster: a support or a node lost
 
