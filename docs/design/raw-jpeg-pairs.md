@@ -60,6 +60,8 @@ section 1 are now cited.
 | Health check `library.raw-jpeg-pairs`, offering to pair the pairs shown as two photos | built |
 | Pairing at every import (window, folder, node, automatic and rule imports), `Report::paired`; a file already a photo's file counts as known | built |
 | "Safe to format" asks `holds`: a card's JPEG of a paired photo counts as held, and is measured on its own copies | built |
+| Copy contents per level (`levels::Contents`: `full`, `raw_only`, `jpeg_only`; `low_res` waits for the rendition) in each rule, measured and placed per file (slice 6c) | built |
+| "Safe to format" judges each card file by its photo's rule and contents; a file not asked for is kept by its library copy (`Card::kept_single`) | built (a strategy without rules keeps its `copies` count) |
 | Import window: one entry per pair with an "R+J" chip; "Raw only" / "JPEG only" as a type filter of the window (not a profile option) | built |
 | `pairs` profile option (`one_photo`, `raw_only`, `jpeg_only`), "left by choice" | not built |
 | Library badge, `roles` fact, `has:jpeg`, files list (slice 4) | not built |
@@ -68,7 +70,7 @@ section 1 are now cited.
 | Export source `render` / `camera` (slice 8) | not built |
 | Files in the workflow envelope (slice 9) | not built (the envelope itself is pending) |
 
-Two gaps found in what is built, both for the backup:
+Gaps found in what is built (the first two fixed by slices 6a and 6b):
 
 - **The camera file falls to the default rule.**
   `helios_storage::strategy::photo_levels` measures every image of the
@@ -86,6 +88,15 @@ Two gaps found in what is built, both for the backup:
   off: the RAW can go to the library folder and its JPEG to temp.
   Pairing runs after the copy, so the photo is still one, but its files
   sit in two places. The fix is in section 6, under "Whole folders".
+- **Pairs renamed apart are never found by time (2026-11-30).** Rule 2
+  of section 4 (capture time within 0.5 s, same camera) needs both
+  files' EXIF time, but `helios_load::look` reads EXIF from raws only: a
+  JPEG's signals are dated by its file time (`taken_from: file`), so
+  `pairs::find` never matches it by moment, after the copy or before
+  placement. Placing renamed pairs whole first needs a JPEG/HEIF EXIF
+  reader (time, subseconds, maker, model); detection before placement
+  then reads only the files left unpaired by name, in folders holding
+  both sides.
 
 ## 1. What established applications do
 
@@ -640,6 +651,14 @@ Each slice is one PR, with its node command and its tests.
      for the asked files, together on one support. Tests: `full`,
      `raw_only`, `jpeg_only` on a pair, a JPEG-only and a RAW-only
      photo; a support short for the whole photo skipped.
+     *Built 2026-11-30:* `levels::Contents` and `LevelContents` in the
+     rule (`contents`, left out when `full` / `full`), `PhotoLevel::asked`
+     and `backup::Photo::asked`; a level that does not ask for a file is
+     met for it. A file whose only copy waits on temp is placed as if
+     asked, so it can leave temp. "Safe to format" (section 6.4) judges
+     each card file by its photo's rule, its contents included. The card's
+     wording for `kept_single` and the rule editor's contents choice
+     remain.
    - **6d, degrade by the JPEG twin** (with backup S4, after questions 6
      and 7): step (b) freeing camera copies down to the minimum's
      contents; the batch proposal for originals once the Decisions

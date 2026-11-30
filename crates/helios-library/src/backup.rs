@@ -246,6 +246,10 @@ pub struct Photo {
     pub photo: ImageId,
     pub size: u64,
     pub rule: levels::Rule,
+    /// Which levels of its rule ask for copies of this file (the rule's
+    /// contents, `docs/design/raw-jpeg-pairs.md`, section 6.1): a level
+    /// that does not ask for it places no copy of it.
+    pub asked: levels::Asked,
     pub copies: Vec<levels::Copy>,
     /// Whether a library copy is at hand to copy from.
     pub source: bool,
@@ -281,13 +285,10 @@ fn fits(file: &Photo, level: &[levels::Alternative], support: &Support) -> bool 
         })
 }
 
-/// The level a placement phase aims at: the minimum, else the target.
+/// The level a placement phase aims at for `p`: the minimum, else the
+/// target; empty (met) when that level's contents do not ask for it.
 fn level_of(p: &Photo, minimum: bool) -> &[levels::Alternative] {
-    if minimum {
-        &p.rule.minimum
-    } else {
-        &p.rule.target
-    }
+    p.rule.level_for(minimum, p.asked)
 }
 
 /// [`place`], then `relies(photo)` names, for each photo placed, the
@@ -389,7 +390,7 @@ fn place_all(
         let mut short = false;
         for &i in group {
             let photo = &photos[i];
-            if let Some(need) = levels::needs(&photo.rule.minimum, &photo.copies).first() {
+            if let Some(need) = levels::needs(level_of(photo, true), &photo.copies).first() {
                 short = true;
                 plan.shortfall.bytes += photo.size * u64::from(need.total());
             }
@@ -596,10 +597,18 @@ pub fn plan_across<S: Store>(
             };
             let waiting =
                 on_temp && crate::temp::is_waiting(&p.locations, &spool, root.as_deref(), volumes);
+            // A file whose only copy here waits on temp is placed as if
+            // asked: the temp copy is its original, and it leaves only
+            // once copied elsewhere.
+            let asked = levels::Asked {
+                minimum: p.asked.minimum || waiting,
+                target: p.asked.target,
+            };
             Photo {
                 id,
                 photo: p.photo,
                 size: p.size,
+                asked,
                 source: library_copy(&p.locations, root.as_deref(), &spool, volumes).is_some()
                     && !net.placed_elsewhere.contains(&id),
                 rule: rules[p.rule].clone(),
@@ -635,6 +644,9 @@ pub fn plan_across<S: Store>(
         })
         .collect();
     let mut plan = place_all(photos, targets, |photo| {
+        if !photo.asked.minimum {
+            return None;
+        }
         let near: Vec<levels::Copy> = photo
             .copies
             .iter()
@@ -685,6 +697,7 @@ pub fn plan_catalogue(
         photo: id,
         size,
         rule: strategy.catalogue_rule(),
+        asked: levels::Asked::ALL,
         copies: Vec::new(),
         source: true,
         waiting: false,
@@ -1449,7 +1462,9 @@ mod tests {
                     levels::Alternative::of(&[(Protected, 1)]),
                 ],
                 target: vec![levels::Alternative::of(&[(Normal, 1), (Protected, 1)])],
+                contents: levels::LevelContents::default(),
             },
+            asked: levels::Asked::ALL,
             copies: vec![levels::Copy::new("laptop-disk", Normal, false)],
             source: true,
             waiting: false,

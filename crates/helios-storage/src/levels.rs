@@ -56,6 +56,93 @@ impl Alternative {
 /// A level: its alternatives, read as OR.
 pub type Level = Vec<Alternative>;
 
+/// Which of a photo's files a level's copies hold
+/// (`docs/design/raw-jpeg-pairs.md`, section 6.1): a RAW+JPEG pair is one
+/// photo with two files, and a level may ask for both or one of them.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Contents {
+    /// Every file of the photo.
+    #[default]
+    Full,
+    /// The master only (a pair's RAW, a one-file photo's only file).
+    RawOnly,
+    /// The camera file (a pair's JPEG or HEIF); a photo with none, its
+    /// master, its only original (decision 9 of the note).
+    JpegOnly,
+}
+
+/// A file's place in its photo, as [`Contents`] reads it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Member {
+    /// The photo's master; `camera`: the photo has a camera file too.
+    Master { camera: bool },
+    /// The photo's camera file (a pair's JPEG or HEIF).
+    Camera,
+    /// Another file of the photo (a variant, an attachment).
+    Other,
+}
+
+impl Contents {
+    /// Whether a level with these contents asks for copies of `member`.
+    pub fn asks(self, member: Member) -> bool {
+        match (self, member) {
+            (Self::Full, _)
+            | (Self::RawOnly, Member::Master { .. })
+            | (Self::JpegOnly, Member::Camera | Member::Master { camera: false }) => true,
+            (Self::RawOnly | Self::JpegOnly, _) => false,
+        }
+    }
+}
+
+/// A rule's contents, per level (decision 6 of the note): the minimum
+/// and the target each say which files they ask for, `full` / `full` by
+/// default.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LevelContents {
+    #[serde(default)]
+    pub minimum: Contents,
+    #[serde(default)]
+    pub target: Contents,
+}
+
+impl LevelContents {
+    /// Whether both levels ask for every file: the default, not written.
+    pub fn is_full(&self) -> bool {
+        *self == Self::default()
+    }
+
+    /// Which levels ask for copies of `member`.
+    pub fn asked(&self, member: Member) -> Asked {
+        Asked {
+            minimum: self.minimum.asks(member),
+            target: self.target.asks(member),
+        }
+    }
+}
+
+/// Which levels of its rule ask for copies of one file: a level that
+/// does not ask for it is met for that file whatever its copies.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Asked {
+    pub minimum: bool,
+    pub target: bool,
+}
+
+impl Asked {
+    /// Asked by both levels: every file under `full` / `full`.
+    pub const ALL: Self = Self {
+        minimum: true,
+        target: true,
+    };
+}
+
+impl Default for Asked {
+    fn default() -> Self {
+        Self::ALL
+    }
+}
+
 /// A backup rule: which photos (a Library query, empty for all), the
 /// level below which they are at risk and the level worked toward.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -66,6 +153,23 @@ pub struct Rule {
     pub query: String,
     pub minimum: Level,
     pub target: Level,
+    /// Which of a photo's files each level asks for; `full` / `full`
+    /// when not written.
+    #[serde(default, skip_serializing_if = "LevelContents::is_full")]
+    pub contents: LevelContents,
+}
+
+impl Rule {
+    /// The level `minimum` (else the target) as it applies to a file
+    /// `asked` for: empty, met by any copies, when that level does not
+    /// ask for the file.
+    pub fn level_for(&self, minimum: bool, asked: Asked) -> &[Alternative] {
+        match (minimum, asked.minimum, asked.target) {
+            (true, true, _) => &self.minimum,
+            (false, _, true) => &self.target,
+            _ => &[],
+        }
+    }
 }
 
 impl Rule {
@@ -139,6 +243,7 @@ pub fn catalogue_rule() -> Rule {
             (SupportClass::Protected, 1),
             (SupportClass::Normal, 1),
         ])],
+        contents: LevelContents::default(),
     }
 }
 
@@ -347,9 +452,16 @@ impl LevelState {
 /// A photo's state from its verified copies (the original included)
 /// against its rule.
 pub fn evaluate(rule: &Rule, copies: &[Copy]) -> LevelState {
-    if !meets(&rule.minimum, copies) {
+    evaluate_asked(rule, copies, Asked::ALL)
+}
+
+/// One file's state from its verified copies against its photo's rule,
+/// counting only the levels that ask for it (`asked`): a level that does
+/// not ask for the file is met for it.
+pub fn evaluate_asked(rule: &Rule, copies: &[Copy], asked: Asked) -> LevelState {
+    if asked.minimum && !meets(&rule.minimum, copies) {
         LevelState::BelowMinimum
-    } else if meets(&rule.target, copies) {
+    } else if !asked.target || meets(&rule.target, copies) {
         LevelState::AtTarget
     } else {
         LevelState::AtMinimum
@@ -400,6 +512,7 @@ mod tests {
                 Alternative::of(&[(Normal, 1), (Protected, 1)]),
                 Alternative::of(&[(Protected, 2)]),
             ],
+            contents: LevelContents::default(),
         }
     }
 
@@ -411,6 +524,7 @@ mod tests {
                 query: "rating:>=4".into(),
                 minimum: d.minimum.clone(),
                 target: vec![Alternative::of(&[(Normal, 2), (Protected, 1)])],
+                contents: LevelContents::default(),
             },
             Rule {
                 name: "Old".into(),
@@ -423,12 +537,14 @@ mod tests {
                     Alternative::of(&[(Protected, 1)]),
                     Alternative::of(&[(Normal, 2)]),
                 ],
+                contents: LevelContents::default(),
             },
             Rule {
                 name: "Rejected".into(),
                 query: "flag:reject".into(),
                 minimum: vec![Alternative::of(&[(Normal, 1)])],
                 target: vec![Alternative::of(&[(Normal, 1)])],
+                contents: LevelContents::default(),
             },
             d,
         ]
@@ -484,6 +600,7 @@ mod tests {
             query: String::new(),
             minimum: vec![Alternative::of(&[(Normal, 2)]).off_site()],
             target: vec![Alternative::of(&[(Normal, 2)]).off_site()],
+            contents: LevelContents::default(),
         };
         assert_eq!(evaluate(&r, &[n("d1"), n("d2")]), LevelState::BelowMinimum);
         let far = Copy::new("far", Normal, true);
@@ -582,5 +699,86 @@ mod tests {
         );
         let back: Rule = serde_json::from_value(json).unwrap();
         assert_eq!(back, rule);
+    }
+
+    /// Which files each contents asks for (`docs/design/raw-jpeg-pairs.md`,
+    /// section 6.1): `raw_only` the master, `jpeg_only` the camera file or,
+    /// for a photo without one, its master (its only original).
+    #[test]
+    fn contents_ask_for_the_files_of_a_photo_by_role() {
+        let pair_raw = Member::Master { camera: true };
+        let lone = Member::Master { camera: false };
+        let table = [
+            (Contents::Full, [true, true, true, true]),
+            (Contents::RawOnly, [true, false, true, false]),
+            (Contents::JpegOnly, [false, true, true, false]),
+        ];
+        for (contents, want) in table {
+            let got = [pair_raw, Member::Camera, lone, Member::Other].map(|m| contents.asks(m));
+            assert_eq!(got, want, "{contents:?}");
+        }
+        let per_level = LevelContents {
+            minimum: Contents::RawOnly,
+            target: Contents::Full,
+        };
+        assert_eq!(
+            per_level.asked(Member::Camera),
+            Asked {
+                minimum: false,
+                target: true
+            }
+        );
+        assert_eq!(per_level.asked(pair_raw), Asked::ALL);
+    }
+
+    /// A level that does not ask for a file is met for it: a JPEG under
+    /// `raw_only` / `full` with no copy is at its minimum, and with no
+    /// level asking for it, at its target.
+    #[test]
+    fn a_file_is_measured_only_by_the_levels_that_ask_for_it() {
+        let rule = default_rule();
+        let none: Vec<Copy> = Vec::new();
+        assert_eq!(evaluate(&rule, &none), LevelState::BelowMinimum);
+        let target_only = Asked {
+            minimum: false,
+            target: true,
+        };
+        assert_eq!(
+            evaluate_asked(&rule, &none, target_only),
+            LevelState::AtMinimum
+        );
+        let neither = Asked {
+            minimum: false,
+            target: false,
+        };
+        assert_eq!(evaluate_asked(&rule, &none, neither), LevelState::AtTarget);
+        assert!(rule.level_for(true, target_only).is_empty());
+        assert_eq!(rule.level_for(false, target_only), rule.target.as_slice());
+        assert!(needs(rule.level_for(true, neither), &none).is_empty());
+    }
+
+    /// Contents are written per level, and left out when `full` / `full`:
+    /// a strategy kept before them reads as `full`.
+    #[test]
+    fn contents_read_and_write_per_level() {
+        let full = serde_json::to_value(default_rule()).unwrap();
+        assert!(full.get("contents").is_none(), "{full}");
+        let rule = Rule {
+            contents: LevelContents {
+                minimum: Contents::RawOnly,
+                target: Contents::Full,
+            },
+            ..default_rule()
+        };
+        let json = serde_json::to_value(&rule).unwrap();
+        assert_eq!(
+            json["contents"],
+            serde_json::json!({ "minimum": "raw_only", "target": "full" })
+        );
+        let back: Rule = serde_json::from_value(json).unwrap();
+        assert_eq!(back, rule);
+        let partial: LevelContents =
+            serde_json::from_value(serde_json::json!({ "minimum": "jpeg_only" })).unwrap();
+        assert_eq!(partial.target, Contents::Full);
     }
 }

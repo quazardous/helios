@@ -595,6 +595,7 @@ fn default_rule() -> levels::Rule {
             levels::Alternative::of(&[(Normal, 1), (Protected, 1)]),
             levels::Alternative::of(&[(Protected, 2)]),
         ],
+        contents: levels::LevelContents::default(),
     }
 }
 
@@ -757,6 +758,7 @@ fn below_minimum_photos_are_placed_before_any_goes_toward_its_target() {
         query: "rating:>=4".into(),
         minimum: default_rule().minimum,
         target: vec![levels::Alternative::of(&[(Normal, 3)])],
+        contents: levels::LevelContents::default(),
     };
     rules_strategy(
         &w,
@@ -792,6 +794,15 @@ fn below_minimum_photos_are_placed_before_any_goes_toward_its_target() {
 /// least) ahead of a default rule asking for the original only. The
 /// pair's raw, its JPEG and the lone JPEG.
 fn pair_world(name: &str, extra: &[Volume]) -> (World, [ImageId; 3]) {
+    pair_world_with(name, extra, levels::LevelContents::default())
+}
+
+/// [`pair_world`], its favourites rule asking for `contents`.
+fn pair_world_with(
+    name: &str,
+    extra: &[Volume],
+    contents: levels::LevelContents,
+) -> (World, [ImageId; 3]) {
     use helios_storage::SupportClass::Normal;
     let w = world(name, 0);
     let roll = w.p.join("roll");
@@ -846,12 +857,14 @@ fn pair_world(name: &str, extra: &[Volume]) -> (World, [ImageId; 3]) {
         query: "rating:>=4".into(),
         minimum: vec![levels::Alternative::of(&[(Normal, 2)])],
         target: vec![levels::Alternative::of(&[(Normal, 2)])],
+        contents,
     };
     let original = levels::Rule {
         name: "Default".into(),
         query: String::new(),
         minimum: vec![levels::Alternative::of(&[(Normal, 1)])],
         target: vec![levels::Alternative::of(&[(Normal, 1)])],
+        contents: levels::LevelContents::default(),
     };
     rules_strategy(&w, vec![favourites, original], extra);
     (w, ids)
@@ -950,4 +963,159 @@ fn backup_placement_puts_a_pair_s_files_on_one_support() {
     assert_eq!(on(&jpeg), ["uuid:b"], "{plan:?}");
     assert_eq!(on(&lone), ["uuid:a"], "{plan:?}");
     assert_eq!(plan.shortfall, backup::Shortfall::default());
+}
+
+/// The library folder of [`pair_world`], and its import's files as a
+/// card would list them, each with its image.
+fn pair_card(w: &World) -> (PathBuf, Vec<(PathBuf, Option<ImageId>)>) {
+    // Every file the vault knows: the Library's photos and their files.
+    let mut known: Vec<ImageId> = Vec::new();
+    for image in w.vault.images().unwrap() {
+        known.extend(w.vault.files(&image.id).unwrap().iter().map(|f| f.image));
+        known.push(image.id);
+    }
+    known.dedup();
+    let roll = w.p.join("roll");
+    let files = ["IMG_1.NEF", "IMG_1.JPG", "IMG_2.JPG"]
+        .iter()
+        .map(|name| {
+            let id = known.iter().copied().find(|id| {
+                w.vault
+                    .locations(id)
+                    .unwrap()
+                    .iter()
+                    .any(|l| l.path.ends_with(name))
+            });
+            (roll.join(name), id)
+        })
+        .collect();
+    (w.p.join("libdisk/Library"), files)
+}
+
+fn card_of(w: &World) -> helios_library::import::Card {
+    let (root, files) = pair_card(w);
+    helios_library::import::card_safety(&w.vault, &root, &w.p.join("roll"), "CARD", files).unwrap()
+}
+
+/// Copy contents per level (`docs/design/raw-jpeg-pairs.md`, section
+/// 6.1): a favourites rule whose minimum asks for the raw only and whose
+/// target asks for every file. The minimum places the pair's raw and the
+/// lone JPEG (a JPEG-only photo's master, its only original), never the
+/// pair's JPEG; the target then places the JPEG.
+#[test]
+fn a_minimum_of_raw_only_places_the_raw_and_the_target_the_jpeg() {
+    let contents = levels::LevelContents {
+        minimum: levels::Contents::RawOnly,
+        target: levels::Contents::Full,
+    };
+    let (w, [raw, jpeg, lone]) = pair_world_with("contents-raw-full", &[], contents);
+    let s = strategy::load(&w.vault, &Scope::Library).unwrap().unwrap();
+    let known = registry::merged(&w.vault, &w.plugged.volumes()).unwrap();
+    let levels = strategy::photo_levels(&w.vault, &known, &s).unwrap();
+    assert!(!levels[&jpeg].asked.minimum && levels[&jpeg].asked.target);
+    assert_eq!(levels[&jpeg].state, levels::LevelState::AtMinimum);
+    let plan = backup::plan(&w.vault, &known, &s).unwrap();
+    let ids = |list: &[(helios_storage::VolumeId, Vec<ImageId>)]| -> Vec<ImageId> {
+        list.iter()
+            .flat_map(|(_, ids)| ids.iter().copied())
+            .collect()
+    };
+    let minimum = ids(&plan.minimum);
+    assert!(
+        minimum.contains(&raw) && minimum.contains(&lone),
+        "{plan:?}"
+    );
+    assert!(!minimum.contains(&jpeg), "{plan:?}");
+    assert_eq!(ids(&plan.target), [jpeg], "{plan:?}");
+}
+
+/// `raw_only` at both levels: the pair's JPEG gets no backup copy, its
+/// photo meets its rule through its raw, and the card is safe once the
+/// raw and the lone JPEG are backed up, the pair's JPEG kept by its
+/// library copy alone and counted apart (section 6.4).
+#[test]
+fn raw_only_leaves_the_jpeg_out_and_the_card_counts_it_kept_single() {
+    let contents = levels::LevelContents {
+        minimum: levels::Contents::RawOnly,
+        target: levels::Contents::RawOnly,
+    };
+    let (w, [raw, _jpeg, _lone]) = pair_world_with("contents-raw-only", &[], contents);
+    let before = card_of(&w);
+    assert!(!before.safe_to_format, "{before:?}");
+    assert_eq!((before.short, before.kept_single), (2, 1), "{before:?}");
+    let reports = backup::run(&w.vault, &w.jobs, &w.plugged, Trigger::ByHand, 500, None).unwrap();
+    assert_eq!(
+        reports[0].copied, 2,
+        "the raw and the lone JPEG: {reports:?}"
+    );
+    let counts = levels_now(&w);
+    assert_eq!(counts[0].at_target, 2, "{counts:?}");
+    let s = strategy::load(&w.vault, &Scope::Library).unwrap().unwrap();
+    let known = registry::known(&w.vault).unwrap();
+    assert_eq!(
+        strategy::photo_levels(&w.vault, &known, &s).unwrap()[&raw].state,
+        levels::LevelState::AtTarget
+    );
+    let after = card_of(&w);
+    assert!(after.safe_to_format, "{after:?}");
+    assert_eq!((after.short, after.kept_single), (0, 1), "{after:?}");
+}
+
+/// `jpeg_only`: the pair's JPEG and the lone JPEG are placed, never the
+/// pair's raw.
+#[test]
+fn jpeg_only_places_the_camera_file_and_a_jpeg_only_photo_s_master() {
+    let contents = levels::LevelContents {
+        minimum: levels::Contents::JpegOnly,
+        target: levels::Contents::JpegOnly,
+    };
+    let (w, [raw, jpeg, lone]) = pair_world_with("contents-jpeg-only", &[], contents);
+    let s = strategy::load(&w.vault, &Scope::Library).unwrap().unwrap();
+    let known = registry::merged(&w.vault, &w.plugged.volumes()).unwrap();
+    let plan = backup::plan(&w.vault, &known, &s).unwrap();
+    let minimum: Vec<ImageId> = plan
+        .minimum
+        .iter()
+        .flat_map(|(_, ids)| ids.iter().copied())
+        .collect();
+    assert!(
+        minimum.contains(&jpeg) && minimum.contains(&lone),
+        "{plan:?}"
+    );
+    assert!(!minimum.contains(&raw), "{plan:?}");
+    assert!(plan.target.is_empty(), "{plan:?}");
+}
+
+/// "Safe to format" judges a card's files by their photo's rule: under
+/// `full`, a pair whose JPEG lost its backup copy keeps the card unsafe,
+/// even though its raw meets the rule.
+#[test]
+fn a_card_is_safe_only_when_every_file_its_photo_s_rule_asks_for_is_copied() {
+    let (w, [_raw, jpeg, _lone]) = pair_world("contents-card-full", &[]);
+    backup::run(&w.vault, &w.jobs, &w.plugged, Trigger::ByHand, 500, None).unwrap();
+    let card = card_of(&w);
+    assert!(card.safe_to_format, "{card:?}");
+    assert_eq!(card.kept_single, 0);
+    let lost: Vec<_> = w
+        .vault
+        .locations(&jpeg)
+        .unwrap()
+        .into_iter()
+        .filter(|l| l.path.starts_with(w.p.join("A")))
+        .map(|l| {
+            (
+                jpeg,
+                l.path.clone(),
+                helios_vault::Location {
+                    presence: Presence::Missing,
+                    ..l
+                },
+            )
+        })
+        .collect();
+    assert_eq!(lost.len(), 1);
+    w.vault.update_locations(&lost).unwrap();
+    let card = card_of(&w);
+    assert!(!card.safe_to_format, "{card:?}");
+    assert_eq!(card.short, 1, "{card:?}");
 }

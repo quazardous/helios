@@ -365,6 +365,7 @@ pub fn card_of(v: &Value) -> Option<Card> {
             .unwrap_or(0),
         short: v["short"].as_u64().unwrap_or(0),
         waiting: v["waiting"].as_u64().unwrap_or(0),
+        kept_single: v["kept_single"].as_u64().unwrap_or(0),
         safe_to_format: v["safe_to_format"] == true,
         root: v["root"].as_str()?.into(),
         files,

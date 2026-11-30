@@ -22,7 +22,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
-use helios_vault::{ImageId, Location, Presence, Store, Vault};
+use helios_vault::{FileRole, ImageId, Location, Presence, Store, Vault};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
@@ -127,6 +127,7 @@ impl Strategy {
             query: String::new(),
             minimum: vec![alt.clone()],
             target: vec![alt],
+            contents: levels::LevelContents::default(),
         }]
     }
 
@@ -498,11 +499,51 @@ fn photo_of_files<S: Store>(
     vault: &Vault<S>,
     photos: &[ImageId],
 ) -> Result<BTreeMap<ImageId, ImageId>, String> {
+    Ok(photo_files(vault, photos)?
+        .into_iter()
+        .map(|(image, (photo, _))| (image, photo))
+        .collect())
+}
+
+/// [`photo_of_files`], each file with its role in its photo.
+fn photo_files<S: Store>(
+    vault: &Vault<S>,
+    photos: &[ImageId],
+) -> Result<BTreeMap<ImageId, (ImageId, FileRole)>, String> {
     Ok(vault
         .files_of(photos)?
         .into_iter()
-        .map(|row| (row.image, row.photo))
+        .map(|row| (row.image, (row.photo, row.role)))
         .collect())
+}
+
+/// Each file of `files` (from [`photo_files`]) and each master of
+/// `masters` as copy contents read it ([`levels::Member`]).
+fn members(
+    masters: impl IntoIterator<Item = ImageId>,
+    files: &BTreeMap<ImageId, (ImageId, FileRole)>,
+) -> BTreeMap<ImageId, levels::Member> {
+    let with_camera: BTreeSet<ImageId> = files
+        .values()
+        .filter(|(_, role)| *role == FileRole::Camera)
+        .map(|(photo, _)| *photo)
+        .collect();
+    let mut out: BTreeMap<ImageId, levels::Member> = masters
+        .into_iter()
+        .map(|id| {
+            let camera = with_camera.contains(&id);
+            (id, levels::Member::Master { camera })
+        })
+        .collect();
+    for (file, (_, role)) in files {
+        let member = match role {
+            FileRole::Master => levels::Member::Master { camera: false },
+            FileRole::Camera => levels::Member::Camera,
+            FileRole::Variant | FileRole::Attachment => levels::Member::Other,
+        };
+        out.insert(*file, member);
+    }
+    out
 }
 
 /// The locations of the Library photos' other files (a pair's camera
@@ -530,9 +571,13 @@ pub struct PhotoLevel {
     /// photo), the master's for a camera JPEG or another file.
     pub photo: ImageId,
     /// For a master, its photo's state: the lowest among the photo's
-    /// files (copies are counted per file, the lowest wins). For another
-    /// file, that file's own state.
+    /// files its rule's contents ask for (copies are counted per file,
+    /// the lowest wins). For another file, that file's own state. A file
+    /// no level asks for is at its target whatever its copies.
     pub state: levels::LevelState,
+    /// Which levels of its rule ask for copies of this file (the rule's
+    /// contents, `docs/design/raw-jpeg-pairs.md`, section 6.1).
+    pub asked: levels::Asked,
     /// Its copies as levels count them ([`level_copies`]).
     pub copies: Vec<levels::Copy>,
     /// Its size in bytes.
@@ -575,7 +620,12 @@ pub fn photo_levels<S: Store>(
     // The photos' other files, off the Library on their own: measured
     // too, each against its photo's rule.
     let ids: Vec<ImageId> = by_image.keys().copied().collect();
-    let photo_of = photo_of_files(vault, &ids)?;
+    let files = photo_files(vault, &ids)?;
+    let member = members(ids, &files);
+    let photo_of: BTreeMap<ImageId, ImageId> = files
+        .iter()
+        .map(|(file, (photo, _))| (*file, *photo))
+        .collect();
     for file in photo_of.keys() {
         let Some(image) = vault.image(file)? else {
             continue;
@@ -587,11 +637,15 @@ pub fn photo_levels<S: Store>(
         .map(|(id, (size, locations))| {
             let copies = level_copies(&locations, volumes, verified.get(&id));
             let rule = rule_of.get(&id).copied().unwrap_or(rules.len() - 1);
-            let state = levels::evaluate(&rules[rule], &copies);
+            let asked = member
+                .get(&id)
+                .map_or(levels::Asked::ALL, |m| rules[rule].contents.asked(*m));
+            let state = levels::evaluate_asked(&rules[rule], &copies, asked);
             let level = PhotoLevel {
                 rule,
                 photo: photo_of.get(&id).copied().unwrap_or(id),
                 state,
+                asked,
                 copies,
                 size,
                 locations,
