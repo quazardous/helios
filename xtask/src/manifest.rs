@@ -27,12 +27,21 @@
 //!   make the box's filter match nothing, so the job would pass empty.
 //! - `test-affected`, `test` and `--affected` are refused: a change tests
 //!   its own part; the whole suite is `next`'s CI.
+//! - A change that adds to a registry (a setting, a vault namespace, a
+//!   command, a bus point) runs that registry's guard test (`guards.rs`):
+//!   the check reads the diff from the base (`--base`, `origin/next` by
+//!   default) to `--head` (`HEAD` by default) and fails on a guard the jobs
+//!   do not run, printing the line to add. A wider job (the whole crate,
+//!   the whole target, a shorter filter) counts.
 
 use std::io::Read as _;
 use std::path::Path;
 use std::process::ExitCode;
 
-pub const USAGE: &str = "manifest check [FILE|-]  (a pull request body; - or nothing reads stdin)";
+pub const USAGE: &str = "manifest check [FILE|-] [--base REF] [--head REF]  (a pull request body; - or nothing reads stdin; the diff base..head, origin/next..HEAD by default, gives the registry guards it must run)";
+
+/// The base the diff a manifest is checked against starts from.
+pub const DEFAULT_BASE: &str = "origin/next";
 
 /// One job of a manifest.
 #[derive(Debug, PartialEq, Eq)]
@@ -167,13 +176,57 @@ fn job(item: &str, benchfile: &str) -> Result<Job, Vec<String>> {
     }
 }
 
-pub fn run(root: &Path, args: &[&str]) -> Option<ExitCode> {
-    let source = match args {
-        ["check"] | ["check", "-"] => None,
-        ["check", file] => Some(*file),
-        _ => return None,
+/// The diff of a change: `git diff base...head` (from their merge base),
+/// with no context lines.
+pub fn diff(root: &Path, base: &str, head: &str) -> Result<String, String> {
+    let out = std::process::Command::new("git")
+        .args(["diff", "-U0", "--no-color", &format!("{base}...{head}")])
+        .current_dir(root)
+        .output()
+        .map_err(|e| format!("cannot run git: {e}"))?;
+    if out.status.success() {
+        Ok(String::from_utf8_lossy(&out.stdout).into_owned())
+    } else {
+        Err(String::from_utf8_lossy(&out.stderr).trim().to_string())
+    }
+}
+
+/// The problems of a valid manifest's jobs against a change's diff: one
+/// per registry guard the change calls for and the jobs do not run.
+pub fn guard_problems(manifest: &Manifest, diff: &str) -> Vec<String> {
+    let jobs: &[Job] = match manifest {
+        Manifest::Jobs { jobs, .. } => jobs,
+        Manifest::Nothing { .. } => &[],
     };
-    let body = match source {
+    crate::guards::missing(jobs, diff)
+        .iter()
+        .map(|m| {
+            format!(
+                "the change adds {} ({}), so the manifest runs its registry guard; add:\n- {}",
+                m.what,
+                m.evidence,
+                crate::guards::line(&m.job)
+            )
+        })
+        .collect()
+}
+
+pub fn run(root: &Path, args: &[&str]) -> Option<ExitCode> {
+    let ["check", rest @ ..] = args else {
+        return None;
+    };
+    let (mut source, mut base, mut head) = (None, DEFAULT_BASE, "HEAD");
+    let mut it = rest.iter();
+    while let Some(a) = it.next() {
+        match *a {
+            "--base" => base = it.next()?,
+            "--head" => head = it.next()?,
+            "-" if source.is_none() => source = Some(None),
+            f if source.is_none() && !f.starts_with("--") => source = Some(Some(f)),
+            _ => return None,
+        }
+    }
+    let body = match source.flatten() {
         None => {
             let mut s = String::new();
             if std::io::stdin().read_to_string(&mut s).is_err() {
@@ -191,20 +244,36 @@ pub fn run(root: &Path, args: &[&str]) -> Option<ExitCode> {
         },
     };
     let benchfile = std::fs::read_to_string(root.join("tools/bench/Benchfile")).unwrap_or_default();
-    Some(match parse(&body, &benchfile) {
-        Ok(Manifest::Jobs { jobs, .. }) => {
-            println!("manifest OK: {} job(s)", jobs.len());
-            ExitCode::SUCCESS
-        }
-        Ok(Manifest::Nothing { why }) => {
-            println!("manifest OK: nothing to run ({why})");
-            ExitCode::SUCCESS
-        }
+    let manifest = match parse(&body, &benchfile) {
+        Ok(m) => m,
         Err(problems) => {
             for p in problems {
                 eprintln!("{p}");
             }
-            ExitCode::from(1)
+            return Some(ExitCode::from(1));
+        }
+    };
+    let guards = match diff(root, base, head) {
+        Ok(d) => guard_problems(&manifest, &d),
+        Err(e) => {
+            eprintln!("registry guards not checked: no diff {base}...{head}: {e}");
+            Vec::new()
+        }
+    };
+    if !guards.is_empty() {
+        for p in guards {
+            eprintln!("{p}");
+        }
+        return Some(ExitCode::from(1));
+    }
+    Some(match manifest {
+        Manifest::Jobs { jobs, .. } => {
+            println!("manifest OK: {} job(s)", jobs.len());
+            ExitCode::SUCCESS
+        }
+        Manifest::Nothing { why } => {
+            println!("manifest OK: nothing to run ({why})");
+            ExitCode::SUCCESS
         }
     })
 }
@@ -279,5 +348,27 @@ mod tests {
             panic!()
         };
         assert_eq!(jobs.len(), 1);
+    }
+
+    #[test]
+    fn a_manifest_missing_a_registry_guard_is_refused_with_the_line_to_add() {
+        let diff = "diff --git a/crates/helios-node/src/folder_scan.rs b/crates/helios-node/src/folder_scan.rs\n--- a/crates/helios-node/src/folder_scan.rs\n+++ b/crates/helios-node/src/folder_scan.rs\n@@ -1,0 +1 @@\n+pub const KNOWN: &str = \"library/scan/known\";\n";
+        let narrow = parse(
+            "Tests:\n- test-crate crate=helios-node test=lib filter=folder_scan\nCoverage: y\n",
+            BF,
+        )
+        .unwrap();
+        let problems = guard_problems(&narrow, diff);
+        assert_eq!(problems.len(), 1);
+        assert!(
+            problems[0].ends_with("add:\n- test-crate crate=helios-vault test=lib filter=scope"),
+            "{}",
+            problems[0]
+        );
+        let none = parse("Tests: none — a constant\n", BF).unwrap();
+        assert_eq!(guard_problems(&none, diff).len(), 1);
+        let whole = parse("Tests:\n- test-crate crate=helios-vault\nCoverage: y\n", BF).unwrap();
+        assert!(guard_problems(&whole, diff).is_empty());
+        assert!(guard_problems(&narrow, "").is_empty());
     }
 }

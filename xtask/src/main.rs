@@ -7,8 +7,9 @@
 //! - `gate <PR>…`: the tester's gate: pull requests merged on a temporary
 //!   branch from `next`, their manifests run on the box, `next` fast-forwarded
 //!   when green (see `gate.rs`).
-//! - `manifest check [FILE|-]`: the test manifest of a pull request into
-//!   `devel` (see `manifest.rs`).
+//! - `manifest check [FILE|-] [--base REF] [--head REF]`: the test manifest
+//!   of a pull request into `next`, and the registry guards its diff
+//!   against the base calls for (see `manifest.rs`, `guards.rs`).
 //! - `promote <SHA> [--run full|select] [--remote NAME]`: what `promote.yml`
 //!   runs once CI passed on a commit of `next`: a full run only, the release
 //!   of its fragments committed on top of it, then `main` (and `next`)
@@ -100,6 +101,7 @@ mod commits;
 mod delta;
 mod deps_worlds;
 mod gate;
+mod guards;
 mod hud_bench;
 mod i18n;
 mod install_dev;

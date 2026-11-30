@@ -5,7 +5,12 @@
 //! when every job passes.
 //!
 //! 1. Each pull request must target `next` and carry a valid manifest
-//!    (`manifest.rs`); one that does not is left out with its reason.
+//!    (`manifest.rs`), read against its own branch's Benchfile (a pull
+//!    request may add the job it asks for); one that does not is left out
+//!    with its reason. The `check` and `build-gui` a manifest lists are
+//!    dropped: the gate runs both anyway. A registry guard its diff from
+//!    `next` calls for and its manifest misses (`guards.rs`) is added to
+//!    its jobs, and the report says so.
 //!    One whose `pr-lint` checks on GitHub are not all green (a job
 //!    failed, or still runs) is left out, its red or pending jobs named
 //!    (`catalogue`, `linters`). Each taken pull request's own `check`
@@ -95,6 +100,9 @@ pub struct Plan {
     pub take: Vec<u64>,
     pub jobs: Vec<(u64, Vec<manifest::Job>)>,
     pub left_out: Vec<(u64, String)>,
+    /// What the gate changed in the manifests (a job dropped, a guard
+    /// added), for the report.
+    pub notes: Vec<String>,
 }
 
 impl Plan {
@@ -479,8 +487,28 @@ pub fn asks_report(run: &Run) -> Vec<String> {
         .collect()
 }
 
-/// The plan for `prs` (`benchfile` for the manifests' jobs).
+/// The plan for `prs`, each manifest read against one `benchfile`.
+#[cfg(test)]
 pub fn plan(prs: &[Pr], benchfile: &str) -> Plan {
+    plan_with(prs, |_| benchfile.to_string())
+}
+
+/// The jobs the gate runs itself on every batch: a manifest that lists
+/// them would run them twice. `check` on a crate is part of the gate's
+/// check of the whole workspace; another checkout (`src=egui-pop`) is not.
+pub fn run_by_the_gate(job: &manifest::Job) -> bool {
+    ["check", "build-gui"].contains(&job.name.as_str())
+        && job
+            .params
+            .iter()
+            .all(|(k, v)| (k == "crate" && job.name == "check") || (k == "src" && v == "helios"))
+}
+
+/// The plan for `prs`, each manifest read against the Benchfile
+/// `benchfile_for` gives for its pull request (its branch's, so a job the
+/// pull request adds is known). The `check` and `build-gui` jobs the gate
+/// runs itself are dropped ([`run_by_the_gate`]), with a note.
+pub fn plan_with(prs: &[Pr], benchfile_for: impl Fn(&Pr) -> String) -> Plan {
     let mut plan = Plan::default();
     for pr in prs {
         if pr.base != "next" {
@@ -488,18 +516,57 @@ pub fn plan(prs: &[Pr], benchfile: &str) -> Plan {
                 .push((pr.number, format!("targets `{}`, not `next`", pr.base)));
             continue;
         }
-        match manifest::parse(&pr.body, benchfile) {
+        match manifest::parse(&pr.body, &benchfile_for(pr)) {
             Err(problems) => plan
                 .left_out
                 .push((pr.number, format!("manifest: {}", problems.join("; ")))),
             Ok(Manifest::Nothing { .. }) => plan.take.push(pr.number),
-            Ok(Manifest::Jobs { jobs, .. }) => {
+            Ok(Manifest::Jobs { mut jobs, .. }) => {
                 plan.take.push(pr.number);
+                jobs.retain(|j| {
+                    let drop = run_by_the_gate(j);
+                    if drop {
+                        plan.notes.push(format!(
+                            "#{}: `{}` dropped, the gate runs it",
+                            pr.number,
+                            crate::guards::line(j)
+                        ));
+                    }
+                    !drop
+                });
                 plan.jobs.push((pr.number, jobs));
             }
         }
     }
     plan
+}
+
+/// Adds to each taken pull request's jobs the registry guards its diff
+/// (`diff_of`, `None` when unknown) calls for and its manifest misses
+/// (`guards.rs`), each with a note, so a narrow manifest cannot skip one.
+pub fn add_guards(plan: &mut Plan, diff_of: impl Fn(u64) -> Option<String>) {
+    for number in plan.take.clone() {
+        let Some(diff) = diff_of(number) else {
+            plan.notes
+                .push(format!("#{number}: registry guards not checked (no diff)"));
+            continue;
+        };
+        let i = if let Some(i) = plan.jobs.iter().position(|(n, _)| *n == number) {
+            i
+        } else {
+            plan.jobs.push((number, Vec::new()));
+            plan.jobs.len() - 1
+        };
+        for m in crate::guards::missing(&plan.jobs[i].1, &diff) {
+            plan.notes.push(format!(
+                "#{number}: added the registry guard `{}` (it adds {}: {})",
+                crate::guards::line(&m.job),
+                m.what,
+                m.evidence
+            ));
+            plan.jobs[i].1.push(m.job);
+        }
+    }
 }
 
 /// The box name of a batch's desktop build. It carries the batch, so two
@@ -712,7 +779,29 @@ fn gate(root: &Path, numbers: &[u64]) -> Result<String, String> {
     let mut report = String::new();
 
     let prs: Vec<Pr> = numbers.iter().map(|n| pr(*n)).collect::<Result<_, _>>()?;
-    let mut plan = plan(&prs, &benchfile);
+    // Each pull request's head, fetched once: its manifest is read against
+    // its own Benchfile, and its diff from next gives the registry guards.
+    let mut heads = std::collections::BTreeMap::new();
+    for p in &prs {
+        if git(&work, &["fetch", "-q", "origin", &p.branch]).is_ok()
+            && let Ok(sha) = git(&work, &["rev-parse", "FETCH_HEAD"])
+        {
+            heads.insert(p.number, sha);
+        }
+    }
+    let mut plan = plan_with(&prs, |p| {
+        heads
+            .get(&p.number)
+            .and_then(|sha| git(&work, &["show", &format!("{sha}:tools/bench/Benchfile")]).ok())
+            .unwrap_or_else(|| benchfile.clone())
+    });
+    add_guards(&mut plan, |n| {
+        let sha = heads.get(&n)?;
+        manifest::diff(&work, "origin/next", sha).ok()
+    });
+    for note in &plan.notes {
+        eprintln!("gate: {note}");
+    }
     // A red or pending `pr-lint` (the English catalogue, the linters) is
     // never merged: leave it out before the box spends a build on it.
     leave_out_red_pr_lint(&mut plan, gh_checks);
@@ -775,12 +864,18 @@ fn gate(root: &Path, numbers: &[u64]) -> Result<String, String> {
     // Merge the taken branches on the temporary branch.
     let mut merged = Vec::new();
     for p in prs.iter().filter(|p| plan.take.contains(&p.number)) {
-        git(&work, &["fetch", "-q", "origin", &p.branch])?;
+        let head = match heads.get(&p.number) {
+            Some(sha) => sha.clone(),
+            None => {
+                git(&work, &["fetch", "-q", "origin", &p.branch])?;
+                "FETCH_HEAD".to_string()
+            }
+        };
         let msg = format!(
             "Merge pull request #{} from {}\n\n{}",
             p.number, p.branch, p.title
         );
-        if let Err(e) = git(&work, &["merge", "-q", "--no-ff", "-m", &msg, "FETCH_HEAD"]) {
+        if let Err(e) = git(&work, &["merge", "-q", "--no-ff", "-m", &msg, &head]) {
             let _ = git(&work, &["merge", "--abort"]);
             plan.left_out
                 .push((p.number, format!("does not merge into next: {e}")));
@@ -793,6 +888,9 @@ fn gate(root: &Path, numbers: &[u64]) -> Result<String, String> {
     // The union of the manifests, deduplicated and one run per crate's
     // test binary (`merge`), once the batch is final.
     let runs = plan.runs(&temp);
+    for note in &plan.notes {
+        let _ = writeln!(report, "{note}");
+    }
     for (n, why) in &plan.left_out {
         let _ = writeln!(report, "left out #{n}: {why}");
     }
@@ -1219,14 +1317,14 @@ mod tests {
                 "test-crate crate=a test=it",
                 "test-crate crate=a test=lib filter=x",
                 "i18n-extract",
-                "check crate=a",
+                // `check crate=a` is the gate's own check: dropped
                 // #3 asked the whole crate: one run, no filter
                 "test-crate crate=b",
                 "test-crate crate=c test=lib+t filter=w",
             ]
         );
         assert_eq!(runs[2].prs(), BTreeSet::from([1, 2]));
-        assert_eq!(runs[4].prs(), BTreeSet::from([2, 3]));
+        assert_eq!(runs[3].prs(), BTreeSet::from([2, 3]));
         assert_eq!(runs[0].prs(), BTreeSet::from([1, 2]));
     }
 
@@ -1284,5 +1382,101 @@ mod tests {
     fn a_batch_is_tested_on_a_branch_named_after_its_pull_requests() {
         assert_eq!(temp_branch(&[187, 189]), "gate/187-189");
         assert_eq!(build_ext_job_id("gate/187-189"), "gate-build-187-189");
+    }
+
+    #[test]
+    fn the_gate_drops_the_check_and_build_it_runs_itself() {
+        // #770 listed `check` and `build-gui`: they ran twice
+        let bf = format!(
+            "{BF}[jobs.check]\ncommand = \"\"\"x\"\"\"\n[jobs.build-gui]\ncommand = \"\"\"x\"\"\"\n"
+        );
+        let prs = [pr(
+            770,
+            "next",
+            "Tests:\n- check\n- check crate=helios-gui\n- build-gui\n- check src=egui-pop\n- test-crate crate=a test=lib\nCoverage: x.\n",
+        )];
+        let p = plan(&prs, &bf);
+        let got: Vec<String> = p.jobs[0].1.iter().map(crate::guards::line).collect();
+        assert_eq!(got, ["check src=egui-pop", "test-crate crate=a test=lib"]);
+        assert_eq!(p.notes.len(), 3, "{:?}", p.notes);
+        assert!(p.notes[0].contains("`check` dropped"), "{:?}", p.notes);
+    }
+
+    #[test]
+    fn each_manifest_is_read_against_its_own_branch_s_benchfile() {
+        // a pull request that adds a job asks for it in its manifest
+        let body = "Tests:\n- new-job\nCoverage: x.\n";
+        let prs = [pr(1, "next", body), pr(2, "next", body)];
+        let p = plan_with(&prs, |p| {
+            if p.number == 1 {
+                format!("{BF}[jobs.new-job]\ncommand = \"\"\"x\"\"\"\n")
+            } else {
+                BF.to_string()
+            }
+        });
+        assert_eq!(p.take, [1]);
+        assert_eq!(p.left_out[0].0, 2);
+        assert!(p.left_out[0].1.contains("no job `new-job`"));
+    }
+
+    #[test]
+    fn the_gate_adds_the_registry_guards_a_manifest_misses() {
+        let d = |path: &str, line: &str| {
+            format!(
+                "diff --git a/{path} b/{path}\n--- a/{path}\n+++ b/{path}\n@@ -1,0 +1 @@\n+{line}\n"
+            )
+        };
+        let prs = [
+            pr(
+                735,
+                "next",
+                "Tests:\n- test-crate crate=helios-node test=lib filter=folder_scan\nCoverage: x.\n",
+            ),
+            pr(2, "next", "Tests: none — a constant\n"),
+            pr(
+                3,
+                "next",
+                "Tests:\n- test-crate crate=helios-vault\nCoverage: x.\n",
+            ),
+            pr(4, "next", "Tests: none — docs\n"),
+        ];
+        let mut p = plan(&prs, &real_benchfile());
+        let scan = d(
+            "crates/helios-node/src/folder_scan.rs",
+            "pub const KNOWN: &str = \"library/scan/known\";",
+        );
+        add_guards(&mut p, |n| (n != 4).then(|| scan.clone()));
+        let lines = |n: u64| -> Vec<String> {
+            p.jobs
+                .iter()
+                .find(|(m, _)| *m == n)
+                .map(|(_, j)| j.iter().map(crate::guards::line).collect())
+                .unwrap_or_default()
+        };
+        let scope = "test-crate crate=helios-vault test=lib filter=scope";
+        assert_eq!(lines(735)[1], scope);
+        assert_eq!(lines(2), [scope]);
+        assert_eq!(lines(3), ["test-crate crate=helios-vault"], "covered");
+        assert!(lines(4).is_empty());
+        assert!(
+            p.notes
+                .iter()
+                .any(|n| n.starts_with("#735: added the registry guard")),
+            "{:?}",
+            p.notes
+        );
+        assert!(
+            p.notes
+                .iter()
+                .any(|n| n.contains("#4: registry guards not checked"))
+        );
+        // the merged runs carry the guard once
+        let runs = p.runs("gate/735-2-3-4");
+        assert_eq!(
+            runs.iter()
+                .filter(|r| args(r).contains("helios-vault"))
+                .count(),
+            1
+        );
     }
 }

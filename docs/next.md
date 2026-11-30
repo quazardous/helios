@@ -78,7 +78,19 @@ A pull request is merged only when its tests passed on the box and its
      (`test=chrome_snapshots`). A new snapshot of the shell uses
      `shot::Shots`, never kittest's `snapshot`, which takes the whole
      window.
-   - `cargo xtask manifest check <file>` (or the body on stdin) checks it.
+   - **A registry entry** (a setting, a vault namespace, a command, a bus
+     point) runs that registry's guard test, which reads the whole list:
+     a narrow filter skips it and `next` goes red. The guards and what
+     triggers them are listed in `xtask/src/guards.rs` (`GUARDS`), for
+     example `test-crate crate=helios-node-core test=lib filter=settings`
+     for a `Setting { … }`, `test-crate crate=helios-vault test=lib
+     filter=scope` for a `"library/…"` namespace or a `library_document(`
+     call. A wider job (the whole crate, the whole target, a shorter
+     filter) counts.
+   - `cargo xtask manifest check <file>` (or the body on stdin) checks it,
+     with the registry guards the diff from `origin/next` to `HEAD` calls
+     for (`--base`, `--head` to change them): a missing guard fails, with
+     the exact line to add.
 4. **Prove it on the box yourself** (owner, 2026-11-13: the author who
    wrote the change runs its narrowest tests; it beat batching every pull
    request through one gate). The branch's `check`,
@@ -150,7 +162,12 @@ in, first out):
    targets with all their filters. The report names, for each run, the
    pull requests that asked for each filter; a red run points at those
    whose filters select the failing tests, or marks every pull request of
-   the run as a suspect when the log names no failing test.
+   the run as a suspect when the log names no failing test. Each
+   manifest is read against its own branch's Benchfile (a pull request
+   may add the job it asks for); the `check` and `build-gui` a manifest
+   lists are dropped, the gate runs both anyway; and a registry guard a
+   pull request's diff calls for but its manifest misses is added to its
+   jobs, the report saying so.
 3. **Green:** `next` fast-forwards to the tested commit (only pull
    requests whose `pr-lint` was green are in it), GitHub marks the
    pull requests merged, their branches and the temporary one are deleted;
