@@ -14,7 +14,7 @@ serde_json.workspace = true
 # MIT OR Apache-2.0; the version egui 0.36 uses, so the GUI can share the device.
 wgpu = "30"
 bytemuck = "1"
-pollster = "0.4"
+pollster = "1"
 
 [dev-dependencies]
 helios-module-exposure = { path = "../../modules/exposure" }

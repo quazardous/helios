@@ -66,8 +66,56 @@ license-files = []
 
 [bans]
 # Several versions of one crate (common in the GPU and GUI stacks) cost
-# build time, not correctness: report them, do not fail.
+# build time, not correctness: report them, do not fail. Each duplicate the
+# tree cannot drop yet is listed in `skip` below, with the dependency that
+# pulls the older version (`cargo tree -i <crate>@<version>`), so the check
+# prints no warning and a new duplicate stands out. Drop an entry once its
+# puller moves on.
 multiple-versions = "warn"
+skip = [
+    # winit 0.30 (under eframe / egui-winit) is still on the older
+    # Apple, Wayland and Windows stacks.
+    { crate = "bitflags@1.3.2", reason = "winit 0.30 (core-graphics 0.23, redox_syscall 0.4) and tiny-skia 0.11 (png 0.17)" },
+    { crate = "block2@0.5.1", reason = "winit 0.30 and accesskit_macos/ios (objc2 0.5 stack)" },
+    { crate = "objc2@0.5.3", reason = "winit 0.30 and accesskit_macos/ios (objc2 0.5 stack)" },
+    { crate = "objc2-app-kit@0.2.2", reason = "winit 0.30 and accesskit_macos (objc2 0.5 stack)" },
+    { crate = "objc2-foundation@0.2.2", reason = "winit 0.30 and accesskit_macos/ios (objc2 0.5 stack)" },
+    { crate = "objc2-ui-kit@0.2.2", reason = "winit 0.30 and accesskit_ios (objc2 0.5 stack)" },
+    { crate = "smithay-client-toolkit@0.19.2", reason = "winit 0.30; smithay-clipboard is on 0.20" },
+    { crate = "calloop@0.13.0", reason = "winit 0.30 through smithay-client-toolkit 0.19" },
+    { crate = "calloop-wayland-source@0.3.0", reason = "winit 0.30 through smithay-client-toolkit 0.19" },
+    { crate = "rustix@0.38.44", reason = "winit 0.30 through smithay-client-toolkit 0.19 and calloop 0.13" },
+    { crate = "linux-raw-sys@0.4.15", reason = "rustix 0.38 (winit 0.30)" },
+    { crate = "thiserror@1.0.69", reason = "winit 0.30 (smithay-client-toolkit 0.19, calloop 0.13, ndk 0.9)" },
+    { crate = "thiserror-impl@1.0.69", reason = "thiserror 1 (winit 0.30)" },
+    { crate = "quick-xml@0.41.0", reason = "wayland-scanner 0.31 (winit 0.30, smithay-client-toolkit)" },
+    { crate = "jni-sys@0.3.1", reason = "ndk 0.9 (winit 0.30, android-activity); 0.3.1 is a shim over 0.4" },
+    { crate = "redox_syscall@0.4.1", reason = "winit 0.30" },
+    { crate = "redox_syscall@0.5.18", reason = "parking_lot_core 0.9" },
+    { crate = "windows-sys@0.52.0", reason = "winit 0.30 and ring 0.17 (rustls, ureq)" },
+    { crate = "windows-sys@0.59.0", reason = "rustix 0.38 (winit 0.30), colored 2 (egui_kittest, dify) and winreg 0.55 (egui-pop-platform)" },
+    # wgpu 30 and the rest of the tree.
+    { crate = "rustc-hash@1.1.0", reason = "naga and wgpu-core 30; fluent-bundle is on 2" },
+    { crate = "hashbrown@0.15.5", reason = "petgraph 0.8 (wl-clipboard-rs, arboard)" },
+    { crate = "hashbrown@0.16.1", reason = "gpu-allocator 0.28 (wgpu-hal), libflate_lz77 (rawler) and rsqlite-vfs (rusqlite)" },
+    { crate = "foldhash@0.1.5", reason = "hashbrown 0.15 (petgraph 0.8)" },
+    { crate = "bit-set@0.8.0", reason = "fancy-regex 0.16 (syntect, egui-pop-editors); naga is on 0.10" },
+    { crate = "bit-vec@0.8.0", reason = "bit-set 0.8 (fancy-regex 0.16)" },
+    { crate = "png@0.17.16", reason = "tiny-skia 0.11 (resvg, egui-pop-core)" },
+    { crate = "miniz_oxide@0.8.9", reason = "png 0.17 and 0.18, backtrace; flate2 is on 0.9" },
+    { crate = "getrandom@0.2.17", reason = "ring 0.17 (rustls, ureq)" },
+    { crate = "cpufeatures@0.2.17", reason = "sha1 and sha2 0.10 (helios-connect, egui-pop-agent); blake3 is on 0.3" },
+    { crate = "base64@0.23.1", reason = "ureq 3 and ureq-proto; usvg 0.46, egui-pop-agent and Helios are on 0.22" },
+    { crate = "itertools@0.14.0", reason = "rawler 0.8; egui is on 0.15" },
+    { crate = "nix@0.31.4", reason = "egui-pop-agent; bus-bridge is on 0.32 (align them in egui-pop)" },
+    { crate = "syn@2.0.119", reason = "proc macros not yet on syn 3 (thiserror 1, tracing-attributes, num_enum, pin-project, jni-macros...)" },
+    # rawler 0.8 is on toml 0.8; Helios and egui_kittest are on toml 1.
+    { crate = "toml@0.8.23", reason = "rawler 0.8" },
+    { crate = "toml_edit@0.22.27", reason = "toml 0.8 (rawler 0.8)" },
+    { crate = "toml_datetime@0.6.11", reason = "toml 0.8 (rawler 0.8)" },
+    { crate = "serde_spanned@0.6.9", reason = "toml 0.8 (rawler 0.8)" },
+    { crate = "winnow@0.7.15", reason = "toml_edit 0.22 (rawler 0.8)" },
+]
 # Workspace path dependencies carry no version and count as wildcards.
 wildcards = "allow"
 
