@@ -52,6 +52,11 @@ struct Node {
     inspector: Inspector,
     /// Its application bus, when it relays its facts.
     _kernel: Option<Arc<Kernel>>,
+    /// The requests a node linked to it granted it (`nodes.request`,
+    /// answered here as the node would over its bus link), and the linked
+    /// jobs it was asked to cancel.
+    granted: Arc<std::sync::Mutex<Vec<String>>>,
+    linked_cancels: Arc<std::sync::Mutex<Vec<String>>>,
 }
 
 impl Node {
@@ -95,6 +100,9 @@ impl Node {
             .unwrap();
         }
         let cancels = jobs.clone();
+        let granted: Arc<std::sync::Mutex<Vec<String>>> = Arc::default();
+        let linked_cancels: Arc<std::sync::Mutex<Vec<String>>> = Arc::default();
+        let (grants, asked) = (granted.clone(), linked_cancels.clone());
         helios_inspect::serve_at(
             &Listen::Unix(dir.join("control.sock")),
             None,
@@ -103,6 +111,23 @@ impl Node {
                     Ok(()) => json!({ "ok": true, "cancelling": id }),
                     Err(e) => json!({ "ok": false, "error": e }),
                 },
+                ControlRequest::CommandRun { id, params, .. } if id == "nodes.request" => {
+                    let granted = grants.lock().unwrap().clone();
+                    let kind = params["request"].as_str().unwrap_or_default();
+                    if kind == "helios.node.granted" {
+                        json!({ "ok": true, "answer": { "requests": granted } })
+                    } else if granted.iter().any(|g| g == kind) {
+                        let job = format!(
+                            "{}/{}",
+                            params["id"].as_str().unwrap_or_default(),
+                            params["input"]["id"].as_str().unwrap_or_default()
+                        );
+                        asked.lock().unwrap().push(job);
+                        json!({ "ok": true, "answer": { "cancelling": params["input"]["id"] } })
+                    } else {
+                        json!({ "ok": false, "error": "not_granted: this node was not granted it" })
+                    }
+                }
                 _ => json!({ "ok": false, "error": "not served here" }),
             },
         )
@@ -113,6 +138,8 @@ impl Node {
             jobs,
             inspector,
             _kernel: kernel,
+            granted,
+            linked_cancels,
         }
     }
 
@@ -958,4 +985,93 @@ fn a_linked_node_s_job_shows_in_the_centre_named_with_its_node() {
             .is_some(),
         "the jobs centre names the node"
     );
+}
+
+/// A linked node's job is cancellable in the jobs centre only when that
+/// node granted the followed one its cancel (`helios.node.granted`, read
+/// through the followed node); Cancel then asks it through the followed
+/// node (`nodes.request`, `helios.job.cancel`). Two followed nodes, each
+/// linked to its own NAS: one granted, one not.
+#[test]
+fn a_linked_node_s_job_offers_cancel_only_under_its_grant() {
+    use egui_kittest::kittest::Queryable as _;
+    let refused = Node::start("not-granted");
+    let granting = Node::start("granting");
+    granting
+        .granted
+        .lock()
+        .unwrap()
+        .push(helios_node_core::cross_requests::JOB_CANCEL.to_string());
+    let mut h = harness();
+    let app = h.state().app().handle().clone();
+    let events = h.state().jobs().bus().subscribe();
+    h.state_mut()
+        .follow_node_with(refused.link("pc"), FAST)
+        .unwrap();
+    wait_for_link(&events);
+    h.state_mut()
+        .follow_node_with(granting.link("laptop"), FAST)
+        .unwrap();
+    wait_for_link(&events);
+    helios_gui::host::name_node("nas-vault-a", "NAS A");
+    helios_gui::host::name_node("nas-vault-b", "NAS B");
+    let _ = app.focus_panel(&egui_pop::api::jobs_centre::PANEL_JOBS);
+    let start = |node: &Node, vault_id: &str| {
+        node.bus.publish_value(
+            &format!("node:{vault_id}"),
+            None,
+            helios_core::jobs::STARTED,
+            json!({ "id": "import-1", "title": "Import 3 photos", "kind": "import", "total": 3, "cancellable": true }),
+        );
+    };
+    let centre = app.service(&JOBS).unwrap();
+
+    // Not granted: read-only, no Cancel.
+    start(&refused, "nas-vault-a");
+    heard(
+        &mut h,
+        &events,
+        "helios.job.started",
+        "node:nas-vault-a/import-1",
+    );
+    assert!(!centre.job("node:nas-vault-a/import-1").unwrap().cancellable);
+    h.run_steps(4);
+    assert!(
+        h.query_all_by_label_contains("Import 3 photos (NAS A)")
+            .next()
+            .is_some(),
+        "the job is listed"
+    );
+    // The centre's button is named `Cancel: <job>`.
+    assert_eq!(
+        h.query_all_by_label("Cancel: Import 3 photos (NAS A)")
+            .count(),
+        0,
+        "no Cancel without the grant"
+    );
+
+    // Granted: Cancel shows, and it goes to the linked node through the
+    // followed one that holds the grant.
+    start(&granting, "nas-vault-b");
+    heard(
+        &mut h,
+        &events,
+        "helios.job.started",
+        "node:nas-vault-b/import-1",
+    );
+    assert!(centre.job("node:nas-vault-b/import-1").unwrap().cancellable);
+    h.run_steps(4);
+    assert!(
+        h.query_all_by_label("Cancel: Import 3 photos (NAS B)")
+            .count()
+            > 0,
+        "Cancel offered under the grant"
+    );
+    centre_jobs::ask(&app, "node:nas-vault-b/import-1", Request::Cancel);
+    h.run();
+    assert_eq!(
+        *granting.linked_cancels.lock().unwrap(),
+        ["nas-vault-b/import-1"]
+    );
+    assert!(refused.linked_cancels.lock().unwrap().is_empty());
 }

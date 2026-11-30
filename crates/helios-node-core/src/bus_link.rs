@@ -8,9 +8,11 @@
 //!   a point relayable between the processes of one machine but not
 //!   crossable stays on this node. The link serves the bus through
 //!   [`CrossableBus`], a view of it whose relay sends and takes in the
-//!   crossable entries only, and answers no ask (no crossable request
-//!   exists yet). Facts taken in are read-only: they are journaled and
-//!   heard here with the linked node's origin, never sent on again.
+//!   crossable entries only, and answers only the asks of the closed
+//!   list of requests this node granted the asking node
+//!   (`crate::cross_requests`, slice F3; [`Mesh::ask`] asks them). Facts
+//!   taken in are read-only: they are journaled and heard here with the
+//!   linked node's origin, never sent on again.
 //! - **Private facts.** A point marked crossable with private data
 //!   ([`helios_core::FactDecl::crossable_private`], [`helios_core::PRIVATE`])
 //!   is sent only to a linked node this node granted private data
@@ -352,7 +354,8 @@ enum Crossing {
 /// A bus seen by a link between nodes: every call goes to the bus it
 /// wraps, except its relay, which sends and takes in the crossable
 /// entries only ([`helios_core::is_crossable`]), sends the private ones
-/// only through its [`PrivateGate`], and refuses every ask.
+/// only through its [`PrivateGate`], and answers only the requests of
+/// the closed list granted to the asker ([`CrossableBus::with_requests`]).
 pub struct CrossableBus {
     inner: Arc<dyn Bus>,
     /// How each declared point crosses, by id; read again from the bus

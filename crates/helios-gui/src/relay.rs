@@ -133,9 +133,11 @@ pub fn request_at(link: &NodeLink, request: &ControlRequest) -> Result<Value, St
 /// A job fact of a node linked to the followed one, as the desktop
 /// publishes it: its ids `<origin>/<id>` (`node:<vault id>/import-1`),
 /// its `origin` said (the jobs centre names the node,
-/// `crate::host::on_node`), and its start neither cancellable nor
-/// pausable from here.
-pub fn linked_job(origin: &str, kind: &str, payload: &Value) -> Value {
+/// `crate::host::on_node`), and its start neither pausable nor
+/// retryable from here, cancellable only when that node granted the
+/// followed one its cancel (`cancel_granted`, `nodes.request`) and the
+/// job is.
+pub fn linked_job(origin: &str, kind: &str, payload: &Value, cancel_granted: bool) -> Value {
     let mut data = payload.clone();
     for field in ["id", "parent"] {
         if let Some(id) = data[field].as_str() {
@@ -144,12 +146,49 @@ pub fn linked_job(origin: &str, kind: &str, payload: &Value) -> Value {
     }
     data["origin"] = json!(origin);
     if kind == STARTED {
-        data["cancellable"] = json!(false);
+        let cancellable = cancel_granted && payload["cancellable"].as_bool().unwrap_or(true);
+        data["cancellable"] = json!(cancellable);
         data["pausable"] = json!(false);
         data["retryable"] = json!(false);
     }
     data
 }
+
+/// Asks the node `link` follows the request `kind` of the node of vault
+/// `vault_id` linked to it, with `input` (`nodes.request`, over the bus
+/// link between the two nodes): the answer, or the refusal's plain
+/// reason (not granted, offline...).
+pub fn ask_linked(
+    link: &NodeLink,
+    vault_id: &str,
+    kind: &str,
+    input: Value,
+) -> Result<Value, String> {
+    request_at(
+        link,
+        &ControlRequest::CommandRun {
+            id: helios_node_core::nodes::REQUEST.into(),
+            params: json!({ "id": vault_id, "request": kind, "input": input }),
+            origin: "user".into(),
+        },
+    )
+}
+
+/// Whether the node of vault `vault_id`, linked to the one `link`
+/// follows, granted that node its job cancel (`helios.node.granted`).
+pub fn cancel_granted(link: &NodeLink, vault_id: &str) -> bool {
+    use helios_node_core::cross_requests::{GRANTED, JOB_CANCEL};
+    ask_linked(link, vault_id, GRANTED, json!({})).is_ok_and(|answer| {
+        let requests = &answer["answer"]["requests"];
+        requests
+            .as_array()
+            .is_some_and(|r| r.iter().any(|k| k == JOB_CANCEL))
+    })
+}
+
+/// How long the grant read for a linked node is kept before it is read
+/// again.
+const GRANT_KEPT: Duration = Duration::from_secs(30);
 
 /// The node and its own id of a desktop job id, when it is a node's.
 pub fn split_node_job(id: &str) -> Option<(&str, &str)> {
@@ -426,6 +465,7 @@ impl Relay {
             lost_at: None,
             up: false,
             takes_in: (!matches!(facts_in, FactsIn::None)).then_some(taken_after),
+            grants: std::collections::HashMap::new(),
         };
         std::thread::Builder::new()
             .name(format!("helios-relay-{}", link.name))
@@ -448,6 +488,19 @@ impl Relay {
     pub fn cancel(&self, id: &str) -> Result<Value, String> {
         self.request(&ControlRequest::JobCancel { id: id.into() })
             .map(|_| json!({ "cancelling": node_job(&self.link.name, id) }))
+    }
+
+    /// Asks the followed node to have the node of vault `vault_id`,
+    /// linked to it, cancel its job `id` (`helios.job.cancel` over their
+    /// bus link): refused unless that node granted it.
+    pub fn cancel_linked(&self, vault_id: &str, id: &str) -> Result<Value, String> {
+        ask_linked(
+            &self.link,
+            vault_id,
+            helios_node_core::cross_requests::JOB_CANCEL,
+            json!({ "id": id }),
+        )
+        .map(|_| json!({ "cancelling": format!("{PREFIX}{vault_id}/{id}") }))
     }
 
     /// Sends `request` to the node's control endpoint (`workflow.retry`,
@@ -508,9 +561,26 @@ struct Follow {
     /// own ([`NOT_TAKEN`] until it is linked: an older node serves no
     /// relay). Once linked, the resyncs are its own.
     takes_in: Option<Arc<AtomicU64>>,
+    /// Whether each linked node granted the followed one its job cancel,
+    /// by vault id, and when it was read.
+    grants: std::collections::HashMap<String, (Instant, bool)>,
 }
 
 impl Follow {
+    /// Whether the linked node of vault `vault_id` granted the followed
+    /// node its job cancel: read again after [`GRANT_KEPT`].
+    fn cancel_granted(&mut self, vault_id: &str) -> bool {
+        if let Some((read, granted)) = self.grants.get(vault_id)
+            && read.elapsed() < GRANT_KEPT
+        {
+            return *granted;
+        }
+        let granted = cancel_granted(&self.link, vault_id);
+        self.grants
+            .insert(vault_id.to_string(), (Instant::now(), granted));
+        granted
+    }
+
     fn stopped(&self) -> bool {
         !matches!(self.stop.try_recv(), Err(TryRecvError::Empty))
     }
@@ -681,11 +751,17 @@ impl Follow {
             return;
         };
         // A job of a node linked to this one (`node:<vault id>`, the
-        // origin its bus link gave it): shown as that node's, read-only
-        // (cancelling another node's job is a request to come, F3).
+        // origin its bus link gave it): shown as that node's, cancellable
+        // only when that node granted the followed one its cancel.
         if let Some(origin) = event["source"].as_str().filter(|s| s.starts_with(PREFIX)) {
-            self.bus
-                .publish_value(SOURCE, None, kind, linked_job(origin, kind, payload));
+            let granted = kind == STARTED
+                && self.cancel_granted(origin.strip_prefix(PREFIX).unwrap_or_default());
+            self.bus.publish_value(
+                SOURCE,
+                None,
+                kind,
+                linked_job(origin, kind, payload, granted),
+            );
             return;
         }
         match kind {

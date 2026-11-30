@@ -773,6 +773,17 @@ their own certificates, with no pairing by hand. Removing a member
 reaches every node, which forgets it and refuses it. The bus link to a
 member learned this way is still to come.
 
+(2026-11-30) F3, the first requests between nodes: a closed list
+(`helios.job.cancel`, `helios.decision.answer`), each run on the target
+only when the target granted it to the asking node (`nodes.grant.set
+{id, requests}`, on the known node's record, checked on the target
+against the link's identity, never the asker's word). The answer or a
+plain refusal (not granted, unknown request, offline, job not found,
+decision already answered) comes back over the link; `nodes.request`
+asks. The jobs centre offers Cancel on a linked node's job only under
+the grant. Left: showing remote decisions in the Decisions
+panel (it shows the open image's only).
+
 (2026-10-11) **Photos are not code.** No semantic merge: two concurrent edits
 simply coexist as two versions, and the user keeps one or both.
 

@@ -1157,10 +1157,51 @@ its node mirrors it as a promise of its own (`node:<vault id>/<id>`,
 name as this node knows it (`Import 300 photos (NAS)`), so the
 Activity lists it; `describe jobs` leaves it out (it is not this node's
 job). A desktop following the node shows it in its jobs centre with the
-ids `node:<vault id>/<id>`, the same title, no cancel, pause or retry:
-cancelling another node's job is a request to come (F3). The desktop's
-facts link from its own node takes no job fact in (its job relay has
-them).
+ids `node:<vault id>/<id>`, the same title, no pause or retry, and a
+Cancel only under the grant below (F3). The desktop's facts link from
+its own node takes no job fact in (its job relay has them).
+
+**Requests between nodes** (slice F3,
+`helios_node_core::cross_requests`). A node may ask a linked node a
+**closed list** of requests over the same bus link (a bus-bridge ask,
+answered by the target's relay):
+
+| Request | Input | Answer |
+|---|---|---|
+| `helios.job.cancel` | `{id}`: the job's id on the target | `{cancelling: id}` |
+| `helios.decision.answer` | `{node, values}`: the decision node, its answer's parameters | the decision's new version |
+| `helios.node.granted` | `{}` | `{requests: [...]}`: which of the two above the asker is granted |
+
+Nothing else is answered. The target runs a request only when **it**
+granted the asking node that request: `nodes.grant.set {id, requests:
+["helios.job.cancel", "helios.decision.answer"]}` (with or without
+`private`; the list replaces the one before), kept on the known node's
+record (`grants.requests`, shown by `nodes.list`). The grant is read on
+the target when the request comes; the asker is the node at the other
+end of the authenticated link (the link's origin `node:<vault id>`,
+from the target's own record of its peer), never a field the asker
+writes. `helios.node.granted` is always answered and tells the asker
+about itself only.
+
+A node asks with `nodes.request {id, request, input?}` (`id`: the known
+node's id or its vault id), waiting at most 2 seconds. The answer comes
+back as `{id, request, answer}`; a refusal comes back as its plain
+reason, `<code>: <message>`:
+
+| Code | When |
+|---|---|
+| `not_granted` | the target did not grant the asking node this request |
+| `unknown_request` | not a request of the list (refused before it leaves, and by the target) |
+| `offline` | no bus link to the target is up, or it did not answer in time |
+| `not_found` | no running job (or no decision) of that id on the target |
+| `answered` | the decision was answered already |
+| `unavailable` | the target does not run that request |
+| `invalid` | the input is not what the request takes |
+
+On the desktop, a linked node's job is cancellable in the jobs centre
+only when that node granted the followed node `helios.job.cancel` (read
+through it with `helios.node.granted`, kept 30 seconds); Cancel is then
+asked through the followed node. Without the grant it stays read-only.
 
 ### Enrolling with a one-time file
 

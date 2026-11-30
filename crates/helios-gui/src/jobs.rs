@@ -14,7 +14,10 @@
 //! - Cancel runs `job.cancel` in the desktop's process ([`plugin`]):
 //!   [`Jobs::cancel`], which stops the job the way it gave when it
 //!   started; a node's job (`node:<name>/<id>`) is cancelled on its node,
-//!   `job.cancel` sent to the node's control endpoint by its relay. Pause
+//!   `job.cancel` sent to the node's control endpoint by its relay; a job
+//!   of a node linked to a followed one (`node:<vault id>/<id>`) is asked
+//!   through the followed node (`nodes.request`, `helios.job.cancel`),
+//!   offered only when that node granted it. Pause
 //!   and resume run [`Jobs::pause`] for a job that offered it (the image
 //!   map's `map` job); retry is refused: no Helios job offers it yet.
 //! - A long job that ends while no Helios window has the focus says so
@@ -47,11 +50,21 @@ use crate::platform::{Job, JobEnd};
 pub fn plugin(jobs: Jobs, relays: Relays) -> JobsPlugin {
     JobsPlugin::default().run_locally(move |_, request, id| match request {
         Request::Cancel => match crate::relay::split_node_job(id) {
-            Some((node, own)) => relays
-                .borrow()
-                .get(node)
-                .ok_or_else(|| format!("node `{node}` is not followed any more"))?
-                .cancel(own),
+            Some((node, own)) => {
+                let relays = relays.borrow();
+                match relays.get(node) {
+                    Some(relay) => relay.cancel(own),
+                    // A node linked to a followed one (`node:<vault id>`):
+                    // asked through it, run there only under its grant.
+                    None => relays
+                        .values()
+                        .map(|relay| relay.cancel_linked(node, own))
+                        .find(Result::is_ok)
+                        .unwrap_or_else(|| {
+                            Err(format!("node `{node}` is not followed nor linked any more"))
+                        }),
+                }
+            }
             None => jobs.cancel(id).map(|()| json!({ "cancelling": id })),
         },
         Request::Pause | Request::Resume if crate::relay::split_node_job(id).is_none() => jobs
