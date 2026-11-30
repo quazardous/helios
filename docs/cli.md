@@ -568,6 +568,13 @@ class = "unsafe"       # a USB disk
   link under TLS, for the nodes paired with this one (`listen =
   "tls://0.0.0.0:7879"` alone keeps the socket under the library root).
   At most one socket and one TLS port; another scheme is refused.
+- The `listen` socket is the node's command endpoint as well as its
+  inspect one: `helios run ID --node <listen>` reaches it, it is readable
+  and writable by the node's user alone, and the node writes its
+  rendezvous file beside the vault. `--batch-control PATH` serves the
+  commands on a socket of their own instead. A `tcp://` listen address
+  serves only the inspect calls on Unix, where the command endpoint is
+  never TCP: give `--batch-control PATH` there.
 - Relative paths in the file are relative to the file's folder. A list
   given by flags replaces the file's list.
 - `--print-config` prints the resolved setup, each value with where it

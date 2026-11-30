@@ -295,6 +295,23 @@ impl VaultNode {
             |e| eprintln!("helios-node: {e}"),
         )
         .adopted_by(&link);
+        // The volumes and where each photo is (present, offline,
+        // missing), as the desktop's own node scans them: at start, when
+        // a volume comes or goes (inside its event, before the listeners
+        // that read the locations, the backups' among them) and every five
+        // minutes.
+        let scanner = node.library().scan_volumes(
+            options.volumes.clone(),
+            helios_storage::node(),
+            std::time::Duration::from_mins(5),
+            |outcome| match outcome {
+                Ok(report) => log::debug!(target: "helios::node", "volumes scanned: {report:?}"),
+                Err(e) => log::warn!(target: "helios::node", "volumes: the scan failed: {e}"),
+            },
+        );
+        if let Err(e) = helios_node_core::volumes::listen_scan(&*options.hooks, scanner) {
+            eprintln!("helios-node: {}: {e}", helios_node_core::volumes::SCAN);
+        }
         backups.follow(&*options.hooks);
         let after_imports = AfterImports::start(heard, &backups);
         let importer = Importer {

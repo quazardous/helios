@@ -522,3 +522,113 @@ fn a_support_reaches_the_volume_list_with_its_role() {
     assert!(!mapped.may_write(&p.0.join("photos/a.jpg")));
     assert!(mapped.may_write(&p.0.join("other/a.jpg")));
 }
+
+/// A node started with `--config` serves its commands on its listen
+/// socket, as the docs show (`helios run library.scan.status --node
+/// <listen>`), writes its rendezvous file beside the vault, and starts
+/// with no warning in its log.
+#[cfg(unix)]
+#[test]
+fn a_config_node_answers_commands_on_its_listen_socket_and_starts_clean() {
+    use std::io::{BufRead, BufReader};
+    use std::os::unix::fs::PermissionsExt;
+    use std::process::Stdio;
+    use std::time::{Duration, Instant};
+
+    let p = Place::new("listen-commands");
+    p.dir("photos");
+    let config = p.file(
+        "node.toml",
+        "library_root = \"library\"\nlisten = \"node.sock\"\n\n[[folders]]\npath = \"photos\"\n",
+    );
+    let socket = p.0.join("node.sock");
+    let log = p.0.join("node.log");
+    let mut child = Command::new(env!("CARGO_BIN_EXE_helios-node"))
+        .arg("--config")
+        .arg(&config)
+        .env_remove("HELIOS_LOG_LEVEL")
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(std::fs::File::create(&log).unwrap())
+        .spawn()
+        .unwrap();
+    let mut out = BufReader::new(child.stdout.take().unwrap());
+    let mut ready = String::new();
+    out.read_line(&mut ready).unwrap();
+    assert!(ready.starts_with("ready "), "{ready}");
+    let mut batch = String::new();
+    out.read_line(&mut batch).unwrap();
+    assert_eq!(
+        batch.trim(),
+        format!("batch-control {}", socket.display()),
+        "the listen socket is the command endpoint"
+    );
+    let mode = std::fs::metadata(&socket).unwrap().permissions().mode() & 0o777;
+    assert_eq!(mode, 0o600, "the command endpoint is this user's alone");
+
+    // The command answers within the test's deadline.
+    let end = Instant::now() + Duration::from_mins(1);
+    let status = loop {
+        let run = Command::new(env!("CARGO_BIN_EXE_helios"))
+            .args(["run", "library.scan.status", "--node"])
+            .arg(&socket)
+            .output()
+            .unwrap();
+        let stdout = String::from_utf8_lossy(&run.stdout).into_owned();
+        if run.status.success() {
+            break stdout;
+        }
+        assert!(
+            Instant::now() < end,
+            "no answer to library.scan.status: {stdout}{}",
+            String::from_utf8_lossy(&run.stderr)
+        );
+        std::thread::sleep(Duration::from_millis(100));
+    };
+    let answer: serde_json::Value =
+        serde_json::from_str(status.trim()).unwrap_or_else(|e| panic!("{e}: {status}"));
+    assert!(answer.get("running").is_some(), "{answer}");
+    // The inspect calls still answer on the same socket.
+    let inspected = Command::new(env!("CARGO_BIN_EXE_helios"))
+        .args(["inspect", "--socket"])
+        .arg(&socket)
+        .arg("state")
+        .output()
+        .unwrap();
+    assert!(
+        inspected.status.success(),
+        "{}",
+        String::from_utf8_lossy(&inspected.stderr)
+    );
+    // Clients of the vault find the node by its rendezvous file.
+    let rendezvous =
+        helios_inspect::discovery::files(&p.0.join("library/library.helios")).rendezvous;
+    assert!(
+        rendezvous.exists(),
+        "no rendezvous at {}",
+        rendezvous.display()
+    );
+
+    let killed = Command::new("kill")
+        .args(["-TERM", &child.id().to_string()])
+        .status()
+        .unwrap();
+    assert!(killed.success());
+    let end = Instant::now() + Duration::from_secs(30);
+    loop {
+        if child.try_wait().unwrap().is_some() {
+            break;
+        }
+        if Instant::now() > end {
+            let _ = child.kill();
+            panic!("the node did not stop in 30 s after SIGTERM");
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    let log = std::fs::read_to_string(&log).unwrap();
+    let warnings: Vec<&str> = log
+        .lines()
+        .filter(|l| l.contains(" WARN ") || l.contains(" ERROR "))
+        .collect();
+    assert!(warnings.is_empty(), "the node warned at start:\n{log}");
+}
