@@ -9,7 +9,7 @@ services = ["importer"]
 activation = ["onImporter:darktable-library"]
 
 [compat]
-helios = ">=0.93.0, <0.94.0"
+helios = ">=0.94.0, <0.95.0"
 interfaces = { protocol = 1, importer = 2 }
 
 [[importers]]
