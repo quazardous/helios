@@ -4436,8 +4436,15 @@ fn a_virtual_folder_whose_photos_are_all_offline_is_greyed_with_its_reason() {
     // Its photos all offline, the folders below it included: greyed, said
     // unavailable, its symbol the plugs (a disk), the disk in its tip.
     assert_eq!(said(&h, "Trip, 1"), "Unavailable");
-    assert_eq!(said(&h, "Mixed, 2"), "", "one photo at hand");
-    assert_eq!(said(&h, "Empty, 0"), "", "an empty folder is not greyed");
+    // A folder not greyed is described by its tip, its path (egui-pop's
+    // places panel describes a row by its tip when it is not dimmed):
+    // one photo at hand is enough, and an empty folder is not greyed.
+    assert_eq!(said(&h, "Mixed, 2"), "Mixed", "one photo at hand");
+    assert_eq!(
+        said(&h, "Empty, 0"),
+        "Empty",
+        "an empty folder is not greyed"
+    );
     let absences = h.state().library().vfolder_absences();
     let trip = h
         .state()
