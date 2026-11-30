@@ -3,10 +3,21 @@
 //! what is new or changed there, on its own, with no window.
 //!
 //! - **When**: once at start, then every [`ScanTerms::every`] (`[scan]
-//!   every`, 6 h by default), and when asked (`library.scan.now`).
+//!   every`, 6 h by default; `off`: never on a schedule), and when asked
+//!   (`library.scan.now`).
+//! - **Watched** ([`ScanTerms::watch`], on by default): the folders are
+//!   watched (inotify, recursively, through `notify`); the paths touched
+//!   are scanned alone, all together, once none was touched for
+//!   [`Scanner::settle`] (pass 1 and pass 2 over those files only). The schedule stays the
+//!   fallback: a watch that cannot start (too many watches) is logged and
+//!   left, and a watch that lost events asks for a full scan.
 //! - **Two passes.** The first only lists and stats: a file the vault
 //!   already holds at that path, with the same size and modification time,
-//!   is known and never read again. A file modified in the last
+//!   is known and never read again; so is a file of the folder's **known
+//!   sightings** ([`KNOWN`]) with the same size and modification time: an
+//!   exact duplicate the import skipped, or the source of a copy, each
+//!   with its hash and the photo it is (as long as the library holds
+//!   that photo). A file modified in the last
 //!   [`Scanner::settle`] (still being written) waits for the next scan. The
 //!   rest is imported by the library's import ([`helios_library::import`]):
 //!   hashed (BLAKE3), an exact duplicate of a photo in the library skipped,
@@ -23,22 +34,25 @@
 //!   vault and the node's cache.
 //!   A folder imported `copy` is copied into the library folder; it is
 //!   still only read.
+//! - **One record** in the import history per scan and folder: the
+//!   workers' reports are summed before it is written.
 //! - **Seen**: the scan is a job on the node's jobs (kind `scan`, its
 //!   progress on the bus), its counts kept for `library.scan.status` and
 //!   published at its end ([`Scanned`], `helios.library.scanned`).
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex, PoisonError};
 use std::thread::JoinHandle;
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use helios_core::Event;
 use helios_core::jobs::{Progress, Start};
-use helios_library::import::{Options, Placement};
+use helios_library::import::{Options, Placement, Report};
 use helios_node_core::commands::{CommandSpec, object};
-use serde::Serialize;
+use helios_vault::ImageId;
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use crate::node_config::{Folder, FolderImport, ScanTerms};
@@ -58,6 +72,32 @@ pub const NICE: i32 = 10;
 
 /// How long a file must have stood still to be imported, by default.
 pub const SETTLE: Duration = Duration::from_secs(30);
+
+/// The library documents (`library/scan/known`) of the files a scan read
+/// and found to be a photo the library holds elsewhere: one document per
+/// declared folder (its path the key), [`Known`].
+pub const KNOWN: &str = "scan/known";
+
+/// One file a scan read that is not a place of the library's: an exact
+/// duplicate it skipped, or the source of a copy. Known by its stat until
+/// its size or modification time changes.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct KnownFile {
+    pub size: u64,
+    /// Modification time, in seconds since the epoch.
+    pub modified: u64,
+    /// Its content hash (BLAKE3, hex).
+    pub hash: String,
+    /// The photo it is (hex), held by the library.
+    pub of: String,
+}
+
+/// A declared folder's known sightings, by absolute path.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Known {
+    #[serde(default)]
+    pub files: BTreeMap<PathBuf, KnownFile>,
+}
 
 /// Whether `id` is a scan command.
 pub fn handles(id: &str) -> bool {
@@ -105,6 +145,8 @@ pub struct Counts {
     /// Exact duplicates of a photo the library holds: left out.
     pub duplicates: u64,
     pub failed: u64,
+    /// Files the second pass read and hashed.
+    pub hashed: u64,
 }
 
 /// The scan's state, for `library.scan.status`.
@@ -120,8 +162,11 @@ pub struct Status {
     /// When it ended, seconds since the epoch.
     pub last_ended: Option<u64>,
     pub folders: Vec<String>,
-    pub every_s: u64,
+    /// Between two scheduled scans; `None`: no schedule (`every = "off"`).
+    pub every_s: Option<u64>,
     pub workers: usize,
+    /// Whether the folders are watched now (asked for, and started).
+    pub watching: bool,
 }
 
 /// A scan ended: its counts.
@@ -177,7 +222,7 @@ impl Scanner {
                 .iter()
                 .map(|f| f.path.display().to_string())
                 .collect(),
-            every_s: terms.every.as_secs(),
+            every_s: terms.every.map(|e| e.as_secs()),
             workers: terms.workers,
             ..Status::default()
         };
@@ -200,15 +245,62 @@ impl Scanner {
         self.stop.load(Ordering::SeqCst)
     }
 
-    /// The first pass over one folder: its files new or changed, by stat
-    /// alone.
-    fn listed(&self, folder: &Folder, counts: &mut Counts) -> Vec<(PathBuf, u64)> {
-        let files = match helios_connect::local::files_of(&folder.path) {
-            Ok(f) => f,
+    /// A folder's known sightings ([`KNOWN`]).
+    fn known(&self, folder: &Folder) -> Known {
+        let key = folder.path.display().to_string();
+        match self.importer.vault().library_document(KNOWN, &key) {
+            Ok(Some(doc)) => serde_json::from_value(doc).unwrap_or_default(),
+            Ok(None) => Known::default(),
             Err(e) => {
-                eprintln!("helios-node: folder scan: {}: {e}", folder.path.display());
-                counts.unreadable += 1;
-                return Vec::new();
+                log::warn!(target: "helios::node", "folder scan: known sightings of {key}: {e}");
+                Known::default()
+            }
+        }
+    }
+
+    fn keep_known(&self, folder: &Folder, known: &Known) {
+        let key = folder.path.display().to_string();
+        let doc = serde_json::to_value(known).ok();
+        let doc = doc.filter(|_| !known.files.is_empty());
+        if let Err(e) = self
+            .importer
+            .vault()
+            .set_library_document(KNOWN, &key, doc.as_ref())
+        {
+            log::warn!(target: "helios::node", "folder scan: known sightings of {key}: {e}");
+        }
+    }
+
+    /// The first pass over one folder (or, given `only`, over those of
+    /// its files): its files new or changed, by stat alone. The files
+    /// still settling go to `settling`.
+    fn listed(
+        &self,
+        folder: &Folder,
+        only: Option<&[PathBuf]>,
+        known: &Known,
+        counts: &mut Counts,
+        settling: &mut Vec<PathBuf>,
+    ) -> Vec<Candidate> {
+        let files = match only {
+            None => match helios_connect::local::files_of(&folder.path) {
+                Ok(f) => f,
+                Err(e) => {
+                    eprintln!("helios-node: folder scan: {}: {e}", folder.path.display());
+                    counts.unreadable += 1;
+                    return Vec::new();
+                }
+            },
+            // A path touched: a file, or a folder moved in; gone, nothing.
+            Some(paths) => {
+                let mut files: Vec<PathBuf> = paths
+                    .iter()
+                    .filter(|p| p.exists())
+                    .flat_map(|p| helios_connect::local::files_of(p).unwrap_or_default())
+                    .collect();
+                files.sort();
+                files.dedup();
+                files
             }
         };
         let vault = self.importer.vault();
@@ -225,19 +317,32 @@ impl Scanner {
             let mtime = meta.modified().unwrap_or(UNIX_EPOCH);
             if !self.settle.is_zero() && mtime > fresh {
                 counts.settling += 1;
+                settling.push(path);
                 continue;
             }
+            let size = meta.len();
             let modified = mtime.duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs());
-            let known = vault.at_path(&path).ok().flatten().is_some_and(|(id, l)| {
+            let placed = vault.at_path(&path).ok().flatten().is_some_and(|(id, l)| {
                 l.present()
-                    && l.size == meta.len()
+                    && l.size == size
                     && l.modified == modified
                     && vault.holds(&id).unwrap_or(false)
             });
-            if known {
+            let sighted = !placed
+                && known.files.get(&path).is_some_and(|k| {
+                    k.size == size
+                        && k.modified == modified
+                        && ImageId::from_hex(&k.of)
+                            .is_ok_and(|of| vault.holds(&of).unwrap_or(false))
+                });
+            if placed || sighted {
                 counts.known += 1;
             } else {
-                out.push((path, meta.len()));
+                out.push(Candidate {
+                    path,
+                    size,
+                    modified,
+                });
             }
         }
         out
@@ -246,6 +351,18 @@ impl Scanner {
     /// One scan of every declared folder: listed, then what is new or
     /// changed imported. Blocks until it ends.
     pub fn scan(&self) -> Counts {
+        self.run(None).0
+    }
+
+    /// A scan of `paths` alone (touched under the declared folders: files,
+    /// or folders moved in): both passes over those files only. Blocks
+    /// until it ends; the files still settling are returned with the
+    /// counts.
+    pub fn scan_paths(&self, paths: &[PathBuf]) -> (Counts, Vec<PathBuf>) {
+        self.run(Some(paths))
+    }
+
+    fn run(&self, only: Option<&[PathBuf]>) -> (Counts, Vec<PathBuf>) {
         let id = format!("scan-{}", NEXT.fetch_add(1, Ordering::SeqCst));
         let job = self
             .importer
@@ -257,13 +374,34 @@ impl Scanner {
             s.current = Some(Counts::default());
         }
         let mut counts = Counts::default();
+        let mut settling = Vec::new();
         let set = |c: &Counts| lock(&self.status).current = Some(c.clone());
         for folder in &self.folders {
             if self.stopped() {
                 break;
             }
+            // The touched paths under this folder.
+            let mine: Option<Vec<PathBuf>> = only.map(|paths| {
+                paths
+                    .iter()
+                    .filter(|p| p.starts_with(&folder.path))
+                    .cloned()
+                    .collect()
+            });
+            if mine.as_ref().is_some_and(Vec::is_empty) {
+                continue;
+            }
             counts.folders += 1;
-            let found = self.listed(folder, &mut counts);
+            let mut known = self.known(folder);
+            let before = known.clone();
+            let found = self.listed(folder, mine.as_deref(), &known, &mut counts, &mut settling);
+            if only.is_none() {
+                // A full listing: the sightings of files gone are dropped.
+                if let Ok(files) = helios_connect::local::files_of(&folder.path) {
+                    let here: std::collections::HashSet<PathBuf> = files.into_iter().collect();
+                    known.files.retain(|p, _| here.contains(p));
+                }
+            }
             counts.candidates += found.len() as u64;
             set(&counts);
             job.progress(
@@ -272,10 +410,16 @@ impl Scanner {
                     .item(&folder.path.display().to_string())
                     .step("list"),
             );
-            if found.is_empty() {
+            let had = !found.is_empty();
+            if had {
+                self.import(folder, found, &mut known, &mut counts);
+            }
+            if known != before {
+                self.keep_known(folder, &known);
+            }
+            if !had {
                 continue;
             }
-            self.import(folder, found, &mut counts);
             set(&counts);
             job.progress(
                 Progress::new()
@@ -287,11 +431,12 @@ impl Scanner {
         }
         let cancelled = self.stopped();
         job.log(format!(
-            "{} folders, {} files seen, {} known, {} settling, {} imported, {} unchanged, {} duplicates, {} failed",
+            "{} folders, {} files seen, {} known, {} settling, {} hashed, {} imported, {} unchanged, {} duplicates, {} failed",
             counts.folders,
             counts.seen,
             counts.known,
             counts.settling,
+            counts.hashed,
             counts.imported,
             counts.unchanged,
             counts.duplicates,
@@ -318,68 +463,154 @@ impl Scanner {
                 cancelled,
             },
         );
-        counts
+        (counts, settling)
     }
 
     /// The second pass: `found` hashed and imported by the workers, each
-    /// at a lower priority, the files dealt by size.
-    fn import(&self, folder: &Folder, found: Vec<(PathBuf, u64)>, counts: &mut Counts) {
+    /// at a lower priority, the files dealt by size; their reports summed
+    /// and recorded once. What the import read and left out (an exact
+    /// duplicate) or copied goes to `known`.
+    fn import(
+        &self,
+        folder: &Folder,
+        found: Vec<Candidate>,
+        known: &mut Known,
+        counts: &mut Counts,
+    ) {
+        type Part = (Result<Report, String>, Vec<(PathBuf, String, String)>);
         let workers = self.terms.workers.max(1);
         let mut shares: Vec<Vec<PathBuf>> = vec![Vec::new(); workers];
+        let mut stats: HashMap<PathBuf, (u64, u64)> = HashMap::new();
         // Two files of one content have one size: one worker sees both.
         let mut by_size: HashMap<u64, usize> = HashMap::new();
-        for (path, size) in found {
+        for c in found {
             let next = by_size.len() % workers;
-            let w = *by_size.entry(size).or_insert(next);
-            shares[w].push(path);
+            let w = *by_size.entry(c.size).or_insert(next);
+            stats.insert(c.path.clone(), (c.size, c.modified));
+            shares[w].push(c.path);
         }
         let mut options = Options {
             cancel: Some(self.stop.clone()),
             origin: Some(format!("scan:{}", folder.path.display())),
             ..Options::default()
         };
-        if folder.import == FolderImport::Copy {
+        let copying = folder.import == FolderImport::Copy;
+        if copying {
             options.placement = Placement::Copy { into: None };
         }
-        let reports: Vec<Result<helios_library::import::Report, String>> =
-            std::thread::scope(|scope| {
-                let handles: Vec<_> = shares
-                    .into_iter()
-                    .filter(|s| !s.is_empty())
-                    .map(|share| {
-                        let (importer, options) = (&self.importer, &options);
-                        std::thread::Builder::new()
-                            .name("helios-folder-scan".into())
-                            .spawn_scoped(scope, move || {
-                                lower_priority();
-                                importer.import(&share, options, &mut |_| {})
-                            })
-                            .expect("a thread for the folder scan")
-                    })
-                    .collect();
-                handles
-                    .into_iter()
-                    .map(|h| {
-                        h.join()
-                            .unwrap_or_else(|_| Err("a scan worker panicked".into()))
-                    })
-                    .collect()
-            });
-        for report in reports {
+        let parts: Vec<Part> = std::thread::scope(|scope| {
+            let handles: Vec<_> = shares
+                .into_iter()
+                .filter(|s| !s.is_empty())
+                .map(|share| {
+                    let (importer, options) = (&self.importer, &options);
+                    std::thread::Builder::new()
+                        .name("helios-folder-scan".into())
+                        .spawn_scoped(scope, move || {
+                            lower_priority();
+                            // Each file's path, content and outcome.
+                            let mut lines = Vec::new();
+                            let report = importer.import_part(&share, options, &mut |line| {
+                                if let (Some(path), Some(id), Some(status)) = (
+                                    line["path"].as_str(),
+                                    line["id"].as_str(),
+                                    line["status"].as_str(),
+                                ) {
+                                    lines.push((PathBuf::from(path), id.into(), status.into()));
+                                }
+                            });
+                            (report, lines)
+                        })
+                        .expect("a thread for the folder scan")
+                })
+                .collect();
+            handles
+                .into_iter()
+                .map(|h| {
+                    h.join()
+                        .unwrap_or_else(|_| (Err("a scan worker panicked".into()), Vec::new()))
+                })
+                .collect()
+        });
+        let mut merged: Option<Report> = None;
+        let mut error = None;
+        let mut lines = Vec::new();
+        for (report, part) in parts {
+            lines.extend(part);
             match report {
-                Ok(r) => {
-                    counts.imported += r.added + r.located;
-                    counts.unchanged += r.unchanged;
-                    counts.duplicates += r.skipped + r.asked;
-                    counts.failed += r.failed;
-                }
+                Ok(r) => match &mut merged {
+                    Some(m) => m.absorb(r),
+                    None => merged = Some(r),
+                },
                 Err(e) => {
                     eprintln!("helios-node: folder scan: {}: {e}", folder.path.display());
                     counts.failed += 1;
+                    error.get_or_insert(e);
                 }
             }
         }
+        let sources = [folder.path.clone()];
+        if let Some(r) = &mut merged {
+            counts.hashed += r.files;
+            counts.imported += r.added + r.located;
+            counts.unchanged += r.unchanged;
+            counts.duplicates += r.skipped + r.asked;
+            counts.failed += r.failed;
+            self.importer.imported_in_parts(&sources, &options, Ok(r));
+        } else {
+            let e = error.unwrap_or_else(|| "nothing imported".into());
+            self.importer.imported_in_parts(&sources, &options, Err(&e));
+        }
+        let vault = self.importer.vault();
+        for (path, id, status) in lines {
+            let Some(&(size, modified)) = stats.get(&path) else {
+                continue;
+            };
+            // Read, and not a place of the library's: a duplicate left
+            // out, or the source of a copy.
+            let sighted = match status.as_str() {
+                "skipped" | "asked" => true,
+                "added" | "located" | "unchanged" => copying,
+                _ => false,
+            };
+            let held = ImageId::from_hex(&id).is_ok_and(|of| vault.holds(&of).unwrap_or(false));
+            if sighted && held {
+                known.files.insert(
+                    path,
+                    KnownFile {
+                        size,
+                        modified,
+                        hash: id.clone(),
+                        of: id,
+                    },
+                );
+            } else {
+                known.files.remove(&path);
+            }
+        }
     }
+}
+
+/// A file the first pass found new or changed.
+struct Candidate {
+    path: PathBuf,
+    size: u64,
+    modified: u64,
+}
+
+/// What wakes the scans' thread: a scan asked for, paths touched (each
+/// with when it was last touched).
+#[derive(Default)]
+struct Wake {
+    asked: bool,
+    touched: HashMap<PathBuf, Instant>,
+}
+
+/// What the scans' thread does next.
+enum Next {
+    Full,
+    Paths(Vec<PathBuf>),
+    Stop,
 }
 
 /// The declared folders' scans the node runs on a thread of their own,
@@ -387,43 +618,116 @@ impl Scanner {
 #[derive(Clone)]
 pub struct FolderScans {
     scanner: Arc<Scanner>,
-    /// A scan asked for, and the thread's wake-up.
-    asked: Arc<(Mutex<bool>, Condvar)>,
+    /// A scan asked for, paths touched, and the thread's wake-up.
+    wake: Arc<(Mutex<Wake>, Condvar)>,
     thread: Arc<Mutex<Option<JoinHandle<()>>>>,
 }
 
+/// Watches `folders` recursively, each event's paths to `wake`; a watch
+/// that lost events asks for a full scan. `None` (logged) when it cannot
+/// start: the schedule is then the only fallback.
+fn watch(
+    folders: &[Folder],
+    wake: &Arc<(Mutex<Wake>, Condvar)>,
+) -> Option<notify::RecommendedWatcher> {
+    use notify::{RecursiveMode, Watcher as _};
+    let w = wake.clone();
+    let handler = move |event: notify::Result<notify::Event>| {
+        let (state, cond) = &*w;
+        let mut state = lock(state);
+        match event {
+            Ok(e) if e.need_rescan() => state.asked = true,
+            Ok(e) => {
+                if e.kind.is_access() {
+                    return;
+                }
+                let now = Instant::now();
+                for path in e.paths {
+                    state.touched.insert(path, now);
+                }
+            }
+            Err(e) => {
+                log::warn!(target: "helios::node", "folder watch: {e}: a full scan instead");
+                state.asked = true;
+            }
+        }
+        cond.notify_all();
+    };
+    let mut watcher = match notify::recommended_watcher(handler) {
+        Ok(w) => w,
+        Err(e) => {
+            log::warn!(target: "helios::node", "folder watch: cannot start ({e}): scheduled scans only");
+            eprintln!("helios-node: folder watch: cannot start ({e}): scheduled scans only");
+            return None;
+        }
+    };
+    for folder in folders {
+        if let Err(e) = watcher.watch(&folder.path, RecursiveMode::Recursive) {
+            log::warn!(
+                target: "helios::node",
+                "folder watch: {}: {e}: scheduled scans only",
+                folder.path.display()
+            );
+            eprintln!(
+                "helios-node: folder watch: {}: {e}: scheduled scans only",
+                folder.path.display()
+            );
+            return None;
+        }
+    }
+    Some(watcher)
+}
+
 impl FolderScans {
-    /// Starts scanning: now, then every `terms.every`, and when asked.
+    /// Starts scanning: now, then every `terms.every`, when asked, and,
+    /// watched, the paths touched once they settle.
     pub fn start(scanner: Scanner) -> Self {
         let scanner = Arc::new(scanner);
-        let asked = Arc::new((Mutex::new(true), Condvar::new()));
-        let (s, a) = (scanner.clone(), asked.clone());
+        let wake = Arc::new((
+            Mutex::new(Wake {
+                asked: true,
+                ..Wake::default()
+            }),
+            Condvar::new(),
+        ));
+        let (s, w) = (scanner.clone(), wake.clone());
         let thread = std::thread::Builder::new()
             .name("helios-folder-scans".into())
             .spawn(move || {
-                let (flag, wake) = &*a;
+                let watcher = if s.terms.watch {
+                    watch(&s.folders, &w)
+                } else {
+                    None
+                };
+                lock(&s.status).watching = watcher.is_some();
+                let every = s.terms.every;
+                let mut next_full: Option<Instant> = None;
                 loop {
-                    {
-                        let mut due = lock(flag);
-                        if !*due {
-                            due = wake
-                                .wait_timeout_while(due, s.terms.every, |d| !*d && !s.stopped())
-                                .unwrap_or_else(PoisonError::into_inner)
-                                .0;
+                    match next(&s, &w, next_full) {
+                        Next::Stop => break,
+                        Next::Full => {
+                            s.scan();
+                            next_full = every.map(|e| Instant::now() + e);
                         }
-                        *due = false;
+                        Next::Paths(paths) => {
+                            let (_, settling) = s.scan_paths(&paths);
+                            // Still being written: looked at again once
+                            // they settle.
+                            let now = Instant::now();
+                            let mut state = lock(&w.0);
+                            for p in settling {
+                                state.touched.insert(p, now);
+                            }
+                        }
                     }
-                    if s.stopped() {
-                        break;
-                    }
-                    s.scan();
                 }
+                drop(watcher);
             })
             .map_err(|e| eprintln!("helios-node: no thread for the folder scans: {e}"))
             .ok();
         Self {
             scanner,
-            asked,
+            wake,
             thread: Arc::new(Mutex::new(thread)),
         }
     }
@@ -432,8 +736,8 @@ impl FolderScans {
     /// one running. Whether one was running.
     pub fn scan_now(&self) -> bool {
         let running = self.scanner.status().running;
-        *lock(&self.asked.0) = true;
-        self.asked.1.notify_all();
+        lock(&self.wake.0).asked = true;
+        self.wake.1.notify_all();
         running
     }
 
@@ -458,10 +762,50 @@ impl FolderScans {
     pub fn stop(&self) {
         self.scanner.stop.store(true, Ordering::SeqCst);
         // Under the lock: the thread is waiting, or will see the stop.
-        drop(lock(&self.asked.0));
-        self.asked.1.notify_all();
+        drop(lock(&self.wake.0));
+        self.wake.1.notify_all();
         if let Some(thread) = lock(&self.thread).take() {
             let _ = thread.join();
         }
+    }
+}
+
+/// Waits for the scans' next work: a scan asked for, the schedule's
+/// (`next_full`), or the touched paths that settled.
+fn next(s: &Scanner, w: &(Mutex<Wake>, Condvar), next_full: Option<Instant>) -> Next {
+    let (state, cond) = w;
+    let mut state = lock(state);
+    loop {
+        if s.stopped() {
+            return Next::Stop;
+        }
+        let now = Instant::now();
+        if state.asked || next_full.is_some_and(|t| now >= t) {
+            state.asked = false;
+            state.touched.clear();
+            return Next::Full;
+        }
+        // One debounce over everything touched: the paths are scanned
+        // together once none was touched for the settle window. A folder
+        // moved in and the files written into it right after are scanned
+        // once, not the folder first while its files still settle.
+        let latest = state.touched.values().max().copied();
+        if latest.is_some_and(|t| now.duration_since(t) >= s.settle) {
+            let ripe: Vec<PathBuf> = state.touched.drain().map(|(p, _)| p).collect();
+            return Next::Paths(ripe);
+        }
+        let settled = latest.map(|t| t + s.settle);
+        let deadline = match (next_full, settled) {
+            (Some(a), Some(b)) => Some(a.min(b)),
+            (a, b) => a.or(b),
+        };
+        state = match deadline {
+            Some(d) => {
+                cond.wait_timeout(state, d.saturating_duration_since(now))
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .0
+            }
+            None => cond.wait(state).unwrap_or_else(PoisonError::into_inner),
+        };
     }
 }

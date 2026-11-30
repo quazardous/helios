@@ -2,7 +2,9 @@
 //! node imports a folder's photos in place, writes nothing under it,
 //! imports nothing twice, picks up a new file, skips a duplicate and
 //! reads a modified file again; its scans run on a thread, asked for or
-//! on their schedule.
+//! on their schedule, or on the files the folder watch saw touched. A file
+//! read once and left out (a duplicate, a copy's source) is not read
+//! again; a scan leaves one import record per folder.
 
 mod common;
 
@@ -17,7 +19,7 @@ use helios_core::Bus;
 use helios_core::jobs::Jobs;
 use helios_health::runner::Schedule;
 use helios_node::folder_scan::{FolderScans, Scanner};
-use helios_node::node_config::{Folder, ScanTerms};
+use helios_node::node_config::{Folder, FolderImport, ScanTerms};
 use helios_node::vault_node::{Options, VaultNode};
 use helios_storage::{Volume, Volumes};
 use helios_vault::Vault;
@@ -208,8 +210,9 @@ fn the_scans_run_at_start_and_when_asked_with_their_status() {
         node.importer().clone(),
         vec![Folder::in_place(&folder)],
         ScanTerms {
-            every: Duration::from_hours(6),
+            every: Some(Duration::from_hours(6)),
             workers: 2,
+            watch: false,
         },
     );
     scanner.settle = Duration::ZERO;
@@ -239,5 +242,208 @@ fn the_scans_run_at_start_and_when_asked_with_their_status() {
         node.run_folder_scans(Vec::new(), ScanTerms::default())
             .is_none()
     );
+    node.stop();
+}
+
+/// A small PNG of its own content (`n`), lossless: two `n` never give one
+/// file.
+fn tiny(path: &Path, n: u32) {
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    let img = image::RgbImage::from_fn(4, 4, |x, y| {
+        image::Rgb([(n >> 8) as u8, n as u8, (x * 4 + y) as u8])
+    });
+    img.save(path).unwrap();
+}
+
+/// The import history's records of `folder`.
+fn records(vault: &Vault<SqliteStore>, folder: &Path) -> usize {
+    helios_library::import_history::list(vault, None)
+        .unwrap()
+        .iter()
+        .filter(|r| r.sources == [folder.to_path_buf()])
+        .count()
+}
+
+#[test]
+fn skipped_duplicates_are_known_by_their_stat_and_not_hashed_again() {
+    let p = Place::new("known-duplicates");
+    let folder = p.0.join("archive");
+    for n in 0..700 {
+        tiny(&folder.join(format!("{}/{n}.png", n % 10)), n);
+    }
+    // 300 exact copies of photos of the folder, elsewhere in it.
+    for n in 0..300 {
+        std::fs::copy(
+            folder.join(format!("{}/{n}.png", n % 10)),
+            folder.join(format!("copies/{n}.png")),
+        )
+        .or_else(|_| {
+            std::fs::create_dir_all(folder.join("copies"))?;
+            std::fs::copy(
+                folder.join(format!("{}/{n}.png", n % 10)),
+                folder.join(format!("copies/{n}.png")),
+            )
+        })
+        .unwrap();
+    }
+    let node = node(&p);
+    let vault = node.vault().clone();
+    let mut scanner = Scanner::new(
+        node.importer().clone(),
+        vec![Folder::in_place(&folder)],
+        ScanTerms {
+            workers: 2,
+            ..ScanTerms::default()
+        },
+    );
+    scanner.settle = Duration::ZERO;
+
+    let first = scanner.scan();
+    assert_eq!(first.seen, 1000, "{first:?}");
+    assert_eq!(first.hashed, 1000, "{first:?}");
+    assert_eq!(first.imported, 700, "{first:?}");
+    assert_eq!(first.duplicates, 300, "{first:?}");
+    assert_eq!(first.failed, 0, "{first:?}");
+    // One record for the folder, the two workers' reports summed.
+    assert_eq!(records(&vault, &folder), 1);
+    let record = &helios_library::import_history::list(&vault, None).unwrap()[0];
+    assert_eq!(record.counts.added, 700);
+    assert_eq!(record.counts.skipped, 300);
+
+    // The second scan reads nothing: the duplicates are known sightings.
+    let second = scanner.scan();
+    assert_eq!(second.hashed, 0, "{second:?}");
+    assert_eq!(second.known, 1000, "{second:?}");
+    assert_eq!(second.candidates, 0, "{second:?}");
+    assert_eq!(records(&vault, &folder), 1, "nothing imported, no record");
+
+    // A duplicate whose modification time changed is read again.
+    let touched = folder.join("copies/7.png");
+    std::fs::File::options()
+        .write(true)
+        .open(&touched)
+        .unwrap()
+        .set_modified(std::time::SystemTime::now() - Duration::from_hours(1))
+        .unwrap();
+    let third = scanner.scan();
+    assert_eq!((third.candidates, third.hashed), (1, 1), "{third:?}");
+    assert_eq!(third.duplicates, 1, "{third:?}");
+    assert_eq!(scanner.scan().hashed, 0, "known again");
+    node.stop();
+}
+
+#[test]
+fn a_copy_folder_scanned_twice_copies_nothing_the_second_time() {
+    let p = Place::new("copy-twice");
+    let folder = p.0.join("incoming");
+    let library = p.0.join("library");
+    std::fs::create_dir_all(&library).unwrap();
+    for n in 0..5 {
+        tiny(&folder.join(format!("{n}.png")), n);
+    }
+    let node = node(&p);
+    let vault = node.vault().clone();
+    vault.set_library_folder(&library).unwrap();
+    let mut scanner = Scanner::new(
+        node.importer().clone(),
+        vec![Folder {
+            path: folder.clone(),
+            import: FolderImport::Copy,
+        }],
+        ScanTerms::default(),
+    );
+    scanner.settle = Duration::ZERO;
+    let first = scanner.scan();
+    assert_eq!((first.hashed, first.imported), (5, 5), "{first:?}");
+    let copies = tree(&library).len();
+
+    let second = scanner.scan();
+    assert_eq!(second.known, 5, "{second:?}");
+    assert_eq!(second.hashed, 0, "{second:?}");
+    assert_eq!(second.imported, 0, "{second:?}");
+    assert_eq!(tree(&library).len(), copies, "nothing copied again");
+    assert_eq!(records(&vault, &folder), 1);
+    node.stop();
+}
+
+/// Scans of `folder` on their thread, every and watch as given, a short
+/// settle.
+fn scans(node: &VaultNode, folder: &Path, every: Option<Duration>, watch: bool) -> FolderScans {
+    let mut scanner = Scanner::new(
+        node.importer().clone(),
+        vec![Folder::in_place(folder)],
+        ScanTerms {
+            every,
+            workers: 1,
+            watch,
+        },
+    );
+    scanner.settle = Duration::from_millis(500);
+    let scans = FolderScans::start(scanner);
+    assert!(
+        until(Duration::from_secs(30), || scans.status().scans >= 1),
+        "the scan at start ended in 30 s"
+    );
+    scans
+}
+
+#[test]
+fn watched_a_new_file_is_imported_once_it_settles_without_the_schedule() {
+    let p = Place::new("watch-on");
+    let folder = p.0.join("incoming");
+    tiny(&folder.join("first.png"), 1);
+    let node = node(&p);
+    let vault = node.vault().clone();
+    // No schedule: only the watch can bring the new file in.
+    let scans = scans(&node, &folder, None, true);
+    assert!(scans.status().watching, "the folder is watched");
+    assert_eq!(scans.status().every_s, None);
+
+    let new = folder.join("later/new.png");
+    tiny(&new, 2);
+    // Imported, and the scan that imported it ended: its counts are the
+    // last ones (the vault has the file before the scan ends).
+    assert!(
+        until(Duration::from_secs(20), || vault
+            .at_path(&new)
+            .unwrap()
+            .is_some()
+            && !scans.status().running),
+        "the new file imported once it settled"
+    );
+    let last = scans.status().last.unwrap();
+    assert_eq!(last.seen, 1, "only the touched file listed: {last:?}");
+    assert_eq!(last.imported, 1, "{last:?}");
+    assert_eq!(last.settling, 0, "{last:?}");
+    scans.stop();
+    node.stop();
+}
+
+#[test]
+fn with_watch_and_schedule_off_a_file_waits_for_scan_now() {
+    let p = Place::new("watch-off");
+    let folder = p.0.join("fed-by-helios");
+    tiny(&folder.join("first.png"), 1);
+    let node = node(&p);
+    let vault = node.vault().clone();
+    let scans = scans(&node, &folder, None, false);
+    assert!(!scans.status().watching);
+
+    let dropped = folder.join("dropped.png");
+    tiny(&dropped, 2);
+    // Well past the settle: nothing scans on its own.
+    std::thread::sleep(Duration::from_secs(2));
+    assert!(vault.at_path(&dropped).unwrap().is_none(), "not imported");
+    assert_eq!(scans.status().scans, 1);
+
+    scans.run(helios_node::folder_scan::NOW).unwrap();
+    assert!(
+        until(Duration::from_secs(30), || vault
+            .at_path(&dropped)
+            .unwrap()
+            .is_some()),
+        "imported on library.scan.now"
+    );
+    scans.stop();
     node.stop();
 }

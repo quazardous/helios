@@ -127,7 +127,7 @@ class = "protected"
     );
     assert_eq!(
         line(&stdout, "scan"),
-        "scan = every=1800s workers=2  (file)"
+        "scan = every=1800s workers=2 watch=on  (file)"
     );
     assert!(
         line(&stdout, "listen").ends_with("file.sock  (file)"),
@@ -344,6 +344,52 @@ preferred = true
     );
 }
 
+/// A NAS fed only by Helios: the schedule and the watch off, in the file
+/// or by flags, the flags winning.
+#[test]
+fn the_scan_schedule_and_watch_turn_off_in_the_file_and_by_flags() {
+    let p = Place::new("scan-off");
+    p.dir("map");
+    let config = p.file(
+        "node.toml",
+        "[[folders]]\npath = \"map\"\n\n[scan]\nevery = \"off\"\nwatch = false\n",
+    );
+    let out = node(&["--config", text(&config), "--print-config"]);
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert!(out.status.success(), "{stdout}");
+    assert_eq!(
+        line(&stdout, "scan"),
+        "scan = every=off workers=1 watch=off  (file)"
+    );
+    let flagged = p.file("flagged.toml", "[[folders]]\npath = \"map\"\n");
+    let out = node(&[
+        "--config",
+        text(&flagged),
+        "--scan-every=off",
+        "--scan-watch",
+        "off",
+        "--print-config",
+    ]);
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert!(out.status.success(), "{stdout}");
+    assert_eq!(
+        line(&stdout, "scan"),
+        "scan = every=off workers=1 watch=off  (flag)"
+    );
+    let out = node(&[
+        "--config",
+        text(&flagged),
+        "--scan-watch=maybe",
+        "--print-config",
+    ]);
+    assert!(!out.status.success());
+    assert!(
+        String::from_utf8_lossy(&out.stderr).contains("bad switch `maybe`"),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+}
+
 /// The deprecated keys are read as declared folders imported in place,
 /// each with its note.
 #[test]
@@ -360,7 +406,7 @@ fn the_old_folder_keys_are_declared_folders_with_a_note() {
     assert_eq!(line(&stdout, "folders"), "folders = 3  (file)");
     assert_eq!(
         line(&stdout, "scan"),
-        "scan = every=21600s workers=1  (default)"
+        "scan = every=21600s workers=1 watch=on  (default)"
     );
     for (dir, import) in [
         (&cards, "copy"),

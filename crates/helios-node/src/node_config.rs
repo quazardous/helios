@@ -11,8 +11,9 @@
 //! # import = "in-place"   (the default; or "copy")
 //!
 //! [scan]
-//! every = "6h"
+//! every = "6h"      # or "off": scanned at start and when asked only
 //! workers = 1
+//! watch = true      # inotify on the folders; false: the schedule only
 //!
 //! [[supports]]
 //! path = "/mnt/backup"
@@ -276,18 +277,40 @@ impl Folder {
 /// When and how hard the node scans its declared folders.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct ScanTerms {
-    /// Between two scans (the first one runs at start).
-    pub every: std::time::Duration,
+    /// Between two scans (the first one runs at start); `None` (`off`):
+    /// no scheduled scan, only the one at start and those asked for.
+    pub every: Option<std::time::Duration>,
     /// Threads hashing new files at once.
     pub workers: usize,
+    /// Watch the folders (inotify) and scan the files touched once they
+    /// settle; the schedule stays the fallback.
+    pub watch: bool,
 }
 
 impl Default for ScanTerms {
     fn default() -> Self {
         Self {
-            every: std::time::Duration::from_hours(6),
+            every: Some(std::time::Duration::from_hours(6)),
             workers: 1,
+            watch: true,
         }
+    }
+}
+
+/// `[scan] every`: a duration, or `off` (no scheduled scan).
+pub fn parse_every_or_off(text: &str) -> Result<Option<std::time::Duration>, String> {
+    if text.trim().eq_ignore_ascii_case("off") {
+        return Ok(None);
+    }
+    parse_every(text).map(Some)
+}
+
+/// An on/off switch: `on`, `off`, `true`, `false`, `yes`, `no`.
+pub fn parse_switch(text: &str) -> Result<bool, String> {
+    match text.trim().to_ascii_lowercase().as_str() {
+        "on" | "true" | "yes" => Ok(true),
+        "off" | "false" | "no" => Ok(false),
+        _ => Err(format!("bad switch `{text}`: on or off")),
     }
 }
 
@@ -355,6 +378,10 @@ pub struct Flags {
     pub listen: Option<String>,
     /// `--vault`.
     pub vault: Option<PathBuf>,
+    /// `--scan-every`: a duration, or `off`.
+    pub scan_every: Option<String>,
+    /// `--scan-watch`: `on` or `off`.
+    pub scan_watch: Option<String>,
 }
 
 /// The file, as written.
@@ -393,6 +420,8 @@ struct FileScan {
     every: Option<String>,
     #[serde(default)]
     workers: Option<usize>,
+    #[serde(default)]
+    watch: Option<bool>,
 }
 
 #[derive(Deserialize)]
@@ -513,12 +542,13 @@ impl NodeConfig {
         } else {
             Sourced::new(Vec::new(), Origin::Default)
         };
-        let scan = match &file.scan {
+        let mut scan = match &file.scan {
             None => Sourced::new(ScanTerms::default(), Origin::Default),
             Some(s) => {
                 let mut terms = ScanTerms::default();
                 if let Some(every) = &s.every {
-                    terms.every = parse_every(every).map_err(|e| format!("[scan] every: {e}"))?;
+                    terms.every =
+                        parse_every_or_off(every).map_err(|e| format!("[scan] every: {e}"))?;
                 }
                 if let Some(workers) = s.workers {
                     if workers == 0 {
@@ -526,9 +556,21 @@ impl NodeConfig {
                     }
                     terms.workers = workers;
                 }
+                if let Some(watch) = s.watch {
+                    terms.watch = watch;
+                }
                 Sourced::new(terms, Origin::File)
             }
         };
+        if let Some(every) = &flags.scan_every {
+            scan.value.every =
+                parse_every_or_off(every).map_err(|e| format!("--scan-every: {e}"))?;
+            scan.origin = Origin::Flag;
+        }
+        if let Some(watch) = &flags.scan_watch {
+            scan.value.watch = parse_switch(watch).map_err(|e| format!("--scan-watch: {e}"))?;
+            scan.origin = Origin::Flag;
+        }
         let library_root = pick(
             flags.library_root.as_deref().map(|p| absolute(p, None)),
             file.library_root.as_ref().map(in_file),
@@ -700,9 +742,13 @@ impl NodeConfig {
         }
         let _ = writeln!(
             out,
-            "scan = every={}s workers={}  ({})",
-            self.scan.value.every.as_secs(),
+            "scan = every={} workers={} watch={}  ({})",
+            self.scan
+                .value
+                .every
+                .map_or_else(|| "off".to_string(), |e| format!("{}s", e.as_secs())),
             self.scan.value.workers,
+            if self.scan.value.watch { "on" } else { "off" },
             self.scan.origin.name()
         );
         let _ = writeln!(

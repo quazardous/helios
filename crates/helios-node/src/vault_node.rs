@@ -129,6 +129,63 @@ impl Importer {
             .publish(SOURCE, None, &Imported { report: &report });
         Ok(report)
     }
+
+    /// One part of an import run in parts (a folder scan's workers):
+    /// [`Importer::import`] with no record and no announcement; the
+    /// parts' sum goes to [`Importer::imported_in_parts`].
+    pub fn import_part(
+        &self,
+        sources: &[PathBuf],
+        options: &import::Options,
+        emit: &mut impl FnMut(&Value),
+    ) -> Result<Report, String> {
+        if self.link.quitting() || self.link.stopped() {
+            return Err("the node is stopping: no import starts now".into());
+        }
+        import::import_unrecorded(&self.vault, &self.jobs, sources, options, now_s(), emit)
+    }
+
+    /// An import run in parts ended: one record in the import history
+    /// for `sources` (`outcome`: the parts' sum, or why none ran), then,
+    /// when it ran, its report announced once.
+    pub fn imported_in_parts(
+        &self,
+        sources: &[PathBuf],
+        options: &import::Options,
+        outcome: Result<&mut Report, &str>,
+    ) {
+        let places = options.places();
+        let now = now_s();
+        let shown = match &outcome {
+            Ok(r) => Ok(&**r),
+            Err(e) => Err(*e),
+        };
+        let record = helios_library::import_history::record_on(
+            &self.vault,
+            sources,
+            &places,
+            options,
+            now,
+            shown,
+        );
+        let record = match record {
+            Ok(r) => Some(r.id),
+            Err(e) => {
+                log::warn!(target: "helios::node", "import history: {e}");
+                None
+            }
+        };
+        if let Ok(report) = outcome {
+            report.history = record;
+            self.bus.publish(SOURCE, None, &Imported { report });
+        }
+    }
+}
+
+fn now_s() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs())
 }
 
 /// Hears the imports announced on the bus and starts the after-import
