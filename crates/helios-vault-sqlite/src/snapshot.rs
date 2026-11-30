@@ -356,6 +356,129 @@ pub fn restore(path: &Path, from: &Path, now: u64) -> Result<Restored, String> {
     })
 }
 
+/// A library-wide restore done ([`restore_library`]).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Merged {
+    /// The snapshot read.
+    pub from: PathBuf,
+    /// Where the catalogue it changed was kept, as it was.
+    pub aside: PathBuf,
+    /// The tables and document namespaces brought back.
+    pub restored: Vec<String>,
+    /// The node-local ones left as they were.
+    pub kept: Vec<String>,
+}
+
+/// Brings the library-wide data of the snapshot `from` (another node's,
+/// most often) into the database at `path` (closed: no connection on it),
+/// leaving its node-local data as it is: each table and document
+/// namespace whose scope is [`helios_vault::scope::Scope::Library`] is
+/// replaced by the snapshot's, in one transaction; the node's own state,
+/// promises, settings, secrets and identity
+/// ([`helios_vault::scope::Scope::Node`]) stay this node's. The snapshot
+/// is verified first and must be at this database's schema version; the
+/// database is copied aside (`<file>.before-restore-<now>`), verified,
+/// before anything changes.
+///
+/// # Errors
+/// A snapshot that fails its check or is at another schema version, or
+/// the database's.
+pub fn restore_library(path: &Path, from: &Path, now: u64) -> Result<Merged, String> {
+    use helios_vault::scope::{Scope, scope_of};
+    verify(from)?;
+    let at = |e: rusqlite::Error| format!("{}: {e}", path.display());
+    let mut db = Connection::open(path).map_err(at)?;
+    let mut name = path.file_name().unwrap_or_default().to_os_string();
+    name.push(format!(".before-restore-{now}"));
+    let aside = path.with_file_name(name);
+    copy(&db, &aside, &Options::default())?;
+    verify(&aside)?;
+    let ours: u32 = db
+        .query_row("PRAGMA user_version", [], |r| r.get(0))
+        .map_err(at)?;
+    db.execute(
+        "ATTACH DATABASE ?1 AS snap",
+        [from.to_string_lossy().as_ref()],
+    )
+    .map_err(at)?;
+    let merged = (|| {
+        let theirs: u32 = db
+            .query_row("PRAGMA snap.user_version", [], |r| r.get(0))
+            .map_err(at)?;
+        if theirs != ours {
+            return Err(format!(
+                "{}: a snapshot at schema version {theirs} is not brought into a catalogue at \
+                 version {ours}",
+                from.display()
+            ));
+        }
+        let tables: Vec<String> = db
+            .prepare(
+                "SELECT name FROM snap.sqlite_master WHERE type = 'table' \
+                 AND name NOT LIKE 'sqlite_%' AND sql NOT LIKE 'CREATE VIRTUAL%' \
+                 AND name IN (SELECT name FROM main.sqlite_master WHERE type = 'table') \
+                 ORDER BY name",
+            )
+            .map_err(at)?
+            .query_map([], |r| r.get(0))
+            .map_err(at)?
+            .collect::<Result<_, _>>()
+            .map_err(at)?;
+        let tx = db.transaction().map_err(at)?;
+        let (mut restored, mut kept) = (Vec::new(), Vec::new());
+        for table in tables {
+            let quoted = format!("\"{}\"", table.replace('"', "\"\""));
+            if table == "documents" {
+                let spaces: Vec<String> = tx
+                    .prepare(
+                        "SELECT ns FROM main.documents UNION SELECT ns FROM snap.documents \
+                         ORDER BY 1",
+                    )
+                    .map_err(at)?
+                    .query_map([], |r| r.get(0))
+                    .map_err(at)?
+                    .collect::<Result<_, _>>()
+                    .map_err(at)?;
+                for ns in spaces {
+                    if scope_of(&ns) == Scope::Node {
+                        kept.push(ns);
+                        continue;
+                    }
+                    tx.execute("DELETE FROM main.documents WHERE ns = ?1", [&ns])
+                        .map_err(at)?;
+                    tx.execute(
+                        "INSERT INTO main.documents SELECT * FROM snap.documents WHERE ns = ?1",
+                        [&ns],
+                    )
+                    .map_err(at)?;
+                    restored.push(ns);
+                }
+            } else if scope_of(&table) == Scope::Node {
+                kept.push(table);
+            } else {
+                tx.execute(&format!("DELETE FROM main.{quoted}"), [])
+                    .map_err(at)?;
+                tx.execute(
+                    &format!("INSERT INTO main.{quoted} SELECT * FROM snap.{quoted}"),
+                    [],
+                )
+                .map_err(at)?;
+                restored.push(table);
+            }
+        }
+        tx.commit().map_err(at)?;
+        Ok((restored, kept))
+    })();
+    let _ = db.execute("DETACH DATABASE snap", []);
+    let (restored, kept) = merged?;
+    Ok(Merged {
+        from: from.to_path_buf(),
+        aside,
+        restored,
+        kept,
+    })
+}
+
 fn copy(db: &Connection, to: &Path, options: &Options) -> Result<(), String> {
     let mut dest = Connection::open(to).map_err(err)?;
     // The vault's own snapshots are written with every sync.

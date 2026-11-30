@@ -84,6 +84,10 @@ pub struct Strategy {
     /// ([`Strategy::rules`]).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub rules: Vec<levels::Rule>,
+    /// The rule of the catalogue's snapshots, a backup item of their own
+    /// kind; `None`: [`levels::catalogue_rule`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub catalogue: Option<levels::Rule>,
 }
 
 impl Default for Strategy {
@@ -97,6 +101,7 @@ impl Default for Strategy {
             off_site_required: false,
             triggers: BTreeSet::from([Trigger::OnImport, Trigger::OnConnect, Trigger::ByHand]),
             rules: Vec::new(),
+            catalogue: None,
         }
     }
 }
@@ -133,11 +138,22 @@ impl Strategy {
     /// Checks its rules ([`levels::validate`]); a strategy without rules
     /// is valid.
     pub fn validate(&self) -> Result<(), String> {
+        if let Some(rule) = &self.catalogue {
+            rule.validate()?;
+        }
         if self.rules.is_empty() {
             Ok(())
         } else {
             levels::validate(&self.rules)
         }
+    }
+
+    /// The rule the catalogue's snapshots are placed by: its own, else
+    /// the default ([`levels::catalogue_rule`]).
+    pub fn catalogue_rule(&self) -> levels::Rule {
+        self.catalogue
+            .clone()
+            .unwrap_or_else(levels::catalogue_rule)
     }
 
     /// Whether `volume` is preferred among supports of its class: its

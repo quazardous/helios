@@ -124,6 +124,24 @@ impl Rule {
     }
 }
 
+/// The name of the catalogue snapshots' rule kind.
+pub const CATALOGUE: &str = "catalogue";
+
+/// The default rule of the catalogue's snapshots, a backup item of their
+/// own kind (no query: it matches no photo): at least one copy on a
+/// protected support, one more on a normal one worked toward.
+pub fn catalogue_rule() -> Rule {
+    Rule {
+        name: CATALOGUE.into(),
+        query: String::new(),
+        minimum: vec![Alternative::of(&[(SupportClass::Protected, 1)])],
+        target: vec![Alternative::of(&[
+            (SupportClass::Protected, 1),
+            (SupportClass::Normal, 1),
+        ])],
+    }
+}
+
 fn uses_backup(tree: &Tree) -> bool {
     match tree {
         Tree::Group { rules, .. } => rules.iter().any(uses_backup),

@@ -1481,6 +1481,7 @@ health-fix-plugin-grant = Autoriser { $capability }
 health-fix-plugin-update = Le mettre à jour : ouvrir son dossier
 
 health-fix-snapshot-now = Prendre un instantané du catalogue maintenant
+health-fix-catalogue-restore = Restaurer le dernier instantané
 
 health-fix-snapshots-folder = Ouvrir le dossier des instantanés
 
@@ -1539,6 +1540,8 @@ health-plugins = Extensions
 health-snapshots = Instantanés du catalogue
 
 health-snapshots-broken = Le dernier instantané du catalogue ne peut pas être restauré
+health-catalogue-damaged = Le catalogue est absent ou endommagé
+health-catalogue-damaged-detail = { $why }
 
 health-snapshots-file-detail = { $file }, vieux de { $days } jours
 

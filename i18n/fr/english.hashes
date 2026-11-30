@@ -2093,6 +2093,8 @@ gui-zen-panel 662965e9e3258504
 health-card-short e06613d459f6af87
 health-card-short-detail dd694711d3fb9cbb
 health-cards 83aff067e1873bf9
+health-catalogue-damaged 0917c688c28e91d7
+health-catalogue-damaged-detail 9a41d4074ba2530f
 health-changed-outside 57f84cd3543c5ffb
 health-changed-outside-detail 6b008ca8178f27e6
 health-changed-outside-some da0f6c3d88df369c
@@ -2100,6 +2102,7 @@ health-check-crashed d322acec9bb5dd69
 health-check-crashed-detail 36ba7a967769478f
 health-fix-acknowledge-changed 851cd4ff45ee8383
 health-fix-back-up-now 3c376e3ce76d8253
+health-fix-catalogue-restore e266939b3f11ba44
 health-fix-choose-library-folder db696f6e530b1a77
 health-fix-gpu-docs e4a90238995c2ea0
 health-fix-library-folder 58938ce39af62bad

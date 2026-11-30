@@ -3443,6 +3443,10 @@ health-card-short-detail = Photos on it short of their backups: { $count }. Keep
 
 health-cards = Cards safe to format
 
+health-catalogue-damaged = The catalogue is missing or damaged
+
+health-catalogue-damaged-detail = { $why }
+
 health-changed-outside = Photos changed outside Helios
 
 health-changed-outside-detail = Another application rewrote their files. They stay in your Library with their edits; their thumbnails were made again.
@@ -3456,6 +3460,8 @@ health-check-crashed-detail = It stopped before it could say anything.
 health-fix-acknowledge-changed = Acknowledge
 
 health-fix-back-up-now = Back up now
+
+health-fix-catalogue-restore = Restore the last snapshot
 
 health-fix-choose-library-folder = Choose a folder…
 

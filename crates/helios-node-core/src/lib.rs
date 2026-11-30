@@ -11,6 +11,7 @@
 //! node headless.
 
 pub mod calibrate;
+pub mod catalogue;
 pub mod commands;
 pub mod cursor;
 pub mod desktop;

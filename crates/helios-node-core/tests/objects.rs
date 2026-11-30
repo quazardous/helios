@@ -449,3 +449,171 @@ fn puts_are_refused_unpaired_outside_the_backup_folder_in_a_map_dir_and_over_quo
         name != "photos" && name != "e.arw"
     }));
 }
+
+// Catalogue snapshots as backup items (`helios_node_core::catalogue`).
+
+mod catalogue_snapshots {
+    use super::*;
+    use helios_library::backup::{Network, Support};
+    use helios_node_core::catalogue;
+    use helios_node_core::health::snapshots::{Catalogue, RESTORE, SnapshotsCheck};
+    use helios_storage::{SupportClass, SupportTerms};
+    use helios_vault::Store;
+    use helios_vault_sqlite::SqliteStore;
+
+    /// A node's catalogue on disk: a SQLite vault holding a library-wide
+    /// collection and node-local settings and secrets, marked `who`.
+    fn catalogue_of(path: &Path, who: &str) {
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        let mut store = SqliteStore::open(path).unwrap();
+        for ns in ["library/collections", "library/settings", "nodes/secrets"] {
+            store
+                .set_document(ns, "k", Some(&json!({ "who": who })))
+                .unwrap();
+        }
+    }
+
+    fn who(path: &Path, ns: &str) -> Option<Value> {
+        SqliteStore::open(path)
+            .unwrap()
+            .document(ns, "k")
+            .unwrap()
+            .map(|d| d["who"].clone())
+    }
+
+    /// The NAS's backup disk as the PC's placement sees it: a protected
+    /// support on a reached node.
+    /// No local disk: the strategy against the reached supports only.
+    fn dest<'a>(strategy: &'a strategy::Strategy, net: &'a Network) -> catalogue::Destinations<'a> {
+        catalogue::Destinations {
+            volumes: &[],
+            strategy,
+            net,
+        }
+    }
+
+    fn nas_support(pair: &Pair) -> Network {
+        let mut volume = disk(SUPPORT, &pair.mount(), 1 << 30);
+        volume.support = Some(SupportTerms {
+            class: SupportClass::Protected,
+            ..SupportTerms::default()
+        });
+        Network {
+            supports: vec![Support {
+                volume,
+                class: SupportClass::Protected,
+                preferred: false,
+                room: None,
+                node: Some(pair.remote.clone()),
+                node_placement: helios_storage::NodePlacement::Normal,
+            }],
+            ..Network::default()
+        }
+    }
+
+    #[test]
+    fn a_headless_snapshot_is_pushed_to_a_peer_protected_support_verified_and_kept_by_count() {
+        let pair = Pair::new();
+        let file = pair.dir.join("pc").join("catalogue.sqlite");
+        catalogue_of(&file, "pc");
+        // Taken by the node alone: no desktop in this process.
+        let taken = catalogue::take(&file, "daily", 3).unwrap();
+        assert!(taken.is_file());
+        let net = nas_support(&pair);
+        let strategy = strategy::Strategy::default();
+        let (sent, errors) =
+            catalogue::place(&pair.pc, &taken, 1_000, dest(&strategy, &net), "pc", 3);
+        assert!(errors.is_empty(), "{errors:?}");
+        assert_eq!(sent.len(), 1, "the minimum, one protected copy: {sent:?}");
+        assert_eq!(sent[0].node.as_deref(), Some(pair.remote.as_str()));
+        let library = helios_node_core::shared::library_id(&pair.pc).unwrap();
+        let landed = pair
+            .mount()
+            .join(catalogue::remote_rel(&library, "pc", 1_000));
+        assert!(landed.is_file(), "{}", landed.display());
+        helios_vault_sqlite::snapshot::verify(&landed).unwrap();
+        // No photo: the NAS records no copy of it.
+        assert!(pair.nas.all_locations().unwrap().is_empty());
+
+        // Each support keeps the newest of a node.
+        for t in 2..=8 {
+            let (_, errors) =
+                catalogue::place(&pair.pc, &taken, t * 1_000, dest(&strategy, &net), "pc", 3);
+            assert!(errors.is_empty(), "{errors:?}");
+        }
+        let kept = catalogue::list_in(landed.parent().unwrap());
+        assert_eq!(kept.len(), catalogue::KEPT);
+        assert_eq!(
+            kept.last().unwrap(),
+            &pair
+                .mount()
+                .join(catalogue::remote_rel(&library, "pc", 8_000))
+        );
+    }
+
+    #[test]
+    fn a_snapshot_that_is_no_catalogue_is_refused_on_receipt() {
+        let pair = Pair::new();
+        let (file, _) = pair.photo("bad.helios", b"not a database at all");
+        let err = pair
+            .push(
+                SUPPORT,
+                "Helios Backup/.catalogue/lib/pc/20261130T000000Z.helios",
+                &file,
+            )
+            .unwrap_err();
+        assert!(err.contains("not"), "{err}");
+        assert!(
+            catalogue::list_in(&pair.mount().join("Helios Backup/.catalogue/lib/pc")).is_empty()
+        );
+    }
+
+    #[test]
+    fn a_peer_snapshot_restores_the_library_on_a_fresh_node_not_the_peer_own_data() {
+        let dir = std::env::temp_dir().join(format!("hl-catrestore-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let peer = dir.join("nas").join("catalogue.sqlite");
+        catalogue_of(&peer, "nas");
+        let snapshot = catalogue::take(&peer, "daily", 5).unwrap();
+        let fresh = dir.join("new-pc").join("catalogue.sqlite");
+        catalogue_of(&fresh, "new-pc");
+        SqliteStore::open(&fresh)
+            .unwrap()
+            .set_document("library/collections", "k", None)
+            .unwrap();
+
+        catalogue::request_restore(&fresh, &snapshot).unwrap();
+        let merged = catalogue::apply_pending(&fresh, 7).unwrap().unwrap();
+        assert!(merged.aside.is_file());
+        assert!(merged.restored.iter().any(|n| n == "library/collections"));
+        assert!(merged.kept.iter().any(|n| n == "nodes/secrets"));
+        assert_eq!(who(&fresh, "library/collections"), Some(json!("nas")));
+        assert_eq!(who(&fresh, "library/settings"), Some(json!("new-pc")));
+        assert_eq!(who(&fresh, "nodes/secrets"), Some(json!("new-pc")));
+        // Asked once: the next opening restores nothing more.
+        assert!(catalogue::apply_pending(&fresh, 8).unwrap().is_none());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_damaged_catalogue_gets_a_restore_fix_from_the_health_check() {
+        use helios_health::Owned;
+        let dir = std::env::temp_dir().join(format!("hl-catdamage-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let file = dir.join("catalogue.sqlite");
+        catalogue_of(&file, "pc");
+        let snapshot = catalogue::take(&file, "daily", 5).unwrap();
+        assert_eq!(catalogue::damaged(&file), None);
+        std::fs::write(&file, b"garbage where the catalogue was").unwrap();
+        let state = Catalogue {
+            vault: Some(file.clone()),
+            snapshots: Some(catalogue::health(&file, "lib", &[], 10)),
+        };
+        let found = SnapshotsCheck.findings(&state).remove(0);
+        assert_eq!(found.level, helios_health::Level::Problem);
+        let fix = found.fix.unwrap();
+        assert_eq!(fix.command, RESTORE);
+        assert_eq!(fix.args["snapshot"], json!(snapshot));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}

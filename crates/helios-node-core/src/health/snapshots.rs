@@ -39,6 +39,10 @@ pub const SNAPSHOTS: &str = "catalogue.snapshots";
 /// default.
 pub const MAX_AGE_DAYS: u64 = 7;
 
+/// Restores a snapshot (`snapshot`) into the catalogue: the fix of a
+/// catalogue missing or damaged.
+pub const RESTORE: &str = "library.catalogue.restore";
+
 /// The desktop's command taking a snapshot now: the fix of a library
 /// with none yet, or none verified.
 pub const SNAPSHOT_NOW: &str = "library.catalogue.snapshot";
@@ -62,6 +66,9 @@ pub struct Snapshots {
     /// Now, in seconds since the epoch.
     pub now: u64,
     pub max_age_days: u64,
+    /// Why the catalogue itself cannot be used (missing, or failing its
+    /// check); `None` when it is whole. The check then offers a restore.
+    pub damaged: Option<String>,
 }
 
 impl Snapshots {
@@ -95,7 +102,7 @@ impl Owned for SnapshotsCheck {
     fn declaration(&self) -> Declaration {
         Declaration::new("The catalogue's last verified snapshot: present, restorable and recent")
             .levels(&[Level::Ok, Level::Warning, Level::Problem])
-            .fixes(&["library.openFolder", SNAPSHOT_NOW])
+            .fixes(&["library.openFolder", SNAPSHOT_NOW, RESTORE])
     }
 
     fn findings(&self, state: &Catalogue) -> Vec<Finding> {
@@ -119,6 +126,35 @@ impl Owned for SnapshotsCheck {
             args: json!({}),
             label: Message::new("health-fix-snapshot-now", "Snapshot the catalogue now"),
         };
+        if let Some(why) = &snapshots.damaged {
+            let restorable = snapshots
+                .list
+                .iter()
+                .filter(|s| s.restorable)
+                .max_by_key(|s| s.taken);
+            let mut finding = Finding::new(
+                SNAPSHOTS,
+                "",
+                Level::Problem,
+                Message::new(
+                    "health-catalogue-damaged",
+                    "The catalogue is missing or damaged",
+                ),
+                Message::new("health-catalogue-damaged-detail", "{ $why }")
+                    .with("why", why.clone()),
+            );
+            if let Some(last) = restorable {
+                finding = finding.fix(Fix {
+                    command: RESTORE.into(),
+                    args: json!({ "snapshot": last.file }),
+                    label: Message::new(
+                        "health-fix-catalogue-restore",
+                        "Restore the last snapshot",
+                    ),
+                });
+            }
+            return vec![finding];
+        }
         if snapshots.list.is_empty() {
             return vec![
                 Finding::new(
@@ -252,8 +288,26 @@ mod tests {
                 list,
                 now: 30 * DAY,
                 max_age_days: MAX_AGE_DAYS,
+                damaged: None,
             })))
             .remove(0)
+    }
+
+    #[test]
+    fn a_damaged_catalogue_is_a_problem_whose_fix_restores_the_last_snapshot() {
+        let found = SnapshotsCheck
+            .findings(&ctx(Some(Snapshots {
+                list: vec![snap(DAY, true, true), snap(2 * DAY, true, true)],
+                now: 3 * DAY,
+                max_age_days: MAX_AGE_DAYS,
+                damaged: Some("vault.sqlite: fails its check".into()),
+            })))
+            .remove(0);
+        assert_eq!(found.level, Level::Problem);
+        assert_eq!(found.message.key, "health-catalogue-damaged");
+        let fix = found.fix.as_ref().unwrap();
+        assert_eq!(fix.command, RESTORE);
+        assert_eq!(fix.args["snapshot"], "/lib/snapshots/172800.sqlite");
     }
 
     #[test]
