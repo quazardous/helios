@@ -613,8 +613,8 @@ impl FolderKeys {
     ) -> Result<(), String> {
         self.ids.insert(key.to_string(), id);
         tx.set(VFOLDER_IDS, key, Some(&json!({ "local": id })))?;
-        if !self.keys.contains_key(&id) {
-            self.keys.insert(id, key.to_string());
+        if let std::collections::btree_map::Entry::Vacant(entry) = self.keys.entry(id) {
+            entry.insert(key.to_string());
             tx.set(VFOLDER_KEYS, &id.to_string(), Some(&json!({ "key": key })))?;
         }
         Ok(())
@@ -848,10 +848,10 @@ fn settle_vfolders<S: Store>(
         for (photo, docs) in &by_photo {
             for (folder, _) in docs {
                 let touched_link = linked.contains(&((*folder).to_string(), (*photo).to_string()));
-                if touched_link || hexes.contains(*photo) || mapped.contains(*folder) {
-                    if let Some(id) = keys.local(folder) {
-                        wanted.insert((id, (*photo).to_string()));
-                    }
+                if (touched_link || hexes.contains(*photo) || mapped.contains(*folder))
+                    && let Some(id) = keys.local(folder)
+                {
+                    wanted.insert((id, (*photo).to_string()));
                 }
             }
         }
