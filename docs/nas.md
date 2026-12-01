@@ -123,16 +123,20 @@ the folder's owner instead.
 
 ### Pairing it with the PC
 
-After `--enable`, setup prints the commands that write the node's
-one-time enrolment file, as the service's user. With the node running:
+Once the node runs, one command writes its one-time enrolment file:
 
 ```bash
-sudo -u helios helios run nodes.enrolment.create --vault /tank/helios/library/library.helios \
-    --json '{"out": "/tank/helios/library/node.enrol", "name": "nas"}'
+sudo helios-node-setup --enrol                       # NAME.enrol in your home
+sudo helios-node-setup --enrol --name nas --out /tmp # a folder: /tmp/nas.enrol
+sudo helios-node-setup --enrol --out ~/nas.enrol     # a file
 ```
 
-or, with the node stopped, `sudo -u helios helios-node --vault … enrol
---out … --name nas` between `systemctl stop` and `systemctl start`. The
+It runs as the service's user, asks the running node
+(`nodes.enrolment.create`) or a stopped one (`helios-node enrol`), moves
+the file to `--out` (your home by default), readable by you alone, and
+prints the `scp` line for the PC. The name defaults to the host's. By
+hand, the same is `helios run nodes.enrolment.create --vault ROOT/library.helios
+--json '{"out": …, "name": …}'` as the service's user. The
 file is valid for 24 hours and one use. Copy it to the PC and open it in
 Helios (File › Add a node…, or drop it on a Helios window), check the
 name, addresses and certificate fingerprint against what the NAS

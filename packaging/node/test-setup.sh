@@ -31,6 +31,8 @@ mkdir -p "$stubs"
 cat >"$stubs/systemctl" <<EOF
 #!/usr/bin/env bash
 echo "systemctl \$*" >>"$calls"
+# is-active: the node runs only when FAKE_ACTIVE is set.
+[[ \$* != *is-active* || -n \${FAKE_ACTIVE:-} ]] || exit 3
 EOF
 cat >"$stubs/loginctl" <<EOF
 #!/usr/bin/env bash
@@ -101,6 +103,11 @@ EOF
 cat >"$stubs/helios" <<EOF
 #!/usr/bin/env bash
 echo "helios \$*" >>"$calls"
+# run nodes.enrolment.create --vault V --json '{"out": "F", ...}': writes F.
+if [[ \$1 == run && \$2 == nodes.enrolment.create ]]; then
+    f=\$(sed -n 's/.*"out": "\\([^"]*\\)".*/\\1/p' <<<"\$6")
+    echo enrolment >"\$f"
+fi
 EOF
 cat >"$stubs/ss" <<'EOF'
 #!/usr/bin/env bash
@@ -117,6 +124,9 @@ case \$1 in
     grep -q '^library_root = ' "\$3" || { echo "helios-node: no library_root"; exit 1; }
     echo "config = \$3" ;;
 --version) echo "helios-node 9.9.9" ;;
+--vault)
+    [[ \$3 == enrol && \$4 == --out ]] || { echo "helios-node: unknown"; exit 2; }
+    echo enrolment >"\$5" ;;
 *) echo "helios-node: unknown argument \\\`\$1\\\`"; exit 2 ;;
 esac
 EOF
@@ -625,6 +635,54 @@ fresh
 setup -- --mode "user:$me" --library-root "$library" --scan "$photos" --no-support --dry-run
 check exit_is 0
 check not has "rights:"
+finish
+
+start "--enrol, node stopped: helios-node enrol, the file moved to the caller's home"
+fresh
+mkdir -p "$library"
+setup HELIOS_SETUP_EUID=0 -- --mode "user:$me" --library-root "$library" --scan "$photos" --no-support --enable
+out_file=$work/home/cloudy.enrol
+setup HOME="$work/home" -- --enrol --name cloudy --out "$out_file"
+check exit_is 0
+check called "helios-node --vault $library/library.helios enrol --out"
+check line_in "$out_file" enrolment
+check same "$(stat -c %a "$out_file")" 600
+check has "scp "
+check not has "--json"
+finish
+
+start "--enrol, node running: nodes.enrolment.create, nothing to type"
+fresh
+mkdir -p "$library"
+setup HELIOS_SETUP_EUID=0 -- --mode "user:$me" --library-root "$library" --scan "$photos" --no-support --enable
+setup FAKE_ACTIVE=1 -- --enrol --name nas --out "$work/home/nas.enrol"
+check exit_is 0
+check called "helios run nodes.enrolment.create --vault $library/library.helios"
+check line_in "$work/home/nas.enrol" enrolment
+finish
+
+start "--enrol with no setup: a plain refusal"
+fresh
+setup -- --enrol
+check not exit_is 0
+check has "run helios-node-setup --enable first"
+finish
+
+start "--enrol --out a folder: NAME.enrol in it"
+fresh
+mkdir -p "$library" "$work/home/drop"
+setup HELIOS_SETUP_EUID=0 -- --mode "user:$me" --library-root "$library" --scan "$photos" --no-support --enable
+setup -- --enrol --name nas --out "$work/home/drop"
+check exit_is 0
+check line_in "$work/home/drop/nas.enrol" enrolment
+finish
+
+start "--enrol --out in a missing folder: refused"
+fresh
+setup HELIOS_SETUP_EUID=0 -- --mode "user:$me" --library-root "$library" --scan "$photos" --no-support --enable
+setup -- --enrol --out "$work/nowhere/x.enrol"
+check not exit_is 0
+check has "no such folder"
 finish
 
 if ((failures)); then

@@ -772,8 +772,15 @@ helios-node-setup [--mode system|user:NAME|user-unit] [--library-root DIR]
     [--scan DIR]... [--support DIR:CLASS[:QUOTA]... | --no-support]
     [--listen ADDRESS] [--firewall lan|any|off] [--enable] [--yes] [--dry-run]
 helios-node-setup --remove [--dry-run]
+helios-node-setup --enrol [--name NAME] [--out FILE|DIR]
 helios-node-setup --version
 ```
+
+- `--enrol`: writes the node's one-time enrolment file as the service's
+  user (the running node, or a stopped one), into `--out` (a file, or a
+  folder that gets `NAME.enrol`; the caller's home by default), mode
+  `0600`, and prints how to copy it to the PC. `--name` defaults to the
+  host's name.
 
 - `--version`: the setup and the `helios-node` it found (beside the script,
   else on PATH), with that node's version.

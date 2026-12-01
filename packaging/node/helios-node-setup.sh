@@ -41,6 +41,7 @@ readonly SEP=$'\x1f'
 readonly SETUP_VERSION="@VERSION@"
 readonly USAGE="usage: helios-node-setup [--mode system|user:NAME|user-unit] [--library-root DIR] [--scan DIR]... [--support DIR:CLASS[:QUOTA]... | --no-support] [--listen ADDRESS] [--firewall lan|any|off] [--enable] [--yes] [--dry-run]
        helios-node-setup --remove [--dry-run]
+       helios-node-setup --enrol [--name NAME] [--out FILE|DIR]
        helios-node-setup --version"
 
 ROOT=${HELIOS_SETUP_ROOT:-}
@@ -255,7 +256,7 @@ section() {
 
 need() { (($1 > 0)) || usage_error "$arg needs a value"; }
 
-MODE="" LIBRARY_ROOT="" LISTEN="" ENABLE=0 DRY_RUN=0 YES=0 REMOVE=0
+MODE="" LIBRARY_ROOT="" LISTEN="" ENABLE=0 DRY_RUN=0 YES=0 REMOVE=0 ENROL=0 ENROL_NAME="" ENROL_TO=""
 LISTEN_SET=0 NO_SUPPORT=0 FIREWALL=lan
 FOLDERS=() SUPPORTS=()
 while (($#)); do
@@ -276,6 +277,9 @@ while (($#)); do
     --enable) ENABLE=1 ;;
     -y | --yes | --non-interactive) YES=1 ;;
     --remove) REMOVE=1 ;;
+    --enrol) ENROL=1 ;;
+    --name) need $#; ENROL_NAME=$1; shift ;;
+    --out) need $#; ENROL_TO=$1; shift ;;
     --dry-run) DRY_RUN=1 ;;
     -h | --help) echo "$USAGE"; exit 0 ;;
     -V | --version) print_version; exit 0 ;;
@@ -284,6 +288,8 @@ while (($#)); do
 done
 ((!NO_SUPPORT || ${#SUPPORTS[@]} == 0)) || usage_error "--no-support and --support: give one"
 ((!REMOVE || !ENABLE)) || usage_error "--remove and --enable: give one"
+((!ENROL || (!REMOVE && !ENABLE))) || usage_error "--enrol runs alone (after setup): no --enable nor --remove"
+((ENROL)) || [[ -z $ENROL_NAME && -z $ENROL_TO ]] || usage_error "--name and --out go with --enrol"
 
 check_mode() {
     case $1 in
@@ -443,6 +449,64 @@ write_state() {
         chmod 644 "$file"
     }
 }
+
+# --- Enrol ----------------------------------------------------------------
+
+# --enrol: the node writes a one-time enrolment file (24 hours, one use)
+# as the service's user, into the library root it can write; setup moves
+# it to the caller's home (or --out), readable by them alone, and says how
+# to carry it to the PC. A running node writes it itself
+# (nodes.enrolment.create); a stopped one through `helios-node enrol`.
+if ((ENROL)); then
+    root=${LIBRARY_ROOT:-$WAS_ROOT}
+    mode=${MODE:-$WAS_MODE}
+    [[ -n $root && -n $mode ]] || die "no setup found: run helios-node-setup --enable first"
+    case $mode in
+    system) svc=$SYSTEM_USER ;;
+    user:*) svc=${mode#user:} ;;
+    *) svc=$(id -un) ;;
+    esac
+    caller=${SUDO_USER:-$(id -un)}
+    caller_home=$(getent passwd "$caller" | cut -d: -f6)
+    caller_home=${caller_home:-$HOME}
+    name=${ENROL_NAME:-$(uname -n)}
+    name=${name%%.*}
+    # --out: a file, or a folder that gets NAME.enrol; the caller's home
+    # by default.
+    to=${ENROL_TO:-$caller_home}
+    [[ ! -d $to ]] || to="${to%/}/$name.enrol"
+    [[ -d $(dirname "$to") ]] || die "--out $ENROL_TO: no such folder $(dirname "$to")"
+    node=${HELIOS_NODE:-}
+    cli=${HELIOS_CLI:-}
+    here=$(dirname "$(readlink -f "$0")")
+    [[ -n $node ]] || { if [[ -x $here/helios-node ]]; then node=$here/helios-node; else node=$(command -v helios-node || true); fi; }
+    [[ -n $cli ]] || { if [[ -x $here/helios ]]; then cli=$here/helios; else cli=$(command -v helios || true); fi; }
+    run_as() {
+        if [[ $(id -un) == "$svc" ]]; then "$@"; else runuser -u "$svc" -- "$@"; fi
+    }
+    user_flag=""
+    [[ $mode != user-unit ]] || user_flag=" --user"
+    tmp="$root/.enrol-$$"
+    json=$(printf '{"out": "%s", "name": "%s"}' "$tmp" "$name")
+    echo "enrol: node $name, as $svc"
+    if systemctl$user_flag is-active --quiet "$SERVICE" 2>/dev/null; then
+        [[ -n $cli ]] || die "the helios command is missing (package helios-cli): it asks the running node"
+        out=$(run_as "$cli" run nodes.enrolment.create --vault "$root/library.helios" --json "$json" 2>&1) ||
+            die "the running node did not write the file: $out"
+    else
+        [[ -n $node ]] || die "helios-node not found"
+        out=$(run_as "$node" --vault "$root/library.helios" enrol --out "$tmp" --name "$name" 2>&1) ||
+            die "helios-node enrol failed: $out"
+    fi
+    [[ -s $tmp ]] || die "no enrolment file was written"
+    install -m 600 -o "$caller" -g "$(id -gn "$caller")" "$tmp" "$to"
+    rm -f "$tmp"
+    host=$(uname -n)
+    echo "wrote $to (valid 24 hours, one use; readable by $caller only)"
+    echo "on the PC: scp ${host%%.*}:$to /tmp/ && ssh ${host%%.*} rm $to"
+    echo "then in Helios: File, Add a node..., and open /tmp/$(basename "$to") (or drop it on the window)"
+    exit 0
+fi
 
 # --- Remove ---------------------------------------------------------------
 
@@ -1083,7 +1147,8 @@ if [[ -z $CLI ]]; then
     if [[ -x $here/helios ]]; then CLI=$here/helios; else CLI=$(command -v helios || true); fi
 fi
 if ((ENABLE)); then
-    echo "next: write the node's enrolment file, as $SVC_USER, once the node runs:"
+    echo "next: once the node runs, write its enrolment file: sudo $0 --enrol"
+    echo "  (by hand, as $SVC_USER:)"
     if [[ -n $CLI ]]; then
         echo "  ${as_user}$CLI run nodes.enrolment.create --vault $VAULT --json '{\"out\": \"$ENROL_OUT\", \"name\": \"$HOST_NAME\"}'"
         echo "  or, with the node stopped:"
