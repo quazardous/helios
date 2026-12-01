@@ -529,6 +529,48 @@ gui-decisions-cancel = Cancel
 
 gui-decisions-confidence = Confidence: { $percent } %
 
+gui-decisions-conflict = { $what }: { $winner } on { $winner_node }, { $other } on { $other_node }
+
+gui-decisions-conflict-album = Album
+
+gui-decisions-conflict-copyright = Copyright
+
+gui-decisions-conflict-creator = Creator
+
+gui-decisions-conflict-description = Description
+
+gui-decisions-conflict-group = Keep the latest for all { $count } { $what } conflicts
+
+gui-decisions-conflict-keep = Keep { $value } ({ $node })
+
+gui-decisions-conflict-keep-other-hint = Written again as a new change, which every node then takes
+
+gui-decisions-conflict-keep-winner-hint = The latest change, kept unless you choose otherwise
+
+gui-decisions-conflict-labels = Labels
+
+gui-decisions-conflict-node = Node placement
+
+gui-decisions-conflict-none = none
+
+gui-decisions-conflict-picked = Picked
+
+gui-decisions-conflict-rating = Rating
+
+gui-decisions-conflict-rejected = Rejected
+
+gui-decisions-conflict-rotation = Rotation
+
+gui-decisions-conflict-rule = Backup rule
+
+gui-decisions-conflict-stack = Stack
+
+gui-decisions-conflict-support = Storage
+
+gui-decisions-conflict-tags = Tags
+
+gui-decisions-conflict-title = Title
+
 gui-decisions-correct = Correct…
 
 gui-decisions-correct-hint = Change the proposal before it is recorded
@@ -548,6 +590,12 @@ gui-decisions-other-options = { $count } other options
 gui-decisions-proposal = { $model } proposes:
 
 gui-decisions-record = Record
+
+gui-decisions-remote = { $node } waits for an answer
+
+gui-decisions-remote-accept-hint = Answered on that node, if it allows this one to
+
+gui-decisions-remote-refused = Refused: { $why }
 
 gui-decisions-threshold-hint = How sure the model must be for its proposal to be taken
 

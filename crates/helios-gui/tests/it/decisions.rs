@@ -468,3 +468,128 @@ fn a_question_written_while_the_panels_draw_is_on_the_card_in_the_same_pass() {
         "the card follows in the pass the question was written in"
     );
 }
+
+/// The desktop's node as the Decisions panel reaches it: the library's
+/// conflicts it holds, and every command it was asked.
+#[derive(Default)]
+struct FakeNode {
+    conflicts: std::sync::Mutex<Vec<serde_json::Value>>,
+    asked: std::sync::Mutex<Vec<(String, serde_json::Value)>>,
+}
+
+impl helios_gui::decisions::NodeRunner for FakeNode {
+    fn run(&self, command: &str, params: serde_json::Value) -> Result<serde_json::Value, String> {
+        let mut conflicts = self.conflicts.lock().unwrap();
+        if command != "nodes.conflicts" {
+            self.asked
+                .lock()
+                .unwrap()
+                .push((command.to_string(), params.clone()));
+        }
+        match command {
+            "nodes.conflicts" => Ok(json!({ "decisions": conflicts.clone() })),
+            "nodes.conflicts.resolve" => {
+                conflicts.retain(|c| c["id"] != params["id"]);
+                Ok(json!({ "id": params["id"], "kept": params["keep"] }))
+            }
+            "nodes.conflicts.accept" => {
+                let before = conflicts.len();
+                conflicts.retain(|c| c["group"] != params["group"]);
+                Ok(json!({ "accepted": before - conflicts.len() }))
+            }
+            other => Err(format!("no command `{other}`")),
+        }
+    }
+}
+
+/// A field conflict as `nodes.conflicts` lists it.
+fn conflict(
+    id: &str,
+    field: &str,
+    winner: serde_json::Value,
+    other: serde_json::Value,
+) -> serde_json::Value {
+    json!({
+        "id": id, "kind": "field", "key": format!("abc\t{field}"),
+        "photo": "abc", "field": field, "group": format!("field:{field}"),
+        "winner": { "value": winner, "node": "v-pc", "name": "PC", "at": 200 },
+        "other": { "value": other, "node": "v-nas", "name": "NAS", "at": 100 },
+        "default": "winner",
+    })
+}
+
+/// Steps frames until `done` holds, at most a few seconds: the conflicts
+/// are read on a thread of their own.
+fn until_seen(h: &mut Harness<'_, Shell>, done: impl Fn(&Harness<'_, Shell>) -> bool) {
+    for _ in 0..200 {
+        h.step();
+        if done(h) {
+            return;
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    panic!("never got there");
+}
+
+/// The library's conflicts are decisions in the Decisions panel, read
+/// from the desktop's node: a card each ("Rating: 5 on PC, 2 on NAS"),
+/// keep the winner or the other side (`nodes.conflicts.resolve`), and
+/// keep the latest for a whole group (`nodes.conflicts.accept`). Clicked
+/// through AccessKit, as a screen reader would.
+#[test]
+fn library_conflicts_are_cards_kept_one_by_one_or_by_group() {
+    let node = std::sync::Arc::new(FakeNode::default());
+    *node.conflicts.lock().unwrap() = vec![
+        conflict("c1", "rating", json!(5), json!(2)),
+        conflict("c2", "rating", json!(4), json!(1)),
+        conflict("c3", "title", json!("Dawn"), json!("Sunrise")),
+    ];
+    let mut h = harness(Shell::new(helios_panels(), None));
+    h.state_mut().set_decision_node(node.clone());
+    until_seen(&mut h, |h| {
+        h.query_by_label("Rating: 5 on PC, 2 on NAS").is_some()
+    });
+    assert!(
+        h.query_by_label("Title: Dawn on PC, Sunrise on NAS")
+            .is_some()
+    );
+    assert_eq!(h.state().decisions().pending(), 3);
+    // The status line counts at its next frame.
+    frames(&mut h);
+    let b = badge(&h).expect("the status badge counts the conflicts");
+    assert_eq!(b.value, Some(3.0));
+
+    // Keep the other side of the title: the resolve is asked, the card goes.
+    h.get_by_label("Keep Sunrise (NAS)").click();
+    until_seen(&mut h, |h| {
+        h.query_by_label("Title: Dawn on PC, Sunrise on NAS")
+            .is_none()
+    });
+    assert_eq!(
+        node.asked.lock().unwrap().as_slice(),
+        [(
+            "nodes.conflicts.resolve".to_string(),
+            json!({ "id": "c3", "keep": "other" })
+        )]
+    );
+
+    // Keep the latest for every rating conflict: one ask, both cards go.
+    h.get_by_label("Keep the latest for all 2 Rating conflicts")
+        .click();
+    until_seen(&mut h, |h| {
+        h.query_by_label("Rating: 5 on PC, 2 on NAS").is_none()
+            && h.query_by_label("Rating: 4 on PC, 1 on NAS").is_none()
+    });
+    assert_eq!(
+        node.asked.lock().unwrap()[1],
+        (
+            "nodes.conflicts.accept".to_string(),
+            json!({ "group": "field:rating" })
+        )
+    );
+    assert!(h.state().decisions().conflicts().is_empty());
+    assert!(node.conflicts.lock().unwrap().is_empty());
+    until_seen(&mut h, |h| {
+        h.query_by_label_contains("No decision waiting").is_some()
+    });
+}

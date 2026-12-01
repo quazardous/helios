@@ -98,6 +98,29 @@ pub enum Request {
     Decide { node: String, values: Params },
     /// Takes the best option of every proposal at least this sure.
     AcceptAbove { confidence: f64 },
+    /// A library conflict answered: its winner kept, or the other side
+    /// written again (`nodes.conflicts.resolve`).
+    Conflict { id: String, keep_other: bool },
+    /// Every library conflict of a group keeps its winner
+    /// (`nodes.conflicts.accept`).
+    ConflictGroup { group: String },
+    /// Another node's decision answered (its [`Remote::key`]): sent to it
+    /// as `helios.decision.answer`, which it runs under its grant.
+    Remote {
+        key: String,
+        values: serde_json::Value,
+    },
+}
+
+impl Request {
+    /// Whether it is about the open image's decisions (its book), not a
+    /// conflict or another node's decision.
+    pub fn of_the_image(&self) -> bool {
+        matches!(
+            self,
+            Request::Accept { .. } | Request::Decide { .. } | Request::AcceptAbove { .. }
+        )
+    }
 }
 
 /// A decision waiting, as its card shows it.
@@ -142,6 +165,8 @@ pub struct Decisions {
     threshold: f64,
     /// The application's bus, where the answers are asked.
     bus: Option<std::sync::Arc<dyn egui_pop::api::bus::bus_contract::Bus>>,
+    /// The library's conflicts and the other nodes' decisions.
+    sources: Sources,
 }
 
 impl Default for Decisions {
@@ -152,6 +177,7 @@ impl Default for Decisions {
             forms: BTreeMap::new(),
             threshold: THRESHOLD,
             bus: None,
+            sources: Sources::default(),
         }
     }
 }
@@ -162,6 +188,8 @@ impl std::fmt::Debug for Decisions {
             .field("cards", &self.cards)
             .field("forms", &self.forms)
             .field("threshold", &self.threshold)
+            .field("conflicts", &self.sources.conflicts)
+            .field("remote", &self.sources.remote)
             .finish_non_exhaustive()
     }
 }
@@ -251,14 +279,105 @@ impl Decisions {
         &self.cards
     }
 
-    /// How many decisions wait.
+    /// How many decisions wait: the open image's, the library's
+    /// conflicts and the other nodes'.
     pub fn pending(&self) -> usize {
-        self.cards.len()
+        self.cards.len() + self.sources.conflicts.len() + self.sources.remote.len()
     }
 
-    /// How many of them wait for a person (see [`Card::for_a_person`]).
+    /// How many of them wait for a person (see [`Card::for_a_person`]; a
+    /// conflict and another node's decision always do).
     pub fn for_a_person(&self) -> usize {
         self.cards.iter().filter(|c| c.for_a_person()).count()
+            + self.sources.conflicts.len()
+            + self.sources.remote.len()
+    }
+
+    /// The library's conflicts waiting, as last read.
+    pub fn conflicts(&self) -> &[Conflict] {
+        &self.sources.conflicts
+    }
+
+    /// The decisions waiting on other nodes, as heard.
+    pub fn remote(&self) -> &[Remote] {
+        &self.sources.remote
+    }
+
+    /// Reads the library's conflicts from the desktop's node from now on,
+    /// and asks its linked nodes through it.
+    pub fn set_node(&mut self, node: std::sync::Arc<dyn NodeRunner>) {
+        self.sources.node = Some(node);
+        self.sources.stale = true;
+    }
+
+    /// Hears the other nodes' decisions: the facts that crossed to the
+    /// desktop's node (`listen_local` on `bus`) and those of the nodes it
+    /// follows (`events`), answered through `relays`.
+    pub fn listen_remote(
+        &mut self,
+        bus: &dyn egui_pop::api::bus::bus_contract::Bus,
+        events: &crate::node_events::NodeEvents,
+        relays: crate::jobs::Relays,
+    ) {
+        let patterns = ["helios.decision.*"];
+        let listener = events.listen(REMOTE, &patterns);
+        for refused in events.listen_local(
+            bus,
+            REMOTE,
+            BUS_OWNER,
+            &patterns,
+            [helios_decision::FACTS],
+            listener.hand(),
+        ) {
+            log::warn!(target: "helios", "{REMOTE}: {refused}");
+        }
+        self.sources.remote_in = Some(listener);
+        self.sources.relays = Some(relays);
+    }
+
+    /// Takes in what the other sources said since: the conflicts read,
+    /// the other nodes' decisions; reads the conflicts again when due.
+    pub fn poll(&mut self) {
+        self.sources.poll();
+    }
+
+    /// Reads the conflicts again at the next [`Decisions::poll`].
+    pub fn read_conflicts_again(&mut self) {
+        self.sources.stale = true;
+    }
+
+    /// Answers a request about a conflict or another node's decision (not
+    /// [`Request::of_the_image`]): through the desktop's node, or the
+    /// followed node the decision came through.
+    ///
+    /// # Errors
+    /// The node's refusal (another node's decision keeps it, shown on
+    /// its card).
+    pub fn answer_source(&mut self, request: Request) -> Result<serde_json::Value, String> {
+        self.sources.answer(request)
+    }
+
+    /// Keeps a conflict's winner, or its other side.
+    pub fn keep(&mut self, id: &str, other: bool) {
+        self.ask(Request::Conflict {
+            id: id.into(),
+            keep_other: other,
+        });
+    }
+
+    /// Keeps the winner of every conflict of `group`.
+    pub fn accept_group(&mut self, group: &str) {
+        self.ask(Request::ConflictGroup {
+            group: group.into(),
+        });
+    }
+
+    /// Answers another node's decision with `values` (`{}`: as it stands).
+    pub fn answer_remote(&mut self, key: &str, values: serde_json::Value) {
+        self.ask(Request::Remote {
+            key: key.into(),
+            values,
+        });
     }
 
     /// The confidence "Accept all above" takes.
@@ -441,9 +560,10 @@ impl Decisions {
     /// The panel: the cards, and "Accept all above" when several
     /// proposals wait.
     pub fn ui(&mut self, ui: &mut Ui) {
+        self.poll();
         let ctx = ui.ctx().clone();
         let text = |m: Message| crate::i18n::text(&ctx, m);
-        if self.cards.is_empty() {
+        if self.pending() == 0 {
             ui.muted(text(Message::new(
                 "gui-decisions-none",
                 "No decision waiting for an answer",
@@ -452,7 +572,7 @@ impl Decisions {
         }
         ui.section_title(text(
             Message::new("gui-decisions-count", "{ $count } decisions waiting")
-                .with("count", self.cards.len()),
+                .with("count", self.pending()),
         ));
         let proposed = self
             .cards
@@ -501,10 +621,27 @@ impl Decisions {
             });
         }
         let cards = self.cards.clone();
+        let conflicts = self.sources.conflicts.clone();
+        let remote = self.sources.remote.clone();
         helios_ui::scroll(ui, "helios.decisions.scroll", Scroll::Region, |ui| {
             for card in &cards {
                 ui.space_role(Space::Group);
                 ui.card(Tone::Neutral, |ui| self.card_ui(ui, card));
+            }
+            for r in &remote {
+                ui.space_role(Space::Group);
+                ui.card(Tone::Neutral, |ui| self.remote_ui(ui, r));
+            }
+            for (i, c) in conflicts.iter().enumerate() {
+                ui.space_role(Space::Group);
+                // The group's action once, on its first card.
+                let first = !conflicts[..i].iter().any(|o| o.group == c.group);
+                let group = if first {
+                    conflicts.iter().filter(|o| o.group == c.group).count()
+                } else {
+                    0
+                };
+                ui.card(Tone::Neutral, |ui| self.conflict_ui(ui, c, group));
             }
         });
     }
@@ -628,6 +765,152 @@ impl Decisions {
                 }
             }
         });
+    }
+
+    /// A library conflict's card: "Rating: 5 on PC, 2 on NAS", keep the
+    /// winner (the default), keep the other, and, with others like it,
+    /// keep the latest for the whole group (`group`: how many its first
+    /// card's group holds, 0 on the others).
+    fn conflict_ui(&mut self, ui: &mut Ui, c: &Conflict, group: usize) {
+        let ctx = ui.ctx().clone();
+        let text = |m: Message| crate::i18n::text(&ctx, m);
+        let what = subject(&ctx, c);
+        let (winner, other) = (
+            shown_value(&ctx, &c.winner.value),
+            shown_value(&ctx, &c.other.value),
+        );
+        let title = text(
+            Message::new(
+                "gui-decisions-conflict",
+                "{ $what }: { $winner } on { $winner_node }, { $other } on { $other_node }",
+            )
+            .with("what", what.as_str())
+            .with("winner", winner.as_str())
+            .with("winner_node", c.winner.node.as_str())
+            .with("other", other.as_str())
+            .with("other_node", c.other.node.as_str()),
+        );
+        let r = ui.text_role(TextRole::Section, &title);
+        let id = c.id.as_str();
+        crate::name_rect(&ctx, &format!("helios.decisions.conflict.{id}"), r.rect);
+        ui.horizontal_wrapped(|ui| {
+            let keep = |value: &str, node: &str| {
+                text(
+                    Message::new("gui-decisions-conflict-keep", "Keep { $value } ({ $node })")
+                        .with("value", value)
+                        .with("node", node),
+                )
+            };
+            let r = helios_ui::action(ui, Action::Primary, &keep(&winner, &c.winner.node)).tip(
+                text(Message::new(
+                    "gui-decisions-conflict-keep-winner-hint",
+                    "The latest change, kept unless you choose otherwise",
+                )),
+            );
+            crate::name_rect(
+                &ctx,
+                &format!("helios.decisions.conflict.{id}.winner"),
+                r.rect,
+            );
+            if r.clicked() {
+                self.keep(id, false);
+            }
+            let r = helios_ui::action(ui, Action::Secondary, &keep(&other, &c.other.node)).tip(
+                text(Message::new(
+                    "gui-decisions-conflict-keep-other-hint",
+                    "Written again as a new change, which every node then takes",
+                )),
+            );
+            crate::name_rect(
+                &ctx,
+                &format!("helios.decisions.conflict.{id}.other"),
+                r.rect,
+            );
+            if r.clicked() {
+                self.keep(id, true);
+            }
+            if group > 1 {
+                let r = helios_ui::action(
+                    ui,
+                    Action::Secondary,
+                    &text(
+                        Message::new(
+                            "gui-decisions-conflict-group",
+                            "Keep the latest for all { $count } { $what } conflicts",
+                        )
+                        .with("count", group)
+                        .with("what", what.as_str()),
+                    ),
+                );
+                crate::name_rect(
+                    &ctx,
+                    &format!("helios.decisions.conflict.{id}.group"),
+                    r.rect,
+                );
+                if r.clicked() {
+                    self.accept_group(&c.group);
+                }
+            }
+        });
+    }
+
+    /// Another node's decision: its node's badge (the jobs centre's, the
+    /// node named by its tip), what waits, Accept as it stands; a refusal
+    /// said by a warning symbol whose tip gives the reason.
+    fn remote_ui(&mut self, ui: &mut Ui, r: &Remote) {
+        use egui_pop::core::indicator::{Indicator, Tone as Mark};
+        let ctx = ui.ctx().clone();
+        let text = |m: Message| crate::i18n::text(&ctx, m);
+        let key = r.key();
+        let on = text(
+            Message::new("gui-job-on-node", "On { $node }")
+                .with("node", crate::host::node_name(&r.vault_id)),
+        );
+        ui.horizontal(|ui| {
+            ui.add(
+                Indicator::icon(crate::host::NODE_JOB_ICON)
+                    .tone(Mark::Muted)
+                    .name(on.clone())
+                    .tooltip(on.clone()),
+            );
+            let t = ui.text_role(
+                TextRole::Section,
+                text(
+                    Message::new("gui-decisions-remote", "{ $node } waits for an answer")
+                        .with("node", r.node.as_str()),
+                ),
+            );
+            crate::name_rect(&ctx, &format!("helios.decisions.remote.{key}"), t.rect);
+            if let Some(why) = &r.refused {
+                let refused = text(
+                    Message::new("gui-decisions-remote-refused", "Refused: { $why }")
+                        .with("why", why.as_str()),
+                );
+                ui.add(
+                    Indicator::icon("phosphor:warning")
+                        .tone(Mark::Warning)
+                        .name(refused.clone())
+                        .tooltip(refused),
+                );
+            }
+        });
+        let r = helios_ui::action(
+            ui,
+            Action::Primary,
+            &text(Message::new("gui-decisions-accept", "Accept")),
+        )
+        .tip(text(Message::new(
+            "gui-decisions-remote-accept-hint",
+            "Answered on that node, if it allows this one to",
+        )));
+        crate::name_rect(
+            &ctx,
+            &format!("helios.decisions.remote.{key}.accept"),
+            r.rect,
+        );
+        if r.clicked() {
+            self.answer_remote(&key, serde_json::json!({}));
+        }
     }
 
     /// The answer form: a field per parameter of the answer, by its kind.
@@ -822,4 +1105,352 @@ fn field(
     };
     crate::name_rect(ui.ctx(), &id, r.rect);
     changed
+}
+
+// ---------------------------------------------------------------------------
+// The panel's other sources: the library's conflicts and the decisions
+// waiting on linked nodes.
+
+/// The listener of the decisions facts of other nodes
+/// ([`Decisions::listen_remote`]).
+pub const REMOTE: &str = "helios.decisions.remote";
+
+/// How often the library's conflicts are read again while nothing said
+/// they changed.
+pub const CONFLICTS_EVERY: std::time::Duration = std::time::Duration::from_secs(10);
+
+/// Runs a command on the desktop's own node: `nodes.conflicts`, its
+/// answers, and `nodes.request` for a linked node's decision.
+pub trait NodeRunner: Send + Sync {
+    /// Runs `command` with `params` and answers what it answered.
+    ///
+    /// # Errors
+    /// The node's refusal.
+    fn run(&self, command: &str, params: serde_json::Value) -> Result<serde_json::Value, String>;
+}
+
+impl NodeRunner for helios_inspect::client::Client {
+    fn run(&self, command: &str, params: serde_json::Value) -> Result<serde_json::Value, String> {
+        self.call_with(
+            command,
+            params,
+            helios_inspect::client::CallMeta::origin("user"),
+        )
+        .wait()
+        .map_err(|e| e.message)
+    }
+}
+
+/// A side of a library conflict: its value, the node that wrote it, when.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Side {
+    pub value: serde_json::Value,
+    /// The node's name (its vault id when unknown).
+    pub node: String,
+    /// When it was written, in seconds, when said.
+    pub at: Option<u64>,
+}
+
+impl Side {
+    fn of(v: &serde_json::Value) -> Side {
+        Side {
+            value: v["value"].clone(),
+            node: v["name"]
+                .as_str()
+                .or_else(|| v["node"].as_str())
+                .unwrap_or_default()
+                .to_string(),
+            at: v["at"].as_u64(),
+        }
+    }
+}
+
+/// A library conflict waiting, as `nodes.conflicts` lists it: two nodes
+/// wrote one thing apart, the rule kept the later write (the default).
+#[derive(Clone, Debug, PartialEq)]
+pub struct Conflict {
+    /// Its decision id.
+    pub id: String,
+    /// Its kind (`field`, `album`, `stack`…) and, for a photo's field,
+    /// which field.
+    pub kind: String,
+    pub field: Option<String>,
+    /// The group of similar decisions (`field:rating`, `album`).
+    pub group: String,
+    pub winner: Side,
+    pub other: Side,
+}
+
+impl Conflict {
+    /// One decision of `nodes.conflicts`'s answer.
+    pub fn of(d: &serde_json::Value) -> Option<Conflict> {
+        Some(Conflict {
+            id: d["id"].as_str()?.to_string(),
+            kind: d["kind"].as_str().unwrap_or_default().to_string(),
+            field: d["field"].as_str().map(str::to_string),
+            group: d["group"].as_str().unwrap_or_default().to_string(),
+            winner: Side::of(&d["winner"]),
+            other: Side::of(&d["other"]),
+        })
+    }
+}
+
+/// A decision waiting on another node, heard as its facts crossed to the
+/// desktop's node (`helios.decision.pending`, origin `node:<vault id>`).
+#[derive(Clone, Debug, PartialEq)]
+pub struct Remote {
+    /// The node the desktop heard it through: its own
+    /// ([`crate::node_events::LOCAL`]) or a followed node's link name.
+    pub via: String,
+    /// The vault id of the node it waits on.
+    pub vault_id: String,
+    /// The decision node's name there.
+    pub node: String,
+    pub mode: Mode,
+    /// Why the last answer was refused (not granted, answered already…).
+    pub refused: Option<String>,
+}
+
+impl Remote {
+    /// Its id in the panel: `<via>/<vault id>/<node>`.
+    pub fn key(&self) -> String {
+        format!("{}/{}/{}", self.via, self.vault_id, self.node)
+    }
+}
+
+/// What the panel asks of the library's conflicts and other nodes'
+/// decisions ([`Request::Conflict`], [`Request::ConflictGroup`],
+/// [`Request::Remote`]): answered here, not on the viewport's graph.
+pub(crate) struct Sources {
+    node: Option<std::sync::Arc<dyn NodeRunner>>,
+    relays: Option<crate::jobs::Relays>,
+    remote_in: Option<crate::node_events::Listener>,
+    conflicts: Vec<Conflict>,
+    remote: Vec<Remote>,
+    /// The read of the conflicts on its way.
+    reading: Option<std::sync::mpsc::Receiver<Result<serde_json::Value, String>>>,
+    read_at: Option<std::time::Instant>,
+    /// Read again at the next poll.
+    stale: bool,
+}
+
+impl Default for Sources {
+    fn default() -> Self {
+        Sources {
+            node: None,
+            relays: None,
+            remote_in: None,
+            conflicts: Vec::new(),
+            remote: Vec::new(),
+            reading: None,
+            read_at: None,
+            stale: true,
+        }
+    }
+}
+
+impl Sources {
+    /// Takes what came: the conflicts read, the other nodes' decision
+    /// facts; starts a read of the conflicts when due.
+    fn poll(&mut self) {
+        if let Some(rx) = &self.reading {
+            match rx.try_recv() {
+                Ok(Ok(answer)) => {
+                    self.conflicts = answer["decisions"]
+                        .as_array()
+                        .into_iter()
+                        .flatten()
+                        .filter_map(Conflict::of)
+                        .collect();
+                    self.reading = None;
+                }
+                Ok(Err(e)) => {
+                    log::debug!(target: "helios", "nodes.conflicts: {e}");
+                    self.reading = None;
+                }
+                Err(std::sync::mpsc::TryRecvError::Empty) => {}
+                Err(std::sync::mpsc::TryRecvError::Disconnected) => self.reading = None,
+            }
+        }
+        if let Some(node) = &self.node
+            && self.reading.is_none()
+            && (self.stale || self.read_at.is_none_or(|t| t.elapsed() >= CONFLICTS_EVERY))
+        {
+            self.stale = false;
+            self.read_at = Some(std::time::Instant::now());
+            let (tx, rx) = std::sync::mpsc::channel();
+            let node = node.clone();
+            let spawned = std::thread::Builder::new()
+                .name("helios-conflicts".into())
+                .spawn(move || {
+                    let _ =
+                        tx.send(node.run(helios_node_core::conflicts::LIST, serde_json::json!({})));
+                });
+            match spawned {
+                Ok(_) => self.reading = Some(rx),
+                Err(e) => log::warn!(target: "helios", "nodes.conflicts: {e}"),
+            }
+        }
+        let heard: Vec<crate::node_events::NodeEvent> = self
+            .remote_in
+            .as_ref()
+            .map(|l| l.try_iter().collect())
+            .unwrap_or_default();
+        for e in heard {
+            self.heard(&e);
+        }
+    }
+
+    /// A decision fact of another node: a decision waiting shows, one
+    /// answered goes.
+    fn heard(&mut self, e: &crate::node_events::NodeEvent) {
+        let Some(vault_id) = e.event.source.strip_prefix(crate::relay::PREFIX) else {
+            return;
+        };
+        let Some(node) = e.event.payload["node"].as_str() else {
+            return;
+        };
+        let same = |r: &Remote| r.via == e.node && r.vault_id == vault_id && r.node == node;
+        match e.event.kind {
+            "helios.decision.pending" | "helios.decision.proposed" => {
+                let mode = serde_json::from_value(e.event.payload["mode"].clone())
+                    .unwrap_or(Mode::AiAssisted);
+                if let Some(r) = self.remote.iter_mut().find(|r| same(r)) {
+                    if e.event.kind == "helios.decision.pending" {
+                        r.mode = mode;
+                    }
+                } else {
+                    self.remote.push(Remote {
+                        via: e.node.clone(),
+                        vault_id: vault_id.to_string(),
+                        node: node.to_string(),
+                        mode,
+                        refused: None,
+                    });
+                }
+            }
+            "helios.decision.answered" => self.remote.retain(|r| !same(r)),
+            _ => {}
+        }
+    }
+
+    /// Answers a request about a conflict or another node's decision.
+    fn answer(&mut self, request: Request) -> Result<serde_json::Value, String> {
+        use helios_node_core::conflicts::{ACCEPT_GROUP, RESOLVE};
+        let node = || {
+            self.node
+                .clone()
+                .ok_or_else(|| "no library open: no conflict to answer".to_string())
+        };
+        match request {
+            Request::Conflict { id, keep_other } => {
+                let keep = if keep_other { "other" } else { "winner" };
+                let answer = node()?.run(RESOLVE, serde_json::json!({ "id": id, "keep": keep }))?;
+                self.conflicts.retain(|c| c.id != id);
+                self.stale = true;
+                Ok(answer)
+            }
+            Request::ConflictGroup { group } => {
+                let answer = node()?.run(ACCEPT_GROUP, serde_json::json!({ "group": group }))?;
+                self.conflicts.retain(|c| c.group != group);
+                self.stale = true;
+                Ok(answer)
+            }
+            Request::Remote { key, values } => {
+                let r = self
+                    .remote
+                    .iter()
+                    .find(|r| r.key() == key)
+                    .cloned()
+                    .ok_or_else(|| format!("no decision `{key}` waiting"))?;
+                let input = serde_json::json!({ "node": r.node, "values": values });
+                let asked = self.ask_remote(&r, input);
+                match &asked {
+                    Ok(_) => self.remote.retain(|x| x.key() != key),
+                    Err(e) => {
+                        if let Some(x) = self.remote.iter_mut().find(|x| x.key() == key) {
+                            x.refused = Some(e.clone());
+                        }
+                    }
+                }
+                asked
+            }
+            other => Err(format!("{other:?} is the open image's")),
+        }
+    }
+
+    /// `helios.decision.answer` to the node `r` waits on, through the
+    /// node the desktop heard it from: its own (`nodes.request`), or a
+    /// followed node (the same, on its control endpoint). The target
+    /// checks its grant.
+    fn ask_remote(
+        &self,
+        r: &Remote,
+        input: serde_json::Value,
+    ) -> Result<serde_json::Value, String> {
+        use helios_node_core::cross_requests::DECISION_ANSWER;
+        if r.via == crate::node_events::LOCAL {
+            let node = self
+                .node
+                .clone()
+                .ok_or_else(|| "no node to ask through".to_string())?;
+            return node.run(
+                helios_node_core::nodes::REQUEST,
+                serde_json::json!({ "id": r.vault_id, "request": DECISION_ANSWER, "input": input }),
+            );
+        }
+        let relays = self
+            .relays
+            .as_ref()
+            .ok_or_else(|| format!("node {} is not followed", r.via))?;
+        let relays = relays.borrow();
+        let relay = relays
+            .get(&r.via)
+            .ok_or_else(|| format!("node {} is not followed", r.via))?;
+        crate::relay::ask_linked(relay.link(), &r.vault_id, DECISION_ANSWER, input)
+    }
+}
+
+/// A conflict's subject, as its card names it: the photo's field, or
+/// what kind of thing it is.
+fn subject(ctx: &egui::Context, c: &Conflict) -> String {
+    let m = match (c.kind.as_str(), c.field.as_deref()) {
+        (_, Some("rating")) => Message::new("gui-decisions-conflict-rating", "Rating"),
+        (_, Some("rejected")) => Message::new("gui-decisions-conflict-rejected", "Rejected"),
+        (_, Some("picked")) => Message::new("gui-decisions-conflict-picked", "Picked"),
+        (_, Some("labels")) => Message::new("gui-decisions-conflict-labels", "Labels"),
+        (_, Some("tags")) => Message::new("gui-decisions-conflict-tags", "Tags"),
+        (_, Some("title")) => Message::new("gui-decisions-conflict-title", "Title"),
+        (_, Some("description")) => {
+            Message::new("gui-decisions-conflict-description", "Description")
+        }
+        (_, Some("creator")) => Message::new("gui-decisions-conflict-creator", "Creator"),
+        (_, Some("copyright")) => Message::new("gui-decisions-conflict-copyright", "Copyright"),
+        (_, Some("rotation")) => Message::new("gui-decisions-conflict-rotation", "Rotation"),
+        ("album", None) => Message::new("gui-decisions-conflict-album", "Album"),
+        ("stack", None) => Message::new("gui-decisions-conflict-stack", "Stack"),
+        ("support", None) => Message::new("gui-decisions-conflict-support", "Storage"),
+        ("rule", None) => Message::new("gui-decisions-conflict-rule", "Backup rule"),
+        ("node", None) => Message::new("gui-decisions-conflict-node", "Node placement"),
+        // Another field, or another kind: its own word.
+        (other, None) | (_, Some(other)) => return other.to_string(),
+    };
+    crate::i18n::text(ctx, m)
+}
+
+/// A conflict's value as plain text: a number, a word, a list joined.
+fn shown_value(ctx: &egui::Context, v: &serde_json::Value) -> String {
+    match v {
+        serde_json::Value::Null => {
+            crate::i18n::text(ctx, Message::new("gui-decisions-conflict-none", "none"))
+        }
+        serde_json::Value::String(s) => s.clone(),
+        serde_json::Value::Array(items) => items
+            .iter()
+            .map(|i| i.as_str().map_or_else(|| i.to_string(), str::to_string))
+            .collect::<Vec<_>>()
+            .join(", "),
+        serde_json::Value::Object(_) => "…".into(),
+        other => other.to_string(),
+    }
 }

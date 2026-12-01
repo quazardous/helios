@@ -347,6 +347,48 @@ gui-decisions-cancel = Annuler
 
 gui-decisions-confidence = Confiance : { $percent } %
 
+gui-decisions-conflict = { $what } : { $winner } sur { $winner_node }, { $other } sur { $other_node }
+
+gui-decisions-conflict-album = Album
+
+gui-decisions-conflict-copyright = Copyright
+
+gui-decisions-conflict-creator = Auteur
+
+gui-decisions-conflict-description = Description
+
+gui-decisions-conflict-group = Garder la plus récente pour les { $count } conflits « { $what } »
+
+gui-decisions-conflict-keep = Garder { $value } ({ $node })
+
+gui-decisions-conflict-keep-other-hint = Réécrite comme une nouvelle modification, que chaque nœud reprend ensuite
+
+gui-decisions-conflict-keep-winner-hint = La modification la plus récente, gardée sauf si vous choisissez l’autre
+
+gui-decisions-conflict-labels = Étiquettes de couleur
+
+gui-decisions-conflict-node = Placement du nœud
+
+gui-decisions-conflict-none = aucune
+
+gui-decisions-conflict-picked = Retenue
+
+gui-decisions-conflict-rating = Note
+
+gui-decisions-conflict-rejected = Rejetée
+
+gui-decisions-conflict-rotation = Rotation
+
+gui-decisions-conflict-rule = Règle de sauvegarde
+
+gui-decisions-conflict-stack = Pile
+
+gui-decisions-conflict-support = Stockage
+
+gui-decisions-conflict-tags = Mots-clés
+
+gui-decisions-conflict-title = Titre
+
 gui-decisions-correct = Corriger…
 
 gui-decisions-correct-hint = Modifier la proposition avant de l’enregistrer
@@ -370,6 +412,12 @@ gui-decisions-other-options = { $count ->
 }
 
 gui-decisions-proposal = { $model } propose :
+
+gui-decisions-remote = { $node } attend une réponse
+
+gui-decisions-remote-accept-hint = Répondu sur ce nœud, s’il l’autorise à celui-ci
+
+gui-decisions-remote-refused = Refusé : { $why }
 
 gui-decisions-record = Enregistrer
 

@@ -1198,6 +1198,17 @@ reason, `<code>: <message>`:
 | `unavailable` | the target does not run that request |
 | `invalid` | the input is not what the request takes |
 
+**Linked nodes' decisions on the desktop.** A decision waiting on a
+linked node (`helios.decision.pending` or `.proposed`, origin
+`node:<vault id>`), crossed to the desktop's node or heard through a
+followed node, is a card in the desktop's Decisions panel with the
+node's badge (the jobs centre's `On <node>` symbol). Its Accept sends
+`helios.decision.answer {node, values: {}}` (the decision as it stands)
+with `nodes.request`, through the node the desktop heard it from; a
+refusal (`not_granted`, `answered`…) stays on the card as a warning
+symbol whose tip gives the reason. `helios.decision.answered` from that
+node removes the card.
+
 On the desktop, a linked node's job is cancellable in the jobs centre
 only when that node granted the followed node `helios.job.cancel` (read
 through it with `helios.node.granted`, kept 30 seconds); Cancel is then
