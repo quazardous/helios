@@ -498,7 +498,9 @@ fn browse_walks_folders_in_the_own_picker_and_fills_the_field() {
     assert!(h.query_by_label("inner").is_some(), "in a");
     click(&mut h, "Up");
     go_into(&mut h, "b");
-    click(&mut h, "Choose this folder");
+    // The primary button names its task and the folder shown (egui-pop
+    // 0.25).
+    click(&mut h, "Choose “b”");
     let form = current(&mut h);
     assert_eq!(form["kind"], json!("form"));
     assert_eq!(
@@ -506,7 +508,7 @@ fn browse_walks_folders_in_the_own_picker_and_fills_the_field() {
         json!(root.join("b").display().to_string())
     );
     assert!(
-        h.query_by_label("Choose this folder").is_none(),
+        h.query_by_label("Choose “b”").is_none(),
         "the picker closed"
     );
     let _ = std::fs::remove_dir_all(&root);
@@ -532,7 +534,7 @@ fn a_file_field_lists_accepted_files_and_closing_the_picker_keeps_the_form() {
     h.run();
     let form = current(&mut h);
     assert_eq!(form["kind"], json!("form"), "the form stays");
-    assert!(h.query_by_label("Choose this folder").is_none());
+    assert!(h.query_by_label("Open").is_none(), "the picker closed");
     click(&mut h, "Browse…");
     // A click highlights a file, Open chooses it.
     click(&mut h, "photo.xmp");
