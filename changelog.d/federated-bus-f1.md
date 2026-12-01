@@ -1,3 +1,0 @@
-kind: added
-
-Nodes see each other's facts: decisions waiting, proposed and answered, library decisions, exports written and imports ended now cross to a linked node over the bus channel, read-only, each with the origin `node:<vault id>` of the node it came from. Facts that carry private data (an import's files, an export's path, who answered a decision) reach only a node granted it with `nodes.grant.set {id, private: true}`, or every linked node once the new setting Settings › Developer › Nodes' private data (`nodes.private_without_grant`, off by default) is on; a fact withheld is not sent later.

@@ -1,3 +1,0 @@
-kind: added
-
-A node may now cancel a job or answer a decision on another node it is linked with, when that node allows it: `nodes.grant.set {id, requests: ["helios.job.cancel", "helios.decision.answer"]}` on the NAS lets the PC do so, and `nodes.list` shows what was granted. Only these two requests cross; anything else is refused, and so is a request the target did not grant, with a plain reason (not granted, unknown request, node offline, job not found, decision already answered). In the jobs centre, a NAS job shows a Cancel button only when the NAS granted the PC its cancel; otherwise it stays read-only.
