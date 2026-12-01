@@ -2337,11 +2337,13 @@ gui-nodes-add-step-file = Enrolment file
 
 gui-nodes-add-step-node = Node
 
+gui-nodes-add-unfinished = { $node } enrolled, not linked yet ({ $step }): { $reason }
+
 gui-nodes-add-verb = Add
 
 gui-nodes-added = { $node } added
 
-gui-nodes-adding = Adding { $node }…
+gui-nodes-adding-step = Adding { $node }: { $step }…
 
 gui-nodes-asleep = Asleep since { $day }
 
@@ -2368,6 +2370,8 @@ gui-nodes-file-unreadable = This file cannot be read: { $error }
 gui-nodes-file-version = This enrolment file's format version { $version } is unknown to this Helios: update Helios, or make the file with the same version
 
 gui-nodes-intro = Other computers running Helios, such as a NAS, that keep or back up the library's photos.
+
+gui-nodes-joining = Joining: { $step }
 
 gui-nodes-listen = Listen role
 
@@ -2407,13 +2411,25 @@ gui-nodes-never = Not reached yet
 
 gui-nodes-none = No other node known yet: add one with its enrolment file.
 
+gui-nodes-not-linked = Not linked yet ({ $step }): { $reason }
+
 gui-nodes-offline = Offline since { $day }
 
 gui-nodes-online = Online
 
 gui-nodes-refused = Refused the link: it may have been set up again
 
+gui-nodes-resume-add = Finish adding
+
 gui-nodes-state = State
+
+gui-nodes-step-enrolling = Enrolling
+
+gui-nodes-step-exchanging = First exchange
+
+gui-nodes-step-joining = Joining the library
+
+gui-nodes-step-linking = Linked
 
 gui-notice-details = Details
 

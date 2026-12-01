@@ -1999,10 +1999,13 @@ impl Shell {
         };
         let size = [shown.extent.width, shown.extent.height];
         let (tx, rx) = std::sync::mpsc::channel();
+        // The frame that takes the render is asked for when it lands.
+        let wake = self.core.app.handle().egui();
         std::thread::Builder::new()
             .name("helios-copy-image".into())
             .spawn(move || {
                 let _ = tx.send(crate::clipboard::rendered(&engine, &shown));
+                wake.request_repaint_of(egui::ViewportId::ROOT);
             })
             .map_err(|e| e.to_string())?;
         self.core.copying = Some(rx);
@@ -9034,6 +9037,7 @@ impl Shell {
         line.decisions = self.core.stack_review.borrow().decisions().len();
         {
             let mut decisions = self.focus.decisions.borrow_mut();
+            decisions.wake_with(ctx);
             decisions.poll();
             line.pending_decisions = decisions.pending();
             line.decisions_for_a_person = decisions.for_a_person();

@@ -158,6 +158,15 @@ pub fn specs() -> Vec<CommandSpec> {
                 false,
             ),
             (
+                "exchange",
+                json!({ "type": "boolean",
+                        "description": "with `enrol`: whether the first library exchange \
+                                        runs in the same step (default true); false \
+                                        leaves it to `nodes.sync`, so a caller follows \
+                                        it, and retries it, as a step of its own" }),
+                false,
+            ),
+            (
                 "fingerprint",
                 json!({ "type": "string", "pattern": "^[0-9a-f]{64}$",
                         "description": "over TLS, the node's certificate fingerprint \
@@ -257,7 +266,10 @@ pub fn run<S: Store>(vault: &Vault<S>, id: &str, params: &Value) -> Result<Value
     let text = |key: &str| params[key].as_str().unwrap_or_default();
     match id {
         ADD if params["enrol"].is_string() => {
-            crate::enrol::add_enrolled(vault, Path::new(text("enrol")))
+            // `exchange: false`: the first exchange is left to the caller
+            // (`nodes.sync`), which follows it as a step of its own.
+            let exchange = params["exchange"].as_bool().unwrap_or(true);
+            crate::enrol::add_enrolled(vault, Path::new(text("enrol")), exchange)
         }
         ADD => {
             for key in ["name", "reach", "token"] {

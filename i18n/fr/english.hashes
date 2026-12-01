@@ -1550,9 +1550,10 @@ gui-nodes-add-open 0b6a23ce30540ba3
 gui-nodes-add-refused 70466dfe7dc34e55
 gui-nodes-add-step-file 52ba3fa4f3d2d62b
 gui-nodes-add-step-node bc41d542cbbadfdd
+gui-nodes-add-unfinished e5d773b060a71a9b
 gui-nodes-add-verb ea5be6af4dfc4a82
 gui-nodes-added 19df343c97faade7
-gui-nodes-adding 05a0718e0bb74240
+gui-nodes-adding-step ad3defb3f96650e2
 gui-nodes-asleep 9726cbae3a830fd1
 gui-nodes-delete-file 6344b74a14bf9281
 gui-nodes-delete-file-explain 81ef55e11c1dc5e7
@@ -1566,6 +1567,7 @@ gui-nodes-file-not-enrolment 0b4359f553baee42
 gui-nodes-file-unreadable f07fa51a1a3808db
 gui-nodes-file-version fc071880090f4489
 gui-nodes-intro e400614edafa73dc
+gui-nodes-joining f262ac026442e12b
 gui-nodes-listen a82ae7e52b3bf120
 gui-nodes-listens e1a389144f44ff97
 gui-nodes-member-admitted 0a84395364efa827
@@ -1585,10 +1587,16 @@ gui-nodes-members-none bbe1e8c3996e90ac
 gui-nodes-name e8f800548ef8413c
 gui-nodes-never 8cdfc5d62d28d45c
 gui-nodes-none e5df34bf9193206e
+gui-nodes-not-linked 63fbb090e97679a4
 gui-nodes-offline c995f38943198046
 gui-nodes-online 53418774582144a8
 gui-nodes-refused 6826f4cabdfbe4b7
+gui-nodes-resume-add a0d9143e22a5490b
 gui-nodes-state c3a81a0c833e315c
+gui-nodes-step-enrolling 563ceb8081132ceb
+gui-nodes-step-exchanging 3ed132e671013928
+gui-nodes-step-joining 30e4b3ca2e8525f7
+gui-nodes-step-linking 81295da86f58fbd6
 gui-notice-details 6b7485aa06c674c5
 gui-notice-failed fc253f41d7464394
 gui-notice-no-details 0c2517717aad26c6

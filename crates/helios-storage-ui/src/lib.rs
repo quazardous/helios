@@ -27,8 +27,10 @@ pub mod page;
 pub mod read;
 pub mod settings;
 
-pub use link::{Added, NodeStorage, StorageLink, card_of};
-pub use page::{StoragePage, StorageRead, backup_ended, backup_line, refresh_volumes, role_text};
+pub use link::{AddStep, Added, NodeStorage, StorageLink, card_of};
+pub use page::{
+    StoragePage, StorageRead, backup_ended, backup_line, refresh_volumes, repaint_wake, role_text,
+};
 
 /// Opens the Settings app at Storage › Volumes; `volume` (an id) marks
 /// that volume and scrolls to it.

@@ -442,12 +442,18 @@ fn answer<S: Store>(vault: &Vault<S>, params: &Value) -> Result<Value, String> {
 }
 
 /// The PC's side of `nodes.add {enrol}`: reads the enrolment file at
-/// `path`, enrols with the node it names and records it.
+/// `path`, enrols with the node it names and records it. With
+/// `exchange`, the first library exchange runs at once too; without, it
+/// is left to the caller (`nodes.sync`), the answer's `exchanged: false`.
 ///
 /// # Errors
 /// The file cannot be read, is of an unknown version, expired, or every
 /// address refused or could not be reached (each reason given).
-pub fn add_enrolled<S: Store>(vault: &Vault<S>, path: &Path) -> Result<Value, String> {
+pub fn add_enrolled<S: Store>(
+    vault: &Vault<S>,
+    path: &Path,
+    exchange: bool,
+) -> Result<Value, String> {
     let text = std::fs::read_to_string(path).map_err(|e| format!("{}: {e}", path.display()))?;
     let file: Value = serde_json::from_str(&text)
         .map_err(|e| format!("{}: not an enrolment file: {e}", path.display()))?;
@@ -605,16 +611,20 @@ pub fn add_enrolled<S: Store>(vault: &Vault<S>, path: &Path) -> Result<Value, St
         // The node enrolled joined this node's library: this node admits
         // it, and hands it the records at once, so it can admit others
         // in turn (`crate::members`).
-        if crate::members::admit(vault, vault_id, fingerprint)?
-            && let Err(e) = shared::sync(vault, &id, None)
-        {
-            log::warn!(
-                target: "helios::node",
-                "the admission of {vault_id} waits for the next exchange: {e}"
-            );
-        }
+        let admitted = crate::members::admit(vault, vault_id, fingerprint)?;
+        let exchanged = admitted
+            && exchange
+            && shared::sync(vault, &id, None)
+                .inspect_err(|e| {
+                    log::warn!(
+                        target: "helios::node",
+                        "the admission of {vault_id} waits for the next exchange: {e}"
+                    );
+                })
+                .is_ok();
         let mut answer = doc;
         answer["id"] = json!(id);
+        answer["exchanged"] = json!(exchanged);
         answer["file"] = if in_temp(path) && std::fs::remove_file(path).is_ok() {
             json!({ "deleted": true })
         } else {

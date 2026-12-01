@@ -471,6 +471,52 @@ pub(crate) fn read_channel_line(stream: &mut impl Read) -> Option<Value> {
     serde_json::from_slice(&line).ok()
 }
 
+/// Why a served link gave no channel line.
+enum NoLine {
+    /// The dialer closed it (before or in the handshake): a port check, a
+    /// pin refused, a dialer that gave up.
+    Closed(String),
+    /// It stayed silent past the time limit, or sent something else.
+    Bad(String),
+}
+
+/// [`read_channel_line`] on a served link, saying why there is none.
+fn channel_line(stream: &mut Served) -> Result<Value, NoLine> {
+    let mut line = Vec::new();
+    let mut byte = [0u8; 1];
+    loop {
+        match stream.read(&mut byte) {
+            Ok(1) if byte[0] == b'\n' => break,
+            Ok(1) if line.len() < MAX_CHANNEL_LINE => line.push(byte[0]),
+            Ok(1) => return Err(NoLine::Bad("a channel line too long".into())),
+            Ok(_) if line.is_empty() => {
+                return Err(NoLine::Closed(if stream.conn.is_handshaking() {
+                    "closed in the handshake".into()
+                } else {
+                    "closed with nothing sent".into()
+                }));
+            }
+            Ok(_) => return Err(NoLine::Bad("closed in the middle of its line".into())),
+            Err(e)
+                if matches!(
+                    e.kind(),
+                    io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut
+                ) =>
+            {
+                return Err(NoLine::Bad(format!(
+                    "nothing within {} s",
+                    objects::IDLE.as_secs()
+                )));
+            }
+            Err(e) if stream.conn.is_handshaking() || line.is_empty() => {
+                return Err(NoLine::Closed(format!("TLS: {e}")));
+            }
+            Err(e) => return Err(NoLine::Bad(e.to_string())),
+        }
+    }
+    serde_json::from_slice(&line).map_err(|e| NoLine::Bad(format!("not a channel line: {e}")))
+}
+
 /// The TLS stream a node serves, as its port accepted it.
 pub(crate) type Served = StreamOwned<ServerConnection, TcpStream>;
 
@@ -609,9 +655,29 @@ fn connection<S: Store + Send + 'static>(
     };
     let peer = tcp.peer_addr().ok();
     let mut stream = StreamOwned::new(conn, tcp);
-    let Some(channel) = read_channel_line(&mut stream) else {
-        log::info!(target: "helios::node", "a TLS link sent no channel line");
-        return;
+    let opened = std::time::Instant::now();
+    let channel = match channel_line(&mut stream) {
+        Ok(channel) => channel,
+        Err(NoLine::Closed(why)) => {
+            // A port check, or a dialer that refused this node's
+            // certificate (its pin did not match) or gave up: nothing to
+            // answer, nothing wrong here.
+            log::debug!(
+                target: "helios::node",
+                "a TLS link from {} closed before its channel line: {why}",
+                peer.map_or_else(|| "?".into(), |p| p.to_string())
+            );
+            return;
+        }
+        Err(NoLine::Bad(why)) => {
+            log::info!(
+                target: "helios::node",
+                "a TLS link from {} sent no channel line after {} s: {why}",
+                peer.map_or_else(|| "?".into(), |p| p.to_string()),
+                opened.elapsed().as_secs()
+            );
+            return;
+        }
     };
     match channel["channel"].as_str() {
         Some("control") => {

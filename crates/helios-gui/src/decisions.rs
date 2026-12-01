@@ -337,6 +337,16 @@ impl Decisions {
 
     /// Takes in what the other sources said since: the conflicts read,
     /// the other nodes' decisions; reads the conflicts again when due.
+    /// The wake a read of the conflicts landing calls: a frame of `ctx`.
+    pub fn wake_with(&mut self, ctx: &egui::Context) {
+        if self.sources.wake.is_none() {
+            let ctx = ctx.clone();
+            self.sources.wake = Some(std::sync::Arc::new(move || {
+                ctx.request_repaint_of(egui::ViewportId::ROOT);
+            }));
+        }
+    }
+
     pub fn poll(&mut self) {
         self.sources.poll();
     }
@@ -1222,6 +1232,8 @@ impl Remote {
 /// decisions ([`Request::Conflict`], [`Request::ConflictGroup`],
 /// [`Request::Remote`]): answered here, not on the viewport's graph.
 pub(crate) struct Sources {
+    /// Wakes the interface when a read of the conflicts lands.
+    pub(crate) wake: Option<helios_shell::handback::Wake>,
     node: Option<std::sync::Arc<dyn NodeRunner>>,
     relays: Option<crate::jobs::Relays>,
     remote_in: Option<crate::node_events::Listener>,
@@ -1242,6 +1254,7 @@ impl Default for Sources {
             remote_in: None,
             conflicts: Vec::new(),
             remote: Vec::new(),
+            wake: None,
             reading: None,
             read_at: None,
             stale: true,
@@ -1279,12 +1292,15 @@ impl Sources {
             self.stale = false;
             self.read_at = Some(std::time::Instant::now());
             let (tx, rx) = std::sync::mpsc::channel();
-            let node = node.clone();
+            let (node, wake) = (node.clone(), self.wake.clone());
             let spawned = std::thread::Builder::new()
                 .name("helios-conflicts".into())
                 .spawn(move || {
                     let _ =
                         tx.send(node.run(helios_node_core::conflicts::LIST, serde_json::json!({})));
+                    if let Some(wake) = wake {
+                        wake();
+                    }
                 });
             match spawned {
                 Ok(_) => self.reading = Some(rx),
