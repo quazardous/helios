@@ -1155,6 +1155,7 @@ mod tests {
             .iter()
             .chain(crate::enrol::IDS)
             .chain(crate::broker::IDS)
+            .chain(crate::members::IDS)
             .copied()
             .collect();
         assert_eq!(ids, all);
@@ -1182,6 +1183,7 @@ mod tests {
             json!({ "token": "t", "vault_id": "vb", "session": "s",
                     "refused": "this node does not know node va" }),
             json!({ "token": "t", "vault_ids": ["vb"] }),
+            json!({}),
         ];
         // The offer has two examples: a listener, a refusal.
         let specs: Vec<_> = specs()
