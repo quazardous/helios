@@ -189,6 +189,48 @@ in, first out):
    (`kind: internal` and `release: patch|minor`) through the same gate,
    and the promotion of `next` tags and publishes it (docs/releases.md).
 
+### A merge train
+
+With three or more pull requests queued, `cargo xtask gate N M K…` (or
+`cargo xtask gate --train N,M,K`) gates them as a train; `gate N` alone
+is the single gate above, unchanged.
+
+1. **Preflight**, per pull request, as above (`pr-lint` green, a valid
+   manifest, its own `check`), and GitHub must not call it conflicting
+   with `next`. One that fails is dropped with its reason; the rest go on.
+2. **Train branch:** `gate/train-<stamp>` is `next` with each pull request
+   merged in order. One that conflicts with those ahead of it is dropped
+   (it needs a rebase) and the train goes on.
+3. **One run:** the union of the manifests, deduplicated as above: the
+   same job with the same parameters runs once, a crate's filters merge
+   into one run per kind of target, and jobs whose parameters cannot merge
+   run side by side. A pull request whose body has a line starting
+   `Cross-cutting:` has its `test-crate` filters dropped, so the whole
+   suites it names run, and every other filter on those targets rides in
+   them: a cross-cutting pull request can ride a train.
+4. **Green:** `next` fast-forwards to the tested commit, which holds one
+   `Merge pull request #N` commit per pull request, in order. The box
+   proved that combination, so nothing runs again.
+5. **Red: bisect.** The train splits in halves (the extra one left), and
+   each half is gated in turn on `next`, recursively. A green half merges
+   at once, so the next half is tested on top of it; when a red part's left
+   half is green, its right half is known red and split without a run of
+   its own. A single pull request red is gated again with the same commits
+   (`--reruns`, 1 by default, at most 3): green on a rerun is a flaky
+   failure, noted and not blamed; red every time is the culprit. A red the
+   halves never reproduce is noted as flaky too.
+6. **Report:** one line per pull request: merged (with `next`'s head),
+   dropped (with why), culprit (with its failing job and tests), or
+   pending (the train stopped, for example because `next` moved under it),
+   then each round with its verdict. It is the tester's handover as it
+   stands. Every round uses the one train branch, so the box keeps one
+   warm target; the branch, its Benchfile and its box storage are removed
+   at the end.
+
+A train of four with one bad pull request costs five rounds (the train,
+its green half, the bad one and its rerun, the last one) where gating
+them one by one costs four; with all green it costs one.
+
 Every failed box job gets its reason at once:
 `bench-remote why <id> "<cause, and what is done about it>"`.
 

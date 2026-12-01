@@ -1,0 +1,967 @@
+//! The merge train: `cargo xtask gate N M K…` (or `gate --train N,M,K`), a
+//! batch gate that bisects on red (docs/next.md, "A merge train").
+//!
+//! 1. **Preflight** (`gate.rs`, shared with a single gate): each pull
+//!    request must have its `pr-lint` green, a valid manifest, its own
+//!    `check` green, and GitHub must not call it conflicting with `next`
+//!    ([`leave_out_conflicting`]). One that fails is dropped with its
+//!    reason; the rest go on.
+//! 2. **Train branch:** `gate/train-<stamp>` is `next` with each pull
+//!    request merged in order. One that conflicts with those ahead of it is
+//!    dropped ([`conflict_reason`]: it needs a rebase) and the train goes on.
+//! 3. **One run:** the union of the manifests (`gate::merge`): the same job
+//!    with the same parameters runs once, a crate's `test-crate` filters
+//!    merge into one run per kind of target, and jobs whose parameters
+//!    cannot merge run side by side. A cross-cutting pull request
+//!    ([`is_cross_cutting`]) has its filters widened to the whole suites
+//!    its manifest names ([`widen_cross_cutting`]).
+//! 4. **Green:** `next` fast-forwards to the tested commit, which holds one
+//!    `Merge pull request #N` commit per pull request, in order: the
+//!    combination the box proved, with no re-run.
+//! 5. **Red:** [`Bisect`]: the train splits in halves, each gated in turn
+//!    on the advancing `next`, recursively, until the failing pull requests
+//!    are isolated. A green half merges as soon as it is proven. A single
+//!    pull request red is gated again with the same commits (at most
+//!    `--reruns` times, 1 by default): green on a rerun is a flaky failure,
+//!    noted and not blamed; red every time is the culprit, reported with
+//!    its failing job and tests.
+//! 6. The report ([`summary`]) gives each pull request's fate: merged,
+//!    dropped with why, culprit with its failing job, or left pending.
+//!
+//! The planner and the driver are pure: the git, gh and box work is behind
+//! [`Rig`], which the tests mock.
+
+use std::collections::BTreeMap;
+use std::fmt::Write as _;
+
+use crate::gate::{Plan, Pr};
+
+/// What the gate command was asked.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Mode {
+    /// `gate N`: one pull request, as the gate always did.
+    Single(u64),
+    /// `gate N M K…` or `gate --train N,M,K`: a merge train.
+    Train { prs: Vec<u64>, reruns: u32 },
+}
+
+/// The reruns a single red pull request gets by default before it is
+/// blamed.
+pub const DEFAULT_RERUNS: u32 = 1;
+
+/// The most reruns `--reruns` accepts: each costs a box round.
+pub const MAX_RERUNS: u32 = 3;
+
+/// Reads the gate's arguments: `N`, `N M K…`, `--train N,M,K`, and
+/// `--reruns R` for a train. `None`: a usage error.
+pub fn parse_args(args: &[&str]) -> Option<Mode> {
+    let mut prs = Vec::new();
+    let mut train = false;
+    let mut reruns = DEFAULT_RERUNS;
+    let mut it = args.iter();
+    let number = |s: &str| s.trim_start_matches('#').parse::<u64>().ok();
+    while let Some(a) = it.next() {
+        match *a {
+            "--train" => {
+                train = true;
+                for n in it.next()?.split(',').filter(|s| !s.is_empty()) {
+                    prs.push(number(n)?);
+                }
+            }
+            "--reruns" => {
+                reruns = it.next()?.parse().ok().filter(|r| *r <= MAX_RERUNS)?;
+            }
+            a => prs.push(number(a)?),
+        }
+    }
+    let mut seen = Vec::new();
+    prs.retain(|n| {
+        let fresh = !seen.contains(n);
+        seen.push(*n);
+        fresh
+    });
+    match prs.as_slice() {
+        [] => None,
+        [n] if !train => Some(Mode::Single(*n)),
+        _ => Some(Mode::Train { prs, reruns }),
+    }
+}
+
+/// Whether a pull request's body declares it cross-cutting: a line that
+/// starts with `Cross-cutting` (any case, after a list mark or emphasis),
+/// unless it says `Cross-cutting: no`.
+pub fn is_cross_cutting(body: &str) -> bool {
+    body.lines().any(|l| {
+        let l = l
+            .trim()
+            .trim_start_matches(['-', '*', '>', ' '])
+            .to_lowercase();
+        let Some(rest) = l.strip_prefix("cross-cutting") else {
+            return false;
+        };
+        let rest = rest.trim_start_matches(['*', ':', ' ']);
+        !rest.starts_with("no") || rest.starts_with("not")
+    })
+}
+
+/// Widens the jobs of each cross-cutting pull request of `plan` to the
+/// whole suites its manifest names: a `test-crate` line loses its
+/// `filter=`, so the target (or the crate) runs whole. The union then
+/// covers every other pull request's filters on those targets
+/// (`gate::merge`), so a cross-cutting pull request can ride a train.
+pub fn widen_cross_cutting(plan: &mut Plan, prs: &[Pr]) {
+    for pr in prs.iter().filter(|p| is_cross_cutting(&p.body)) {
+        let Some((_, jobs)) = plan.jobs.iter_mut().find(|(n, _)| *n == pr.number) else {
+            continue;
+        };
+        let mut widened = Vec::new();
+        for job in jobs.iter_mut().filter(|j| j.name == "test-crate") {
+            if job.params.iter().any(|(k, _)| k == "filter") {
+                job.params.retain(|(k, _)| k != "filter");
+                widened.push(crate::guards::line(job));
+            }
+        }
+        if !widened.is_empty() {
+            plan.notes.push(format!(
+                "#{}: cross-cutting, widened to the whole suites: {}",
+                pr.number,
+                widened.join("; ")
+            ));
+        }
+    }
+}
+
+/// Leaves out of `plan` each pull request GitHub says conflicts with its
+/// base (`mergeable` is `CONFLICTING`): it needs a rebase before any train.
+pub fn leave_out_conflicting(plan: &mut Plan, prs: &[Pr]) {
+    for pr in prs {
+        if plan.take.contains(&pr.number) && pr.mergeable == "CONFLICTING" {
+            plan.leave_out(
+                pr.number,
+                "GitHub says it conflicts with next: rebase it".into(),
+            );
+        }
+    }
+}
+
+/// Why a pull request that did not merge on a train branch is dropped:
+/// `ahead` are the pull requests merged before it in that round.
+pub fn conflict_reason(ahead: &[u64], err: &str) -> String {
+    let first = err.lines().next().unwrap_or("").trim();
+    if ahead.is_empty() {
+        format!("does not merge into next: rebase it ({first})")
+    } else {
+        format!(
+            "conflicts with {} ahead of it in the train: rebase it onto next once they land ({first})",
+            hashes(ahead)
+        )
+    }
+}
+
+fn hashes(prs: &[u64]) -> String {
+    prs.iter()
+        .map(|n| format!("#{n}"))
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
+/// A part of the train waiting to be gated.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Segment {
+    prs: Vec<u64>,
+    /// Reruns already spent on it (a single pull request red).
+    attempt: u32,
+    /// Known red without a run: its parent was red and its left sibling
+    /// green, so the red is in it (or was flaky: its parts are gated).
+    known_red: bool,
+    /// The left half of a red segment: green, it tells the right half is
+    /// red.
+    left_of_red: bool,
+}
+
+impl Segment {
+    fn new(prs: Vec<u64>) -> Self {
+        Segment {
+            prs,
+            attempt: 0,
+            known_red: false,
+            left_of_red: false,
+        }
+    }
+}
+
+/// A round the planner asks for: gate these pull requests on `next`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Step {
+    pub prs: Vec<u64>,
+    /// The same pull request again, with the same commits.
+    pub rerun: bool,
+}
+
+/// What a round's verdict made of its pull requests.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Event {
+    /// Proven green: they merge now. `flaky`: green on a rerun.
+    Green { prs: Vec<u64>, flaky: bool },
+    /// Red: split in two halves, gated in turn.
+    Split,
+    /// A single pull request red: gated again with the same commits.
+    Rerun(u64),
+    /// Red on every run: the culprit.
+    Culprit(u64),
+}
+
+/// The bisect planner: which part of the train to gate next, from the
+/// verdicts so far. Halves are gated left first; a green half merges at
+/// once, so the right half is gated on the advancing `next` (the same
+/// combination the red round tested).
+#[derive(Debug)]
+pub struct Bisect {
+    stack: Vec<Segment>,
+    current: Option<Segment>,
+    max_reruns: u32,
+}
+
+impl Bisect {
+    pub fn new(train: Vec<u64>, max_reruns: u32) -> Self {
+        Bisect {
+            stack: vec![Segment::new(train)],
+            current: None,
+            max_reruns,
+        }
+    }
+
+    /// The next round to gate, or `None` when the train is done.
+    pub fn next_step(&mut self) -> Option<Step> {
+        assert!(self.current.is_none(), "a round is still open");
+        while let Some(seg) = self.stack.pop() {
+            if seg.prs.is_empty() {
+                continue;
+            }
+            if seg.known_red && seg.prs.len() > 1 {
+                self.split(seg);
+                continue;
+            }
+            let step = Step {
+                prs: seg.prs.clone(),
+                rerun: seg.attempt > 0,
+            };
+            self.current = Some(seg);
+            return Some(step);
+        }
+        None
+    }
+
+    fn split(&mut self, seg: Segment) {
+        let mid = seg.prs.len().div_ceil(2);
+        let (left, right) = seg.prs.split_at(mid);
+        self.stack.push(Segment::new(right.to_vec()));
+        self.stack.push(Segment {
+            left_of_red: true,
+            ..Segment::new(left.to_vec())
+        });
+    }
+
+    /// The verdict of the round [`Bisect::next_step`] gave.
+    pub fn record(&mut self, green: bool) -> Event {
+        let seg = self.current.take().expect("no round open");
+        if green {
+            if seg.left_of_red
+                && let Some(right) = self.stack.last_mut()
+            {
+                right.known_red = true;
+            }
+            return Event::Green {
+                flaky: seg.attempt > 0,
+                prs: seg.prs,
+            };
+        }
+        if seg.prs.len() > 1 {
+            self.split(seg);
+            return Event::Split;
+        }
+        let n = seg.prs[0];
+        if seg.attempt < self.max_reruns {
+            self.stack.push(Segment {
+                attempt: seg.attempt + 1,
+                ..seg
+            });
+            Event::Rerun(n)
+        } else {
+            Event::Culprit(n)
+        }
+    }
+
+    /// Takes `n` out of the train (it did not merge on the branch).
+    pub fn drop_pr(&mut self, n: u64) {
+        for seg in self.stack.iter_mut().chain(self.current.as_mut()) {
+            seg.prs.retain(|m| *m != n);
+        }
+    }
+
+    /// Closes the open round without a verdict (nothing of it merged).
+    pub fn skip(&mut self) {
+        self.current = None;
+    }
+
+    /// Every pull request not decided yet, in train order.
+    pub fn remaining(&self) -> Vec<u64> {
+        let mut v: Vec<u64> = self.current.iter().flat_map(|s| s.prs.clone()).collect();
+        for seg in self.stack.iter().rev() {
+            for n in &seg.prs {
+                if !v.contains(n) {
+                    v.push(*n);
+                }
+            }
+        }
+        v
+    }
+}
+
+/// A red box run of a round: the job and what its log blames.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RedRun {
+    /// The job as it ran, with its box id.
+    pub job: String,
+    /// The failing tests and who they point at, or why every pull request
+    /// of the run is a suspect (`gate::culprits`).
+    pub why: String,
+}
+
+/// What one round on the box gave.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Round {
+    /// The pull requests merged on the branch, in order.
+    pub merged: Vec<u64>,
+    /// Those that did not merge, with git's error.
+    pub conflicts: Vec<(u64, String)>,
+    /// The tested commit.
+    pub tested: String,
+    /// The red runs (the desktop build included); empty is green.
+    pub red: Vec<RedRun>,
+    /// The round's report lines (each run, who asked what).
+    pub report: String,
+    /// The round could not run (a push, a box refusal): the train stops.
+    pub error: Option<String>,
+}
+
+/// The git, gh and box work of a train, so the driver is testable.
+pub trait Rig {
+    /// Builds the train branch from the current `next` with `prs` merged in
+    /// order, runs the union of their manifests on the box, and says how it
+    /// went. Called again with the same pull requests and an unmoved `next`,
+    /// it tests the same commits.
+    fn round(&mut self, label: &str, prs: &[u64]) -> Round;
+    /// Fast-forwards `next` to the round's tested commit; the new head, or
+    /// why not (`next` moved meanwhile).
+    fn land(&mut self, round: &Round) -> Result<String, String>;
+    /// Removes the train branch and its box storage.
+    fn clean(&mut self);
+}
+
+/// What became of one pull request of the train.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Fate {
+    /// In `next` at `head`; `flaky` when a red did not reproduce.
+    Merged { head: String, flaky: bool },
+    /// Out of the train before any verdict, with why.
+    Dropped(String),
+    /// Red on every run, alone on `next`.
+    Culprit(Vec<RedRun>),
+    /// Not decided: the train stopped.
+    Pending(String),
+}
+
+/// The train's outcome: each pull request's fate, and the rounds.
+#[derive(Debug, Default)]
+pub struct Outcome {
+    pub fates: BTreeMap<u64, Fate>,
+    /// One line per round and its verdict, then the notes (flaky reds).
+    pub log: Vec<String>,
+    /// The tested commit of the last green round (for its desktop build).
+    pub last_green: Option<String>,
+}
+
+/// Runs the train `train` (preflight done) on `rig`, bisecting on red.
+/// Round labels are `r1`, `r2`… for the box ids.
+pub fn drive(rig: &mut impl Rig, train: &[u64], max_reruns: u32) -> Outcome {
+    let mut out = Outcome::default();
+    let mut bisect = Bisect::new(train.to_vec(), max_reruns);
+    // the multi-PR rounds that were red, to tell a red that did not
+    // reproduce in any of its parts
+    let mut reds: Vec<Vec<u64>> = Vec::new();
+    let mut k = 0;
+    while let Some(step) = bisect.next_step() {
+        k += 1;
+        let label = format!("r{k}");
+        let round = rig.round(&label, &step.prs);
+        for (n, err) in &round.conflicts {
+            let ahead: Vec<u64> = step
+                .prs
+                .iter()
+                .take_while(|m| *m != n)
+                .filter(|m| round.merged.contains(m))
+                .copied()
+                .collect();
+            bisect.drop_pr(*n);
+            out.fates
+                .insert(*n, Fate::Dropped(conflict_reason(&ahead, err)));
+        }
+        if let Some(e) = &round.error {
+            bisect.skip();
+            out.log
+                .push(format!("{label} {}: could not run: {e}", hashes(&step.prs)));
+            for n in bisect.remaining().into_iter().chain(round.merged.clone()) {
+                out.fates
+                    .entry(n)
+                    .or_insert_with(|| Fate::Pending(format!("the train stopped: {e}")));
+            }
+            break;
+        }
+        if round.merged.is_empty() {
+            bisect.skip();
+            continue;
+        }
+        let green = round.red.is_empty();
+        let what = if step.rerun { " (rerun)" } else { "" };
+        out.log.push(format!(
+            "{label} {}{what}: {}",
+            hashes(&round.merged),
+            if green { "green" } else { "RED" }
+        ));
+        for line in round.report.lines() {
+            out.log.push(format!("    {line}"));
+        }
+        let mut head = None;
+        if green {
+            match rig.land(&round) {
+                Ok(h) => head = Some(h),
+                Err(e) => {
+                    bisect.skip();
+                    out.log.push(format!("    green, but not landed: {e}"));
+                    for n in bisect.remaining().into_iter().chain(round.merged.clone()) {
+                        out.fates.entry(n).or_insert_with(|| {
+                            Fate::Pending(format!("green but not landed ({e}): gate it again"))
+                        });
+                    }
+                    break;
+                }
+            }
+            out.last_green = Some(round.tested.clone());
+        }
+        match bisect.record(green) {
+            Event::Green { prs, flaky } => {
+                let head = head.unwrap_or_default();
+                for n in prs {
+                    out.fates.insert(
+                        n,
+                        Fate::Merged {
+                            head: head.clone(),
+                            flaky,
+                        },
+                    );
+                }
+            }
+            Event::Split => reds.push(round.merged.clone()),
+            Event::Rerun(_) => {}
+            Event::Culprit(n) => {
+                out.fates.insert(n, Fate::Culprit(round.red.clone()));
+            }
+        }
+    }
+    for red in reds {
+        let blamed = red
+            .iter()
+            .any(|n| matches!(out.fates.get(n), Some(Fate::Culprit(_)) | None));
+        if !blamed {
+            out.log.push(format!(
+                "note: the red of {} did not reproduce in its parts: flaky, nobody blamed",
+                hashes(&red)
+            ));
+        }
+    }
+    rig.clean();
+    out
+}
+
+/// The train's report for the tester's handover: one line per pull
+/// request in train order (with the preflight's drops), then the rounds.
+pub fn summary(train: &[u64], dropped: &[(u64, String)], out: &Outcome) -> String {
+    let mut s = String::from("merge train:\n");
+    let mut order: Vec<u64> = train.to_vec();
+    for (n, _) in dropped {
+        if !order.contains(n) {
+            order.push(*n);
+        }
+    }
+    for n in order {
+        let line = if let Some((_, why)) = dropped.iter().find(|(m, _)| *m == n) {
+            format!("dropped: {why}")
+        } else {
+            match out.fates.get(&n) {
+                Some(Fate::Merged { head, flaky }) => {
+                    let short = &head[..head.len().min(8)];
+                    if *flaky {
+                        format!(
+                            "merged (next {short}); its red did not reproduce on a rerun: flaky, not blamed"
+                        )
+                    } else {
+                        format!("merged (next {short})")
+                    }
+                }
+                Some(Fate::Dropped(why)) => format!("dropped: {why}"),
+                Some(Fate::Culprit(runs)) => {
+                    let mut l = String::from("CULPRIT, red alone on next");
+                    for r in runs {
+                        let _ = write!(l, "\n      {}: {}", r.job, r.why);
+                    }
+                    l
+                }
+                Some(Fate::Pending(why)) => format!("pending: {why}"),
+                None => "pending: not reached".into(),
+            }
+        };
+        let _ = writeln!(s, "  #{n}: {line}");
+    }
+    if !out.log.is_empty() {
+        s.push_str("rounds:\n");
+        for l in &out.log {
+            let _ = writeln!(s, "  {l}");
+        }
+    }
+    s
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Plays the planner against `bad` (red whenever one is in the round),
+    /// `flaky` (red on its first run only): the rounds gated, in order.
+    fn play(train: &[u64], bad: &[u64], flaky: &[u64], reruns: u32) -> (Vec<Step>, Vec<Event>) {
+        let mut b = Bisect::new(train.to_vec(), reruns);
+        let mut steps = Vec::new();
+        let mut events = Vec::new();
+        let mut seen_flaky = Vec::new();
+        while let Some(step) = b.next_step() {
+            let mut red = step.prs.iter().any(|n| bad.contains(n));
+            for n in &step.prs {
+                if flaky.contains(n) && !seen_flaky.contains(n) {
+                    seen_flaky.push(*n);
+                    red = true;
+                }
+            }
+            steps.push(step);
+            events.push(b.record(!red));
+        }
+        (steps, events)
+    }
+
+    fn gated(steps: &[Step]) -> Vec<(Vec<u64>, bool)> {
+        steps.iter().map(|s| (s.prs.clone(), s.rerun)).collect()
+    }
+
+    #[test]
+    fn an_all_green_train_is_one_round() {
+        let (steps, events) = play(&[1, 2, 3, 4], &[], &[], 1);
+        assert_eq!(gated(&steps), [(vec![1, 2, 3, 4], false)]);
+        assert_eq!(
+            events,
+            [Event::Green {
+                prs: vec![1, 2, 3, 4],
+                flaky: false
+            }]
+        );
+    }
+
+    #[test]
+    fn one_bad_pull_request_in_four_is_isolated_by_halves() {
+        let (steps, events) = play(&[1, 2, 3, 4], &[3], &[], 1);
+        assert_eq!(
+            gated(&steps),
+            [
+                (vec![1, 2, 3, 4], false),
+                // the left half green merges; the right is then known red
+                // and split without a run of its own
+                (vec![1, 2], false),
+                (vec![3], false),
+                (vec![3], true),
+                (vec![4], false),
+            ]
+        );
+        assert_eq!(
+            events,
+            [
+                Event::Split,
+                Event::Green {
+                    prs: vec![1, 2],
+                    flaky: false
+                },
+                Event::Rerun(3),
+                Event::Culprit(3),
+                Event::Green {
+                    prs: vec![4],
+                    flaky: false
+                },
+            ]
+        );
+    }
+
+    #[test]
+    fn two_bad_pull_requests_are_both_isolated() {
+        let (steps, events) = play(&[1, 2, 3, 4], &[2, 3], &[], 1);
+        assert_eq!(
+            gated(&steps),
+            [
+                (vec![1, 2, 3, 4], false),
+                (vec![1, 2], false),
+                (vec![1], false),
+                (vec![2], false),
+                (vec![2], true),
+                // the left half was red: the right is gated whole
+                (vec![3, 4], false),
+                (vec![3], false),
+                (vec![3], true),
+                (vec![4], false),
+            ]
+        );
+        let culprits: Vec<u64> = events
+            .iter()
+            .filter_map(|e| match e {
+                Event::Culprit(n) => Some(*n),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(culprits, [2, 3]);
+    }
+
+    #[test]
+    fn a_red_that_passes_on_rerun_is_flaky_and_not_blamed() {
+        // #2 fails once, alone and in the train
+        let (steps, events) = play(&[1, 2], &[], &[2], 1);
+        assert_eq!(
+            gated(&steps),
+            [(vec![1, 2], false), (vec![1], false), (vec![2], false)]
+        );
+        assert!(!events.iter().any(|e| matches!(e, Event::Culprit(_))));
+        // without reruns, a red alone is blamed at once
+        let (_, events) = play(&[1], &[1], &[], 0);
+        assert_eq!(events, [Event::Culprit(1)]);
+        // reruns are bounded: red three times with two reruns
+        let (steps, events) = play(&[7], &[7], &[], 2);
+        assert_eq!(steps.len(), 3);
+        assert_eq!(events.last(), Some(&Event::Culprit(7)));
+    }
+
+    #[test]
+    fn an_odd_train_puts_the_extra_pull_request_left() {
+        let (steps, _) = play(&[1, 2, 3], &[1], &[], 0);
+        assert_eq!(
+            gated(&steps),
+            [
+                (vec![1, 2, 3], false),
+                (vec![1, 2], false),
+                (vec![1], false),
+                (vec![2], false),
+                (vec![3], false),
+            ]
+        );
+    }
+
+    #[test]
+    fn the_arguments_pick_a_single_gate_or_a_train() {
+        assert_eq!(parse_args(&["812"]), Some(Mode::Single(812)));
+        assert_eq!(parse_args(&["#812"]), Some(Mode::Single(812)));
+        let train = |prs: &[u64], reruns| {
+            Some(Mode::Train {
+                prs: prs.to_vec(),
+                reruns,
+            })
+        };
+        assert_eq!(parse_args(&["1", "2", "3"]), train(&[1, 2, 3], 1));
+        assert_eq!(parse_args(&["--train", "1,2,3"]), train(&[1, 2, 3], 1));
+        assert_eq!(parse_args(&["--train", "5"]), train(&[5], 1));
+        assert_eq!(
+            parse_args(&["--train", "1,2", "--reruns", "2"]),
+            train(&[1, 2], 2)
+        );
+        assert_eq!(parse_args(&["1", "1", "2"]), train(&[1, 2], 1));
+        assert_eq!(parse_args(&[]), None);
+        assert_eq!(parse_args(&["x"]), None);
+        assert_eq!(parse_args(&["--train"]), None);
+        assert_eq!(parse_args(&["1", "2", "--reruns", "9"]), None);
+    }
+
+    #[test]
+    fn a_cross_cutting_body_is_recognised() {
+        assert!(is_cross_cutting("Cross-cutting: the undo stack\n"));
+        assert!(is_cross_cutting("text\n- **Cross-cutting**: the bus\n"));
+        assert!(is_cross_cutting("cross-cutting\n"));
+        assert!(!is_cross_cutting("Cross-cutting: no\n"));
+        assert!(!is_cross_cutting("This is not cross-cutting.\n"));
+        assert!(!is_cross_cutting("Tests:\n- test-crate crate=a\n"));
+    }
+
+    fn pr(number: u64, body: &str, mergeable: &str) -> Pr {
+        Pr {
+            number,
+            branch: format!("feat/{number}"),
+            base: "next".into(),
+            title: format!("Change {number}"),
+            body: body.into(),
+            mergeable: mergeable.into(),
+        }
+    }
+
+    const BF: &str = "[jobs.test-crate]\ncommand = \"\"\"cargo test -p ${crate} ${test:+--test $test} ${filter:-} ${branch}\"\"\"\n[jobs.lint]\ncommand = \"\"\"x\"\"\"\n";
+
+    fn args(run: &crate::gate::Run) -> String {
+        run.args
+            .iter()
+            .filter(|a| !a.starts_with("branch=") && !a.starts_with("ext_job_id="))
+            .cloned()
+            .collect::<Vec<_>>()
+            .join(" ")
+    }
+
+    #[test]
+    fn the_union_dedups_merges_filters_and_widens_a_cross_cutting_pull_request() {
+        let prs = [
+            pr(
+                1,
+                "Tests:\n- test-crate crate=gui test=lib filter=a\n- test-crate crate=gui test=it filter=x\n- lint\nCoverage: c.\n",
+                "MERGEABLE",
+            ),
+            pr(
+                2,
+                "Tests:\n- test-crate crate=gui test=lib filter=b+a\n- lint\n- test-crate crate=node test=lib filter=n\nCoverage: c.\n",
+                "MERGEABLE",
+            ),
+            pr(
+                3,
+                "Cross-cutting: the value store.\n\nTests:\n- test-crate crate=gui test=it filter=y\nCoverage: c.\n",
+                "UNKNOWN",
+            ),
+        ];
+        let mut plan = crate::gate::plan(&prs, BF);
+        // without the cross-cutting rule: filters merge, `lint` once
+        let runs = plan.runs("gate/train-x");
+        let got: Vec<String> = runs.iter().map(args).collect();
+        assert_eq!(
+            got,
+            [
+                "test-crate crate=gui test=lib+it filter=a+b+x+y",
+                "lint",
+                "test-crate crate=node test=lib filter=n",
+            ]
+        );
+        widen_cross_cutting(&mut plan, &prs);
+        assert!(
+            plan.notes
+                .iter()
+                .any(|n| n.starts_with("#3: cross-cutting, widened")),
+            "{:?}",
+            plan.notes
+        );
+        let runs = plan.runs("gate/train-x");
+        let got: Vec<String> = runs.iter().map(args).collect();
+        // #3 widened `it` whole: #1's `x` rides in it; `lib` stays filtered
+        assert_eq!(
+            got,
+            [
+                "test-crate crate=gui test=it",
+                "test-crate crate=gui test=lib filter=a+b",
+                "lint",
+                "test-crate crate=node test=lib filter=n",
+            ]
+        );
+        assert_eq!(
+            runs[0].prs(),
+            std::collections::BTreeSet::from([1, 3]),
+            "#1's filter is covered and still points at it"
+        );
+    }
+
+    #[test]
+    fn the_preflight_drops_a_conflicting_or_invalid_pull_request() {
+        let ok = "Tests:\n- lint\nCoverage: c.\n";
+        let prs = [
+            pr(1, ok, "MERGEABLE"),
+            pr(2, ok, "CONFLICTING"),
+            pr(3, "no manifest", "MERGEABLE"),
+            pr(4, ok, "UNKNOWN"),
+            pr(5, ok, "MERGEABLE"),
+        ];
+        let mut plan = crate::gate::plan(&prs, BF);
+        leave_out_conflicting(&mut plan, &prs);
+        crate::gate::leave_out_red_pr_lint(&mut plan, |n| {
+            Ok(format!(
+                r#"[{{"name":"linters","state":"X","workflow":"pr-lint","bucket":"{}"}}]"#,
+                if n == 5 { "fail" } else { "pass" }
+            ))
+        });
+        assert_eq!(plan.take, [1, 4]);
+        let why = |n: u64| {
+            plan.left_out
+                .iter()
+                .find(|(m, _)| *m == n)
+                .map(|(_, w)| w.clone())
+                .unwrap()
+        };
+        assert!(why(2).contains("conflicts with next"), "{}", why(2));
+        assert!(why(3).contains("manifest"), "{}", why(3));
+        assert!(why(5).contains("`linters`"), "{}", why(5));
+    }
+
+    /// A mock box: a pull request in `bad` turns a round red, one in
+    /// `flaky` on its first run only, one in `conflicts` does not merge
+    /// after the pull requests it names.
+    #[derive(Default)]
+    struct MockRig {
+        bad: Vec<u64>,
+        flaky: Vec<u64>,
+        conflicts: Vec<(u64, u64)>,
+        next: Vec<u64>,
+        rounds: Vec<Vec<u64>>,
+        landed: Vec<Vec<u64>>,
+        refuse_land: bool,
+        cleaned: bool,
+    }
+
+    impl Rig for MockRig {
+        fn round(&mut self, label: &str, prs: &[u64]) -> Round {
+            let mut merged = Vec::new();
+            let mut conflicts = Vec::new();
+            for n in prs {
+                let clash = self
+                    .conflicts
+                    .iter()
+                    .any(|(a, b)| a == n && (merged.contains(b) || self.next.contains(b)));
+                if clash {
+                    conflicts.push((*n, "CONFLICT (content): Merge conflict in a.rs".into()));
+                } else {
+                    merged.push(*n);
+                }
+            }
+            self.rounds.push(merged.clone());
+            let mut red = Vec::new();
+            for n in &merged {
+                let once = self.flaky.contains(n);
+                if self.bad.contains(n) || once {
+                    if once {
+                        self.flaky.retain(|m| m != n);
+                    }
+                    red.push(RedRun {
+                        job: format!("test-crate crate=gui ({label})"),
+                        why: format!("helios-gui t::broken → #{n}"),
+                    });
+                }
+            }
+            Round {
+                tested: format!("{label}0000000000"),
+                merged,
+                conflicts,
+                red,
+                report: String::new(),
+                error: None,
+            }
+        }
+
+        fn land(&mut self, round: &Round) -> Result<String, String> {
+            if self.refuse_land {
+                return Err("next moved".into());
+            }
+            self.next.extend(&round.merged);
+            self.landed.push(round.merged.clone());
+            Ok(round.tested.clone())
+        }
+
+        fn clean(&mut self) {
+            self.cleaned = true;
+        }
+    }
+
+    #[test]
+    fn the_driver_merges_green_halves_and_reports_the_culprit() {
+        let mut rig = MockRig {
+            bad: vec![3],
+            ..MockRig::default()
+        };
+        let out = drive(&mut rig, &[1, 2, 3, 4], 1);
+        assert_eq!(rig.landed, [vec![1, 2], vec![4]]);
+        assert_eq!(rig.next, [1, 2, 4]);
+        assert!(rig.cleaned);
+        assert!(matches!(out.fates[&1], Fate::Merged { flaky: false, .. }));
+        let Fate::Culprit(runs) = &out.fates[&3] else {
+            panic!("{:?}", out.fates)
+        };
+        assert!(runs[0].why.contains("t::broken → #3"));
+        let s = summary(&[1, 2, 3, 4], &[(9, "`pr-lint` red".into())], &out);
+        assert!(s.contains("#1: merged (next r2000000)"), "{s}");
+        assert!(s.contains("#3: CULPRIT"), "{s}");
+        assert!(s.contains("t::broken"), "{s}");
+        assert!(s.contains("#9: dropped: `pr-lint` red"), "{s}");
+        assert!(s.contains("r4 #3 (rerun): RED"), "{s}");
+    }
+
+    #[test]
+    fn the_driver_drops_a_conflicting_pull_request_and_goes_on() {
+        // #3 conflicts with #2 once #2 is ahead of it
+        let mut rig = MockRig {
+            conflicts: vec![(3, 2)],
+            ..MockRig::default()
+        };
+        let out = drive(&mut rig, &[1, 2, 3, 4], 1);
+        assert_eq!(rig.rounds, [vec![1, 2, 4]]);
+        assert_eq!(rig.landed, [vec![1, 2, 4]]);
+        let Fate::Dropped(why) = &out.fates[&3] else {
+            panic!("{:?}", out.fates)
+        };
+        assert!(
+            why.contains("conflicts with #1, #2 ahead of it") && why.contains("rebase"),
+            "{why}"
+        );
+        assert_eq!(
+            conflict_reason(&[], "CONFLICT x\nmore"),
+            "does not merge into next: rebase it (CONFLICT x)"
+        );
+    }
+
+    #[test]
+    fn the_driver_notes_a_flaky_red_and_blames_nobody() {
+        let mut rig = MockRig {
+            flaky: vec![2],
+            ..MockRig::default()
+        };
+        let out = drive(&mut rig, &[1, 2, 3, 4], 1);
+        assert!(
+            out.fates.values().all(|f| matches!(f, Fate::Merged { .. })),
+            "{:?}",
+            out.fates
+        );
+        assert!(
+            out.log
+                .iter()
+                .any(|l| l.contains("did not reproduce") && l.contains("flaky")),
+            "{:?}",
+            out.log
+        );
+    }
+
+    #[test]
+    fn the_driver_stops_when_next_moves_under_it() {
+        let mut rig = MockRig {
+            refuse_land: true,
+            ..MockRig::default()
+        };
+        let out = drive(&mut rig, &[1, 2], 1);
+        assert!(
+            out.fates
+                .values()
+                .all(|f| matches!(f, Fate::Pending(w) if w.contains("next moved"))),
+            "{:?}",
+            out.fates
+        );
+        assert!(rig.cleaned);
+    }
+}

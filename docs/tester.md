@@ -23,7 +23,10 @@ open pull requests into `next`; it works through them and reports.
    desktop build of the tested commit, and fast-forwards `next` when
    everything is green. Run it alone on its line, with no filter after it
    (a `| grep` eats its verdict). Hand the wait to Monitor; never block
-   the session on it.
+   the session on it. Several pull requests make a merge train
+   ([next.md](next.md), "A merge train"): a red round is bisected and
+   each green part merges as soon as it is proven, so a batch no longer
+   needs gating again by hand without its culprit.
 4. **Green:** post the result on each pull request's ticket (the jobs that
    ran, `next`'s new head) with `then:"resolved"` when the ticket's plan is
    complete, else `then:"continue"`. The gate prints the

@@ -636,7 +636,8 @@ Every agent follows them.
   looked for (a failing gate costs about seven minutes for what a local
   clippy shows in seconds).
 - Box runs are queued by the tester alone (`cargo xtask gate`: a batch of
-  pull requests' manifests on a `gate/…` branch), plus the wide runs
+  pull requests' manifests on a `gate/…` branch, bisected on red as a merge
+  train, see [next.md](next.md)), plus the wide runs
   (snapshots, release, the daily full suite) at fixed points. The tester
   does the waiting, so the agents writing code never wait on the box.
 
