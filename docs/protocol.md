@@ -1241,15 +1241,49 @@ presents its own certificate over TLS in place of the pairing token:
 the ping's `nodes.hello` (with an empty `token`) on the control channel,
 and the object channel (an empty `token`, so `library.exchange` and the
 copies). The other side accepts a caller whose certificate is the one
-the membership pins for a current member. The bus channel to a learned
-member is to come: it still needs a pairing both ways.
+the membership pins for a current member. The bus channel does the
+same: in its handshake the dialing node sends an empty `token` (and an
+empty `from_token`), and the serving node takes a link presenting a
+current member's pinned certificate, whose `from` is that member's vault
+id, in place of the two tokens. Two members that learned each other
+through the library link their buses with no pairing by hand.
+
+**A member's vault id is bound to its certificate.** Every node presents
+its own certificate on its TLS links (object, control and bus channels).
+Over TLS, a request is refused with `code: identity` (the bus handshake:
+`{"refused": "identity"}`) when:
+
+- the link presents a current member's certificate and claims another
+  vault id (`from`), whatever token it carries;
+- it claims a current member's vault id and presents another
+  certificate than the one the membership pins for it, or none.
+
+The link broker's calling in and link requests check the membership's
+pin first, the known node's next. The Unix sockets (this machine's)
+bind nothing. A node syncing with a known node also checks the vault id
+the answer names against the one recorded for it.
+
+**Relayed writes.** Each write in an exchange names its writer: the
+node exchanging, or another node whose write it relays. A relayed write
+keeps its original writer, and is taken only when:
+
+- that writer is a current member of the library (in a library that
+  has members at all; a member document arriving in the same exchange
+  counts), and
+- the relaying node's version vector (`seen`, sent with the exchange)
+  says it holds that write (the writer's counter at least the write's).
+
+A write refused is not marked seen, so it comes again once its writer's
+member document has. There is no signature per write: a live member can
+still relay, in another member's name, a write it made up within that
+member's counters it says it has seen. Signed writes would close this;
+they are not done yet.
 
 **Trust** is transitive through the library only: a member learned from
 another is trusted because the membership says so, and the membership
 comes only through the authenticated exchange (a paired node's token
-and pinned certificate, or a member's pinned certificate). No separate
-signature: each write names its writer, and the exchange that carried
-it was authenticated. The privacy grant (`nodes.grant.set`) stays per
+and pinned certificate, or a member's pinned certificate), bound as
+above. The privacy grant (`nodes.grant.set`) stays per
 node: a member learned is granted nothing.
 
 **Removal.** `nodes.remove` of a member writes a removal in place of its

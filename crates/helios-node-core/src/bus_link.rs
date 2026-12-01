@@ -808,6 +808,7 @@ impl std::fmt::Display for HandshakeError {
 fn accept_handshake<S: Store, T>(
     vault: &Vault<S>,
     stream: &mut dyn Duplex,
+    caller: crate::members::Caller<'_>,
     admit: impl FnOnce(&str) -> Option<T>,
 ) -> Result<(String, String, T), HandshakeError> {
     let deadline = Instant::now() + HANDSHAKE;
@@ -817,10 +818,19 @@ fn accept_handshake<S: Store, T>(
         Err(HandshakeError::new(code, message))
     };
     let hello = read_line(stream, deadline).map_err(HandshakeError::link)?;
-    if !crate::nodes::same(
-        identity["pairing"].as_str().unwrap_or_default(),
-        hello["token"].as_str().unwrap_or_default(),
-    ) {
+    let token = hello["token"].as_str().unwrap_or_default();
+    // A member of the library presenting the certificate the membership
+    // pins for it needs no token: a member learned through the library
+    // has none.
+    let member = match caller {
+        crate::members::Caller::Tls(Some(presented)) => {
+            crate::members::by_fingerprint(vault, presented)
+        }
+        _ => None,
+    };
+    if member.is_none()
+        && !crate::nodes::same(identity["pairing"].as_str().unwrap_or_default(), token)
+    {
         return refuse(
             stream,
             "unpaired",
@@ -832,12 +842,17 @@ fn accept_handshake<S: Store, T>(
     let who = read_line(stream, deadline).map_err(HandshakeError::link)?;
     let from = who["from"].as_str().unwrap_or_default();
     let from_token = who["from_token"].as_str().unwrap_or_default();
+    if let Err(e) = crate::members::bind(vault, caller, from) {
+        return refuse(stream, "identity", &e);
+    }
     let known = vault
         .known_nodes()
         .map_err(|e| HandshakeError::new("vault", e))?
         .into_iter()
         .find(|(_, doc)| !from.is_empty() && doc["vault_id"] == from);
     let paired = match &known {
+        // Its certificate, bound to `from` above, is its credential.
+        Some(_) if member.as_deref() == Some(from) => true,
         Some((id, _)) => vault
             .node_secret(id)
             .map_err(|e| HandshakeError::new("vault", e))?
@@ -870,13 +885,16 @@ struct Target {
     id: String,
     reach: Reach,
     pin: Option<String>,
-    /// Its pairing token.
+    /// Its pairing token; empty for a member learned through the
+    /// library, which takes this node's certificate instead.
     token: String,
     /// The vault id it paired with.
     vault_id: String,
     /// This node's vault id and pairing token.
     own_vault_id: String,
     own_token: String,
+    /// This node's certificate, presented over TLS (`crate::members`).
+    client: Option<crate::tls::NodeCertificate>,
 }
 
 impl Target {
@@ -893,11 +911,18 @@ impl Target {
                 "`{node}` was paired with no certificate fingerprint: add it again"
             )));
         }
-        let token = vault
-            .node_secret(node)
-            .map_err(refuse)?
-            .ok_or_else(|| refuse(format!("node `{node}` was never paired")))?;
+        let learned = crate::nodes::is_learned_member(&doc) && pin.is_some();
+        let token = match vault.node_secret(node).map_err(refuse)? {
+            Some(token) => token,
+            None if learned => String::new(),
+            None => return Err(refuse(format!("node `{node}` was never paired"))),
+        };
         let own = crate::nodes::identity(vault).map_err(|e| HandshakeError::new("vault", e))?;
+        let client = if matches!(reach, Reach::Tls { .. }) {
+            Some(crate::tls::certificate(vault).map_err(|e| HandshakeError::new("vault", e))?)
+        } else {
+            None
+        };
         Ok(Self {
             id: node.to_string(),
             reach,
@@ -905,7 +930,14 @@ impl Target {
             token,
             vault_id: doc["vault_id"].as_str().unwrap_or_default().to_string(),
             own_vault_id: own["vault_id"].as_str().unwrap_or_default().to_string(),
-            own_token: own["pairing"].as_str().unwrap_or_default().to_string(),
+            // A learned member is not paired: it has no token of ours
+            // to check either, only the certificate.
+            own_token: if learned {
+                String::new()
+            } else {
+                own["pairing"].as_str().unwrap_or_default().to_string()
+            },
+            client,
         })
     }
 
@@ -915,6 +947,7 @@ impl Target {
             id: &self.id,
             reach: &self.reach,
             pin: self.pin.as_deref(),
+            client: self.client.as_ref(),
         };
         let mut stream = link::registry()
             .driver(&self.reach)
@@ -1568,12 +1601,7 @@ impl<S: Store + Send + 'static> Service<S> {
                 .collect()
         };
         drop(gone);
-        // A member learned through the library has no pairing token: its
-        // bus link is to come (`crate::members`).
-        for (id, _) in known
-            .iter()
-            .filter(|(id, doc)| !linked.contains(id) && !crate::nodes::is_learned_member(doc))
-        {
+        for (id, _) in known.iter().filter(|(id, _)| !linked.contains(id)) {
             let target = match Target::of(&self.vault, id) {
                 Ok(target) => target,
                 Err(e) => {
@@ -1612,16 +1640,29 @@ impl<S: Store + Send + 'static> Service<S> {
     /// Answers one connection on `stream` (its reads timing out after
     /// [`TICK`]): the handshake, then the link, until it ends or the
     /// node's links close.
-    pub fn answer(&self, mut stream: Box<dyn Duplex>) {
+    pub fn answer(&self, stream: Box<dyn Duplex>) {
+        self.answer_from(stream, crate::members::Caller::Local);
+    }
+
+    /// [`Service::answer`] on a TLS link, `caller` the fingerprint of the
+    /// certificate it presented: a member's vault id is bound to it, and
+    /// a member learned through the library links on it alone
+    /// (`crate::members`).
+    pub fn answer_as(&self, stream: Box<dyn Duplex>, caller: Option<&str>) {
+        self.answer_from(stream, crate::members::Caller::Tls(caller));
+    }
+
+    fn answer_from(&self, mut stream: Box<dyn Duplex>, caller: crate::members::Caller<'_>) {
         let thinning = Arc::new(Thinning::default());
         let admit = |from: &str| self.mesh.admit(from, thinning.clone());
-        let (node, vault_id, _admitted) = match accept_handshake(&self.vault, &mut *stream, admit) {
-            Ok(known) => known,
-            Err(refused) => {
-                log::info!(target: "helios::node", "bus link refused: {refused}");
-                return;
-            }
-        };
+        let (node, vault_id, _admitted) =
+            match accept_handshake(&self.vault, &mut *stream, caller, admit) {
+                Ok(known) => known,
+                Err(refused) => {
+                    log::info!(target: "helios::node", "bus link refused: {refused}");
+                    return;
+                }
+            };
         let piped = match pipe(stream) {
             Ok(piped) => piped,
             Err(e) => {

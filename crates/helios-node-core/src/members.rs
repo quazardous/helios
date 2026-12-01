@@ -29,6 +29,25 @@
 //! the removed member's own writes are refused ([`refused_writer`]), its
 //! exchanges refused, and each node forgets its known record (its link,
 //! its token and its grants with it).
+//!
+//! **A member's vault id is bound to its certificate** ([`bind`]). Over
+//! TLS, a request naming a member's vault id (`from`) is taken only from
+//! a link presenting the certificate the membership pins for that id,
+//! and a link presenting a member's certificate acts under that member's
+//! vault id only; a mismatch is refused with `code: identity`. Each node
+//! presents its certificate on its TLS links for this. The Unix sockets
+//! (this machine's, guarded by its file permissions) bind nothing.
+//!
+//! **Relayed writes** ([`relay_refused`]): a write in an exchange names
+//! its writer, which is either the node exchanging (bound as above) or a
+//! node whose write it relays. A relayed write keeps its original writer
+//! and is taken only when that writer is a current member of the library
+//! (once the library has members at all), and when the relaying node's
+//! own version vector (`seen`) says it holds that write. The exchange
+//! carries no signature per write, so a live member can still relay a
+//! write it made up in another member's name, within that member's
+//! sequence numbers it has seen; signed writes would close that, and are
+//! left to come.
 
 use helios_vault::nodes::MEMBERS;
 use helios_vault::{Store, Vault};
@@ -71,6 +90,95 @@ pub fn by_fingerprint<S: Store>(vault: &Vault<S>, fingerprint: &str) -> Option<S
     all(vault).ok()?.into_iter().find_map(|(id, doc)| {
         (!is_removal(&doc) && doc["fingerprint"] == fingerprint).then_some(id)
     })
+}
+
+/// The fingerprint the membership pins for current member `vault_id`.
+pub fn pinned<S: Store>(vault: &Vault<S>, vault_id: &str) -> Option<String> {
+    if vault_id.is_empty() {
+        return None;
+    }
+    all(vault).ok()?.into_iter().find_map(|(id, doc)| {
+        let fingerprint = doc["fingerprint"].as_str().unwrap_or_default();
+        (id == vault_id && !is_removal(&doc) && !fingerprint.is_empty())
+            .then(|| fingerprint.to_string())
+    })
+}
+
+/// How a request reached this node, for [`bind`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Caller<'a> {
+    /// A Unix socket of this machine, or a vault of this process: no
+    /// certificate, nothing to bind.
+    Local,
+    /// A TLS link, with the fingerprint of the certificate it presented.
+    Tls(Option<&'a str>),
+}
+
+/// Binds the vault id a request claims (`claimed`, empty when it claims
+/// none) to the certificate its link presented: the member that
+/// certificate is pinned for, when it is one.
+///
+/// # Errors
+/// The reason, for a refusal with `code: identity`: the link presents a
+/// member's certificate and claims another vault id, or it claims a
+/// member's vault id without that member's pinned certificate.
+pub fn bind<S: Store>(
+    vault: &Vault<S>,
+    caller: Caller<'_>,
+    claimed: &str,
+) -> Result<Option<String>, String> {
+    let Caller::Tls(presented) = caller else {
+        return Ok(None);
+    };
+    let presented = presented.filter(|f| !f.is_empty());
+    let member = presented.and_then(|f| by_fingerprint(vault, f));
+    if let Some(member) = &member
+        && !claimed.is_empty()
+        && claimed != member
+    {
+        return Err(format!(
+            "this link presents the certificate of member {member}, and claims to be node \
+             {claimed}: a member acts under its own vault id only"
+        ));
+    }
+    if let Some(pin) = pinned(vault, claimed)
+        && presented != Some(pin.as_str())
+    {
+        return Err(format!(
+            "node {claimed} is a member of this library, pinned to certificate {pin}; \
+             this link presents {}: a member acts under its own certificate only",
+            presented.unwrap_or("none")
+        ));
+    }
+    Ok(member)
+}
+
+/// Why a write of `writer` (its sequence number `seq`), in an exchange
+/// with `peer` (the node exchanging, bound by [`bind`]), is refused:
+/// `None` when it is taken. `members` lists the library's current
+/// members (empty: a library of no membership, where nothing is
+/// checked); `peer_seen` is the peer's version vector.
+pub fn relay_refused(
+    members: &std::collections::BTreeSet<String>,
+    writer: &str,
+    seq: u64,
+    peer: &str,
+    peer_seen: &std::collections::BTreeMap<String, u64>,
+) -> Option<String> {
+    if peer.is_empty() {
+        return None;
+    }
+    if peer_seen.get(writer).copied().unwrap_or(0) < seq {
+        return Some(format!(
+            "node {peer} sends write {seq} of {writer}, beyond what it says it holds of it"
+        ));
+    }
+    if writer != peer && !members.is_empty() && !members.contains(writer) {
+        return Some(format!(
+            "node {peer} relays a write of {writer}, which is no member of the library"
+        ));
+    }
+    None
 }
 
 /// Whether a write of `writer` is refused here: a removed member's.
