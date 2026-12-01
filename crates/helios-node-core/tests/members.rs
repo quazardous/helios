@@ -18,7 +18,7 @@ use serde_json::{Value, json};
 struct Node {
     dir: PathBuf,
     vault: Arc<Vault<MemoryStore>>,
-    _tls: tls::Server,
+    tls: tls::Server,
 }
 
 impl Node {
@@ -45,7 +45,7 @@ impl Node {
         Node {
             dir,
             vault,
-            _tls: server,
+            tls: server,
         }
     }
 
@@ -56,7 +56,7 @@ impl Node {
     /// Sends one object request to this node over TLS, presenting the
     /// certificate of `as_node`: its answer line.
     fn object_request(&self, as_node: &Node, header: &Value) -> Value {
-        let reach = Reach::parse(&format!("tls://{}", self._tls.addr())).unwrap();
+        let reach = Reach::parse(&format!("tls://{}", self.tls.addr())).unwrap();
         let cert = tls::certificate(&as_node.vault).unwrap();
         let opened = link::registry()
             .driver(&reach)
@@ -65,7 +65,7 @@ impl Node {
                 &link::Peer {
                     id: "probe",
                     reach: &reach,
-                    pin: Some(self._tls.fingerprint()),
+                    pin: Some(self.tls.fingerprint()),
                     client: Some(&cert),
                 },
                 link::Channel::Objects,
@@ -255,7 +255,7 @@ fn a_member_claiming_another_members_vault_id_is_refused() {
         assert_eq!(answer["code"], "identity", "{answer}");
     }
     // A link presenting no certificate cannot claim a member either.
-    let reach = Reach::parse(&format!("tls://{}", nas._tls.addr())).unwrap();
+    let reach = Reach::parse(&format!("tls://{}", nas.tls.addr())).unwrap();
     let opened = link::registry()
         .driver(&reach)
         .unwrap()
@@ -263,7 +263,7 @@ fn a_member_claiming_another_members_vault_id_is_refused() {
             &link::Peer {
                 id: "probe-anonymous",
                 reach: &reach,
-                pin: Some(nas._tls.fingerprint()),
+                pin: Some(nas.tls.fingerprint()),
                 client: None,
             },
             link::Channel::Objects,
