@@ -162,8 +162,11 @@ settles the conflict on every node that kept it. Similar decisions
 group by field (`field:rating`) or by kind, and a group is accepted in
 one go ("keep the latest for all rating conflicts"). A conflict of a
 kind that is no person's choice (a photo record, a copy, a member) only
-keeps its winner. Left: the Decisions panel's view of them in the
-desktop.
+keeps its winner. The desktop's Decisions panel shows each as a card
+("Rating: 5 on PC, 2 on NAS") with Keep the winner (the default), Keep
+the other, and, when others share its group, "Keep the latest for all
+rating conflicts"; it reads `nodes.conflicts` again every few seconds
+and after each answer.
 The inventory describes the code on `next` as of that date.
 
 ROADMAP 2.3 took git's *model* for the library (2026-10-10): content

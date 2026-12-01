@@ -2536,6 +2536,9 @@ fn main() -> Result<(), String> {
             // What the vault holds, for its "in your Library" prefilter.
             if let Some(p) = &persist {
                 shell.set_import_known(helios_gui::import_scan::known_of(p.node().clone()));
+                // The library's conflicts and the linked nodes' decisions in
+                // the Decisions panel.
+                shell.set_decision_node(p.node().clone());
                 // An offline folder's photos, as the image map recorded
                 // them, with the thumbnails the library's cache has.
                 shell.set_import_recorded(helios_gui::import_scan::recorded_of(p.node().clone()));

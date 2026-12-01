@@ -2336,6 +2336,13 @@ impl Shell {
         Ok(())
     }
 
+    /// Reads the library's conflicts as decisions from the desktop's node,
+    /// and asks the nodes linked to it through it
+    /// (`crate::decisions::NodeRunner`).
+    pub fn set_decision_node(&mut self, node: std::sync::Arc<dyn crate::decisions::NodeRunner>) {
+        self.focus.decisions.borrow_mut().set_node(node);
+    }
+
     /// The open image's decisions and their cards, to read.
     pub fn decisions(&self) -> std::cell::Ref<'_, crate::decisions::Decisions> {
         self.focus.decisions.borrow()
@@ -2389,13 +2396,28 @@ impl Shell {
     fn listen_decisions(&self) {
         use crate::decisions::{ANSWER, AnswerDecision, Request};
         let bus = self.core.app.handle().bus();
-        self.focus.decisions.borrow_mut().set_bus(bus.clone());
+        {
+            let mut decisions = self.focus.decisions.borrow_mut();
+            decisions.set_bus(bus.clone());
+            // The other nodes' decisions: crossed to the desktop's node,
+            // or heard through a followed node.
+            decisions.listen_remote(&*bus, &self.core.node_events, self.core.relays.clone());
+        }
         let (viewport, decisions) = (self.focus.viewport.clone(), self.focus.decisions.clone());
         bus.unlisten(ANSWER, crate::decisions::ANSWERED_BY);
         let listened = bus.listen_local::<AnswerDecision>(
             crate::decisions::ANSWERED_BY,
             egui_pop::api::bus::bus_contract::ListenOpts::new().owner(crate::decisions::BUS_OWNER),
             move |r: &Request, (): &mut ()| {
+                // A conflict or another node's decision: its card says a
+                // refusal (no notice).
+                if !r.of_the_image() {
+                    return decisions
+                        .borrow_mut()
+                        .answer_source(r.clone())
+                        .map(|_| ())
+                        .map_err(egui_pop::api::bus::bus_contract::HookError::refuse);
+                }
                 answer_decision_on(&viewport, &decisions, r.clone(), "user")
                     .map(|_| ())
                     .inspect_err(|e| {
@@ -8983,7 +9005,8 @@ impl Shell {
             .or_else(|| self.library_walking());
         line.decisions = self.core.stack_review.borrow().decisions().len();
         {
-            let decisions = self.focus.decisions.borrow();
+            let mut decisions = self.focus.decisions.borrow_mut();
+            decisions.poll();
             line.pending_decisions = decisions.pending();
             line.decisions_for_a_person = decisions.for_a_person();
         }
@@ -9539,6 +9562,9 @@ fn answer_decision_on(
     who: &str,
 ) -> Result<Value, String> {
     use crate::decisions::Request;
+    if !request.of_the_image() {
+        return decisions.borrow_mut().answer_source(request);
+    }
     let now = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |d| d.as_secs());
@@ -9580,6 +9606,8 @@ fn answer_decision_on(
                     }
                     Ok(json!({ "accepted": accepted, "failed": failed }))
                 }
+                // Answered above, through the decisions' other sources.
+                other => Err(format!("{other:?} is not the open image's")),
             }
         })
         .ok_or_else(|| "no image is open: no decision to answer".to_string())?;

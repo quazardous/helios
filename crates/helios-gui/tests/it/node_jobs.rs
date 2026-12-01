@@ -57,6 +57,9 @@ struct Node {
     /// jobs it was asked to cancel.
     granted: Arc<std::sync::Mutex<Vec<String>>>,
     linked_cancels: Arc<std::sync::Mutex<Vec<String>>>,
+    /// The linked nodes' decisions it was asked to answer: their vault
+    /// id and the request's input.
+    linked_answers: Arc<std::sync::Mutex<Vec<(String, serde_json::Value)>>>,
 }
 
 impl Node {
@@ -102,7 +105,13 @@ impl Node {
         let cancels = jobs.clone();
         let granted: Arc<std::sync::Mutex<Vec<String>>> = Arc::default();
         let linked_cancels: Arc<std::sync::Mutex<Vec<String>>> = Arc::default();
-        let (grants, asked) = (granted.clone(), linked_cancels.clone());
+        let linked_answers: Arc<std::sync::Mutex<Vec<(String, serde_json::Value)>>> =
+            Arc::default();
+        let (grants, asked, answers) = (
+            granted.clone(),
+            linked_cancels.clone(),
+            linked_answers.clone(),
+        );
         helios_inspect::serve_at(
             &Listen::Unix(dir.join("control.sock")),
             None,
@@ -116,6 +125,14 @@ impl Node {
                     let kind = params["request"].as_str().unwrap_or_default();
                     if kind == "helios.node.granted" {
                         json!({ "ok": true, "answer": { "requests": granted } })
+                    } else if granted.iter().any(|g| g == kind)
+                        && kind == helios_node_core::cross_requests::DECISION_ANSWER
+                    {
+                        answers.lock().unwrap().push((
+                            params["id"].as_str().unwrap_or_default().to_string(),
+                            params["input"].clone(),
+                        ));
+                        json!({ "ok": true, "answer": { "answered": params["input"]["node"] } })
                     } else if granted.iter().any(|g| g == kind) {
                         let job = format!(
                             "{}/{}",
@@ -140,6 +157,7 @@ impl Node {
             _kernel: kernel,
             granted,
             linked_cancels,
+            linked_answers,
         }
     }
 
@@ -1080,4 +1098,105 @@ fn a_linked_node_s_job_offers_cancel_only_under_its_grant() {
         ["nas-vault-b/import-1"]
     );
     assert!(refused.linked_cancels.lock().unwrap().is_empty());
+}
+
+/// A decision waiting on a node linked to a followed one (the NAS asking
+/// about an import, its facts crossed with the origin `node:<vault id>`)
+/// shows in the desktop's Decisions panel with its node's badge; Accept
+/// sends `helios.decision.answer` to it through the followed node
+/// (`nodes.request`), which runs it only under the NAS's grant. Two
+/// followed nodes, each linked to its own NAS: one granted, one not.
+#[test]
+fn a_linked_node_s_decision_is_answered_from_the_desktop_under_its_grant() {
+    use egui_kittest::kittest::Queryable as _;
+    use helios_node_core::cross_requests::DECISION_ANSWER;
+    let refused = Node::start("decision-not-granted");
+    let granting = Node::start("decision-granting");
+    granting
+        .granted
+        .lock()
+        .unwrap()
+        .push(DECISION_ANSWER.to_string());
+    let mut h = harness();
+    let events = h.state().jobs().bus().subscribe();
+    h.state_mut()
+        .follow_node_with(refused.link("pc"), FAST)
+        .unwrap();
+    wait_for_link(&events);
+    h.state_mut()
+        .follow_node_with(granting.link("laptop"), FAST)
+        .unwrap();
+    wait_for_link(&events);
+    helios_gui::host::name_node("nas-vault-c", "NAS C");
+    helios_gui::host::name_node("nas-vault-d", "NAS D");
+    h.state_mut()
+        .run(
+            &format!("{}.focus", helios_gui::decisions::PANEL),
+            json!(null),
+            helios_shell::commands::Origin::User,
+        )
+        .unwrap();
+    let ask = |node: &Node, vault_id: &str, decision: &str| {
+        node.bus.publish_value(
+            &format!("node:{vault_id}"),
+            None,
+            "helios.decision.pending",
+            json!({ "node": decision, "mode": "human" }),
+        );
+    };
+    let until = |h: &mut egui_kittest::Harness<'_, Shell>, done: &dyn Fn(&Shell) -> bool| {
+        let deadline = Instant::now() + LONG;
+        while !done(h.state()) {
+            assert!(Instant::now() < deadline, "never got there");
+            h.step();
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        h.run_steps(2);
+    };
+
+    // The NAS C decision: shown with its node's badge.
+    ask(&refused, "nas-vault-c", "import_where");
+    until(&mut h, &|s| s.decisions().remote().len() == 1);
+    assert!(
+        h.query_by_label("import_where waits for an answer")
+            .is_some(),
+        "the card says what waits"
+    );
+    assert!(
+        h.query_all_by_label("On NAS C").next().is_some(),
+        "the card names its node by its badge"
+    );
+    // Not granted: refused by the target, the card stays and says why.
+    h.get_by_label("Accept").click();
+    until(&mut h, &|s| s.decisions().remote()[0].refused.is_some());
+    assert!(refused.linked_answers.lock().unwrap().is_empty());
+    assert!(
+        h.query_all_by_label_contains("Refused: not_granted")
+            .next()
+            .is_some(),
+        "the refusal is a symbol whose tip says why"
+    );
+
+    // The NAS D decision: granted, answered there, its card goes.
+    ask(&granting, "nas-vault-d", "backup_now");
+    until(&mut h, &|s| s.decisions().remote().len() == 2);
+    let key = h.state().decisions().remote()[1].key();
+    assert_eq!(key, "laptop/nas-vault-d/backup_now");
+    h.state_mut().decisions_mut().answer_remote(&key, json!({}));
+    until(&mut h, &|s| s.decisions().remote().len() == 1);
+    assert_eq!(
+        *granting.linked_answers.lock().unwrap(),
+        [(
+            "nas-vault-d".to_string(),
+            json!({ "node": "backup_now", "values": {} })
+        )]
+    );
+    // An answer from anywhere else removes the card too.
+    refused.bus.publish_value(
+        "node:nas-vault-c",
+        None,
+        "helios.decision.answered",
+        json!({ "node": "import_where", "version": 1, "decider": "human", "who": "nas" }),
+    );
+    until(&mut h, &|s| s.decisions().remote().is_empty());
 }
