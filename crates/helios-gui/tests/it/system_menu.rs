@@ -191,6 +191,9 @@ fn opening_a_workspace_without_a_path_asks_for_one() {
     // A directory field, with Browse.
     let field = &form["fields"][0];
     assert_eq!(field["key"], json!("path"));
-    assert_eq!(field["descriptor"]["path"], json!({ "kind": "dir" }));
+    assert_eq!(
+        field["descriptor"]["path"],
+        json!({ "kind": "dir", "title": "Open a workspace" })
+    );
     h.get_by_label("Browse…");
 }
