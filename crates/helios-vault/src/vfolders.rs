@@ -285,17 +285,14 @@ pub(crate) fn write<S: Store + ?Sized>(
 ) -> Result<(), String> {
     if ns == FOLDERS_NS {
         let id: FolderId = key.parse().map_err(|_| format!("`{key}` is no folder"))?;
-        return match value {
-            Some(v) => {
-                let f: VFolder = serde_json::from_value(v.clone()).map_err(|e| e.to_string())?;
-                store.put_vfolder(&f)?;
-                // An undone deletion, not yet published: the same folder.
-                crate::shared::restore_folder_key(store, f.id)
-            }
-            None => {
-                crate::shared::retire_folder_key(store, id)?;
-                store.remove_vfolder(id).map(|_| ())
-            }
+        return if let Some(v) = value {
+            let f: VFolder = serde_json::from_value(v.clone()).map_err(|e| e.to_string())?;
+            store.put_vfolder(&f)?;
+            // An undone deletion, not yet published: the same folder.
+            crate::shared::restore_folder_key(store, f.id)
+        } else {
+            crate::shared::retire_folder_key(store, id)?;
+            store.remove_vfolder(id).map(|_| ())
         };
     }
     let (f, p) = parse_link_key(key)?;
@@ -365,13 +362,12 @@ fn put<S: Store + ?Sized>(
     if before == after {
         return Ok(());
     }
-    match &after {
-        Some(f) => store.put_vfolder(f)?,
-        None => {
-            // A deleted folder's global key is never handed to another.
-            crate::shared::retire_folder_key(store, id)?;
-            store.remove_vfolder(id)?;
-        }
+    if let Some(f) = &after {
+        store.put_vfolder(f)?;
+    } else {
+        // A deleted folder's global key is never handed to another.
+        crate::shared::retire_folder_key(store, id)?;
+        store.remove_vfolder(id)?;
     }
     changes.documents.push(DocumentChange {
         ns: FOLDERS_NS.into(),
