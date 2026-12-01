@@ -28,9 +28,12 @@
 //! **The merge** is per document, last writer wins, but for the sets
 //! ([`SETS`] and an album's members, [`set`]): those merge adds and
 //! removes, an add-wins set. Otherwise: a write's [`Stamp`]
-//! is its time, its writer (a vault id) and that writer's counter; the
-//! greater `(time, writer)` wins ([`Stamp::wins`]), so two writes at the
-//! same millisecond are ordered by vault id, the same on every node.
+//! is its hybrid logical clock time ([`Hlc`]: wall time in ms and a
+//! logical counter), its writer (a vault id) and that writer's counter;
+//! the greater `(time, writer)` wins ([`Stamp::wins`]), so two writes at
+//! the same clock time are ordered by vault id, the same on every node.
+//! A field is stamped when it is edited ([`record_edit`], [`EDITS`]), not
+//! when its node publishes it.
 //! Each write names the write it replaced on its node (`base`); a remote
 //! write whose base is not the write held here, from another writer and
 //! with another value, was made without seeing it: a conflict
@@ -59,6 +62,16 @@ pub const JOURNAL: &str = "shared/journal";
 pub const THUMBS: &str = "shared/thumbs";
 /// The concurrent writes seen here, by `<kind>\t<key>\t<losing writer>\t<its seq>`.
 pub const CONFLICTS: &str = "shared/conflicts";
+/// This vault's hybrid logical clock (one document, key [`CLOCK_KEY`]):
+/// the greatest [`Hlc`] it stamped or received. This node's, never
+/// exchanged.
+pub const CLOCK: &str = "shared/clock";
+/// The key of the clock document.
+pub const CLOCK_KEY: &str = "clock";
+/// The clock time each replicated field was edited at, by
+/// `<image>\t<field>`, until its next publish stamps the write with it.
+/// This node's, never exchanged.
+pub const EDITS: &str = "shared/edits";
 
 /// A support's terms (`storage/volumes`).
 pub const SUPPORT: &str = "support";
@@ -87,7 +100,10 @@ pub const MEMBER: &str = "member";
 
 /// This node's virtual folder ids by global key (`{ "local": id }`): a
 /// folder id is local to each vault, so the documents name folders by
-/// a key of their own. This node's, never exchanged.
+/// a key of their own. A folder deleted here keeps its entry, marked
+/// `retired`, until its deletion is published ([`retire_folder_key`]):
+/// a folder id the vault hands out again is a new folder, never the
+/// deleted one under its old key. This node's, never exchanged.
 pub const VFOLDER_IDS: &str = "shared/vfolder_ids";
 /// The key each local folder is published under (`{ "key": .. }`), by
 /// local id. This node's, never exchanged.
@@ -263,6 +279,33 @@ pub mod set {
         json!({ "orset": out })
     }
 
+    /// The set with its tombstones dropped: the adds a remove took (`a <=
+    /// r`), and the elements left with none. What it holds is the same.
+    /// Only safe once every member has seen the removes ([`super`]'s
+    /// callers check the version vectors): a member that had not could
+    /// bring an add back.
+    pub fn prune(set: &Value) -> Value {
+        let mut out = Map::new();
+        for (e, by) in tags(set) {
+            let live: Map<String, Value> = by
+                .as_object()
+                .into_iter()
+                .flatten()
+                .filter(|(_, t)| pair(t).0 > pair(t).1)
+                .map(|(w, t)| (w.clone(), t.clone()))
+                .collect();
+            if !live.is_empty() {
+                out.insert(e, Value::Object(live));
+            }
+        }
+        json!({ "orset": out })
+    }
+
+    /// Whether `set` holds a tombstone [`prune`] would drop.
+    pub fn has_tombstones(set: &Value) -> bool {
+        prune(set) != json!({ "orset": tags(set) })
+    }
+
     /// `order`'s elements that are in `set`, in that order, then the
     /// others of `set`, sorted: a list's order kept through a merge.
     pub fn ordered(set: &Value, order: &[String]) -> Vec<String> {
@@ -282,11 +325,153 @@ pub mod set {
     }
 }
 
+/// A hybrid logical clock time: wall time in ms and a logical counter.
+/// A node's clock ([`CLOCK`]) never goes back: a local event takes the
+/// later of its time and the wall clock ([`Hlc::tick`]), a received one
+/// moves it past what came ([`Hlc::observe`]), so a write made after
+/// seeing another is stamped after it, whatever the two machines' wall
+/// clocks say. A stamp written before the clock existed (no `lc`) reads
+/// as counter 0.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord)]
+pub struct Hlc {
+    /// The wall time part, in ms.
+    pub at: u64,
+    /// The logical counter, for events at the same `at`.
+    pub lc: u64,
+}
+
+impl Hlc {
+    /// The time a document holds (`at`, `lc`; missing: 0).
+    pub fn of(doc: &Value) -> Self {
+        Self {
+            at: doc["at"].as_u64().unwrap_or(0),
+            lc: doc["lc"].as_u64().unwrap_or(0),
+        }
+    }
+
+    /// The clock after a local event at wall time `now`: later than it
+    /// was, and than `now`.
+    #[must_use]
+    pub fn tick(self, now: u64) -> Self {
+        if now > self.at {
+            Self { at: now, lc: 0 }
+        } else {
+            Self {
+                at: self.at,
+                lc: self.lc + 1,
+            }
+        }
+    }
+
+    /// The clock after receiving `remote` at wall time `now`: later than
+    /// it was, than `remote` and than `now`.
+    #[must_use]
+    pub fn observe(self, remote: Self, now: u64) -> Self {
+        let at = self.at.max(remote.at).max(now);
+        let lc = match (at == self.at, at == remote.at) {
+            (true, true) => self.lc.max(remote.lc) + 1,
+            (true, false) => self.lc + 1,
+            (false, true) => remote.lc + 1,
+            (false, false) => 0,
+        };
+        Self { at, lc }
+    }
+}
+
+fn read_clock<S: Store + ?Sized>(store: &S) -> Result<Hlc, String> {
+    Ok(store
+        .document(CLOCK, CLOCK_KEY)?
+        .map_or_else(Hlc::default, |d| Hlc::of(&d)))
+}
+
+fn write_clock<S: Store + ?Sized>(store: &mut S, clock: Hlc) -> Result<(), String> {
+    store.set_document(
+        CLOCK,
+        CLOCK_KEY,
+        Some(&json!({ "at": clock.at, "lc": clock.lc })),
+    )
+}
+
+/// The wall clock, in ms.
+pub fn now_ms() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX))
+}
+
+/// Records that `field` of `image` was edited now: the clock ticks, and
+/// the time is kept ([`EDITS`]) for the write that publishes it. Called
+/// in the edit's transaction, for the fields that replicate.
+pub(crate) fn record_edit<S: Store + ?Sized>(
+    store: &mut S,
+    image: &ImageId,
+    field: &str,
+) -> Result<(), String> {
+    if !FIELDS.contains(&field) {
+        return Ok(());
+    }
+    let clock = read_clock(store)?.tick(now_ms());
+    write_clock(store, clock)?;
+    store.set_document(
+        EDITS,
+        &format!("{}\t{field}", image.hex()),
+        Some(&json!({ "at": clock.at, "lc": clock.lc })),
+    )
+}
+
+/// Marks the global key of the virtual folder `id` retired, when it has
+/// one: the folder is deleted here, its next publish says so, and a
+/// folder that gets the same local id later gets a key of its own.
+/// Called in the deletion's transaction.
+pub(crate) fn retire_folder_key<S: Store + ?Sized>(
+    store: &mut S,
+    id: crate::vfolders::FolderId,
+) -> Result<(), String> {
+    let local = id.to_string();
+    let Some(key) = store
+        .document(VFOLDER_KEYS, &local)?
+        .and_then(|d| d["key"].as_str().map(str::to_string))
+    else {
+        return Ok(());
+    };
+    store.set_document(VFOLDER_KEYS, &local, None)?;
+    store.set_document(
+        VFOLDER_IDS,
+        &key,
+        Some(&json!({ "local": id, "retired": true })),
+    )
+}
+
+/// Gives the virtual folder `id`, put back by an undo or a redo, the key
+/// it had before its deletion retired it, when that deletion is not
+/// published yet.
+pub(crate) fn restore_folder_key<S: Store + ?Sized>(
+    store: &mut S,
+    id: crate::vfolders::FolderId,
+) -> Result<(), String> {
+    let local = id.to_string();
+    if store.document(VFOLDER_KEYS, &local)?.is_some() {
+        return Ok(());
+    }
+    let Some((key, _)) = store
+        .documents(VFOLDER_IDS)?
+        .into_iter()
+        .find(|(_, d)| d["retired"] == json!(true) && d["local"].as_u64() == Some(id))
+    else {
+        return Ok(());
+    };
+    store.set_document(VFOLDER_IDS, &key, Some(&json!({ "local": id })))?;
+    store.set_document(VFOLDER_KEYS, &local, Some(&json!({ "key": key })))
+}
+
 /// The last write of a shared document.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Stamp<'a> {
-    /// When, in ms.
+    /// When, in ms: the wall part of the writer's clock.
     pub at: u64,
+    /// The logical part of the writer's clock (0 for a stamp written
+    /// before the clock).
+    pub lc: u64,
     /// The vault id that wrote it.
     pub writer: &'a str,
     /// That writer's change counter.
@@ -298,15 +483,24 @@ impl<'a> Stamp<'a> {
     pub fn of(doc: &'a Value) -> Option<Self> {
         Some(Self {
             at: doc["at"].as_u64().unwrap_or(0),
+            lc: doc["lc"].as_u64().unwrap_or(0),
             writer: doc["writer"].as_str()?,
             seq: doc["seq"].as_u64()?,
         })
     }
 
-    /// Whether this write beats `held`: the later, and at the same
-    /// millisecond the greater vault id, so every node picks the same.
+    /// The stamp's clock time.
+    pub fn hlc(&self) -> Hlc {
+        Hlc {
+            at: self.at,
+            lc: self.lc,
+        }
+    }
+
+    /// Whether this write beats `held`: the later clock time, and at the
+    /// same time the greater vault id, so every node picks the same.
     pub fn wins(&self, held: &Stamp<'_>) -> bool {
-        (self.at, self.writer, self.seq) > (held.at, held.writer, held.seq)
+        (self.at, self.lc, self.writer, self.seq) > (held.at, held.lc, held.writer, held.seq)
     }
 
     /// The `base` a write that replaces this one names.
@@ -402,6 +596,20 @@ impl<S: Store> SharedTx<'_, S> {
             self.moved = true;
         }
         self.store.set_document(namespace, key, doc)
+    }
+
+    /// Ticks this vault's clock for a write made now: its time.
+    pub fn tick_clock(&mut self) -> Result<Hlc, String> {
+        let clock = read_clock(self.store)?.tick(now_ms());
+        write_clock(self.store, clock)?;
+        Ok(clock)
+    }
+
+    /// Moves this vault's clock past `remote`, a time received.
+    pub fn observe_clock(&mut self, remote: Hlc) -> Result<Hlc, String> {
+        let clock = read_clock(self.store)?.observe(remote, now_ms());
+        write_clock(self.store, clock)?;
+        Ok(clock)
     }
 
     /// Every virtual folder, by id (the root among them).
@@ -649,6 +857,94 @@ mod tests {
         assert!(b.wins(&a));
         assert!(!a.wins(&b));
         assert!(!a.wins(&a), "a write never beats itself");
+    }
+
+    #[test]
+    fn the_clock_never_goes_back_and_moves_past_what_it_receives() {
+        // Monotonic: a local event is later than the last, even when the
+        // wall clock stands still or goes back.
+        let t0 = Hlc::default().tick(1000);
+        assert_eq!(t0, Hlc { at: 1000, lc: 0 });
+        let t1 = t0.tick(1000);
+        let t2 = t1.tick(900);
+        assert!(t0 < t1 && t1 < t2, "{t0:?} {t1:?} {t2:?}");
+        assert_eq!(t2, Hlc { at: 1000, lc: 2 });
+        assert_eq!(t2.tick(1500), Hlc { at: 1500, lc: 0 });
+        // A remote stamp merged: later than both, whichever is ahead.
+        let here = Hlc { at: 2000, lc: 4 };
+        let same = here.observe(Hlc { at: 2000, lc: 9 }, 1500);
+        assert_eq!(same, Hlc { at: 2000, lc: 10 });
+        let behind = here.observe(Hlc { at: 1000, lc: 50 }, 1500);
+        assert_eq!(behind, Hlc { at: 2000, lc: 5 });
+        let ahead = here.observe(Hlc { at: 3000, lc: 1 }, 1500);
+        assert_eq!(ahead, Hlc { at: 3000, lc: 2 });
+        assert_eq!(
+            here.observe(Hlc { at: 10, lc: 0 }, 5000),
+            Hlc { at: 5000, lc: 0 }
+        );
+    }
+
+    #[test]
+    fn a_node_whose_clock_lags_still_stamps_after_what_it_saw() {
+        // Node B's wall clock is a minute behind A's. A writes; B receives
+        // it, then writes: B's write is later, though B's wall clock says
+        // otherwise, and stays later until B's wall clock catches up.
+        let a_write = Hlc::default().tick(60_000);
+        let b_clock = Hlc::default().tick(1000).observe(a_write, 1001);
+        let b_write = b_clock.tick(1002);
+        assert!(b_write > a_write, "{b_write:?} after {a_write:?}");
+        let b_doc = json!({ "writer": "a", "seq": 1, "at": b_write.at, "lc": b_write.lc });
+        let a_doc = json!({ "writer": "b", "seq": 1, "at": a_write.at, "lc": a_write.lc });
+        // The vault ids favour A: the clock decides before them.
+        assert!(Stamp::of(&b_doc).unwrap().wins(&Stamp::of(&a_doc).unwrap()));
+        // A stamp written before the clock reads as counter 0, so it
+        // orders as it did by time and vault id.
+        let old = json!({ "writer": "z", "seq": 1, "at": 60_000 });
+        assert_eq!(Hlc::of(&old), Hlc { at: 60_000, lc: 0 });
+        assert!(Stamp::of(&b_doc).unwrap().wins(&Stamp::of(&old).unwrap()));
+        assert!(
+            Stamp::of(&old)
+                .unwrap()
+                .wins(&Stamp::of(&json!({ "writer": "y", "seq": 9, "at": 60_000 })).unwrap())
+        );
+    }
+
+    #[test]
+    fn an_edit_is_stamped_in_its_transaction() {
+        let vault = Vault::new(MemoryStore::default());
+        let image = Image {
+            id: ImageId(helios_core::ContentHash([3; 32])),
+            size: 1,
+            partial: helios_core::ContentHash([3; 32]),
+        };
+        vault
+            .transaction(|s| s.add_image(&image).map(drop))
+            .unwrap();
+        let rate = crate::fields::Command::set(image.id, RATING, json!(3));
+        vault.apply(&[rate], "user", None, 1).unwrap();
+        let edits = vault.shared_documents(EDITS).unwrap();
+        assert_eq!(edits.len(), 1, "{edits:?}");
+        assert_eq!(edits[0].0, format!("{}\t{RATING}", image.id.hex()));
+        let clock = vault.shared_documents(CLOCK).unwrap();
+        assert_eq!(Hlc::of(&edits[0].1), Hlc::of(&clock[0].1));
+        assert!(Hlc::of(&edits[0].1).at > 0);
+    }
+
+    #[test]
+    fn prune_drops_what_removes_took_and_keeps_what_is_held() {
+        let base = set::update(&json!({}), &names(&["Sea", "Rome"]), "a", 1);
+        let removed = set::update(&base, &names(&["Rome"]), "a", 2);
+        assert!(set::has_tombstones(&removed));
+        let pruned = set::prune(&removed);
+        assert!(!set::has_tombstones(&pruned));
+        assert_eq!(set::present(&pruned), names(&["Rome"]));
+        assert_eq!(pruned["orset"].as_object().unwrap().len(), 1);
+        // A fresh add of the writer after the prune is in the set.
+        let again = set::update(&pruned, &names(&["Rome", "Sea"]), "a", 3);
+        assert_eq!(
+            set::present(&set::merge(&again, &removed)),
+            names(&["Rome", "Sea"])
+        );
     }
 
     #[test]

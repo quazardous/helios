@@ -382,6 +382,30 @@ pub const SCOPES: &[Entry] = &[
         VAULT,
         "whether the virtual folder tree was seeded with the photos held before it",
     ),
+    ns(
+        "shared/clock",
+        Node,
+        VAULT,
+        "this node's hybrid logical clock for the library exchange; never exchanged",
+    ),
+    ns(
+        "shared/edits",
+        Node,
+        VAULT,
+        "when each replicated field was edited here, until its next publish; never exchanged",
+    ),
+    ns(
+        "shared/vfolder_ids",
+        Node,
+        VAULT,
+        "this vault's local virtual folder ids by global key; never exchanged",
+    ),
+    ns(
+        "shared/vfolder_keys",
+        Node,
+        VAULT,
+        "the global key each local virtual folder is published under; never exchanged",
+    ),
     // The namespaces made at run time.
     family(
         "extract/",
