@@ -592,8 +592,18 @@ start "--version names the setup and the node it goes with"
 fresh
 setup -- --version
 check exit_is 0
-check has "helios-node-setup"
-check has "helios-node 9.9.9"
+check has "helios-node-setup dev"
+check has "node: helios-node 9.9.9"
+finish
+
+start "a stamped setup says its release"
+fresh
+stamped=$work/stamped-setup
+sed -e "s|@VERSION@|1.2.3|g" "$setup" >"$stamped" && chmod 755 "$stamped"
+status=0
+out=$(env PATH="$stubs:$PATH" HELIOS_NODE="$stubs/helios-node" "$stamped" --version 2>&1) || status=$?
+check exit_is 0
+check has "helios-node-setup 1.2.3"
 finish
 
 start "firewall-cmd's yes/no answers never leak into the output"

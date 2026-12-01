@@ -36,6 +36,9 @@ readonly LOW_SPACE=1000000000
 # The field separator of the folder and support records: not whitespace,
 # so an empty field (no quota) stays a field.
 readonly SEP=$'\x1f'
+# The release this setup belongs to, written in by the packaging
+# (packages.sh, tarball.sh); left as is in a source checkout.
+readonly SETUP_VERSION="@VERSION@"
 readonly USAGE="usage: helios-node-setup [--mode system|user:NAME|user-unit] [--library-root DIR] [--scan DIR]... [--support DIR:CLASS[:QUOTA]... | --no-support] [--listen ADDRESS] [--firewall lan|any|off] [--enable] [--yes] [--dry-run]
        helios-node-setup --remove [--dry-run]
        helios-node-setup --version"
@@ -58,19 +61,25 @@ fi
 USER_CONFIG="$CONFIG_HOME/helios/node.toml"
 USER_UNIT="$CONFIG_HOME/systemd/user/$SERVICE"
 
-# print_version: the setup and the node it goes with (the package ships
-# both at one version; a copied script says which node it found).
+# print_version: this setup's release (stamped by the packaging; "dev"
+# from a source checkout, with the commit when git can tell), then the
+# helios-node it found.
 print_version() {
-    local node=${HELIOS_NODE:-} here
+    local node=${HELIOS_NODE:-} here version=$SETUP_VERSION commit
+    here=$(dirname "$(readlink -f "$0")")
+    if [[ $version == *@* ]]; then
+        version=dev
+        commit=$(git -C "$here" describe --always --dirty 2>/dev/null || true)
+        [[ -z $commit ]] || version="dev ($commit)"
+    fi
+    echo "helios-node-setup $version"
     if [[ -z $node ]]; then
-        here=$(dirname "$(readlink -f "$0")")
         if [[ -x $here/helios-node ]]; then node=$here/helios-node; else node=$(command -v helios-node || true); fi
     fi
-    echo "helios-node-setup ($0)"
     if [[ -n $node ]]; then
-        echo "with: $("$node" --version 2>/dev/null || echo "helios-node, version unknown") ($node)"
+        echo "node: $("$node" --version 2>/dev/null || echo "helios-node, version unknown") ($node)"
     else
-        echo "with: helios-node not found"
+        echo "node: helios-node not found"
     fi
 }
 
