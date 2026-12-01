@@ -1322,6 +1322,7 @@ mod tests {
                     "refused": "this node does not know node va" }),
             json!({ "token": "t", "vault_ids": ["vb"] }),
             json!({}),
+            json!({ "vault_id": "vb" }),
             json!({}),
             json!({ "id": "conflict-1", "keep": "other" }),
             json!({ "group": "field:rating" }),
