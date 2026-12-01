@@ -481,6 +481,16 @@ one, a null `document` removing it. `library.folders` (`query`, the
 whole Library when none) counts the photos by folder: `folders`, one
 entry per volume (`volume`, null for files on no known volume) with its
 `folders` (each folder's path and how many photos it holds).
+`library.folders.anomalies` (`disk`, true by default; `limit`, 1000)
+reads what is wrong with the folders holding copies directly:
+`anomalies`, each with its `kind` (`unbound`: counted under no volume
+and under a volume, transient while a scan links copies to their
+volume; `two_volumes`; `missing`: gone from this machine's disk, the
+topmost folder gone with the photos below it; `empty`: there with
+nothing in it), its `path`, `photos` and, for the first two, `volumes`
+(`volume`, `photos`); `more` (left out by `limit`) and `disk_checked`.
+The disk is looked at only for this machine's folders whose copies are
+not all offline, never for another node's places. Read-only.
 `library.workshop.sessions.list` lists the workshop sessions' records
 (`sessions`: `id`, `record`), and `library.workshop.sessions.set` (`id`,
 `record`) keeps one, a null `record` dropping it.

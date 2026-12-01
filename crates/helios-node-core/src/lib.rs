@@ -21,6 +21,7 @@ pub mod cursor;
 pub mod desktop;
 pub mod endpoint;
 pub mod enrol;
+pub mod folder_anomalies;
 pub mod health;
 pub mod image_states;
 pub mod import_profiles;

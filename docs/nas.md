@@ -142,6 +142,20 @@ Helios (File › Add a node…, or drop it on a Helios window), check the
 name, addresses and certificate fingerprint against what the NAS
 printed, then click Add.
 
+### Checking it
+
+Once the node has scanned its folders, check the library from a shell
+on the NAS:
+
+```bash
+helios report summary,scan --vault ROOT/library.helios
+```
+
+`summary` counts the photos per node, volume and file type, present or
+offline, with the last scan; `scan` gives the scan's counters and the
+files that failed with their reasons. It exits with 1 when a report
+finds a problem. See [cli.md](cli.md#reports).
+
 ## Upgrading
 
 Install the new packages as above, with `dnf` or `apt`. The service

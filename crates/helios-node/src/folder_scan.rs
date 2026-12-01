@@ -148,6 +148,53 @@ pub struct Counts {
     pub failed: u64,
     /// Files the second pass read and hashed.
     pub hashed: u64,
+    /// The files and folders that failed, each with its reason: the
+    /// first [`FAILURES_KEPT`] of the scan.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub failures: Vec<Failure>,
+}
+
+/// How many failures a scan's counts keep, with their reasons.
+pub const FAILURES_KEPT: usize = 100;
+
+/// A file or a folder a scan could not read or import, and why.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize)]
+pub struct Failure {
+    pub path: String,
+    pub reason: String,
+}
+
+impl Counts {
+    /// Keeps a failure's reason, up to [`FAILURES_KEPT`] (the count
+    /// itself is the caller's).
+    fn keep_failure(&mut self, path: &std::path::Path, reason: impl Into<String>) {
+        if self.failures.len() < FAILURES_KEPT {
+            self.failures.push(Failure {
+                path: path.display().to_string(),
+                reason: reason.into(),
+            });
+        }
+    }
+
+    /// Counts one file the import went through, from its line (`status`:
+    /// `added`, `located`, `unchanged`, `skipped`, `asked`, `failed`), as
+    /// the import reports it file by file: what `current` shows while a
+    /// folder's import runs. The folder's summed report replaces these
+    /// once its import ends.
+    pub fn tally(&mut self, line: &Value) {
+        let status = line["status"].as_str().unwrap_or_default();
+        if status == "cancelled" || status.is_empty() {
+            return;
+        }
+        self.hashed += 1;
+        match status {
+            "added" | "located" => self.imported += 1,
+            "unchanged" => self.unchanged += 1,
+            "skipped" | "asked" => self.duplicates += 1,
+            "failed" => self.failed += 1,
+            _ => {}
+        }
+    }
 }
 
 /// The scan's state, for `library.scan.status`.
@@ -156,7 +203,10 @@ pub struct Status {
     pub running: bool,
     /// Scans ended since the node started.
     pub scans: u64,
-    /// The scan running, as far as it went.
+    /// The scan running, as far as it went: the listing's counts
+    /// (`seen`, `known`, `settling`, `candidates`) once each folder is
+    /// listed, the import's (`hashed`, `imported`, `unchanged`,
+    /// `duplicates`, `failed`) file by file as the import goes.
     pub current: Option<Counts>,
     /// The last scan ended.
     pub last: Option<Counts>,
@@ -289,6 +339,7 @@ impl Scanner {
                 Err(e) => {
                     eprintln!("helios-node: folder scan: {}: {e}", folder.path.display());
                     counts.unreadable += 1;
+                    counts.keep_failure(&folder.path, e.clone());
                     return Vec::new();
                 }
             },
@@ -311,9 +362,13 @@ impl Scanner {
         let mut out = Vec::new();
         for path in files {
             counts.seen += 1;
-            let Ok(meta) = std::fs::metadata(&path) else {
-                counts.failed += 1;
-                continue;
+            let meta = match std::fs::metadata(&path) {
+                Ok(meta) => meta,
+                Err(e) => {
+                    counts.failed += 1;
+                    counts.keep_failure(&path, e.to_string());
+                    continue;
+                }
             };
             let mtime = meta.modified().unwrap_or(UNIX_EPOCH);
             if !self.settle.is_zero() && mtime > fresh {
@@ -478,7 +533,13 @@ impl Scanner {
         known: &mut Known,
         counts: &mut Counts,
     ) {
-        type Part = (Result<Report, String>, Vec<(PathBuf, String, String)>);
+        // A worker's report, each file's path, content and outcome, and
+        // the files that failed with their reasons.
+        type Part = (
+            Result<Report, String>,
+            Vec<(PathBuf, String, String)>,
+            Vec<(PathBuf, String)>,
+        );
         let workers = self.terms.workers.max(1);
         let mut shares: Vec<Vec<PathBuf>> = vec![Vec::new(); workers];
         let mut stats: HashMap<PathBuf, (u64, u64)> = HashMap::new();
@@ -511,7 +572,18 @@ impl Scanner {
                             lower_priority();
                             // Each file's path, content and outcome.
                             let mut lines = Vec::new();
+                            let mut failed = Vec::new();
                             let report = importer.import_part(&share, options, &mut |line| {
+                                // Counted as it goes, for `library.scan.status`.
+                                if let Some(current) = lock(&self.status).current.as_mut() {
+                                    current.tally(line);
+                                }
+                                if line["status"] == "failed" {
+                                    failed.push((
+                                        PathBuf::from(line["path"].as_str().unwrap_or_default()),
+                                        line["error"].as_str().unwrap_or("failed").to_string(),
+                                    ));
+                                }
                                 if let (Some(path), Some(id), Some(status)) = (
                                     line["path"].as_str(),
                                     line["id"].as_str(),
@@ -520,7 +592,7 @@ impl Scanner {
                                     lines.push((PathBuf::from(path), id.into(), status.into()));
                                 }
                             });
-                            (report, lines)
+                            (report, lines, failed)
                         })
                         .expect("a thread for the folder scan")
                 })
@@ -528,16 +600,20 @@ impl Scanner {
             handles
                 .into_iter()
                 .map(|h| {
-                    h.join()
-                        .unwrap_or_else(|_| (Err("a scan worker panicked".into()), Vec::new()))
+                    h.join().unwrap_or_else(|_| {
+                        (Err("a scan worker panicked".into()), Vec::new(), Vec::new())
+                    })
                 })
                 .collect()
         });
         let mut merged: Option<Report> = None;
         let mut error = None;
         let mut lines = Vec::new();
-        for (report, part) in parts {
+        for (report, part, failed) in parts {
             lines.extend(part);
+            for (path, reason) in failed {
+                counts.keep_failure(&path, reason);
+            }
             match report {
                 Ok(r) => match &mut merged {
                     Some(m) => m.absorb(r),
@@ -546,6 +622,7 @@ impl Scanner {
                 Err(e) => {
                     eprintln!("helios-node: folder scan: {}: {e}", folder.path.display());
                     counts.failed += 1;
+                    counts.keep_failure(&folder.path, e.clone());
                     error.get_or_insert(e);
                 }
             }
@@ -820,5 +897,50 @@ fn next(s: &Scanner, w: &(Mutex<Wake>, Condvar), next_full: Option<Instant>) -> 
             }
             None => cond.wait(state).unwrap_or_else(PoisonError::into_inner),
         };
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_running_counts_follow_the_import_file_by_file() {
+        let mut c = Counts::default();
+        for status in [
+            "added",
+            "located",
+            "unchanged",
+            "skipped",
+            "asked",
+            "failed",
+            "cancelled",
+        ] {
+            c.tally(&json!({ "path": "/p/a.jpg", "status": status }));
+        }
+        c.tally(&json!({ "path": "/p/b.jpg" }));
+        assert_eq!(
+            (c.hashed, c.imported, c.unchanged, c.duplicates, c.failed),
+            (6, 2, 1, 2, 1),
+            "a cancelled file or a line without a status is not counted"
+        );
+    }
+
+    #[test]
+    fn a_scan_keeps_the_first_failures_with_their_reasons() {
+        let mut c = Counts::default();
+        for i in 0..FAILURES_KEPT + 5 {
+            c.keep_failure(std::path::Path::new(&format!("/p/{i}.jpg")), "unreadable");
+        }
+        assert_eq!(c.failures.len(), FAILURES_KEPT);
+        assert_eq!(
+            c.failures[0],
+            Failure {
+                path: "/p/0.jpg".into(),
+                reason: "unreadable".into()
+            }
+        );
+        let shown = serde_json::to_value(Counts::default()).unwrap();
+        assert!(shown.get("failures").is_none(), "no failure, no list");
     }
 }

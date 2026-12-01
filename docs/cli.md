@@ -510,6 +510,57 @@ way (`library.edit.head`, `library.edit.save`).
 
 Exit code 3 when no node can be reached or started.
 
+## Reports
+
+```bash
+helios report NAME[,NAME...] [--vault library.db | --node ADDRESS] [--json] [--limit N]
+helios report --list
+```
+
+`report` checks a library from a shell, read-only. It runs on the node
+holding the library, found as above (a running node through the
+vault's rendezvous, else one started for it; the default library when
+neither `--vault` nor `--node` is given), and reads what it needs
+through the node's read commands, the ones the desktop and agents read:
+nothing is opened behind the node's back. `--list` names each report
+with one line.
+
+| report | shows | a problem when |
+|---|---|---|
+| `summary` | the photos present, offline and missing; per node and volume (another node's places apart); per file type; the culling state; the last scan; the known nodes | photos are missing, or the scan has failures |
+| `scan` | the folder scan's state, its counters (the scan running and the last one, each with its meaning), and the files and folders that failed with their reasons (the first 100 a scan keeps) | a file failed or a folder could not be listed |
+| `folders` | the folder tree per node and volume with its photo counts, from the deepest folder holding every photo down, then its anomalies (`library.folders.anomalies`) | a folder counted under two volumes, gone from disk or empty while the library counts photos there; one counted under no volume and a volume, unless a scan runs |
+
+A folder counted under no volume and under a volume is "not yet bound
+to a volume" while a scan runs: a scan links each copy to its volume
+after it lists it, so on a node scanning a large archive it is
+transient. Once no scan runs it is a problem. Folders are looked at on
+disk only on the node's own machine: never for another node's places,
+nor for a folder whose copies are all offline.
+
+The scan's counters: the first pass lists the folders (`seen`, `known`,
+`settling`, `candidates`), complete once each folder is listed; the
+second pass reads and imports the candidates (`hashed`, `imported`,
+`unchanged`, `duplicates`, `failed`), counted file by file as it goes.
+Before, the second pass's counters were only added once a whole folder
+was imported, so a scan of one large folder showed `imported: 0` for
+hours while photos were arriving.
+
+Tables are aligned, long paths shortened in their middle, numbers right;
+`--limit N` (50 by default) bounds each table's rows. The text is in the
+user's language: `HELIOS_LANG`, else `LC_ALL`, `LC_MESSAGES` or `LANG`
+(English and French). `--json` prints one document for scripts:
+`{"reports": {NAME: {…, "problem": bool}}, "problem": bool}`.
+
+Exit codes: 0 every report is clean, 1 a report found a problem, 2 wrong
+usage (an unknown report name lists the known ones), 3 no node can be
+reached.
+
+```bash
+helios report summary,scan --vault library.db
+helios report folders --vault library.db --json | jq '.reports.folders.anomalies'
+```
+
 ## Running a headless node from a config file
 
 A machine with no desktop (a NAS, a server) runs `helios-node` from one
@@ -667,8 +718,12 @@ helios run library.scan.status --node /run/helios/node.sock  # the last one's co
 `library.scan.status` answers `running`, `scans` (ended since start),
 `current` (the one running) and `last`, each with `folders`, `seen`,
 `known`, `settling`, `candidates`, `hashed` (files the second pass
-read), `imported`, `unchanged`, `duplicates` and `failed`; and `every_s`
-(`null`: no schedule), `workers` and `watching`.
+read), `imported`, `unchanged`, `duplicates` and `failed`, and
+`failures` (the first 100 files or folders that failed, each with its
+`path` and `reason`); and `every_s` (`null`: no schedule), `workers` and
+`watching`. In `current`, the listing's counters are complete once each
+folder is listed, the import's grow file by file. `helios report scan`
+says the same as a table (see [Reports](#reports)).
 
 ### A NAS fed only by Helios
 

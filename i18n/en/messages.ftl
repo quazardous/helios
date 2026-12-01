@@ -3981,6 +3981,108 @@ node-path-not-absolute = { $path }: give an absolute path, the node does not kno
 
 node-source-refused = `{ $name }` cannot take the image: { $error }
 
+report-anomalies-none = No folder anomaly.
+
+report-anomaly-empty = empty on disk
+
+report-anomaly-missing = no longer on disk
+
+report-anomaly-other = { $kind }
+
+report-anomaly-two-volumes = counted under two volumes: { $volumes }
+
+report-anomaly-unbound = counted under no volume and under { $volumes }
+
+report-anomaly-unbound-scanning = not yet bound to a volume ({ $volumes }): a scan runs
+
+report-col-anomaly = Anomaly
+
+report-col-counter = Counter
+
+report-col-culling = Culling
+
+report-col-file-type = File type
+
+report-col-folder = Folder
+
+report-col-known-node = Known node
+
+report-col-last = Last
+
+report-col-meaning = Meaning
+
+report-col-node = Node
+
+report-col-path = Path
+
+report-col-photos = Photos
+
+report-col-reason = Reason
+
+report-col-running = Running
+
+report-col-state = State
+
+report-col-volume = Volume
+
+report-counter-candidates = new or changed, to read
+
+report-counter-duplicates = exact duplicates left out
+
+report-counter-failed = files that failed
+
+report-counter-folders = declared folders walked
+
+report-counter-hashed = read and hashed (second pass)
+
+report-counter-imported = imported, or a new place of a photo
+
+report-counter-known = known by their stat, not read
+
+report-counter-seen = files listed (first pass)
+
+report-counter-settling = still being written, left for later
+
+report-counter-unchanged = read, as the library holds them
+
+report-counter-unreadable = folders not listed
+
+report-folders-place = { $node } / { $volume }: { $photos } photos
+
+report-line-folders = the folder tree per node and volume with counts, and its anomalies
+
+report-line-scan = the folder scan's state and counters, and the files that failed with their reasons
+
+report-line-summary = photos per node, volume and file type; present or offline; the last scan; the culling state
+
+report-more = … and { $n } more
+
+report-no-volume = no volume
+
+report-none = name a report: { $known }
+
+report-remote-places = its places
+
+report-scan-ended = Scan: the last one ended { $when }, { $imported } imported, { $failed } failed
+
+report-scan-live = While a folder is read, the first pass's counters are complete once it is listed; the second pass's grow file by file.
+
+report-scan-never = Scan: none since the node started
+
+report-scan-none = Scan: this node has no folder scan
+
+report-scan-running = Scan: running, { $seen } files seen, { $hashed } read so far
+
+report-scan-terms = { $scans } scans since the node started; folders: { $folders }
+
+report-summary-photos = { $total } photos: { $present } present, { $offline } offline, { $missing } missing
+
+report-this-node = this node
+
+report-unknown = unknown report `{ $name }`: the reports are { $known }
+
+report-unread = not read: { $command }: { $error }
+
 resolve-failed = { $node }: { $reason }
 
 resolve-not-asked = { $node } was not asked: { $reason }

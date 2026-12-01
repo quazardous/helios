@@ -71,10 +71,12 @@ pub use helios_node_core::shared;
 pub use helios_node_core::{bus_link, link, tls};
 pub mod caps;
 pub mod mcp;
+pub mod report;
 pub mod reset_cli;
 pub mod roots;
 pub mod sandbox;
 pub mod vault_node;
+pub mod words;
 pub mod workflow;
 
 use std::collections::{BTreeMap, BTreeSet};

@@ -47,6 +47,11 @@ helios-connect.workspace = true
 # embedded preview encoded again as a JPEG for an extract run.
 image = { version = "0.25", default-features = false, features = ["png", "jpeg"] }
 
+# Apache-2.0 OR MIT (already in the tree through egui-pop-i18n): the
+# command line's words in the user's language, read from the built-in
+# catalogues (`words`) without the desktop's translation plugin.
+fluent-bundle = "0.16"
+
 # CC0-1.0: the declared folders watched (inotify on Linux), their
 # touched files scanned once they settle (`folder_scan`).
 notify = "8"

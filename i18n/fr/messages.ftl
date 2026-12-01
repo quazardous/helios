@@ -1673,6 +1673,114 @@ node-path-not-absolute = { $path } : donnez un chemin absolu, le nœud ne sait p
 
 node-source-refused = `{ $name }` ne peut pas prendre l’image : { $error }
 
+report-anomalies-none = Aucune anomalie de dossier.
+
+report-anomaly-empty = vide sur le disque
+
+report-anomaly-missing = n’est plus sur le disque
+
+report-anomaly-other = { $kind }
+
+report-anomaly-two-volumes = compté sous deux volumes : { $volumes }
+
+report-anomaly-unbound = compté sous aucun volume et sous { $volumes }
+
+report-anomaly-unbound-scanning = pas encore lié à un volume ({ $volumes }) : une analyse est en cours
+
+report-col-anomaly = Anomalie
+
+report-col-counter = Compteur
+
+report-col-culling = Tri
+
+report-col-file-type = Type de fichier
+
+report-col-folder = Dossier
+
+report-col-known-node = Nœud connu
+
+report-col-last = Dernière
+
+report-col-meaning = Sens
+
+report-col-node = Nœud
+
+report-col-path = Chemin
+
+report-col-photos = Photos
+
+report-col-reason = Raison
+
+report-col-running = En cours
+
+report-col-state = État
+
+report-col-volume = Volume
+
+report-counter-candidates = nouveaux ou modifiés, à lire
+
+report-counter-duplicates = doublons exacts laissés de côté
+
+report-counter-failed = fichiers en échec
+
+report-counter-folders = dossiers déclarés parcourus
+
+report-counter-hashed = lus et hachés (second passage)
+
+report-counter-imported = importés, ou nouvel emplacement d’une photo
+
+report-counter-known = connus par leur stat, non lus
+
+report-counter-seen = fichiers listés (premier passage)
+
+report-counter-settling = encore en écriture, laissés pour plus tard
+
+report-counter-unchanged = lus, tels que la bibliothèque les a
+
+report-counter-unreadable = dossiers non listés
+
+report-folders-place = { $node } / { $volume } : { $photos } photos
+
+report-line-folders = l’arborescence des dossiers par nœud et volume avec leurs nombres, et ses anomalies
+
+report-line-scan = l’état et les compteurs de l’analyse des dossiers, et les fichiers en échec avec leurs raisons
+
+report-line-summary = photos par nœud, volume et type de fichier ; présentes ou hors ligne ; la dernière analyse ; l’état du tri
+
+report-more = … et { $n } de plus
+
+report-no-volume = aucun volume
+
+report-none = nommez un rapport : { $known }
+
+report-remote-places = ses emplacements
+
+report-scan-ended = Analyse : la dernière s’est terminée le { $when }, { $imported } importées, { $failed } en échec
+
+report-scan-live = Pendant la lecture d’un dossier, les compteurs du premier passage sont complets une fois le dossier listé ; ceux du second passage augmentent fichier par fichier.
+
+report-scan-never = Analyse : aucune depuis le démarrage du nœud
+
+report-scan-none = Analyse : ce nœud n’a pas d’analyse de dossiers
+
+report-scan-running = Analyse : en cours, { $seen } fichiers vus, { $hashed } lus jusqu’ici
+
+report-scan-terms = { $scans } analyses depuis le démarrage du nœud ; dossiers : { $folders }
+
+report-summary-photos = { $total } photos : { $present } { $present ->
+        [one] présente
+       *[other] présentes
+    }, { $offline } hors ligne, { $missing } { $missing ->
+        [one] manquante
+       *[other] manquantes
+    }
+
+report-this-node = ce nœud
+
+report-unknown = rapport inconnu « { $name } » : les rapports sont { $known }
+
+report-unread = non lu : { $command } : { $error }
+
 resolve-failed = { $node } : { $reason }
 
 resolve-not-asked = { $node } n’a pas été demandé : { $reason }

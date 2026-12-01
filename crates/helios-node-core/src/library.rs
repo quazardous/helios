@@ -16,7 +16,8 @@
 //! (`import.history.list`) and one import run again
 //! (`import.history.again`, run as `library.import` by whoever serves
 //! it), the library's documents (`library.documents.get`, `.set`), its
-//! folders counted (`library.folders`) and the workshop sessions' records
+//! folders counted (`library.folders`) and their anomalies
+//! (`library.folders.anomalies`, [`crate::folder_anomalies`]), the workshop sessions' records
 //! (`library.workshop.sessions.list`, `.set`), the albums and the quick
 //! collection read (`library.albums.list`) and changed
 //! (`library.albums.edit`, answering what changed for an undo history),
@@ -82,6 +83,7 @@ pub const IDS: &[&str] = &[
     "library.documents.get",
     "library.documents.set",
     "library.folders",
+    crate::folder_anomalies::ANOMALIES,
     "library.workshop.sessions.list",
     "library.workshop.sessions.set",
     "library.albums.list",
@@ -680,6 +682,25 @@ pub fn specs() -> Vec<CommandSpec> {
                 false,
             )]))
             .read_only(),
+        library(
+            crate::folder_anomalies::ANOMALIES,
+            "Find the folders counted under two volumes, gone or empty",
+        )
+        .params(object(&[
+            (
+                "disk",
+                json!({ "type": "boolean",
+                        "description": "look at this machine's disk for folders gone or empty (true by default)" }),
+                false,
+            ),
+            (
+                "limit",
+                json!({ "type": "integer", "minimum": 1,
+                        "description": "at most this many anomalies (1000 by default)" }),
+                false,
+            ),
+        ]))
+        .read_only(),
         library(
             "library.workshop.sessions.list",
             "List the workshop sessions' records",
@@ -1835,6 +1856,16 @@ pub fn run<S: Store>(
                 })
             })
         }
+        crate::folder_anomalies::ANOMALIES => {
+            use crate::folder_anomalies::{LIMIT, anomalies, probe};
+            let locations = vault.all_locations()?;
+            let disk = params["disk"].as_bool().unwrap_or(true);
+            let limit = params["limit"]
+                .as_u64()
+                .map_or(LIMIT, |n| usize::try_from(n).unwrap_or(LIMIT));
+            let probe: &dyn Fn(&Path) -> crate::folder_anomalies::Disk = &probe;
+            Ok(anomalies(&locations, disk.then_some(probe), limit))
+        }
         "library.workshop.sessions.list" => vault.workshop_sessions().map(|sessions| {
             json!({
                 "sessions": sessions
@@ -2029,6 +2060,7 @@ mod tests {
             json!({ "ns": "filters", "key": "history" }),
             json!({ "ns": "filters", "key": "history", "document": { "pinned": [] } }),
             json!({ "query": {} }),
+            json!({ "disk": false, "limit": 50 }),
             json!({}),
             json!({ "id": "w1", "record": null }),
             json!({}),
