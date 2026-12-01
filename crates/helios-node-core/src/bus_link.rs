@@ -1074,6 +1074,13 @@ impl Backoff {
 /// that link is still there.
 const YIELD_CHECK: Duration = Duration::from_secs(1);
 
+/// How long an ask whose link was dropped under it waits for another
+/// link up to the same node ([`Mesh::ask`]).
+const SETTLE_WAIT: Duration = Duration::from_secs(2);
+
+/// How often that wait looks again.
+const SETTLE_POLL: Duration = Duration::from_millis(20);
+
 /// A link this node dialed, by the known node's id.
 struct Outbound {
     vault_id: String,
@@ -1253,23 +1260,29 @@ impl Mesh {
         }
     }
 
-    /// The bus-bridge end of the link up to the node of `vault_id`,
-    /// either way.
-    fn endpoint_to(&self, vault_id: &str) -> Option<Arc<Endpoint>> {
+    /// The bus-bridge ends of the links up to the node of `vault_id`,
+    /// either way, the one kept first: while two links are up between
+    /// the same nodes, the one dialed by the larger vault id is about to
+    /// be dropped ([`Mesh::settle`]).
+    fn endpoints_to(&self, vault_id: &str) -> Vec<Arc<Endpoint>> {
         let state = self.lock();
-        state
+        let outbound = state
             .outbound
             .values()
-            .find(|o| o.vault_id == vault_id && o.link.stats().connected)
-            .map(|o| o.link.endpoint.clone())
-            .or_else(|| {
-                state
-                    .inbound
-                    .iter()
-                    .filter(|i| i.vault_id == vault_id)
-                    .filter_map(|i| i.endpoint.clone())
-                    .find(|e| e.stats().connected)
-            })
+            .filter(|o| o.vault_id == vault_id)
+            .map(|o| o.link.endpoint.clone());
+        let inbound = state
+            .inbound
+            .iter()
+            .filter(|i| i.vault_id == vault_id)
+            .filter_map(|i| i.endpoint.clone());
+        let mut ends: Vec<Arc<Endpoint>> = if *self.own < *vault_id {
+            outbound.chain(inbound).collect()
+        } else {
+            inbound.chain(outbound).collect()
+        };
+        ends.retain(|e| e.stats().connected);
+        ends
     }
 
     /// Asks the node of `vault_id` the request `kind` (one of
@@ -1277,6 +1290,12 @@ impl Mesh {
     /// `crate::cross_requests::GRANTED`) with `input`, over the link up
     /// to it either way, waiting at most `deadline`: its answer, or why
     /// not (the target's refusal comes back with its reason).
+    ///
+    /// Two nodes dialing each other both have two links up for a moment,
+    /// until the mesh settles on one: an ask on the link dropped under it
+    /// is asked again on another link up (waiting a little for it), so a
+    /// settling mesh does not read as the node being offline. An ask the
+    /// node was merely too slow to answer is not asked again.
     ///
     /// # Errors
     /// Not a request of the list (refused here before it is sent), no
@@ -1294,10 +1313,37 @@ impl Mesh {
                 format!("`{kind}` is not a request a linked node may ask"),
             ));
         }
-        let endpoint = self
-            .endpoint_to(vault_id)
-            .ok_or_else(|| Refusal::new(Code::Offline, "no bus link to that node is up"))?;
-        ask_on(&endpoint, kind, input, deadline)
+        let offline = || Refusal::new(Code::Offline, "no bus link to that node is up");
+        let until = Instant::now() + deadline;
+        let mut dropped: Vec<Arc<Endpoint>> = Vec::new();
+        loop {
+            let fresh = || {
+                self.endpoints_to(vault_id)
+                    .into_iter()
+                    .find(|e| !dropped.iter().any(|d| Arc::ptr_eq(d, e)))
+            };
+            let mut endpoint = fresh();
+            // After a dropped link, the kept one may need a moment.
+            let wait_until = (Instant::now() + SETTLE_WAIT).min(until);
+            while endpoint.is_none() && !dropped.is_empty() && Instant::now() < wait_until {
+                if !self.sleep(SETTLE_POLL) {
+                    break;
+                }
+                endpoint = fresh();
+            }
+            let endpoint = endpoint.ok_or_else(offline)?;
+            let left = until.saturating_duration_since(Instant::now());
+            if left.is_zero() {
+                return Err(offline());
+            }
+            match ask_on(&endpoint, kind, input, left) {
+                Err(refusal) if refusal.code == Code::Offline && !endpoint.stats().connected => {
+                    log::info!(target: "helios::node", "bus link to {vault_id}: dropped under an ask, asked again on the link kept");
+                    dropped.push(endpoint);
+                }
+                answer => return answer,
+            }
+        }
     }
 
     /// Closes every link, both ways, and refuses new ones.
@@ -2298,6 +2344,45 @@ mod tests {
         // A link from a node this node has no link to stays.
         assert!(a.settle("c", true));
         assert!(b.settle("c", true));
+    }
+
+    #[test]
+    fn of_two_links_up_a_request_goes_first_over_the_one_kept() {
+        // "b" answered the link "a" dialed (the one kept) and has its own
+        // link to "a" up too, about to be dropped: a request goes over
+        // the kept one, the other only once that one is gone.
+        let b = Mesh::new("b");
+        let from_a = b
+            .admit("a", Arc::new(Thinning::default()))
+            .expect("admitted");
+        let _b_to_a = dialed(&b, "node-a", "a");
+        let scratch = Mesh::new("b");
+        let _far_a = dialed(&scratch, "node-a", "a");
+        let kept = scratch.lock().outbound.remove("node-a").unwrap().link;
+        b.attach(from_a.token, kept.endpoint.clone());
+        let ends = b.endpoints_to("a");
+        assert_eq!(ends.len(), 2);
+        assert!(Arc::ptr_eq(&ends[0], &kept.endpoint));
+        kept.endpoint.close();
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while kept.endpoint.stats().connected && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        let ends = b.endpoints_to("a");
+        assert_eq!(ends.len(), 1);
+        assert!(!Arc::ptr_eq(&ends[0], &kept.endpoint));
+        // On "a", the kept link is its own.
+        let a = Mesh::new("a");
+        let from_b = a
+            .admit("b", Arc::new(Thinning::default()))
+            .expect("admitted");
+        let _a_to_b = dialed(&a, "node-b", "b");
+        let _far_b = dialed(&scratch, "node-b", "b");
+        let other = scratch.lock().outbound.remove("node-b").unwrap().link;
+        a.attach(from_b.token, other.endpoint.clone());
+        let ends = a.endpoints_to("b");
+        assert_eq!(ends.len(), 2);
+        assert!(!Arc::ptr_eq(&ends[0], &other.endpoint));
     }
 
     #[test]
