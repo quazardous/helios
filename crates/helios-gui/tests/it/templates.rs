@@ -113,7 +113,7 @@ fn new_workspace_lists_the_templates_with_their_scenario_then_asks_where() {
     assert_eq!(form["fields"][1]["key"], json!("path"));
     assert_eq!(
         form["fields"][1]["descriptor"]["path"],
-        json!({ "kind": "dir" })
+        json!({ "kind": "dir", "title": "Choose a folder for the new workspace" })
     );
 }
 
