@@ -437,9 +437,11 @@ fw_do() {
     firewalld/rich-rule) with_sbin firewall-cmd --permanent ${zone[@]+"${zone[@]}"} "--$op-rich-rule=$value" >/dev/null ;;
     firewalld/port) with_sbin firewall-cmd --permanent ${zone[@]+"${zone[@]}"} "--$op-port=$value" >/dev/null ;;
     ufw/rule)
+        local -a words
+        read -ra words <<<"$value"
         case $op in
-        add) with_sbin ufw $value ;;
-        remove) with_sbin ufw delete $value ;;
+        add) with_sbin ufw "${words[@]}" ;;
+        remove) with_sbin ufw delete "${words[@]}" ;;
         query) with_sbin ufw show added 2>/dev/null | grep -qxF "ufw $value" ;;
         esac
         ;;
@@ -516,7 +518,9 @@ if ((ENROL)); then
     tmp="$root/.enrol-$$"
     json=$(printf '{"out": "%s", "name": "%s"}' "$tmp" "$name")
     echo "enrol: node $name, as $svc"
-    if systemctl$user_flag is-active --quiet "$SERVICE" 2>/dev/null; then
+    sysctl=(systemctl)
+    [[ -z $user_flag ]] || sysctl+=(--user)
+    if "${sysctl[@]}" is-active --quiet "$SERVICE" 2>/dev/null; then
         [[ -n $cli ]] || die "the helios command is missing (package helios-cli): it asks the running node"
         out=$(run_as "$cli" run nodes.enrolment.create --vault "$root/library.helios" --json "$json" 2>&1) ||
             die "the running node did not write the file: $out"
@@ -776,7 +780,7 @@ check_right() {
             up=$(dirname "$up")
         done
         if [[ -z $blocked ]]; then
-            if [[ -e $path ]]; then ROOT_ACTION=chown; else ROOT_ACTION=create; fi
+            if [[ -e $path ]]; then ROOT_ACTION="chown"; else ROOT_ACTION="create"; fi
             return 0
         fi
     fi
@@ -882,13 +886,13 @@ if [[ $LISTEN =~ tls://(\[[^]]*\]|[^:/\"]+):([0-9]+) ]]; then
             FIREWALL=none
         fi
         tool=$(firewall_tool)
-        zone=""
+        fw_zone=""
         if [[ $tool == firewalld ]]; then
-            zone=${FW_ZONE:-$(lan_zone)}
+            fw_zone=${FW_ZONE:-$(lan_zone)}
         elif [[ -n $FW_ZONE ]]; then
             WARNINGS+=("--firewall-zone $FW_ZONE: zones are firewalld's; ignored with $tool")
         fi
-        at=${zone:+@$zone}
+        at=${fw_zone:+@$fw_zone}
         case $FIREWALL/$tool in
         off/*) FW_SAY="not managed (--firewall off): open TCP port $tls_port to the PCs and nodes yourself" ;;
         none/*) ;;
