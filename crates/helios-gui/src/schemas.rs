@@ -312,6 +312,14 @@ pub fn schema(command: &str) -> Option<Json> {
         "library.fitCameraLook" => object(&[], &[("images", images()), ("default", any())]),
         "library.show" => object(&[], &[("ids", images())]),
         "library.explorer" => object(&[], &[("mode", string_or_null())]),
+        "library.browse" => object(
+            &[],
+            &[
+                ("gallery", string_or_null()),
+                ("vfolder", string_or_null()),
+                ("date", string_or_null()),
+            ],
+        ),
         "library.sort" => object(&[], &[("by", string_or_null()), ("descending", boolean())]),
         "library.collection" | "library.quick.clear" => object(&[], &[("id", any())]),
         "library.importSession" => object(&[], &[("id", any()), ("select", boolean())]),

@@ -441,6 +441,17 @@ impl Library {
         });
     }
 
+    /// The Details panel's body: the Metadata section's, without its
+    /// fold (the panel is its own), the versions strip under it.
+    pub(super) fn details_body(&mut self, ui: &mut Ui) {
+        self.metadata_body(ui);
+        if let Ok(keys) = self.targets()
+            && let [one] = keys.as_slice()
+        {
+            self.versions_strip(ui, one);
+        }
+    }
+
     fn metadata_body(&mut self, ui: &mut Ui) {
         let ctx = ui.ctx().clone();
         let word = |m: Message| crate::i18n::text(&ctx, m);

@@ -104,7 +104,10 @@ fn the_filters_panel_holds_no_photos_and_the_results_panel_shows_them() {
     let lib = library();
     let filters = harness(&lib, GalleryOptions::FILTERS_PANEL);
     assert!(has(&filters, "Search images"), "the Filters search");
-    assert!(has(&filters, "Folders"), "and hold the sources");
+    assert!(
+        !has(&filters, "Folders"),
+        "the sources are the Explore panel's"
+    );
     assert!(!has(&filters, "Images"), "no grid in the Filters");
     assert!(!has(&filters, "a.jpg"), "no photo in the Filters");
     assert!(!has(&filters, AUTO_ADVANCE), "no view options");

@@ -180,6 +180,8 @@ pub const PANEL_ICONS: &[(&str, &str)] = &[
     ("helios.graph", "phosphor:graph"),
     ("helios.vault", "phosphor:images-square"),
     ("helios.filters", "phosphor:funnel"),
+    (library::EXPLORE_PANEL, "phosphor:tree-structure"),
+    (library::DETAILS_PANEL, "phosphor:info"),
     ("helios.modules", "phosphor:puzzle-piece"),
     ("helios.masks", "phosphor:selection"),
     ("helios.navigator", "phosphor:compass"),
@@ -206,6 +208,8 @@ pub const PANEL_KINDS: &[(&str, PanelKind)] = &[
     ("helios.graph", PanelKind::Control),
     ("helios.vault", PanelKind::View),
     ("helios.filters", PanelKind::View),
+    (library::EXPLORE_PANEL, PanelKind::View),
+    (library::DETAILS_PANEL, PanelKind::View),
     ("helios.modules", PanelKind::Control),
     ("helios.masks", PanelKind::Control),
     ("helios.navigator", PanelKind::View),
@@ -284,6 +288,25 @@ pub fn helios_panels_with(experimental: Experimental) -> Vec<PanelSpec> {
             false,
         ),
         ("helios.decisions", "Decisions", EndSide, &sides[..], false),
+        // The Library as a file commander: its ways into the photos
+        // (Explore) on the start side, the current photo's details on the
+        // end side; any side, never the centre (the grid's). Closed until
+        // a layout opens them (the Library's Commander) or the user does:
+        // while closed, the Filters draw the sources and the marks.
+        (
+            library::EXPLORE_PANEL,
+            "Explore",
+            StartSide,
+            &sides[..],
+            false,
+        ),
+        (
+            library::DETAILS_PANEL,
+            "Photo details",
+            EndSide,
+            &sides[..],
+            false,
+        ),
         (workshops::PANEL, "Workshops", EndSide, &sides[..], false),
     ]
     .into_iter()

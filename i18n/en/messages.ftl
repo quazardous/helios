@@ -1631,6 +1631,8 @@ gui-library-duplicate-original = Duplicate Original
 
 gui-library-empty = No photos yet: import a card or a folder, or drop photos on the window
 
+gui-library-explore-empty = No photos to explore yet
+
 gui-library-explorer-dates = Dates
 
 gui-library-explorer-physical = Physical
@@ -1955,7 +1957,11 @@ gui-library-vfolder-drop-move = Move “{ $name }” here
 
 gui-library-vfolder-offline-mixed = Its photos are on disks or nodes not at hand
 
+gui-library-vfolders-home = Home
+
 gui-library-vfolders-none = No folder yet
+
+gui-library-vfolders-root-tip = The Library's root: every photo
 
 gui-library-view = View as
 

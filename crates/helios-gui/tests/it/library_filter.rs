@@ -289,10 +289,10 @@ fn the_folders_tree_counts_as_the_vault_and_a_click_scopes_the_grid() {
     let _ = std::fs::remove_dir_all(&root);
 }
 
-/// The Library's Filters docked above its Results across the window
-/// (#5078 A2): a bar's shape, so the search and the sources' drop-down
-/// share one line inside it, the sources hidden until it opens; a folder
-/// chosen there scopes the grid as in the column.
+/// The Library's Filters docked above its Results across the window: a
+/// bar's shape, the search and the scope's chip on one line inside it.
+/// The sources are the Explore panel's (the commander): a folder chosen
+/// there scopes the grid, its chip in the bar.
 #[test]
 fn the_filters_docked_above_the_results_draw_one_line_with_the_sources_behind_a_drop_down() {
     use egui_pop::model::ids::PanelId;
@@ -301,12 +301,9 @@ fn the_filters_docked_above_the_results_draw_one_line_with_the_sources_behind_a_
     let root = temp("bar");
     let path = vault_file(&root);
     let (mut h, mut persist) = window(&root, &path);
-    // At the start side, a column: the sections in view, no drop-down.
+    // The sources in Explore, no drop-down in the Filters.
     h.get_by_label("Folders");
-    assert!(
-        h.query_by_label("Sources").is_none(),
-        "a column has no drop-down"
-    );
+    assert!(h.query_by_label("Sources").is_none());
 
     let filters = PanelId::new("helios.filters").unwrap();
     let results = PanelId::new("helios.vault").unwrap();
@@ -345,24 +342,14 @@ fn the_filters_docked_above_the_results_draw_one_line_with_the_sources_behind_a_
         panel.width() >= 2.0 * panel.height(),
         "docked as a bar: {panel:?}"
     );
-    let sources = h.query_all_by_label("Sources").next().unwrap().rect();
     let search = h.get_by_label("Search images").rect();
-    for (what, r) in [("Sources", sources), ("the search", search)] {
-        assert!(panel.contains_rect(r), "{what} at {r:?} out of {panel:?}");
-    }
     assert!(
-        sources.y_range().intersects(search.y_range()) && sources.max.x <= search.min.x,
-        "one line, the sources first: {sources:?} {search:?}"
+        panel.contains_rect(search),
+        "the search at {search:?} in {panel:?}"
     );
-    assert!(
-        h.query_by_label("Folders").is_none(),
-        "the sources behind their drop-down"
-    );
+    assert!(h.query_by_label("Sources").is_none(), "no drop-down");
 
-    // Opened, the same sections; a folder chosen scopes the grid, the
-    // list still open to choose again.
-    h.query_all_by_label("Sources").next().unwrap().click();
-    h.settle();
+    // A folder chosen in Explore scopes the grid.
     h.get_by_label("Physical").click();
     settle(&mut h, &mut persist, 3.0);
     let raw = root.join("raw").to_string_lossy().into_owned();
@@ -4437,13 +4424,14 @@ fn a_virtual_folder_whose_photos_are_all_offline_is_greyed_with_its_reason() {
     // unavailable, then its tip, the reason (egui-pop 0.25 says a dimmed
     // row's tip after "Unavailable"); its symbol the plugs (a disk).
     assert_eq!(said(&h, "Trip, 1"), "Unavailable, On uuid:card, unplugged");
-    // A folder not greyed is described by its tip, its path (egui-pop's
+    // A folder not greyed is described by its tip, its absolute path from
+    // the root, `/` (egui-pop's
     // places panel describes a row by its tip when it is not dimmed):
     // one photo at hand is enough, and an empty folder is not greyed.
-    assert_eq!(said(&h, "Mixed, 2"), "Mixed", "one photo at hand");
+    assert_eq!(said(&h, "Mixed, 2"), "/Mixed", "one photo at hand");
     assert_eq!(
         said(&h, "Empty, 0"),
-        "Empty",
+        "/Empty",
         "an empty folder is not greyed"
     );
     let absences = h.state().library().vfolder_absences();
@@ -4586,6 +4574,243 @@ fn photos_and_folders_dropped_onto_a_virtual_folder_go_in_a_folder_not_into_itse
     let s = steps(&h);
     assert_eq!(s.len(), before + 1, "{s:?}");
     assert_eq!(s.last().unwrap(), "Move the folder “Best”");
+    drop((h, persist));
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+/// The panel a layout docks `panel` in.
+fn area(h: &Harness<'_, Shell>, panel: &str) -> Option<egui_pop::model::panels::Area> {
+    h.state()
+        .layout()
+        .area_of(&egui_pop::model::ids::PanelId::new(panel).unwrap())
+}
+
+/// The Library opens as a file commander: Explore (its mode switch and
+/// tree) on the start side, the grid the whole centre, the Details of
+/// the current photo on the end side, each seen through AccessKit where
+/// its area lies.
+#[test]
+fn the_library_opens_as_a_commander_explore_grid_and_details() {
+    use egui_pop::model::panels::Area;
+    let root = temp("commander");
+    let path = vault_file(&root);
+    let (mut h, mut persist) = window(&root, &path);
+    settle(&mut h, &mut persist, 1.0);
+    assert_eq!(area(&h, "helios.library.explore"), Some(Area::StartSide));
+    assert_eq!(area(&h, "helios.filters"), Some(Area::StartSide));
+    assert_eq!(area(&h, "helios.vault"), Some(Area::Center));
+    assert_eq!(area(&h, "helios.library.details"), Some(Area::EndSide));
+    assert_eq!(area(&h, "helios.stacks"), Some(Area::EndSide));
+    // Explore's switch, left of the grid.
+    let switch = h.get_by_label("Folders");
+    let explore_x = switch.rect().max.x;
+    let grid_x = h.get_by_label("a.jpg").rect().min.x;
+    assert!(explore_x < grid_x, "{explore_x} < {grid_x}");
+    // The Details, right of the grid: nothing current yet.
+    let details = h.get_by_label("No image under the cursor").rect().min.x;
+    assert!(grid_x < details, "{grid_x} < {details}");
+    // The Filters keep the search only: the sources are Explore's.
+    assert!(h.query_by_label("Sources").is_none());
+    drop((h, persist));
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+/// A click in Explore's tree scopes the grid through the bus
+/// (`library.browse`, as an agent scopes it): the Dates mode, a year.
+#[test]
+fn the_explore_mode_switch_and_a_click_scope_the_grid_through_the_bus() {
+    let root = temp("commander-scope");
+    let path = vault_file(&root);
+    let (mut h, mut persist) = window(&root, &path);
+    h.get_by_label("Dates").click();
+    settle(&mut h, &mut persist, 1.0);
+    assert_eq!(
+        h.state().library().explorer(),
+        helios_gui::library::explorer::Explorer::Dates
+    );
+    let day = {
+        let library = h.state().library();
+        library.entry(&id(1).hex()).unwrap().day.clone().unwrap()
+    };
+    let year = &day[..4];
+    h.get_by_label(&format!("{year}, 3")).click();
+    settle(&mut h, &mut persist, 2.0);
+    assert_eq!(h.state().library().date().as_deref(), Some(year));
+    // The same scope asked by the command, and dropped by it.
+    let said = h
+        .state_mut()
+        .run("library.browse", json!({}), Origin::User)
+        .unwrap();
+    settle(&mut h, &mut persist, 3.0);
+    let _ = said;
+    run(&mut h, "library.browse", json!({ "date": "1970-01" }));
+    settle(&mut h, &mut persist, 4.0);
+    assert_eq!(h.state().library().date().as_deref(), Some("1970-01"));
+    run(&mut h, "library.browse", json!({ "date": null }));
+    settle(&mut h, &mut persist, 5.0);
+    assert_eq!(h.state().library().date(), None);
+    assert_eq!(grid(&h), ["a.jpg", "b.jpg", "c.nef"]);
+    // A value of another kind is refused at once.
+    assert!(
+        h.state_mut()
+            .run("library.browse", json!({ "vfolder": 3 }), Origin::User)
+            .is_err()
+    );
+    drop((h, persist));
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+/// Details follow the photo under the cursor: a thumbnail clicked shows
+/// its name in the Details panel, another clicked replaces it.
+#[test]
+fn the_details_follow_the_cursor() {
+    let root = temp("commander-details");
+    let path = vault_file(&root);
+    let (mut h, mut persist) = window(&root, &path);
+    settle(&mut h, &mut persist, 1.0);
+    let details = h.state().target_rect("helios.library.details").unwrap();
+    let in_details = |h: &Harness<'_, Shell>, label: &str| {
+        h.query_all_by_label(label)
+            .any(|n| details.contains(n.rect().center()))
+    };
+    h.get_by_label("No image under the cursor");
+    assert!(!in_details(&h, "a.jpg"));
+    h.get_by_label("a.jpg").click();
+    settle(&mut h, &mut persist, 2.0);
+    assert!(h.query_by_label("No image under the cursor").is_none());
+    assert!(in_details(&h, "a.jpg"), "a.jpg in the Details");
+    h.query_all_by_label("b.jpg")
+        .find(|n| !details.contains(n.rect().center()))
+        .unwrap()
+        .click();
+    settle(&mut h, &mut persist, 3.0);
+    assert!(in_details(&h, "b.jpg"), "b.jpg in the Details");
+    assert!(!in_details(&h, "a.jpg"), "a.jpg left them");
+    drop((h, persist));
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+/// The Folders mode: the tree hangs under the root, `/`, and a folder's
+/// tip (its AccessKit description) is its absolute path.
+#[test]
+fn the_folders_hang_under_the_root_and_their_path_starts_with_a_slash() {
+    use helios_library::vfolders;
+    let root = temp("commander-root");
+    let path = vault_file(&root);
+    let (mut h, mut persist) = window(&root, &path);
+    let run_v = |command: &str, args: Value| {
+        vfolders::run(persist.vault(), command, &args).unwrap();
+    };
+    run_v(vfolders::CREATE, json!({ "name": "Japan" }));
+    run_v(
+        vfolders::ADD,
+        json!({ "folder": "Japan", "images": [id(1).hex()] }),
+    );
+    h.state_mut().library_mut().forget_vfolders();
+    settle(&mut h, &mut persist, 1.0);
+    h.get_by_label("/, 3");
+    let japan = h.get_by_label("Japan, 1");
+    assert_eq!(
+        japan.accesskit_node().description().unwrap_or_default(),
+        "/Japan"
+    );
+    japan.click();
+    settle(&mut h, &mut persist, 2.0);
+    assert_eq!(h.state().library().vfolder().as_deref(), Some("Japan"));
+    assert_eq!(grid(&h), ["a.jpg"]);
+    // The root: every photo again.
+    h.get_by_label("/, 3").click();
+    settle(&mut h, &mut persist, 3.0);
+    assert_eq!(h.state().library().vfolder(), None);
+    assert_eq!(grid(&h), ["a.jpg", "b.jpg", "c.nef"]);
+    drop((h, persist));
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+/// The commander's panels are workbench panels: the details moved to the
+/// start side stay there when the user leaves the Library and comes back,
+/// and once saved and opened again. A library layout saved before them
+/// keeps its own arrangement, the two panels closed (Window > Panels
+/// opens them): its Filters then draw the sources and the marks, so
+/// nothing is out of reach.
+#[test]
+fn the_commander_layout_is_kept_and_an_older_one_keeps_the_sources_in_its_filters() {
+    use egui_pop::model::ids::PanelId;
+    use egui_pop::model::layout::Node;
+    use egui_pop::model::panels::Area;
+    let root = temp("commander-kept");
+    let path = vault_file(&root);
+    let (config, workspace) = workspace(&root);
+    let (mut h, mut persist) = open(&config, &workspace, &path);
+    run(
+        &mut h,
+        "helios.library.details.moveTo",
+        json!({ "area": "start_side" }),
+    );
+    settle(&mut h, &mut persist, 1.0);
+    assert_eq!(area(&h, "helios.library.details"), Some(Area::StartSide));
+    run(&mut h, "nav.back", Value::Null);
+    run(&mut h, "view.library", Value::Null);
+    settle(&mut h, &mut persist, 2.0);
+    assert_eq!(area(&h, "helios.library.details"), Some(Area::StartSide));
+    // Saved with the workspace's layout (as the window does when it
+    // closes), then read again.
+    h.state_mut().switch_workspace(&workspace).unwrap();
+    drop((h, persist));
+
+    let (mut h, mut persist) = open(&config, &workspace, &path);
+    settle(&mut h, &mut persist, 3.0);
+    assert_eq!(
+        area(&h, "helios.library.details"),
+        Some(Area::StartSide),
+        "kept over a restart"
+    );
+
+    // A library layout written before the commander: no Explore, no
+    // Details, not even hidden.
+    let id = |p: &str| PanelId::new(p).unwrap();
+    let shown = ["helios.filters", "helios.vault", "helios.stacks"];
+    let old = egui_pop::model::layout::Layout {
+        areas: vec![
+            (Area::StartSide, Node::tab(id("helios.filters"))),
+            (Area::Center, Node::tab(id("helios.vault"))),
+            (Area::EndSide, Node::tab(id("helios.stacks"))),
+        ],
+        hidden: helios_panels()
+            .iter()
+            .map(|s| s.id.clone())
+            .filter(|p| {
+                !shown.contains(&p.as_str())
+                    && !["helios.library.explore", "helios.library.details"].contains(&p.as_str())
+            })
+            .collect(),
+        ..egui_pop::model::layout::Layout::default()
+    };
+    h.state_mut().set_layout(old);
+    settle(&mut h, &mut persist, 4.0);
+    assert_eq!(area(&h, "helios.library.explore"), None);
+    assert_eq!(area(&h, "helios.library.details"), None);
+    let filters = h.state().target_rect("helios.filters").unwrap();
+    let in_filters = |h: &Harness<'_, Shell>, label: &str| {
+        h.query_all_by_label(label)
+            .any(|n| filters.contains(n.rect().center()))
+    };
+    assert!(in_filters(&h, "Physical"), "the sources in the Filters");
+    assert!(
+        in_filters(&h, "No image under the cursor"),
+        "the marks in the Filters"
+    );
+    // Explore opened: the sources are its own, drawn once.
+    run(&mut h, "helios.library.explore.focus", Value::Null);
+    settle(&mut h, &mut persist, 5.0);
+    assert_eq!(area(&h, "helios.library.explore"), Some(Area::StartSide));
+    let explore = h.state().target_rect("helios.library.explore").unwrap();
+    let modes: Vec<egui::Rect> = h.query_all_by_label("Physical").map(|n| n.rect()).collect();
+    assert_eq!(modes.len(), 1, "{modes:?}");
+    assert!(
+        explore.contains(modes[0].center()),
+        "{modes:?} in {explore:?}"
+    );
     drop((h, persist));
     let _ = std::fs::remove_dir_all(&root);
 }

@@ -139,6 +139,14 @@ command-helios-graph-detach.title 9c66660e81a92c56
 command-helios-graph-dock.title efbd19a0b99d9c4b
 command-helios-graph-float.title e5e1d50eabaf97e1
 command-helios-graph-moveTo.title a9c4be3b4ae86089
+command-helios-library-details-detach.title 0304bfc1e2cdf808
+command-helios-library-details-dock.title c26d91e41fbe0cf9
+command-helios-library-details-float.title 477c2900d401216f
+command-helios-library-details-moveTo.title 0b0ac4d92fcb92f7
+command-helios-library-explore-detach.title bdf169061fe0f87f
+command-helios-library-explore-dock.title 30f1e6a8ad136290
+command-helios-library-explore-float.title e669c04362f440e6
+command-helios-library-explore-moveTo.title 0825d7e87b6f80e8
 command-helios-log-detach.title 5c7afdaeea8cdbe0
 command-helios-log-dock.title 2c67f32e22590285
 command-helios-log-float.title 45dac3ab70392d6b
@@ -200,6 +208,7 @@ command-init-apply.title b5d8e2de17f580f1
 command-init-libraryFolder.title 28a9f48aafc689ff
 command-keymap-package-remove.title 09c89d2776f3a70e
 command-keymap-package.title dafef66dd3b9bf88
+command-library-browse.title 93ef0283405f5803
 command-library-chooseFolder.title 3f79579939a31f09
 command-library-collection-add.title bc2b88d961d3487b
 command-library-collection-create.title 715fcdd4f4b1b07a
@@ -1188,6 +1197,7 @@ gui-library-drop-smart 2b52bc1534ed5dd4
 gui-library-duplicate 18bc4e7991234d1c
 gui-library-duplicate-original 1320e6326debf321
 gui-library-empty d1a64591ca82b2f8
+gui-library-explore-empty 5c7029114ff9e571
 gui-library-explorer-dates 4c475312eebd94a4
 gui-library-explorer-physical d13d8e4400480556
 gui-library-facet-backup 20d776af0fba6d57
@@ -1350,7 +1360,9 @@ gui-library-versions-strip e2b7a3b085ebe75a
 gui-library-vfolder-drop-into-itself 7f44810a1872ebbc
 gui-library-vfolder-drop-move b50e1aae421d9e1c
 gui-library-vfolder-offline-mixed 9f06c19e0c5f0fe4
+gui-library-vfolders-home 4e79e04702088474
 gui-library-vfolders-none a98a2c7b0149fe16
+gui-library-vfolders-root-tip dbfc1bdd57e9fa3e
 gui-library-view 1b9882236d79995e
 gui-library-view-details 6b7485aa06c674c5
 gui-library-view-link e396ca50ee60777d
@@ -2354,6 +2366,8 @@ panel-helios-duplicates.title 29e870919dd2ab47
 panel-helios-filmstrip.title aa303106450875c3
 panel-helios-filters.title fdbe415c9ba6d77a
 panel-helios-graph.title 2aaea6126d76b34f
+panel-helios-library-details.title 64003a78e8b36d29
+panel-helios-library-explore.title f4b6506cfaec0eba
 panel-helios-log.title a80c03551590b8a9
 panel-helios-masks.title 6849246780dae374
 panel-helios-modules.title a5f990b57e7ada38

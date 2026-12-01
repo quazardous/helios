@@ -47,6 +47,16 @@ pub const FILTERS_PANEL: &str = "helios.filters";
 /// The main window's Results panel: the main gallery's photos.
 pub const RESULTS_PANEL: &str = "helios.vault";
 
+/// The main window's Explore panel: the main gallery's ways into the
+/// photos (virtual folders, folders on disk, albums, keywords, dates,
+/// imports), one mode at a time, as a file commander's tree.
+pub const EXPLORE_PANEL: &str = "helios.library.explore";
+
+/// The main window's Details panel: the current photo's capture details,
+/// marks, metadata and versions (the selection's, when several are
+/// selected).
+pub const DETAILS_PANEL: &str = "helios.library.details";
+
 /// One explorer of the main window: a Filters panel and the Results
 /// panel it feeds, linked by the gallery both draw.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -67,12 +77,13 @@ pub const EXPLORER: Explorer = Explorer {
     results: RESULTS_PANEL,
 };
 
-/// The explorers of the main window, by panel: the one whose Filters or
-/// Results panel `panel` is.
+/// The explorers of the main window, by panel: the one whose Filters,
+/// Results, Explore or Details panel `panel` is.
 pub fn explorer_of(panel: &str) -> Option<Explorer> {
+    let commander = panel == EXPLORE_PANEL || panel == DETAILS_PANEL;
     [EXPLORER]
         .into_iter()
-        .find(|e| e.filters == panel || e.results == panel)
+        .find(|e| commander || e.filters == panel || e.results == panel)
 }
 
 /// The gallery a panel of the main window draws: the main explorer's
@@ -233,16 +244,34 @@ impl Parts {
 }
 
 impl GalleryOptions {
-    /// The main window's Filters panel.
+    /// The main window's Filters panel: the search, the restrictions and
+    /// the facets. The sources are the Explore panel's, the current
+    /// photo's marks the Details panel's.
     pub const FILTERS_PANEL: GalleryOptions = GalleryOptions {
         id: MAIN_GALLERY,
         parts: Parts::Filters,
         search: SearchMode::Compact,
-        sources: SourcesPlace::Header,
+        sources: SourcesPlace::None,
         sort_count: false,
         view_options: false,
-        marks: true,
+        marks: false,
     };
+
+    /// The main window's Filters panel as drawn beside the commander's
+    /// panels: the sources while Explore is closed, the current photo's
+    /// marks while the Photo details are (a layout saved before them, or
+    /// the user closed them), so nothing goes out of reach.
+    pub fn filters_panel(explore: bool, details: bool) -> GalleryOptions {
+        GalleryOptions {
+            sources: if explore {
+                SourcesPlace::None
+            } else {
+                SourcesPlace::Header
+            },
+            marks: !details,
+            ..GalleryOptions::FILTERS_PANEL
+        }
+    }
 
     /// The main window's Results panel.
     pub const RESULTS_PANEL: GalleryOptions = GalleryOptions {

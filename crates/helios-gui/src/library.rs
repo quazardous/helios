@@ -103,10 +103,11 @@ pub use batch::{
     TrashAsk, Turn,
 };
 pub use batch::{DUPLICATE_COMMAND, DUPLICATE_ORIGINAL_COMMAND};
+pub use explorer::BROWSE_COMMAND;
 pub use gallery::{
-    EXPLORER, Explorer, FILTERS_PANEL, Gallery, GalleryOptions, MAIN_GALLERY, Parts, RESULTS_PANEL,
-    SearchMode, SourcesPlace, WINDOW_GALLERY, auto_advance_of, explorer_of, gallery_of,
-    set_auto_advance, set_view, view_of,
+    DETAILS_PANEL, EXPLORE_PANEL, EXPLORER, Explorer, FILTERS_PANEL, Gallery, GalleryOptions,
+    MAIN_GALLERY, Parts, RESULTS_PANEL, SearchMode, SourcesPlace, WINDOW_GALLERY, auto_advance_of,
+    explorer_of, gallery_of, set_auto_advance, set_view, view_of,
 };
 pub use grouping::{GROUP_COMMAND, STACK_TOP_COMMAND, StackAsk, UNGROUP_COMMAND};
 pub use keywords::{
@@ -5267,6 +5268,52 @@ impl Library {
         }
         self.activate(id);
         self.show_view(ui, options);
+        self.activate_focused();
+    }
+
+    /// The main window's Explore panel ([`EXPLORE_PANEL`]): the main
+    /// gallery's mode switch and the mode's tree, the whole panel's
+    /// height, scrolled. A click scopes the grid through a command
+    /// ([`BROWSE_COMMAND`] and the scope commands).
+    pub fn explore(&mut self, ui: &mut Ui) {
+        self.show_part(ui, |library, ui| {
+            if library.entries.is_empty() {
+                let text = crate::i18n::text(
+                    ui.ctx(),
+                    Message::new("gui-library-explore-empty", "No photos to explore yet"),
+                );
+                ui.muted(text);
+                return;
+            }
+            library.explorer_switch(ui);
+            let id = format!("helios.library.explore.{}", library.view_id);
+            helios_ui::scroll(ui, &id, Scroll::Region, |ui| library.sources_tree(ui));
+        });
+    }
+
+    /// The main window's Details panel ([`DETAILS_PANEL`]): the current
+    /// photo's capture details, then the selection's marks, fields,
+    /// keywords and versions; "No image under the cursor" without one.
+    pub fn details(&mut self, ui: &mut Ui) {
+        self.show_part(ui, |library, ui| {
+            let id = format!("helios.library.details.{}", library.view_id);
+            helios_ui::scroll(ui, &id, Scroll::Region, |ui| library.details_body(ui));
+        });
+    }
+
+    /// Draws one part of the main gallery in a panel of its own, as
+    /// [`Library::show_as`] draws the Filters and the Results: the main
+    /// gallery in force while it draws, the one with the input focused.
+    fn show_part(&mut self, ui: &mut Ui, part: impl FnOnce(&mut Self, &mut Ui)) {
+        let input = ui
+            .ctx()
+            .input(|i| !i.events.is_empty() || i.pointer.any_down());
+        if input {
+            self.focused = MAIN_GALLERY.to_string();
+        }
+        self.activate(MAIN_GALLERY);
+        self.receive(ui.ctx());
+        part(self, ui);
         self.activate_focused();
     }
 

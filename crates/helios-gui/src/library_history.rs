@@ -71,6 +71,8 @@ pub const LIBRARY: ScopeId = ScopeId::from_static("library");
 pub const FOCUS: &[&str] = &[
     "helios.vault",
     "helios.filters",
+    crate::library::EXPLORE_PANEL,
+    crate::library::DETAILS_PANEL,
     "helios.filmstrip",
     "helios.duplicates",
 ];

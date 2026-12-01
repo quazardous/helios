@@ -190,6 +190,30 @@ command-helios-graph-float =
 command-helios-graph-moveTo =
     .title = Move Graph to an area (`area`)
 
+command-helios-library-details-detach =
+    .title = Move Photo details to a new window
+
+command-helios-library-details-dock =
+    .title = Dock Photo details back in its area
+
+command-helios-library-details-float =
+    .title = Float Photo details over the interface (`pos`: [x, y])
+
+command-helios-library-details-moveTo =
+    .title = Move Photo details to an area (`area`)
+
+command-helios-library-explore-detach =
+    .title = Move Explore to a new window
+
+command-helios-library-explore-dock =
+    .title = Dock Explore back in its area
+
+command-helios-library-explore-float =
+    .title = Float Explore over the interface (`pos`: [x, y])
+
+command-helios-library-explore-moveTo =
+    .title = Move Explore to an area (`area`)
+
 command-helios-log-detach =
     .title = Move Log to a new window
 
@@ -369,6 +393,9 @@ command-keymap-package =
 
 command-keymap-package-remove =
     .title = Take a keymap package's keys away (`name`)
+
+command-library-browse =
+    .title = Scope a Library view to a virtual folder (`vfolder`: its path from the root; null: every photo) or a capture date (`date`: 2024, 2024-05 or 2024-05-17; null: every date), as a click in the Explore panel does (`gallery`: the view, the one in force without). Without them, says the scope
 
 command-library-chooseFolder =
     .title = Choose the library folder imports copy photos into (`path`; asked through the folder chooser when absent)

@@ -19,6 +19,12 @@ panel-helios-filters =
 panel-helios-graph =
     .title = Graph
 
+panel-helios-library-details =
+    .title = Photo details
+
+panel-helios-library-explore =
+    .title = Explore
+
 panel-helios-log =
     .title = Log
 
