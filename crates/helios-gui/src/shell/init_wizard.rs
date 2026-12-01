@@ -28,9 +28,9 @@
 //! - [`APPLY`] (`init.apply`): the wizard's finish, the draft's settings
 //!   written through their keeper (the library folder made if missing,
 //!   checked writable with room left).
-//! - [`CHOOSE`] (`init.chooseFolder`): the folder step's "Choose…", the
-//!   folder chooser parented to the window the wizard is in, its answer
-//!   written into the draft.
+//! - The folder step's field chooses its folder itself (its Browse, the
+//!   admin form's), titled as a task and sharing the health fix's last
+//!   folder (`helios.library.folder`).
 //! - **Re-import after a reset**: an "everything" reset records the photo
 //!   folders it kept (`helios_node_core::reset::pending_reimport`); the
 //!   desktop hands them over ([`Shell::offer_reimport`]) and the first run
@@ -40,12 +40,10 @@
 //!   import ([`REIMPORT`], `helios.app.reimport`, kept from agents). The
 //!   offer is made once: finished either way, its record is set aside.
 
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::sync::{Arc, Mutex, PoisonError};
 
 use egui_pop::api::admin::ADMIN;
-use egui_pop::api::files::{self, FILES, FileRequest};
-use egui_pop::api::host::Pending;
 use helios_core::Message;
 use helios_init::{Outcome, Plan, Reply, Request};
 use helios_library::init::{IMPORT, LIBRARY_FOLDER, LIBRARY_FOLDER_SETTING};
@@ -68,9 +66,6 @@ pub const FOLDER_STEP: &str = "init.libraryFolder";
 
 /// The wizard's finish: the draft's settings written.
 pub const APPLY: &str = "init.apply";
-
-/// The folder step's "Choose…": the folder chooser into the draft.
-pub const CHOOSE: &str = "init.chooseFolder";
 
 /// The `validate` hook of the library folder field.
 pub const CHECK_FOLDER: &str = "init.libraryFolder.check";
@@ -125,8 +120,6 @@ pub(crate) struct InitState {
     running: Option<Running>,
     /// The outcomes heard, with what asked for them.
     heard: Arc<Mutex<Vec<(Then, Outcome)>>>,
-    /// The folder chooser asked by "Choose…".
-    choosing: Option<Pending>,
     /// The re-import a reset left to offer.
     reimport: Option<Reimport>,
 }
@@ -468,47 +461,10 @@ impl Shell {
         run.reply.end(&values);
     }
 
-    /// `init.chooseFolder`: the folder chooser, its answer written into
-    /// the wizard's draft.
-    pub(super) fn init_choose_folder(&mut self) -> Result<Value, String> {
-        let app = self.core.app.handle();
-        let f = app.service(&FILES).ok_or("no folder chooser")?;
-        let title = self.text(Message::new(
-            "gui-pick-choose-folder",
-            "Choose the library folder…",
-        ));
-        let mut request = FileRequest::folder(&title).purpose("helios.library.folder");
-        if let Some(dir) = helios_library::import::suggested_library_folder()
-            .as_deref()
-            .and_then(Path::parent)
-            .filter(|d| d.is_dir())
-        {
-            request = request.directory(dir);
-        }
-        self.core.init.choosing = Some(f.choose(app, request));
-        Ok(json!({ "asked": true }))
-    }
-
-    /// Each frame: the first-run check, the chooser's answer, a run the
-    /// wizard left (cancelled), and the outcomes heard.
+    /// Each frame: the first-run check, a run the wizard left (cancelled),
+    /// and the outcomes heard.
     pub(super) fn init_tick(&mut self) {
         let app = self.core.app.handle().clone();
-        // The folder chosen, into the draft.
-        if let Some(result) = self.core.init.choosing.as_ref().and_then(Pending::take) {
-            self.core.init.choosing = None;
-            if let Ok(files::Chosen::Paths(paths)) = files::chosen(&result)
-                && let Some(p) = paths.into_iter().next()
-                && let Some(admin) = app.service(&ADMIN)
-            {
-                let set = [(
-                    LIBRARY_FOLDER_SETTING.to_owned(),
-                    json!(p.display().to_string()),
-                )];
-                if let Err(e) = admin.wizard_set(&app, set.into()) {
-                    log::warn!("init: {e}");
-                }
-            }
-        }
         // The first run: once the library is known.
         if self.core.init.first_run
             && !self.core.init.checked

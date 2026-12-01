@@ -1028,7 +1028,7 @@ gui-params-show-values = Afficher les valeurs
 
 gui-params-values = { $count } valeurs
 
-gui-pick-choose-folder = Choisir le dossier de la bibliothèque…
+gui-pick-choose-folder = Choisir le dossier de la bibliothèque
 
 gui-pointer-choice-close = Fermer l’avis du profil de pointeur
 
@@ -2076,7 +2076,7 @@ gui-import-window-choices = Choix
 
 gui-import-window-choose-on-the-right = Choisissez les photos dans le panneau de droite : elles s'affichent ici.
 
-gui-import-window-choose = Choisir un dossier…
+gui-import-window-choose = Choisir un dossier
 
 gui-import-window-contents = Contenu
 
@@ -3260,7 +3260,6 @@ gui-settings-catalogue-about = Des instantanés vérifiés du catalogue (notes, 
 
 gui-import-no-library-folder = Choisissez d'abord un dossier de bibliothèque : les imports y copient les photos (menu Helios › Configurer Helios…).
 
-gui-init-library-folder-choose = Choisir…
 
 gui-init-library-folder-help = Un dossier sur un disque qui a de la place pour vos photos ; il est créé s'il manque.
 
@@ -3496,3 +3495,23 @@ gui-nodes-add-verb = Ajouter
 gui-library-vfolder-offline-mixed = Ses photos sont sur des disques ou des nœuds hors de portée
 gui-library-vfolder-drop-into-itself = Pas ici : un dossier ne peut pas aller dans lui-même ni dans un dossier qu’il contient
 gui-library-vfolder-drop-move = Déplacer « { $name } » ici
+
+gui-new-workspace-dialog = Choisir un dossier pour le nouvel espace de travail
+
+gui-import-dialog = Choisir la carte ou le dossier à importer
+
+gui-importer-folder-dialog = Choisir le dossier à importer depuis { $importer }
+
+gui-importer-file-dialog = Choisir le fichier à importer depuis { $importer }
+
+gui-export-folder-dialog = Choisir le dossier d’export
+
+gui-nodes-add-file-dialog = Choisir un fichier d’inscription
+
+gui-nodes-add-file-filter = Fichiers d’inscription
+
+gui-plugin-setting-folder-dialog = Choisir le dossier pour « { $setting } »
+
+gui-plugin-setting-file-dialog = Choisir le fichier pour « { $setting } »
+
+gui-job-on-node = Sur { $node }

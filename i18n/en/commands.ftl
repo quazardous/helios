@@ -361,9 +361,6 @@ command-import-sources-add =
 command-init-apply =
     .title = Write the setup's settings (`library.folder`: the library folder)
 
-command-init-chooseFolder =
-    .title = Choose the library folder for the setup
-
 command-init-libraryFolder =
     .title = Choose the library folder in the setup (`path`: set at once)
 

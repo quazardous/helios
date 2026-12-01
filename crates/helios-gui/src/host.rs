@@ -172,10 +172,16 @@ pub fn node_name(vault_id: &str) -> String {
         .unwrap_or_else(|| vault_id.chars().take(8).collect())
 }
 
+/// The registry icon a linked node's job carries before its title.
+pub const NODE_JOB_ICON: &str = "phosphor:hard-drives";
+
 /// A job fact as the jobs centre shows it: a linked node's job (its
-/// `origin` `node:<vault id>`, set by the relay) has its title followed by
-/// the node's name, so the centre, its tooltips and screen readers say
-/// where it runs (`Import 3 photos (NAS)`).
+/// `origin` `node:<vault id>`, set by the relay) starts with a badge, the
+/// node's symbol muted before its title, whose tip names the node
+/// (`On NAS`) for tooltips and screen readers. The title stays the job's.
+///
+/// The tip is in English, like the job titles a node sends: this thread
+/// has no window to take a language from.
 pub fn on_node(mut data: Json) -> Json {
     let Some(vault_id) = data["origin"]
         .as_str()
@@ -184,8 +190,11 @@ pub fn on_node(mut data: Json) -> Json {
     else {
         return data;
     };
-    if let Some(title) = data["title"].as_str() {
-        data["title"] = json!(format!("{title} ({})", node_name(&vault_id)));
+    if data.get("title").is_some() {
+        let tip = helios_core::Message::new("gui-job-on-node", "On { $node }")
+            .with("node", node_name(&vault_id))
+            .english;
+        data["badge"] = json!({ "icon": NODE_JOB_ICON, "tone": "muted", "tip": tip });
     }
     data
 }

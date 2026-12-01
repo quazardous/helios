@@ -391,7 +391,11 @@ impl Shell {
                 &self.text(Message::new("gui-export-folder", "folder")),
                 helios_values::PathKind::Dir,
                 &[],
-            ),
+            )
+            .dialog_title(&self.text(Message::new(
+                "gui-export-folder-dialog",
+                "Choose the export folder",
+            ))),
             value: helios_core::Value::Text(desc.folder.clone().unwrap_or_default()),
         };
         folder.descriptor.default = folder.value.clone();

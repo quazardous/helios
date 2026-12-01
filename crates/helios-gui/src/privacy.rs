@@ -37,7 +37,6 @@ pub const PRIVATE: &[&str] = &[
     // here so the journal loses its `out` folder too.
     "helios.workflow.submit",
     "init.apply",
-    "init.chooseFolder",
     "init.libraryFolder",
     "library.chooseFolder",
     "library.copyFiles",

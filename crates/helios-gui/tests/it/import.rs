@@ -1241,7 +1241,7 @@ fn the_import_window_keeps_its_size() {
     h.run_steps(3);
     h.get_by_label("Choose…").click();
     h.run_steps(3);
-    headless::assert_window_stable(&mut h, "Choose a folder…", 60);
+    headless::assert_window_stable(&mut h, "Choose a folder", 60);
     let _ = std::fs::remove_dir_all(&dir);
 }
 

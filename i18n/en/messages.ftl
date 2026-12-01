@@ -633,6 +633,8 @@ gui-export-failed = The export did not start: { $error }
 
 gui-export-folder = folder
 
+gui-export-folder-dialog = Choose the export folder
+
 gui-export-form-title = Export photos
 
 gui-export-format = format
@@ -1019,6 +1021,8 @@ gui-import-darktable-help = Each sidecar, duplicates included, becomes a version
 
 gui-import-darktable-report = { $sidecar }: { $report }
 
+gui-import-dialog = Choose the card or folder to import
+
 gui-import-dropped-title = Import { $count } items
 
 gui-import-ended = { $photos } photos imported, { $edits } darktable edits
@@ -1185,7 +1189,7 @@ gui-import-window-choices-default = { $source }: the default choices
 
 gui-import-window-choices-own = { $source }: its own choices
 
-gui-import-window-choose = Choose a folder…
+gui-import-window-choose = Choose a folder
 
 gui-import-window-choose-on-the-right = Choose photos in the panel on the right: they show here.
 
@@ -1319,7 +1323,11 @@ gui-import-window-types = Types
 
 gui-importer-file = file
 
+gui-importer-file-dialog = Choose the file to import from { $importer }
+
 gui-importer-folder = folder
+
+gui-importer-folder-dialog = Choose the folder to import from { $importer }
 
 gui-importer-form-title = Import from { $importer }
 
@@ -1328,8 +1336,6 @@ gui-importer-refused = { $importer }: { $path } left out: { $why }
 gui-importer-scanned = { $importer }: { $found } photos found in { $source }, { $refused } left out
 
 gui-importer-warning = { $importer }: { $warning }
-
-gui-init-library-folder-choose = Choose…
 
 gui-init-library-folder-help = A folder on a disk with room for your photos; it is made if missing.
 
@@ -1364,6 +1370,8 @@ gui-job-health-failed = Health check failed
 gui-job-import-done = Import finished
 
 gui-job-import-failed = Import failed
+
+gui-job-on-node = On { $node }
 
 gui-job-other-done = Job finished
 
@@ -2237,6 +2245,8 @@ gui-modules-save-workshop-hint = Give { $node } an intent and targets aimed per 
 
 gui-new-workspace-created = workspace { $path } created from { $template }
 
+gui-new-workspace-dialog = Choose a folder for the new workspace
+
 gui-new-workspace-directory = directory
 
 gui-new-workspace-form-title = New workspace: { $template }
@@ -2256,6 +2266,10 @@ gui-nodes-add = Add a node
 gui-nodes-add-about = On the node, helios-node enrol writes an enrolment file: bring it to this computer, then choose it here or drop it on Helios.
 
 gui-nodes-add-file = Enrolment file
+
+gui-nodes-add-file-dialog = Choose an enrolment file
+
+gui-nodes-add-file-filter = Enrolment files
 
 gui-nodes-add-file-help = A .enrol file, valid for a day by default and for one computer
 
@@ -2375,7 +2389,11 @@ gui-params-show-values = Show the values
 
 gui-params-values = { $count } values
 
-gui-pick-choose-folder = Choose the library folder…
+gui-pick-choose-folder = Choose the library folder
+
+gui-plugin-setting-file-dialog = Choose the file for { $setting }
+
+gui-plugin-setting-folder-dialog = Choose the folder for { $setting }
 
 gui-pointer-choice-close = Close the pointer profile notice
 

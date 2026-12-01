@@ -759,7 +759,7 @@ impl ImportWindow {
                 if choose && let Some(f) = app.service(&FILES) {
                     let request = FileRequest::folder(&t(Message::new(
                         "gui-import-window-choose",
-                        "Choose a folder…",
+                        "Choose a folder",
                     )))
                     .purpose("helios.import");
                     wz.choosing = Some(f.choose(app, request));

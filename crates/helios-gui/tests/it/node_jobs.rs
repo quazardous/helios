@@ -938,8 +938,9 @@ fn wait_for_link(events: &Receiver<Envelope>) {
 
 /// A job of a node linked to the followed one (its facts crossed to it
 /// with the origin `node:<vault id>`) shows in the jobs centre as that
-/// node's: its title followed by the node's name, which screen readers
-/// hear, and read-only (a cancel across nodes is a request to come).
+/// node's: a muted node badge before its title, whose tip names the node
+/// for tooltips and screen readers, and read-only (a cancel across nodes
+/// is a request to come).
 #[test]
 fn a_linked_node_s_job_shows_in_the_centre_named_with_its_node() {
     use egui_kittest::kittest::Queryable as _;
@@ -971,7 +972,15 @@ fn a_linked_node_s_job_shows_in_the_centre_named_with_its_node() {
     heard(&mut h, &events, "helios.job.started", id);
     let centre = app.service(&JOBS).unwrap();
     let job = centre.job(id).expect("the NAS's job is in the jobs centre");
-    assert_eq!(job.title, "Import 3 photos (NAS)");
+    // The title stays the job's; the node is said by a badge before it.
+    assert_eq!(job.title, "Import 3 photos");
+    assert_eq!(
+        job.badge,
+        Some(
+            egui_pop::model::jobs::JobBadge::new(helios_gui::host::NODE_JOB_ICON, "On NAS")
+                .tone(egui_pop::model::admin::Tone::Muted)
+        )
+    );
     assert!(!job.cancellable, "another node's job is read-only here");
     // Not taken for the followed node's own job.
     assert!(centre.job("node:pc/import-1").is_none());
@@ -980,10 +989,12 @@ fn a_linked_node_s_job_shows_in_the_centre_named_with_its_node() {
     let _ = app.focus_panel(&egui_pop::api::jobs_centre::PANEL_JOBS);
     h.run_steps(4);
     assert!(
-        h.query_all_by_label_contains("Import 3 photos (NAS)")
-            .next()
-            .is_some(),
-        "the jobs centre names the node"
+        h.query_all_by_label("Import 3 photos").next().is_some(),
+        "the jobs centre lists the job"
+    );
+    assert!(
+        h.query_all_by_label("On NAS").next().is_some(),
+        "the jobs centre names the node by its badge"
     );
 }
 
@@ -1037,15 +1048,12 @@ fn a_linked_node_s_job_offers_cancel_only_under_its_grant() {
     assert!(!centre.job("node:nas-vault-a/import-1").unwrap().cancellable);
     h.run_steps(4);
     assert!(
-        h.query_all_by_label_contains("Import 3 photos (NAS A)")
-            .next()
-            .is_some(),
-        "the job is listed"
+        h.query_all_by_label("On NAS A").next().is_some(),
+        "the job is listed with its node's badge"
     );
     // The centre's button is named `Cancel: <job>`.
     assert_eq!(
-        h.query_all_by_label("Cancel: Import 3 photos (NAS A)")
-            .count(),
+        h.query_all_by_label("Cancel: Import 3 photos").count(),
         0,
         "no Cancel without the grant"
     );
@@ -1062,9 +1070,7 @@ fn a_linked_node_s_job_offers_cancel_only_under_its_grant() {
     assert!(centre.job("node:nas-vault-b/import-1").unwrap().cancellable);
     h.run_steps(4);
     assert!(
-        h.query_all_by_label("Cancel: Import 3 photos (NAS B)")
-            .count()
-            > 0,
+        h.query_all_by_label("Cancel: Import 3 photos").count() > 0,
         "Cancel offered under the grant"
     );
     centre_jobs::ask(&app, "node:nas-vault-b/import-1", Request::Cancel);

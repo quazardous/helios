@@ -586,6 +586,16 @@ pub fn title(path: &str) -> Message {
     }
 }
 
+/// The section a placed section follows, from any manifest: Experimental
+/// after egui-pop's Language, as it was before sections were ranked per
+/// scope.
+fn anchor(path: &str) -> Option<&'static str> {
+    match path {
+        "interface/experimental" => Some("interface/language"),
+        _ => None,
+    }
+}
+
 /// The manifest: Helios's scopes, in the note's order, and its settings
 /// placed in them (the display's, the catalogue's and the backup
 /// destinations' egui-pop settings too), with the Storage and Backup
@@ -627,6 +637,9 @@ pub fn manifest(
             }
             if *path == "storage/caches" {
                 caches_section(s, t);
+            }
+            if let Some(anchor) = anchor(path) {
+                s.after(anchor);
             }
         });
     }
@@ -706,40 +719,22 @@ pub fn manifest(
     .wizard(crate::reset::wizard(t))
     .wizard(crate::forget::wizard(t))
     .wizard(init_wizard(&helios_node_core::init::registry(), t));
-    let m = plugins::sections(m, plugins, t);
-    with_nodes_section(m, t)
-}
-
-/// Storage › Nodes, shown right after Volumes. egui-pop orders the
-/// sections of all manifests by their place in their own manifest, so a
-/// section put in the middle of this one would move every section after
-/// it, and could swap it with another manifest's section (Interface's
-/// Language). Appended last, nothing else moves; its order is then set
-/// to Volumes', whose section comes first in this manifest.
-fn with_nodes_section(m: Manifest, t: &dyn Fn(Message) -> String) -> Manifest {
-    let mut m = m.section("storage/nodes", &t(title("storage/nodes")), |s| {
+    // Storage › Nodes, right after Volumes.
+    plugins::sections(m, plugins, t).section("storage/nodes", &t(title("storage/nodes")), |s| {
         helios_storage_ui::settings::nodes_section(s, t);
-    });
-    let volumes = m
-        .sections
-        .iter()
-        .find(|s| s.path() == "storage/volumes")
-        .map(|s| s.meta.order);
-    if let (Some(order), Some(nodes)) = (volumes, m.sections.last_mut()) {
-        nodes.meta.order = order;
-    }
-    m
+        s.after("storage/volumes");
+    })
 }
 
 /// The first-run setup (`crate::shell` `init_wizard`): a step per init
 /// step, in order; its fields are the settings the step fills, as their
 /// declarations say (`helios_node_core::settings::KEPT_ELSEWHERE`), required on a
 /// required step; an optional step is skipped ("Later"). The library
-/// folder is a path field with "Choose…" (the folder chooser) and a
-/// check that it can be written, with room left. No summary: Finish on
-/// the last step writes the settings (`init.apply`).
+/// folder is a path field whose Browse chooses a folder, titled as a
+/// task, and a check that it can be written, with room left. No summary:
+/// Finish on the last step writes the settings (`init.apply`).
 pub fn init_wizard(registry: &helios_init::Registry, t: &dyn Fn(Message) -> String) -> Wizard {
-    use crate::shell::init_wizard::{APPLY, CHECK_FOLDER, CHOOSE, WIZARD};
+    use crate::shell::init_wizard::{APPLY, CHECK_FOLDER, WIZARD};
     let mut w = Wizard::new(
         WIZARD,
         &t(Message::new("gui-init-wizard", "Set up Helios")),
@@ -777,18 +772,21 @@ pub fn init_wizard(registry: &helios_init::Registry, t: &dyn Fn(Message) -> Stri
                     field = field.required();
                 }
                 if key == helios_library::init::LIBRARY_FOLDER_SETTING {
-                    field = field.validate(CHECK_FOLDER).help(&t(Message::new(
-                        "gui-init-library-folder-help",
-                        "A folder on a disk with room for your photos; it is made if missing.",
-                    )));
+                    // Its Browse shares the health fix's last folder.
+                    field = field
+                        .open_folder()
+                        .dialog_title(&t(Message::new(
+                            "gui-pick-choose-folder",
+                            "Choose the library folder",
+                        )))
+                        .dialog_purpose("helios.library.folder")
+                        .validate(CHECK_FOLDER)
+                        .help(&t(Message::new(
+                            "gui-init-library-folder-help",
+                            "A folder on a disk with room for your photos; it is made if missing.",
+                        )));
                 }
                 s.field(field);
-                if key == helios_library::init::LIBRARY_FOLDER_SETTING {
-                    s.action(Action::command(CHOOSE).title(&t(Message::new(
-                        "gui-init-library-folder-choose",
-                        "Choose…",
-                    ))));
-                }
             }
         });
         // Hidden out of a partial run (`init_wizard::skip_key`).
@@ -1753,30 +1751,45 @@ mod tests {
         assert_eq!(shown([(skip, serde_json::json!(true))].into()), ["a.two"]);
     }
 
-    /// Storage › Nodes comes right after Volumes, and every other section
-    /// keeps its place in the manifest: egui-pop merges the manifests'
-    /// sections by those places, so a shifted one would swap with another
-    /// manifest's (Interface's Language).
+    /// Storage › Nodes comes right after Volumes, and Interface's
+    /// Experimental right after egui-pop's Language, by their anchors, in
+    /// the tree merged with egui-pop's generated pages; no anchor is
+    /// unknown and no two sections tie.
     #[test]
-    fn the_nodes_section_follows_volumes_and_moves_no_other() {
+    fn the_anchored_sections_follow_theirs() {
+        use egui_pop::model::admin::Tree;
         let schema = helios_node_core::settings::schema();
-        let m = manifest(&schema, &[], &|m| m.english);
-        let order = |path: &str| {
-            m.sections
-                .iter()
-                .find(|s| s.path() == path)
-                .map(|s| s.meta.order)
-                .unwrap()
+        let mut t = Tree::default();
+        t.merge(egui_pop::model::admin::generate::settings([
+            egui_pop::model::admin::generate::Entry {
+                id: "appearance.theme",
+                section: "Appearance",
+            },
+            egui_pop::model::admin::generate::Entry {
+                id: "appearance.language",
+                section: "Language",
+            },
+            egui_pop::model::admin::generate::Entry {
+                id: "dialogs.native",
+                section: "Dialogs",
+            },
+        ]));
+        t.merge(manifest(&schema, &[], &|m| m.english));
+        let paths = |scope: &str| -> Vec<String> {
+            t.sections_of(scope).iter().map(|s| s.path()).collect()
         };
-        assert_eq!(order("storage/nodes"), order("storage/volumes"));
-        let others: Vec<i32> = m
-            .sections
-            .iter()
-            .filter(|s| s.path() != "storage/nodes")
-            .map(|s| s.meta.order)
-            .collect();
-        let places: Vec<i32> = (0..).take(others.len()).collect();
-        assert_eq!(others, places, "a section moved");
+        let follows = |scope: &str, first: &str, then: &str| {
+            let p = paths(scope);
+            let i = p.iter().position(|s| s == first).unwrap();
+            assert_eq!(p.get(i + 1).map(String::as_str), Some(then), "{p:?}");
+        };
+        follows("storage", "storage/volumes", "storage/nodes");
+        follows("interface", "interface/language", "interface/experimental");
+        assert!(
+            t.order_diagnostics().is_empty(),
+            "{:?}",
+            t.order_diagnostics()
+        );
     }
 
     fn sources(user: &str) -> Sources {
