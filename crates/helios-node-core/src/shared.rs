@@ -22,7 +22,14 @@
 //!   (`helios_vault::shared::FIELDS`), mirrored from and to the `fields`
 //!   table, with an audit row naming the writer (`sync:<vault id>`);
 //! - `album` (a collection id): an album, smart album, set or quick
-//!   collection, mirrored from and to `library/collections`.
+//!   collection, mirrored from and to `library/collections`;
+//! - `stack` (a stack id): a stack, mirrored from and to `stacks`; how
+//!   it is shown (`expanded`) stays this node's. Its members merge as an
+//!   add-wins set (as an album's do), its top is the last writer's;
+//! - `version` (a version id): a version of a photo's edit, the photo it
+//!   belongs to (its master) and its parents, added to the `versions`
+//!   table once the photo and the parents are known. Named by its
+//!   content, a version never changes, so it never conflicts.
 //!
 //! What replicates is declared in `helios_vault::shared::REPLICATED`,
 //! library-wide data only (`helios_vault::scope`).
@@ -94,8 +101,11 @@ pub const EXCHANGE: &str = "library.exchange";
 
 use helios_vault::nodes::{ADMISSIONS, MEMBERS};
 pub use helios_vault::shared::{
-    ADMISSION, ALBUM, COPY, FIELD, MEMBER, NODE, PHOTO, RULE, SUPPORT, VFOLDER, VLINK,
+    ADMISSION, ALBUM, COPY, FIELD, MEMBER, NODE, PHOTO, RULE, STACK, SUPPORT, VERSION, VFOLDER,
+    VLINK,
 };
+use helios_vault::stacks::STACKS;
+use helios_vault::versions::Version;
 
 /// The global key of the virtual root, the same on every node.
 const ROOT_KEY: &str = "root";
@@ -398,6 +408,7 @@ type Doc = (String, String, Value);
 /// This node's own documents as they stand now, by document key.
 fn current<S: Store>(
     library: &[(Image, Vec<Location>)],
+    versions: &[Version],
     tx: &SharedTx<'_, S>,
     own: &str,
     published: &BTreeMap<String, Value>,
@@ -431,6 +442,15 @@ fn current<S: Store>(
     }
     for (id, doc) in tx.documents(COLLECTIONS)? {
         docs.insert(doc_key(ALBUM, &id), (ALBUM.to_string(), id, doc));
+    }
+    for (id, doc) in tx.documents(STACKS)? {
+        let value = without(doc, STACK_LOCAL);
+        docs.insert(doc_key(STACK, &id), (STACK.to_string(), id, value));
+    }
+    for version in versions {
+        let id = version.id.hex();
+        let value = serde_json::to_value(version).map_err(|e| e.to_string())?;
+        docs.insert(doc_key(VERSION, &id), (VERSION.to_string(), id, value));
     }
     for (scope, doc) in tx.documents(STRATEGIES)? {
         docs.insert(
@@ -493,10 +513,14 @@ pub fn publish<S: Store>(vault: &Vault<S>) -> Result<usize, String> {
             Ok((image, locations))
         })
         .collect::<Result<Vec<_>, String>>()?;
+    let mut versions = Vec::new();
+    for image in vault.images()? {
+        versions.extend(vault.versions(&image.id)?);
+    }
     vault
         .shared_transaction(|tx| {
             let published: BTreeMap<String, Value> = tx.documents(DOCS)?.into_iter().collect();
-            let now = current(&library, tx, &own, &published)?;
+            let now = current(&library, &versions, tx, &own, &published)?;
             let mut state = state_of(tx)?;
             let mut seq = state["seq"].as_u64().unwrap_or(0);
             let mut written = 0;
@@ -511,8 +535,8 @@ pub fn publish<S: Store>(vault: &Vault<S>) -> Result<usize, String> {
                     .map_or(Value::Null, |s| s.as_base());
                 let at = tx.tick_clock()?;
                 let mut body = write_doc(kind, key, value.clone(), &own, seq, at, base);
-                if kind == ALBUM {
-                    body["members"] = album_members(held, &value, &own, seq);
+                if let Some(list) = member_list(kind) {
+                    body["members"] = members_set(held, &value, list, &own, seq);
                 }
                 signer.sign(&library, &mut body)?;
                 tx.set(DOCS, &doc, Some(&body))
@@ -529,7 +553,7 @@ pub fn publish<S: Store>(vault: &Vault<S>) -> Result<usize, String> {
                 let kind = old["kind"].as_str().unwrap_or_default();
                 let key = old["key"].as_str().unwrap_or_default();
                 let mine = match kind {
-                    SUPPORT | RULE | ALBUM => true,
+                    SUPPORT | RULE | ALBUM | STACK => true,
                     PHOTO => key.ends_with(&suffix),
                     _ => false,
                 };
@@ -546,18 +570,31 @@ pub fn publish<S: Store>(vault: &Vault<S>) -> Result<usize, String> {
         .and_then(|written| Ok(written + publish_vfolders(vault, &own, &signer)?))
 }
 
-/// An album's members as a set ([`set`]), after this node, at `seq`,
-/// made it hold `value`'s images: from the members `held` had (or its
-/// images, written before members merged).
-fn album_members(held: Option<&Value>, value: &Value, own: &str, seq: u64) -> Value {
+/// A stack's fields that stay this node's: how it is shown.
+const STACK_LOCAL: &[&str] = &["expanded"];
+
+/// The list of a document whose members merge as a set: an album's
+/// images, a stack's members. None for the other kinds.
+fn member_list(kind: &str) -> Option<&'static str> {
+    match kind {
+        ALBUM => Some("images"),
+        STACK => Some("members"),
+        _ => None,
+    }
+}
+
+/// An album's or a stack's members as a set ([`set`]), after this node,
+/// at `seq`, made it hold `value`'s `list`: from the members `held` had
+/// (or its list, written before members merged).
+fn members_set(held: Option<&Value>, value: &Value, list: &str, own: &str, seq: u64) -> Value {
     let before = held.map_or(Value::Null, |d| {
         if set::is_set(&d["members"]) {
             d["members"].clone()
         } else {
-            d["value"]["images"].clone()
+            d["value"][list].clone()
         }
     });
-    let wanted: Vec<String> = value["images"]
+    let wanted: Vec<String> = value[list]
         .as_array()
         .map(|l| l.iter().map(set::element).collect())
         .unwrap_or_default();
@@ -1127,6 +1164,9 @@ enum After {
     VLink(String, String),
     /// A member of the library added or removed: the known nodes follow.
     Member,
+    /// A version of a photo's edit, added once its photo and its parents
+    /// are known here.
+    Version(Value),
 }
 
 /// The node an exchange's changes come from, as bound to its link
@@ -1499,11 +1539,11 @@ fn apply<S: Store>(
                 if old.as_ref().is_some_and(same) {
                     continue;
                 }
-                if kind == ALBUM
+                if let Some(list) = member_list(kind)
                     && let Some(old) = &old
                     && concurrent(change, old)
-                    && without(change["value"].clone(), &["images"])
-                        != without(old["value"].clone(), &["images"])
+                    && without(change["value"].clone(), &[list])
+                        != without(old["value"].clone(), &[list])
                 {
                     conflict(tx, kind, key, change, old, via)?;
                 }
@@ -1529,7 +1569,10 @@ fn apply<S: Store>(
                     signer.sign(&trust.library, &mut stored)?;
                 }
             } else if let Some(old) = &old {
-                if concurrent(change, old) {
+                // A version is named by its content: the same id made on
+                // two nodes is the same edit, whoever made it, so no
+                // conflict.
+                if kind != VERSION && concurrent(change, old) {
                     conflict(tx, kind, key, change, old, via)?;
                 }
                 if held.is_some_and(|h| !incoming.wins(&h)) {
@@ -1558,6 +1601,7 @@ fn apply<S: Store>(
     let mut folders = BTreeSet::new();
     let mut links = BTreeSet::new();
     let mut members = false;
+    let mut versions = Vec::new();
     for effect in after {
         match effect {
             After::Photo(value) => {
@@ -1576,19 +1620,82 @@ fn apply<S: Store>(
                 links.insert((folder, photo));
             }
             After::Member => members = true,
+            After::Version(value) => versions.push(value),
         }
     }
     if members {
         crate::members::settle(vault)?;
     }
     held_fields(vault, &photos)?;
+    settle_versions(vault, versions, &photos)?;
     settle_vfolders(vault, &folders, &links, &photos)?;
     Ok((won, refused))
 }
 
-/// For a document that merges, a set field or an album, what the held
-/// write and `change` merge into: the value, and an album's members
-/// (null for a field). None for the others, and for a write from a node
+/// Adds the versions received (`incoming`), and those held for a photo
+/// of `photos` that came only now, to the `versions` table: each once its
+/// photo and its parents are known, parents first. One whose photo is
+/// not known here yet waits in its document until the photo's record
+/// comes.
+fn settle_versions<S: Store>(
+    vault: &Vault<S>,
+    incoming: Vec<Value>,
+    photos: &BTreeSet<ImageId>,
+) -> Result<(), String> {
+    let mut waiting: Vec<Version> = Vec::new();
+    let mut take = |value: &Value| match serde_json::from_value::<Version>(value.clone()) {
+        Ok(v) => waiting.push(v),
+        Err(e) => log::warn!(target: "helios::node", "a replicated version unread: {e}"),
+    };
+    incoming.iter().for_each(&mut take);
+    if !photos.is_empty() {
+        for (_, d) in vault.shared_documents(DOCS)? {
+            if d["kind"] == VERSION
+                && d["value"]["image"]
+                    .as_str()
+                    .and_then(|h| ImageId::from_hex(h).ok())
+                    .is_some_and(|id| photos.contains(&id))
+            {
+                take(&d["value"]);
+            }
+        }
+    }
+    // Parents first: each pass adds what it can, until one adds nothing.
+    loop {
+        let mut left = Vec::new();
+        let mut added = false;
+        for v in waiting {
+            if vault.version(&v.id)?.is_some() {
+                continue;
+            }
+            let ready = vault.image(&v.image)?.is_some()
+                && v.parents
+                    .iter()
+                    .map(|p| vault.version(p).map(|k| k.is_some()))
+                    .collect::<Result<Vec<_>, _>>()?
+                    .into_iter()
+                    .all(|k| k);
+            if !ready {
+                left.push(v);
+                continue;
+            }
+            match vault.add_version(&v) {
+                Ok(_) => added = true,
+                Err(e) => {
+                    log::warn!(target: "helios::node", "a replicated version refused: {e}");
+                }
+            }
+        }
+        waiting = left;
+        if !added || waiting.is_empty() {
+            return Ok(());
+        }
+    }
+}
+
+/// For a document that merges, a set field, an album or a stack, what
+/// the held write and `change` merge into: the value, and an album's or
+/// a stack's members (null for a field). None for the others, and for a write from a node
 /// that does not merge (a plain value).
 fn merged(kind: &str, key: &str, change: &Value, held: Option<&Value>) -> Option<(Value, Value)> {
     // A write from before sets merged reads as its writer's adds.
@@ -1613,7 +1720,8 @@ fn merged(kind: &str, key: &str, change: &Value, held: Option<&Value>) -> Option
             let held = held.map_or(Value::Null, |d| as_set(d, &d["value"]));
             Some((set::merge(&held, &change["value"]), Value::Null))
         }
-        ALBUM => {
+        ALBUM | STACK => {
+            let list = member_list(kind)?;
             if !set::is_set(&change["members"]) {
                 return None;
             }
@@ -1621,24 +1729,25 @@ fn merged(kind: &str, key: &str, change: &Value, held: Option<&Value>) -> Option
                 if set::is_set(&d["members"]) {
                     d["members"].clone()
                 } else {
-                    as_set(d, &d["value"]["images"])
+                    as_set(d, &d["value"][list])
                 }
             });
             let members = set::merge(&held_members, &change["members"]);
-            // The rest of the album is a register: the last writer's.
+            // The rest of the album or stack (a stack's top) is a
+            // register: the last writer's.
             let winner = match held.and_then(Stamp::of) {
                 Some(h) if Stamp::of(change).is_some_and(|c| !c.wins(&h)) => held?,
                 _ => change,
             };
             let mut value = winner["value"].clone();
             if value.is_object() {
-                let order: Vec<String> = value["images"]
+                let order: Vec<String> = value[list]
                     .as_array()
                     .map(|l| l.iter().map(set::element).collect())
                     .unwrap_or_default();
                 let images = set::ordered(&members, &order);
-                if value.get("images").is_some() || !images.is_empty() {
-                    value["images"] = json!(images);
+                if value.get(list).is_some() || !images.is_empty() {
+                    value[list] = json!(images);
                 }
             }
             Some((value, members))
@@ -1767,6 +1876,24 @@ fn mirror<S: Store>(
             Ok(())
         }
         ALBUM => tx.set(COLLECTIONS, key, (!value.is_null()).then_some(value)),
+        STACK => {
+            if value.is_null() {
+                return tx.set(STACKS, key, None);
+            }
+            let old = tx.document(STACKS, key)?;
+            let mut doc = value.clone();
+            for f in STACK_LOCAL {
+                doc[*f] = old
+                    .as_ref()
+                    .and_then(|o| o.get(*f).cloned())
+                    .unwrap_or(json!(false));
+            }
+            tx.set(STACKS, key, Some(&doc))
+        }
+        VERSION => {
+            after.push(After::Version(value.clone()));
+            Ok(())
+        }
         SUPPORT => {
             if value.is_null() {
                 return tx.set(VOLUMES, key, None);

@@ -19,7 +19,8 @@ use helios_core::Event;
 
 use crate::{Changes, DocumentChange, ImageId, Store, Vault};
 
-pub(crate) const STACKS: &str = "stacks";
+/// The stacks' namespace, one document per stack id.
+pub const STACKS: &str = "stacks";
 pub(crate) const SIGNALS: &str = "signals";
 
 /// A group of images shown as one.
@@ -322,8 +323,14 @@ impl<S: Store> Vault<S> {
             if !unique.contains(&top) {
                 return Err(format!("{} is not a member of the stack", top.hex()));
             }
+            // A stack grown keeps the id of the first one merged, so an
+            // add to a stack is a change of that stack: two nodes adding
+            // to it apart change one document, whose members merge
+            // (`shared::STACK`).
             let stack = Stack {
-                id: stack_id(&unique),
+                id: merged
+                    .first()
+                    .map_or_else(|| stack_id(&unique), |s| s.id.clone()),
                 members: unique.iter().map(ImageId::hex).collect(),
                 top: top.hex(),
                 expanded: false,
@@ -341,7 +348,8 @@ impl<S: Store> Vault<S> {
             let before = store.document(STACKS, &stack.id)?;
             let mut kept = stack.clone();
             if let Some(old) = before.clone().map(read).transpose()? {
-                // The same members grouped again: only the top may move.
+                // A stack grown or grouped again keeps who made it, when,
+                // and how it is shown: its members and top may move.
                 kept.who = old.who;
                 kept.at = old.at;
                 kept.expanded = old.expanded;
@@ -567,7 +575,9 @@ mod tests {
         assert_eq!(stack.members.len(), 4);
         assert_eq!(stack.top, ids[1].hex());
         assert_eq!(vault.stacks().unwrap(), std::slice::from_ref(&stack));
-        assert_eq!(changes.documents.len(), 2);
+        // The stack grown keeps its id: one document changed.
+        assert_eq!(stack.id, first.id);
+        assert_eq!(changes.documents.len(), 1);
         vault.revert(&changes).unwrap();
         assert_eq!(vault.stacks().unwrap(), std::slice::from_ref(&first));
         vault.replay(&changes).unwrap();

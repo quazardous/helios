@@ -14,6 +14,9 @@
 //!   a third converges, and a removal (a link, a folder) propagates;
 //! - keywords and album members are add-wins sets: concurrent adds on two
 //!   nodes both survive, a remove takes only what it saw;
+//! - a version of a photo's edit made on one node, a stack built on
+//!   another and its top changed on a third converge on all three;
+//!   concurrent adds to a stack both survive;
 //! - losing a node loses none of it;
 //! - a folder id the vault hands out again after a delete is a new
 //!   folder, never the deleted one under its old key;
@@ -30,6 +33,7 @@ use std::time::Duration;
 use helios_node_core::{nodes, shared};
 use helios_vault::fields::Command;
 use helios_vault::shared::DOCS;
+use helios_vault::versions::Version;
 use helios_vault::vfolders::{FolderId, ROOT};
 use helios_vault::{ImageId, MemoryStore, Vault};
 use serde_json::{Value, json};
@@ -568,4 +572,103 @@ fn a_late_add_from_a_member_taken_out_is_refused_not_resurrected() {
     assert!(shared::sync_with(&c.vault, &a.vault).is_err());
     assert!(shared::sync_with(&a.vault, &c.vault).is_err());
     assert_eq!(a.folder_photos("Trip"), Vec::<ImageId>::new());
+}
+
+#[test]
+fn a_version_and_a_stack_made_on_three_nodes_converge() {
+    let (a, b, c) = three();
+    let ids = a.imports(&[
+        ("one.jpg", b"first photo"),
+        ("two.jpg", b"second photo"),
+        ("three.jpg", b"third photo"),
+    ]);
+    // A edits the first photo twice: a version and its continuation.
+    let first = Version::new(ids[0], vec![], json!({ "exposure": 0.5 }), "user", 10);
+    let second = Version::new(
+        ids[0],
+        vec![first.id],
+        json!({ "exposure": 0.7 }),
+        "user",
+        11,
+    );
+    a.vault.add_version(&first).unwrap();
+    a.vault.add_version(&second).unwrap();
+    // C hears of the versions before B knows the photos: B builds a
+    // stack of them once it does.
+    mesh(&[&a, &b, &c]);
+    let stack = b
+        .vault
+        .create_stack(&ids, Some(ids[0]), "user", 20)
+        .unwrap();
+    mesh(&[&a, &b, &c]);
+    // C puts the second photo on top.
+    c.vault.set_stack_top(&stack.id, &ids[1]).unwrap();
+    // And expands it, which stays C's own.
+    c.vault.set_stack_expanded(&stack.id, true).unwrap();
+    mesh(&[&a, &b, &c]);
+    for node in [&a, &b, &c] {
+        let versions = node.vault.versions(&ids[0]).unwrap();
+        assert_eq!(
+            versions.iter().map(|v| v.id).collect::<Vec<_>>(),
+            [first.id, second.id],
+            "the versions and their master"
+        );
+        assert_eq!(versions[1].parents, [first.id]);
+        assert!(versions.iter().all(|v| v.image == ids[0]));
+        let held = node.vault.stack(&stack.id).unwrap().expect("the stack");
+        let mut members = held.members.clone();
+        members.sort();
+        let mut all: Vec<String> = ids.iter().map(ImageId::hex).collect();
+        all.sort();
+        assert_eq!(members, all);
+        assert_eq!(held.top, ids[1].hex(), "the last top written");
+    }
+    assert!(c.vault.stack(&stack.id).unwrap().unwrap().expanded);
+    assert!(!a.vault.stack(&stack.id).unwrap().unwrap().expanded);
+    for node in [&a, &b, &c] {
+        assert!(shared::conflicts(&node.vault).unwrap().is_empty());
+    }
+}
+
+#[test]
+fn concurrent_stack_adds_both_survive_and_a_lost_node_loses_nothing() {
+    let (a, b, c) = three();
+    let ids = a.imports(&[
+        ("one.jpg", b"first photo"),
+        ("two.jpg", b"second photo"),
+        ("three.jpg", b"third photo"),
+        ("four.jpg", b"fourth photo"),
+    ]);
+    let stack = a.vault.create_stack(&ids[..2], None, "user", 10).unwrap();
+    mesh(&[&a, &b, &c]);
+    // Apart, B adds the third photo to the stack and C the fourth.
+    let (on_b, _, _) = b
+        .vault
+        .group_stack(&[ids[0], ids[2]], None, "user", 11)
+        .unwrap();
+    let (on_c, _, _) = c
+        .vault
+        .group_stack(&[ids[1], ids[3]], None, "user", 12)
+        .unwrap();
+    assert_eq!(on_b.id, stack.id, "a stack grown keeps its id");
+    assert_eq!(on_c.id, stack.id);
+    // B and C reach A, then A is lost.
+    b.sync(&a);
+    c.sync(&a);
+    b.sync(&a);
+    drop(a);
+    mesh(&[&b, &c]);
+    for node in [&b, &c] {
+        let held = node.vault.stack(&stack.id).unwrap().expect("the stack");
+        let mut members = held.members.clone();
+        members.sort();
+        let mut all: Vec<String> = ids.iter().map(ImageId::hex).collect();
+        all.sort();
+        assert_eq!(members, all, "both adds survive");
+        assert_eq!(node.vault.stacks().unwrap().len(), 1);
+    }
+    // Ungrouped on one node, it is gone on the other.
+    b.vault.ungroup_stacks(&ids[..1]).unwrap();
+    mesh(&[&b, &c]);
+    assert!(c.vault.stacks().unwrap().is_empty());
 }

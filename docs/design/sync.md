@@ -125,11 +125,28 @@ removal being a record of its own that wins. Member documents keep the
 mutable description (name, addresses, `signs`) and pin nothing
 (`docs/protocol.md`, "Admission").
 
+**Versions and stacks (2026-12-01).** Two more kinds of document
+replicate, both library-wide (`helios_vault::scope`):
+- `version` (a version id): a version of a photo's edit, with the photo
+  it belongs to (its master), its parents and its edit. A version is
+  named by its content, so it never changes and never conflicts: a node
+  adds it to its `versions` table once it knows the photo and the
+  parents, parents first; one whose photo has not come yet waits in its
+  document until the photo's record does. Removing a copy (a head) stays
+  on its node for now.
+- `stack` (a stack id): its members merge as an add-wins set, as an
+  album's do, so two nodes adding to one stack apart both keep their
+  photo; its top is a register, the last writer's; dissolving it is a
+  removal of the document. Whether a stack is shown expanded stays each
+  node's own. For adds to merge, a stack grown (grouping one of its
+  photos with others) keeps its id: it is a change of the same document,
+  not a new stack.
+
 Left: in a library of no membership, a node no node has heard of yet
-is not waited for; supports, rules, albums and folders are
+is not waited for; supports, rules, albums, stacks and folders are
 stamped at publish, not at edit; the conflicts and the journal still
-grow. Next slices: versions and stacks, then the conflicts in the
-Decisions panel.
+grow; two stacks grown apart onto one photo both hold it. Next slice:
+the conflicts in the Decisions panel.
 The inventory describes the code on `next` as of that date.
 
 ROADMAP 2.3 took git's *model* for the library (2026-10-10): content
