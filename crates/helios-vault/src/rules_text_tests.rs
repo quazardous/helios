@@ -502,3 +502,34 @@ fn generated_trees_read_back_as_written() {
         }
     }
 }
+
+#[test]
+fn a_value_written_for_a_term_reads_back_whole() {
+    let values = [
+        "Z 8",
+        "R5",
+        "say \"hi\"",
+        "\"",
+        "NIKKOR Z 24-70mm f/2.8 S (II)",
+        "C:\\Photos\\2024 trip\\",
+        "Places|New York",
+        ">=3",
+        "two  spaces",
+    ];
+    for v in values {
+        let written = value_text(v);
+        assert_eq!(read_value(&written), v, "{written}");
+        // One term, whole, through the cutting and the grammar.
+        let term = format!("camera:{written}");
+        let text = format!("label:red {term} word");
+        assert_eq!(split_terms(&text), ["label:red", term.as_str(), "word"]);
+        assert_eq!(
+            parse_text(&term).unwrap(),
+            all(vec![c("camera", "is", json!(v))]),
+            "{term}"
+        );
+    }
+    assert_eq!(value_text("R5"), "R5", "a plain value stays bare");
+    assert_eq!(value_text("Z 8"), "\"Z 8\"");
+    assert_eq!(read_value("R5"), "R5");
+}

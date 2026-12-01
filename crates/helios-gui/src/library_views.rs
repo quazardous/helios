@@ -122,7 +122,10 @@ impl ViewState {
     /// A quick-collection panel's state: the collection `id` its source.
     pub fn of_quick(id: &str) -> ViewState {
         ViewState {
-            filter: Filter::parse(&format!("collection:{}", crate::library::quoted(id))),
+            filter: crate::library::with_facet_term(
+                &Filter::default(),
+                &format!("collection:{}", crate::library::quoted(id)),
+            ),
             quick: Some(id.to_string()),
             ..ViewState::default()
         }

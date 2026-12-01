@@ -231,6 +231,40 @@ fn the_filter_runs_in_the_vault_and_its_facets_are_counted() {
 }
 
 #[test]
+fn a_camera_facet_whose_value_holds_spaces_and_quotes_narrows_the_grid() {
+    let root = temp("camera-facet");
+    let path = vault_file(&root);
+    // A camera model as EXIF may write it: doubled spaces, quotes.
+    let model = "Z 8  \"II\"";
+    SqliteStore::open(&path)
+        .unwrap()
+        .set_field(&id(1), CAMERA_MODEL, Some(&json!(model)))
+        .unwrap();
+    let (mut h, mut persist) = window(&root, &path);
+    // The red photos: one from each camera, so the counts show both.
+    filter(&mut h, &mut persist, "label:red");
+    assert_eq!(grid(&h), ["a.jpg", "c.nef"]);
+    // The camera line is under the Filters panel's fold: brought into
+    // view through AccessKit, then clicked as a user would.
+    let row = format!("{model} 1");
+    h.get_by_label(&row).scroll_to_me();
+    h.settle();
+    h.get_by_label(&row).click();
+    settle(&mut h, &mut persist, 5.0);
+    let after = h.state().library().filter().clone();
+    assert_eq!(grid(&h), ["a.jpg"], "the filter after the click: {after:?}");
+    // A value without a space narrows the same way.
+    filter(&mut h, &mut persist, "label:red");
+    h.get_by_label("R5 1").scroll_to_me();
+    h.settle();
+    h.get_by_label("R5 1").click();
+    settle(&mut h, &mut persist, 9.0);
+    assert_eq!(grid(&h), ["c.nef"]);
+    drop((h, persist));
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+#[test]
 fn the_folders_tree_counts_as_the_vault_and_a_click_scopes_the_grid() {
     let root = temp("folders");
     let path = vault_file(&root);
