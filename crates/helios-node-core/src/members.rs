@@ -14,8 +14,9 @@
 //! the membership comes only through the authenticated exchange: from a
 //! node paired with this one (its pairing token, its pinned
 //! certificate), or from a member presenting the certificate the
-//! membership pins for it. Nothing is signed apart: the exchange's
-//! authentication is the signature, and a write names its writer.
+//! membership pins for it. Each write is signed by its writer
+//! (`crate::signed`) and checked against the certificate the membership
+//! pins for it.
 //!
 //! A member learned this way becomes a known node of its own here
 //! ([`settle`]): `member: true`, its certificate pinned, its first
@@ -43,11 +44,11 @@
 //! node whose write it relays. A relayed write keeps its original writer
 //! and is taken only when that writer is a current member of the library
 //! (once the library has members at all), and when the relaying node's
-//! own version vector (`seen`) says it holds that write. The exchange
-//! carries no signature per write, so a live member can still relay a
-//! write it made up in another member's name, within that member's
-//! sequence numbers it has seen; signed writes would close that, and are
-//! left to come.
+//! own version vector (`seen`) says it holds that write. Its signature
+//! (`crate::signed`) is checked against the writer's pinned certificate,
+//! so a live member relays the others' writes but cannot make one up in
+//! their name. A member's own document says `signs: true` (written by
+//! the member itself): from then on its unsigned writes are refused.
 
 use helios_vault::nodes::MEMBERS;
 use helios_vault::{Store, Vault};
@@ -216,7 +217,16 @@ pub fn record<S: Store>(
             "added_by": by,
             "added_at": crate::nodes::now_ms(),
         });
+        if vault_id == by {
+            // A node recording itself signs its writes
+            // (`crate::signed`): from now on its unsigned ones are
+            // refused everywhere.
+            doc["signs"] = json!(true);
+        }
         if let Some(held) = &held {
+            if held["signs"] == true {
+                doc["signs"] = json!(true);
+            }
             // The same member again: only what changed is news.
             doc["added_by"] = held["added_by"].clone();
             doc["added_at"] = held["added_at"].clone();

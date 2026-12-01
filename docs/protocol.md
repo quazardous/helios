@@ -1315,16 +1315,60 @@ keeps its original writer, and is taken only when:
   says it holds that write (the writer's counter at least the write's).
 
 A write refused is not marked seen, so it comes again once its writer's
-member document has. There is no signature per write: a live member can
-still relay, in another member's name, a write it made up within that
-member's counters it says it has seen. Signed writes would close this;
-they are not done yet.
+member document has. The exchange's answer lists the writes it refused
+(`refused`: `writer`, `seq`, `kind`, `key`, `code`, `reason`), with
+`code: relay` for these two rules.
+
+**Signed writes** (`helios_node_core::signed`). Each node signs every
+library write it makes, when it makes it, with its TLS key (the ECDSA
+P-256 key of the certificate the membership pins for it). A write
+carries its signature in `sig`: the ECDSA P-256 SHA-256 signature
+(ASN.1 DER) as lowercase hex, over the compact JSON array
+
+```text
+["helios-write/1", library id, writer, seq, kind, key, at, lc, content hash]
+```
+
+where `at` and `lc` are the write's time on its writer's hybrid logical
+clock (`lc` 0 when absent; both order the writes, so both are signed),
+and the content hash is the SHA-256, as lowercase hex, of the
+canonical JSON (object keys sorted, no whitespace) of
+`{"base": …, "members": …, "value": …}`, each null when the write has
+none. A write's other fields (`sig` itself) are not covered. A node that
+joins another library signs its writes again for that library.
+
+Each exchange message (the request and its answer) carries, beside
+`changes`, `certificates`: for each writer of a signed write in it, its
+certificate's DER as hex, the sender's own and the ones it holds of the
+writers it relays. A receiver takes a certificate only when its
+fingerprint is the one the membership pins for that writer, and keeps it
+to relay it in turn.
+
+Every write received, from the node exchanging or relayed, is checked:
+
+- a signed write of a member is taken only when its signature checks
+  against the certificate the membership pins for its writer (a member
+  document arriving in the same message pins once its own write checks
+  out);
+- a signed write of a node no membership pins (a library of pairings
+  only) is checked against the certificate given with it, if any;
+- **an unsigned write** comes from a node that predates signed writes.
+  It is taken only while its writer is not known to sign: once this node
+  has checked a signed write of that writer, or the writer's member
+  document says `signs: true` (each node writes it in its own member
+  document), its unsigned writes are refused.
+
+A write whose signature is missing (from a writer known to sign), bad,
+or with no certificate matching the pin is refused with `code:
+signature` and a plain reason, not applied and not marked seen: the
+writer's true write of that counter can still come. A live member can
+relay other members' writes but no longer make one up in their name.
 
 **Trust** is transitive through the library only: a member learned from
 another is trusted because the membership says so, and the membership
 comes only through the authenticated exchange (a paired node's token
 and pinned certificate, or a member's pinned certificate), bound as
-above. The privacy grant (`nodes.grant.set`) stays per
+above, its documents signed by the members that wrote them. The privacy grant (`nodes.grant.set`) stays per
 node: a member learned is granted nothing.
 
 **Removal.** `nodes.remove` of a member writes a removal in place of its
@@ -1514,7 +1558,7 @@ node imported. They travel on the object socket, as one more verb:
 
 | Verb | Header | Answer |
 |---|---|---|
-| `library.exchange` | `library_id`, `from` (the caller's vault id), `seen`, `acks`, `changes` | `library_id`, `vault_id`, `seen`, `acks`, `changes`, `more` |
+| `library.exchange` | `library_id`, `from` (the caller's vault id), `seen`, `acks`, `changes`, `certificates` | `library_id`, `vault_id`, `seen`, `acks`, `changes`, `certificates`, `more`, `refused` |
 
 **The documents** (`helios_node_core::shared`), one per kind and key:
 
@@ -1536,12 +1580,15 @@ whose table or namespace is node-local (`helios_vault::scope`).
 Each change carries its write: `writer` (a vault id), `seq` (that
 writer's counter, kept in the writer's vault), its time on the writer's
 hybrid logical clock, `at` (ms) and `lc` (the logical counter; a change
-without one reads as 0), and `base` (the `writer` and `seq` of the write
-it replaced on its node, `null` for a first write). A field's time is
-taken when it is edited, the others' when they are published; a node's
-clock moves past every time it receives, so a write made after seeing
-another is later. **The last writer wins**, by `(at, lc, writer)`, so a
-tie goes to the greater vault id on every node. The sets merge instead: a
+without one reads as 0), `base` (the `writer` and `seq` of the write
+it replaced on its node, `null` for a first write), and `sig`, its
+writer's signature over the library id, the stamp, the kind and key and
+the content's hash ("Signed writes" under the library's members;
+`certificates` beside `changes` carries the writers' certificates). A
+field's time is taken when it is edited, the others' when they are
+published; a node's clock moves past every time it receives, so a write
+made after seeing another is later. **The last writer wins**, by
+`(at, lc, writer)`, so a tie goes to the greater vault id on every node. The sets merge instead: a
 merge neither side held whole is written again as the merging node's. A remote write whose `base`
 is not the write held here, from another writer and with another value,
 was made without seeing it: a **conflict**, resolved by the same rule
@@ -1564,11 +1611,12 @@ rows above the last one published (`audit` in `shared/state`).
 
 ```text
 → {"op":"library.exchange","token":"…","library_id":"4be1…","from":"9a07…",
-   "seen":{"9a07…":12},"changes":[]}
+   "seen":{"9a07…":12},"changes":[],"certificates":{}}
 ← {"ok":true,"library_id":"4be1…","vault_id":"c3d2…","seen":{"c3d2…":40,"9a07…":12},
    "changes":[{"kind":"photo","key":"<64 hex>\tc3d2…","writer":"c3d2…","seq":38,"at":1764400000000,
      "value":{"image":"<64 hex>","name":"IMG_0042.CR3","node":"c3d2…","support":"uuid:9f1c…",
-              "path":"Photos/2026/IMG_0042.CR3","thumb":"<64 hex>",…}}],"more":false}
+              "path":"Photos/2026/IMG_0042.CR3","thumb":"<64 hex>",…},"sig":"3045…"}],
+   "certificates":{"c3d2…":"3082…"},"more":false,"refused":[]}
 ```
 
 The caller then sends its own changes above the answer's `seen`, until

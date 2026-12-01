@@ -29,7 +29,8 @@
 //!
 //! Each document carries its last write: `writer` (the vault id that
 //! wrote it), `seq` (that writer's change counter), `at` (ms) and `base`
-//! (the write it replaced on its node). A write wins when its `(at,
+//! (the write it replaced on its node), and `sig`, its writer's signature
+//! (`crate::signed`), checked on receipt. A write wins when its `(at,
 //! writer)` is the greater, so a tie goes to the greater vault id, the
 //! same on every node; a remote write that wins is journaled
 //! (`shared/journal`: who wrote it, when, and through which link it
@@ -86,6 +87,7 @@ use helios_vault::{Image, ImageId, Location, Presence, Store, Vault};
 use serde_json::{Map, Value, json};
 
 use crate::objects;
+use crate::signed::{self, Signer};
 
 /// The object socket's verb for an exchange.
 pub const EXCHANGE: &str = "library.exchange";
@@ -185,6 +187,7 @@ pub fn join<S: Store>(vault: &Vault<S>, library_id: &str) -> Result<Value, Strin
         return Err("no library id to join".into());
     }
     let own = own_vault(vault)?;
+    let signer = Signer::of(vault)?;
     vault.shared_transaction(|tx| {
         let mut state = state_of(tx)?;
         if state["library_id"] == library_id {
@@ -203,6 +206,14 @@ pub fn join<S: Store>(vault: &Vault<S>, library_id: &str) -> Result<Value, Strin
         state["library_id"] = json!(library_id);
         state["joined"] = json!(true);
         tx.set(STATE, STATE_KEY, Some(&state))?;
+        // This node's writes so far were signed for the library it
+        // minted: signed again for the one it joins.
+        for (doc, mut body) in tx.documents(DOCS)? {
+            if body["writer"] == own.as_str() {
+                signer.sign(library_id, &mut body)?;
+                tx.set(DOCS, &doc, Some(&body))?;
+            }
+        }
         Ok(json!({ "library_id": library_id, "joined": true }))
     })
 }
@@ -420,6 +431,7 @@ fn current<S: Store>(
 /// The vault's.
 pub fn publish<S: Store>(vault: &Vault<S>) -> Result<usize, String> {
     let own = own_vault(vault)?;
+    let signer = Signer::of(vault)?;
     // Read before the transaction, which holds the store.
     let library = vault
         .images()?
@@ -436,6 +448,7 @@ pub fn publish<S: Store>(vault: &Vault<S>) -> Result<usize, String> {
             let mut state = state_of(tx)?;
             let mut seq = state["seq"].as_u64().unwrap_or(0);
             let mut written = 0;
+            let library = state["library_id"].as_str().unwrap_or_default().to_string();
             let mut write = |tx: &mut SharedTx<'_, S>, kind: &str, key: &str, value: Value| {
                 seq += 1;
                 written += 1;
@@ -449,6 +462,7 @@ pub fn publish<S: Store>(vault: &Vault<S>) -> Result<usize, String> {
                 if kind == ALBUM {
                     body["members"] = album_members(held, &value, &own, seq);
                 }
+                signer.sign(&library, &mut body)?;
                 tx.set(DOCS, &doc, Some(&body))
             };
             for (doc, (kind, key, value)) in &now {
@@ -476,8 +490,8 @@ pub fn publish<S: Store>(vault: &Vault<S>) -> Result<usize, String> {
             tx.set(STATE, STATE_KEY, Some(&state))?;
             Ok(written)
         })
-        .and_then(|written| Ok(written + publish_fields(vault, &own)?))
-        .and_then(|written| Ok(written + publish_vfolders(vault, &own)?))
+        .and_then(|written| Ok(written + publish_fields(vault, &own, &signer)?))
+        .and_then(|written| Ok(written + publish_vfolders(vault, &own, &signer)?))
 }
 
 /// An album's members as a set ([`set`]), after this node, at `seq`,
@@ -512,7 +526,7 @@ fn field_value(value: &Value) -> Option<Value> {
 /// from the audit page by page: the number of documents written. A field
 /// whose value is its document's already (a remote write applied here)
 /// is not written again.
-fn publish_fields<S: Store>(vault: &Vault<S>, own: &str) -> Result<usize, String> {
+fn publish_fields<S: Store>(vault: &Vault<S>, own: &str, signer: &Signer) -> Result<usize, String> {
     let mut written = 0;
     loop {
         let after = vault
@@ -539,6 +553,7 @@ fn publish_fields<S: Store>(vault: &Vault<S>, own: &str) -> Result<usize, String
             }
             let mut seq = state["seq"].as_u64().unwrap_or(0);
             let mut written = 0;
+            let library = state["library_id"].as_str().unwrap_or_default().to_string();
             for (image, field) in &keys {
                 // The clock time of the edit, kept when it was made.
                 let edit_key = format!("{}\t{field}", image.hex());
@@ -576,11 +591,9 @@ fn publish_fields<S: Store>(vault: &Vault<S>, own: &str) -> Result<usize, String
                     Some(at) => at,
                     None => tx.tick_clock()?,
                 };
-                tx.set(
-                    DOCS,
-                    &doc,
-                    Some(&write_doc(FIELD, &key, value, own, seq, at, base)),
-                )?;
+                let mut body = write_doc(FIELD, &key, value, own, seq, at, base);
+                signer.sign(&library, &mut body)?;
+                tx.set(DOCS, &doc, Some(&body))?;
             }
             state["seq"] = json!(seq);
             state["seen"][own] = json!(seq);
@@ -718,7 +731,11 @@ fn docs_of<S: Store>(tx: &SharedTx<'_, S>, kind: &str) -> Result<BTreeMap<String
 /// time, `<vault id>:<local id>`): the number of documents written. A
 /// folder or link gone here is published deleted (a tombstone), so its
 /// removal travels.
-fn publish_vfolders<S: Store>(vault: &Vault<S>, own: &str) -> Result<usize, String> {
+fn publish_vfolders<S: Store>(
+    vault: &Vault<S>,
+    own: &str,
+    signer: &Signer,
+) -> Result<usize, String> {
     vault.shared_transaction(|tx| {
         let tree = Tree::new(tx.vfolders()?);
         let links: BTreeSet<(FolderId, ImageId)> = tx.vfolder_links()?.into_iter().collect();
@@ -792,6 +809,7 @@ fn publish_vfolders<S: Store>(vault: &Vault<S>, own: &str) -> Result<usize, Stri
         }
         let mut state = state_of(tx)?;
         let mut seq = state["seq"].as_u64().unwrap_or(0);
+        let library = state["library_id"].as_str().unwrap_or_default().to_string();
         for (kind, key, value) in &writes {
             seq += 1;
             let held = if *kind == VFOLDER {
@@ -803,11 +821,9 @@ fn publish_vfolders<S: Store>(vault: &Vault<S>, own: &str) -> Result<usize, Stri
                 .and_then(Stamp::of)
                 .map_or(Value::Null, |s| s.as_base());
             let at = tx.tick_clock()?;
-            tx.set(
-                DOCS,
-                &doc_key(kind, key),
-                Some(&write_doc(kind, key, value.clone(), own, seq, at, base)),
-            )?;
+            let mut body = write_doc(kind, key, value.clone(), own, seq, at, base);
+            signer.sign(&library, &mut body)?;
+            tx.set(DOCS, &doc_key(kind, key), Some(&body))?;
         }
         state["seq"] = json!(seq);
         state["seen"][own] = json!(seq);
@@ -991,11 +1007,17 @@ fn settle_vfolders<S: Store>(
 }
 
 /// The documents above what `seen` says of their writers, in
-/// `(writer, seq)` order, at most one batch: and whether more are left.
+/// `(writer, seq)` order, at most one batch: and whether more are left,
+/// and the certificates of the batch's signed writers this node holds
+/// (`certificates`, by vault id).
 fn changes_since<S: Store>(
     vault: &Vault<S>,
     seen: &BTreeMap<String, u64>,
-) -> Result<(Vec<Value>, bool), String> {
+) -> Result<(Vec<Value>, bool, Value), String> {
+    let own = own_vault(vault)?;
+    let held = state(vault)?["certs"].clone();
+    let mut own_cert = None;
+    let mut certificates = json!({});
     let mut docs: Vec<Value> = vault
         .shared_documents(DOCS)?
         .into_iter()
@@ -1014,14 +1036,31 @@ fn changes_since<S: Store>(
     let mut batch = Vec::new();
     let mut bytes = 0;
     for doc in docs {
-        let size = doc.to_string().len();
+        let writer = doc["writer"].as_str().unwrap_or_default();
+        // A signed write travels with its writer's certificate, once.
+        let cert = if doc["sig"].is_string() && certificates[writer].is_null() {
+            if writer == own {
+                if own_cert.is_none() {
+                    own_cert = Some(signed::hex(&crate::tls::certificate(vault)?.der));
+                }
+                own_cert.clone()
+            } else {
+                held[writer].as_str().map(str::to_string)
+            }
+        } else {
+            None
+        };
+        let size = doc.to_string().len() + cert.as_ref().map_or(0, |c| c.len() + writer.len());
         if !batch.is_empty() && bytes + size > BATCH {
-            return Ok((batch, true));
+            return Ok((batch, true, certificates));
         }
         bytes += size;
+        if let Some(cert) = cert {
+            certificates[writer] = json!(cert);
+        }
         batch.push(doc);
     }
-    Ok((batch, false))
+    Ok((batch, false, certificates))
 }
 
 /// A side effect of an applied document that needs the image tables.
@@ -1077,20 +1116,151 @@ fn current_members<S: Store>(
     Ok(members)
 }
 
-/// Applies `changes` from node `from`, come through `via`: the number
-/// of documents that won here.
+/// What decides whether a write's signature is taken
+/// (`crate::signed`): the certificate pinned for each member, the
+/// writers known to sign, and the certificates at hand.
+struct Trust {
+    library: String,
+    /// The fingerprint the membership pins, by vault id.
+    pins: BTreeMap<String, String>,
+    /// The writers known to sign their writes: their member document
+    /// says so (`signs`), or this node checked a signed write of theirs.
+    signers: BTreeSet<String>,
+    /// The certificates the exchange message carries, by vault id.
+    given: Value,
+    /// The certificates this node holds, by vault id (`shared/state`,
+    /// `certs`).
+    held: Value,
+}
+
+impl Trust {
+    fn new<S: Store>(
+        tx: &SharedTx<'_, S>,
+        state: &Value,
+        changes: &[Value],
+        given: &Value,
+    ) -> Result<Self, String> {
+        let mut trust = Self {
+            library: state["library_id"].as_str().unwrap_or_default().to_string(),
+            pins: BTreeMap::new(),
+            signers: state["signers"]
+                .as_object()
+                .map(|o| o.keys().cloned().collect())
+                .unwrap_or_default(),
+            given: given.clone(),
+            held: state["certs"].clone(),
+        };
+        for (id, doc) in tx.documents(MEMBERS)? {
+            trust.learn(&id, &doc);
+        }
+        // A member first heard of in this message is pinned once its
+        // document's write checks out (written by a member pinned
+        // already, or by the member itself), so a write of its in the
+        // same message is checked too.
+        loop {
+            let mut grew = false;
+            for change in changes {
+                if change["kind"] == MEMBER
+                    && let Some(key) = change["key"].as_str()
+                    && !trust.pins.contains_key(key)
+                    && change["writer"]
+                        .as_str()
+                        .is_some_and(|w| w == key || trust.pins.contains_key(w))
+                    && trust.check(change).is_ok()
+                {
+                    grew |= trust.learn(key, &change["value"]);
+                }
+            }
+            if !grew {
+                return Ok(trust);
+            }
+        }
+    }
+
+    /// Takes in member `id`'s document: its pin, and whether it signs.
+    fn learn(&mut self, id: &str, doc: &Value) -> bool {
+        let fingerprint = doc["fingerprint"].as_str().unwrap_or_default();
+        if crate::members::is_removal(doc) || fingerprint.len() != 64 {
+            return false;
+        }
+        if doc["signs"] == true {
+            self.signers.insert(id.to_string());
+        }
+        self.pins
+            .insert(id.to_string(), fingerprint.to_string())
+            .is_none()
+    }
+
+    /// Whether `change`'s signature is taken: the certificate it was
+    /// checked against, when the membership pins one. The reason when
+    /// it is not, for a refusal with `code: signature`.
+    fn check(&self, change: &Value) -> Result<Option<String>, String> {
+        let writer = change["writer"].as_str().unwrap_or_default();
+        let seq = change["seq"].as_u64().unwrap_or(0);
+        if !change["sig"].is_string() {
+            // A node that predates signed writes: taken until its writer
+            // is known to sign.
+            if self.signers.contains(writer) {
+                return Err(format!(
+                    "write {seq} of {writer} is not signed, and {writer} signs its writes"
+                ));
+            }
+            return Ok(None);
+        }
+        let certs = [&self.given[writer], &self.held[writer]];
+        let Some(pin) = self.pins.get(writer) else {
+            // No membership pins it (a library of pairings only): the
+            // certificate given still shows a write changed on its way.
+            if let Some(der) = certs
+                .iter()
+                .find_map(|c| c.as_str().and_then(signed::unhex))
+            {
+                signed::verify(&self.library, change, &der)?;
+            }
+            return Ok(None);
+        };
+        let Some((hex, der)) = certs.iter().find_map(|c| {
+            let hex = c.as_str()?;
+            let der = signed::unhex(hex)?;
+            (crate::tls::fingerprint(&der) == *pin).then(|| (hex.to_string(), der))
+        }) else {
+            return Err(format!(
+                "write {seq} of {writer} came with no certificate of {writer} matching the one \
+                 the membership pins ({pin})"
+            ));
+        };
+        signed::verify(&self.library, change, &der)?;
+        Ok(Some(hex))
+    }
+}
+
+/// A write refused in an exchange: its writer, seq, code and reason.
+fn refusal(change: &Value, code: &str, reason: String) -> Value {
+    json!({
+        "writer": change["writer"], "seq": change["seq"], "kind": change["kind"],
+        "key": change["key"], "code": code, "reason": reason,
+    })
+}
+
+/// Applies `changes` from node `from`, come through `via`, with the
+/// certificates of their writers the message carries: the number of
+/// documents that won here, and the writes refused.
 fn apply<S: Store>(
     vault: &Vault<S>,
     changes: &[Value],
+    certificates: &Value,
     via: &str,
     from: &Sender<'_>,
-) -> Result<usize, String> {
+) -> Result<(usize, Vec<Value>), String> {
     let own = own_vault(vault)?;
+    let signer = Signer::of(vault)?;
     let mut after = Vec::new();
+    let mut refused = Vec::new();
     let won = vault.shared_transaction(|tx| {
         let mut state = state_of(tx)?;
         let retired = retired_of(&state);
         let mut won = 0;
+        let mut trust = Trust::new(tx, &state, changes, certificates)?;
         let members = current_members(tx, changes)?;
         for change in changes {
             let (Some(kind), Some(key), Some(writer), Some(seq)) = (
@@ -1119,7 +1289,30 @@ fn apply<S: Store>(
                 // Not marked seen: a write refused for a member not heard
                 // of yet comes again once its document has.
                 log::info!(target: "helios::node", "a write refused from {via}: {why}");
+                refused.push(refusal(change, "relay", why));
                 continue;
+            }
+            // A write is its writer's own: signed with the key of the
+            // certificate the membership pins (`crate::signed`).
+            match trust.check(change) {
+                Err(why) => {
+                    // Not marked seen either: the writer's true write of
+                    // that seq may still come.
+                    log::warn!(target: "helios::node", "a write refused from {via}: {why}");
+                    refused.push(refusal(change, signed::CODE, why));
+                    continue;
+                }
+                Ok(Some(cert)) => {
+                    // Known to sign from now on, in this message too.
+                    trust.signers.insert(writer.to_string());
+                    if state["certs"][writer] != cert.as_str() {
+                        state["certs"][writer] = json!(cert);
+                    }
+                    if state["signers"][writer] != true {
+                        state["signers"][writer] = json!(true);
+                    }
+                }
+                Ok(None) => {}
             }
             raise(&mut state["seen"], writer, seq);
             // A node removed from the library writes nothing in it any
@@ -1191,6 +1384,7 @@ fn apply<S: Store>(
                     if !members.is_null() {
                         stored["members"] = members;
                     }
+                    signer.sign(&trust.library, &mut stored)?;
                 }
             } else if let Some(old) = &old {
                 if concurrent(change, old) {
@@ -1247,7 +1441,7 @@ fn apply<S: Store>(
     }
     held_fields(vault, &photos)?;
     settle_vfolders(vault, &folders, &links, &photos)?;
-    Ok(won)
+    Ok((won, refused))
 }
 
 /// For a document that merges, a set field or an album, what the held
@@ -1617,10 +1811,12 @@ pub(crate) fn answer<S: Store>(
         vault_id: from,
         seen: seen_of(&header["seen"]),
     };
-    apply(vault, &changes, &via, &peer).map_err(vaulted)?;
+    let (_, refused) =
+        apply(vault, &changes, &header["certificates"], &via, &peer).map_err(vaulted)?;
     publish(vault).map_err(vaulted)?;
     acknowledged(vault, from, &header["seen"], &header["acks"]).map_err(vaulted)?;
-    let (changes, more) = changes_since(vault, &seen_of(&header["seen"])).map_err(vaulted)?;
+    let (changes, more, certificates) =
+        changes_since(vault, &seen_of(&header["seen"])).map_err(vaulted)?;
     let state = state(vault).map_err(vaulted)?;
     let answer = json!({
         "ok": true,
@@ -1629,7 +1825,9 @@ pub(crate) fn answer<S: Store>(
         "seen": state["seen"],
         "acks": acks_of(&state),
         "changes": changes,
+        "certificates": certificates,
         "more": more,
+        "refused": refused,
     });
     collect(vault).map_err(vaulted)?;
     Ok(answer)
@@ -1824,6 +2022,8 @@ pub struct Synced {
     pub sent: usize,
     /// Thumbnails fetched.
     pub thumbs: usize,
+    /// Writes received and refused (a relay or a signature refused).
+    pub refused: usize,
 }
 
 /// Exchanges the library documents with the known node `remote`, then
@@ -1908,14 +2108,15 @@ fn rounds<S: Store>(
     let mut theirs: Option<BTreeMap<String, u64>> = None;
     let mut remote_vault = String::new();
     for _ in 0..ROUNDS {
-        let (outgoing, out_more) = match &theirs {
+        let (outgoing, out_more, certificates) = match &theirs {
             Some(seen) => changes_since(vault, seen)?,
-            None => (Vec::new(), true),
+            None => (Vec::new(), true, json!({})),
         };
         let held = state(vault)?;
         let header = json!({
             "op": EXCHANGE, "library_id": library, "from": own,
             "seen": held["seen"], "acks": acks_of(&held), "changes": outgoing,
+            "certificates": certificates,
         });
         let answer = send(&header)?;
         if answer["library_id"] != json!(library) {
@@ -1938,7 +2139,9 @@ fn rounds<S: Store>(
             vault_id: &remote_vault,
             seen: seen_of(&answer["seen"]),
         };
-        synced.received += apply(vault, &changes, via, &peer)?;
+        let (won, refused) = apply(vault, &changes, &answer["certificates"], via, &peer)?;
+        synced.received += won;
+        synced.refused += refused.len();
         acknowledged(vault, &remote_vault, &answer["seen"], &answer["acks"])?;
         theirs = Some(seen_of(&answer["seen"]));
         let in_more = answer["more"] == json!(true);

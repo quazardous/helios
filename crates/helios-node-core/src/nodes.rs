@@ -325,6 +325,7 @@ pub fn run<S: Store>(vault: &Vault<S>, id: &str, params: &Value) -> Result<Value
                 "received": synced.received,
                 "sent": synced.sent,
                 "thumbs": synced.thumbs,
+                "refused": synced.refused,
             }))
         }
         GOODBYE => {
