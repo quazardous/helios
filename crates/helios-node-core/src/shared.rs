@@ -1962,6 +1962,36 @@ fn mirror<S: Store>(
     }
 }
 
+/// The wall clock, in seconds (an audit row's time).
+pub(crate) fn now_secs() -> u64 {
+    now_ms() / 1000
+}
+
+/// Writes `value` into the namespace a document of `kind` mirrors, as
+/// this node's own: the next publish sees it changed and writes it, with
+/// a fresh stamp, so it replicates (`crate::conflicts`, keeping a
+/// conflict's other side). An album's or a stack's members are kept as
+/// they are: only the rest of the value is written back.
+pub(crate) fn write_back<S: Store>(
+    vault: &Vault<S>,
+    kind: &str,
+    key: &str,
+    value: &Value,
+) -> Result<(), String> {
+    let own = own_vault(vault)?;
+    let mut after = Vec::new();
+    vault.shared_transaction(|tx| {
+        let mut value = value.clone();
+        if let Some(list) = member_list(kind)
+            && value.is_object()
+            && let Some(held) = tx.document(DOCS, &doc_key(kind, key))?
+        {
+            value[list] = held["value"][list].clone();
+        }
+        mirror(tx, kind, key, &value, &own, now_ms(), &mut after)
+    })
+}
+
 /// A remote node's photo record made a photo of this Library: its id.
 fn remote_photo<S: Store>(
     vault: &Vault<S>,

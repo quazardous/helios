@@ -145,8 +145,25 @@ replicate, both library-wide (`helios_vault::scope`):
 Left: in a library of no membership, a node no node has heard of yet
 is not waited for; supports, rules, albums, stacks and folders are
 stamped at publish, not at edit; the conflicts and the journal still
-grow; two stacks grown apart onto one photo both hold it. Next slice:
-the conflicts in the Decisions panel.
+grow; two stacks grown apart onto one photo both hold it.
+
+**Conflicts as decisions (2026-12-01).** No popup: each conflict kept
+in `shared/conflicts` is a decision (`helios_node_core::conflicts`,
+`nodes.conflicts`), "Rating: 5 on the PC, 2 on the NAS: keep which?".
+It names the field (a photo's field, or the album, stack, support, rule
+or node placement), the two values with the node that wrote each and
+when, and the winner the rule chose, which is the default. Accepting
+keeps the winner and forgets the conflict. Choosing the other side
+writes its value again as a new write of this node (a field through the
+catalogue, stamped at the edit; the others into the namespace they
+mirror, an album's or a stack's members left as they are), published at
+once: it replicates, and as it was made after seeing the winner, it
+settles the conflict on every node that kept it. Similar decisions
+group by field (`field:rating`) or by kind, and a group is accepted in
+one go ("keep the latest for all rating conflicts"). A conflict of a
+kind that is no person's choice (a photo record, a copy, a member) only
+keeps its winner. Left: the Decisions panel's view of them in the
+desktop.
 The inventory describes the code on `next` as of that date.
 
 ROADMAP 2.3 took git's *model* for the library (2026-10-10): content

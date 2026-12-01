@@ -17,6 +17,9 @@
 //! - a version of a photo's edit made on one node, a stack built on
 //!   another and its top changed on a third converge on all three;
 //!   concurrent adds to a stack both survive;
+//! - a conflict shows as a decision on the node that saw both sides; keeping
+//!   its other side writes it again and replicates, and a batch accept
+//!   clears every conflict of its group;
 //! - losing a node loses none of it;
 //! - a folder id the vault hands out again after a delete is a new
 //!   folder, never the deleted one under its old key;
@@ -30,6 +33,7 @@ use std::path::PathBuf;
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::Duration;
 
+use helios_node_core::conflicts::{self, Keep};
 use helios_node_core::{nodes, shared};
 use helios_vault::fields::Command;
 use helios_vault::shared::DOCS;
@@ -671,4 +675,110 @@ fn concurrent_stack_adds_both_survive_and_a_lost_node_loses_nothing() {
     b.vault.ungroup_stacks(&ids[..1]).unwrap();
     mesh(&[&b, &c]);
     assert!(c.vault.stacks().unwrap().is_empty());
+}
+
+/// Two nodes rate the photos apart: `a` then `b`, each photo a conflict.
+fn rated_apart(a: &Node, b: &Node, ids: &[ImageId]) {
+    a.mark(
+        &ids.iter()
+            .map(|id| Command::set(*id, "rating", json!(2)))
+            .collect::<Vec<_>>(),
+    );
+    b.mark(
+        &ids.iter()
+            .map(|id| Command::set(*id, "rating", json!(5)))
+            .collect::<Vec<_>>(),
+    );
+    a.sync(b);
+    b.sync(a);
+}
+
+#[test]
+fn a_conflict_is_a_decision_on_both_nodes_and_keeping_the_other_side_replicates() {
+    let a = Node::new(None);
+    let b = Node::new(Some(&a.library()));
+    let id = a.imports(&[("one.jpg", b"a photo")])[0];
+    a.sync(&b);
+    rated_apart(&a, &b, &[id]);
+    // The later write wins everywhere. A, which saw both writes, shows
+    // the decision. B's write reached A first and superseded A's there,
+    // so B never received A's: a conflict is kept only where both sides
+    // met (shared/conflicts does not travel yet).
+    for node in [&a, &b] {
+        assert_eq!(node.field(id, "rating"), json!(5));
+    }
+    for node in [&a] {
+        let waiting = conflicts::decisions(&node.vault).unwrap();
+        assert_eq!(waiting.len(), 1, "{waiting:#?}");
+        let d = &waiting[0];
+        assert_eq!(d["field"], "rating");
+        assert_eq!(d["photo"], id.hex());
+        assert_eq!(d["group"], "field:rating");
+        assert_eq!(d["winner"]["value"], json!(5));
+        assert_eq!(d["winner"]["node"], b.vault_id());
+        assert_eq!(d["other"]["value"], json!(2));
+        assert_eq!(d["other"]["node"], a.vault_id());
+        assert_eq!(d["default"], "winner");
+        assert!(d["winner"]["at"].as_u64().unwrap() >= d["other"]["at"].as_u64().unwrap());
+    }
+    // On A, the person keeps the other side: 2 is written again.
+    let decision = conflicts::decisions(&a.vault).unwrap()[0]["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    conflicts::resolve(&a.vault, &decision, Keep::Other).unwrap();
+    assert_eq!(a.field(id, "rating"), json!(2));
+    assert!(conflicts::decisions(&a.vault).unwrap().is_empty());
+    std::thread::sleep(Duration::from_millis(3));
+    a.sync(&b);
+    b.sync(&a);
+    for node in [&a, &b] {
+        assert_eq!(node.field(id, "rating"), json!(2), "the choice replicates");
+        assert!(
+            conflicts::decisions(&node.vault).unwrap().is_empty(),
+            "settled on both: {:#?}",
+            conflicts::decisions(&node.vault).unwrap()
+        );
+    }
+    // Through the node's commands as well: nothing waits.
+    let listed = nodes::run(&b.vault, conflicts::LIST, &json!({})).unwrap();
+    assert_eq!(listed["decisions"], json!([]));
+}
+
+#[test]
+fn a_batch_accept_clears_every_conflict_of_its_group() {
+    let a = Node::new(None);
+    let b = Node::new(Some(&a.library()));
+    let ids = a.imports(&[
+        ("one.jpg", b"first photo"),
+        ("two.jpg", b"second photo"),
+        ("three.jpg", b"third photo"),
+    ]);
+    a.sync(&b);
+    rated_apart(&a, &b, &ids);
+    // And one conflict of another group: a pick.
+    a.mark(&[Command::set(ids[0], "picked", json!(true))]);
+    b.mark(&[Command::set(ids[0], "picked", json!(false))]);
+    a.sync(&b);
+    let waiting = conflicts::decisions(&a.vault).unwrap();
+    assert_eq!(waiting.len(), 4, "{waiting:#?}");
+    let accepted = nodes::run(
+        &a.vault,
+        conflicts::ACCEPT_GROUP,
+        &json!({ "group": "field:rating" }),
+    )
+    .unwrap();
+    assert_eq!(accepted["accepted"], 3);
+    let left = conflicts::decisions(&a.vault).unwrap();
+    assert_eq!(left.len(), 1, "{left:#?}");
+    assert_eq!(left[0]["group"], "field:picked");
+    // The winners stay: the latest rating on every photo.
+    for id in &ids {
+        assert_eq!(a.field(*id, "rating"), json!(5));
+    }
+    // Keeping the winner of the last one forgets it.
+    let id = left[0]["id"].as_str().unwrap();
+    nodes::run(&a.vault, conflicts::RESOLVE, &json!({ "id": id })).unwrap();
+    assert!(conflicts::decisions(&a.vault).unwrap().is_empty());
+    assert!(conflicts::resolve(&a.vault, id, Keep::Winner).is_err());
 }
