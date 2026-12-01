@@ -1034,6 +1034,52 @@ itself or a folder it holds), each one undo step. The tree is read
 again after an undo or a redo (with the albums, on `library.changed`).
 `library.explorer` (`mode`) switches the mode, for agents and scenarios.
 
+## 8. The Library as a file commander
+
+Decided by the owner (2026-12-01). The Library works like a file
+commander: the workbench suggests a layout and the user remodels it
+freely. It has three parts: a multi-mode exploration tree, the filters
+(their own panel, linked to the tree), and the current photo's details.
+Slice 1 of 3 (slice 2: the filters linked to the tree over the bus;
+slice 3: a list mode and the Compare template):
+
+- **Explore** (`helios.library.explore`, start side): the explorer's
+  mode switch (egui-pop's selectable buttons, wrapped onto as many
+  lines as the width needs; its segmented control once that wraps in a
+  side panel) above the
+  mode's tree. In Folders, the tree hangs under the root, `/` (every
+  photo; a click drops the folder scope), with a **Home** shortcut first
+  when the tree mirrors the user's home folder; a folder's tip is its
+  path from the root (`/home/david/Images`). A click on a virtual folder,
+  the root or a date runs `library.browse` (`vfolder`, `date`,
+  `gallery`), so a click and an agent scope the grid the same way, on
+  the bus; the other modes' clicks already ran their commands
+  (`library.folder`, `library.collection`, `library.keyword`,
+  `library.importSession`).
+- **Photo details** (`helios.library.details`, end side): the Metadata
+  section's content, without its fold: the current photo's capture
+  details, then the selection's marks, fields, keywords and versions
+  ("No image under the cursor" without one).
+- **Filters** (`helios.filters`) keep the search, the restrictions and
+  the facets; the sources and the marks left them for the two panels.
+- **The Commander template** (the place's arrangement, still named
+  `Library` for the frames and saved places that name it): Explore above
+  the Filters on the start side, the grid alone in the centre, the
+  Photo details with the Stacks as a tab beside them on the end side.
+- **Saved layouts: no migration, the template and a fallback.** Both
+  panels are declared closed: the Commander template opens them, and a
+  layout made from the panels' areas (the darkroom's, a new profile's)
+  leaves them out, as before. A library layout the user saved before
+  them is the user's and stays as it is, the two panels closed (Window >
+  Panels opens them, `helios.library.explore.focus`); while Explore is
+  closed the Filters draw the sources, and while the Photo details are
+  closed they draw the marks, so nothing goes out of reach. Opened, each
+  takes its part out of the Filters. The user's moves are kept with the
+  place, as any layout's.
+- The Library window and the Library views opened as panel instances
+  draw their own gallery, its sources and marks in its column, as
+  before.
+
 ## Sources
 
 - darktable sources (the fork): `src/common/collection.h`,

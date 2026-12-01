@@ -93,6 +93,30 @@ command-helios-filters-float =
 command-helios-filters-moveTo =
     .title = Déplacer Filtres vers une zone (`area`)
 
+command-helios-library-details-detach =
+    .title = Déplacer Détails de la photo dans une nouvelle fenêtre
+
+command-helios-library-details-dock =
+    .title = Remettre Détails de la photo dans sa zone
+
+command-helios-library-details-float =
+    .title = Faire flotter Détails de la photo au-dessus de l’interface (`pos` : [x, y])
+
+command-helios-library-details-moveTo =
+    .title = Déplacer Détails de la photo vers une zone (`area`)
+
+command-helios-library-explore-detach =
+    .title = Déplacer Explorer dans une nouvelle fenêtre
+
+command-helios-library-explore-dock =
+    .title = Remettre Explorer dans sa zone
+
+command-helios-library-explore-float =
+    .title = Faire flotter Explorer au-dessus de l’interface (`pos` : [x, y])
+
+command-helios-library-explore-moveTo =
+    .title = Déplacer Explorer vers une zone (`area`)
+
 command-helios-graph-detach =
     .title = Déplacer Graphe dans une nouvelle fenêtre
 
@@ -789,6 +813,9 @@ command-compare-active =
 
 command-library-compare =
     .title = Comparer des photos côte à côte (`images` : identifiants, sinon la sélection ; de deux à quatre)
+
+command-library-browse =
+    .title = Limiter une vue de la bibliothèque à un dossier virtuel (`vfolder` : son chemin depuis la racine ; null : toutes les photos) ou à une date de prise de vue (`date` : 2024, 2024-05 ou 2024-05-17 ; null : toutes les dates), comme un clic dans le panneau Explorer (`gallery` : la vue, celle en vigueur sinon). Sans eux, dit la portée
 
 command-library-explorer =
     .title = Montrer un mode dans l’explorateur de la bibliothèque, le panneau de gauche (`mode` : folders, physical, albums, keywords, dates ou imports). Sans `mode`, dit celui qui est montré

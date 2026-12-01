@@ -1815,6 +1815,8 @@ impl Shell {
             ("helios.filmstrip", 1),
             ("helios.compare", 2),
             (crate::library::FILTERS_PANEL, 3),
+            (crate::library::EXPLORE_PANEL, 4),
+            (crate::library::DETAILS_PANEL, 5),
         ] {
             if has(&shell, panel) {
                 let library = shell.focus.library.clone();
@@ -1832,7 +1834,8 @@ impl Shell {
                             .borrow_mut()
                             .draw(ui, app, drawn, &mut library, &compared);
                     }
-                    if (view == 0 || view == 3) && library_focus::in_main_window(&window, ui.ctx())
+                    if matches!(view, 0 | 3 | 4 | 5)
+                        && library_focus::in_main_window(&window, ui.ctx())
                     {
                         return library_focus::elsewhere_ui(ui);
                     }
@@ -1846,7 +1849,15 @@ impl Shell {
                             // layout, as the other views' are.
                             views.borrow_mut().keep_main(app, drawn, &mut library);
                         }
-                        3 => library.show(ui, &crate::library::GalleryOptions::FILTERS_PANEL),
+                        3 => {
+                            let options = crate::library::GalleryOptions::filters_panel(
+                                crate::workbench::is_open(app, crate::library::EXPLORE_PANEL),
+                                crate::workbench::is_open(app, crate::library::DETAILS_PANEL),
+                            );
+                            library.show(ui, &options);
+                        }
+                        4 => library.explore(ui),
+                        5 => library.details(ui),
                         1 => library.filmstrip(ui),
                         _ if drawn.is_instance() => {
                             let mut compares = compares.borrow_mut();
@@ -3768,6 +3779,21 @@ impl Shell {
                 crate::library::explorer::mode_of(a)?;
                 Ok(Action::LibraryView(
                     crate::library::explorer::EXPLORER_COMMAND,
+                    a.clone(),
+                ))
+            }),
+        );
+        add(
+            CommandSpec::new(
+                crate::library::BROWSE_COMMAND,
+                "Scope a Library view to a virtual folder (`vfolder`: its path from the root; null: every photo) or a capture date (`date`: 2024, 2024-05 or 2024-05-17; null: every date), as a click in the Explore panel does (`gallery`: the view, the one in force without). Without them, says the scope",
+                "Library",
+            ),
+            Box::new(|a, _| {
+                // Arguments of the wrong kind refused at once, not at the frame.
+                crate::library::explorer::browse_args(a)?;
+                Ok(Action::LibraryView(
+                    crate::library::BROWSE_COMMAND,
                     a.clone(),
                 ))
             }),
@@ -8129,6 +8155,8 @@ impl Shell {
                     crate::library_views::selection_command(app, &mut self.library_mut(), &args)
                 } else if command == crate::library::explorer::EXPLORER_COMMAND {
                     crate::library::explorer::explorer_command(&mut self.library_mut(), &args)
+                } else if command == crate::library::BROWSE_COMMAND {
+                    crate::library::explorer::browse_command(&mut self.library_mut(), &args)
                 } else {
                     crate::library_views::close_command(app, &args)
                 };

@@ -95,6 +95,73 @@ pub fn explorer_command(
     }))
 }
 
+/// The command scoping a gallery to a virtual folder (`vfolder`: its
+/// path from the root, null: the root, every photo) or a capture date
+/// (`date`: a year, a month or a day, `2024-05`; null: every date), as a
+/// click in the Explore panel does: the explorer's clicks go through it,
+/// on the bus. `gallery` names the gallery (the one in force without).
+/// Without `vfolder` or `date`, says the scope.
+pub const BROWSE_COMMAND: &str = "library.browse";
+
+/// Runs [`BROWSE_COMMAND`] on `library`: answers the gallery's virtual
+/// folder and date after the change.
+///
+/// # Errors
+/// `vfolder`, `date` or `gallery` is neither a string nor null, or
+/// `gallery` names a gallery not made.
+pub fn browse_command(
+    library: &mut super::Library,
+    args: &serde_json::Value,
+) -> Result<serde_json::Value, String> {
+    let (vfolder, date) = browse_args(args)?;
+    let gallery = match args.get("gallery").filter(|v| !v.is_null()) {
+        Some(serde_json::Value::String(g)) if library.has_gallery(g) => g.clone(),
+        Some(other) => return Err(format!("`gallery`: {other} is no gallery shown")),
+        None => library.gallery_id().to_string(),
+    };
+    library.with_gallery(&gallery, |l| {
+        let changed = vfolder.is_some() || date.is_some();
+        if let Some(path) = vfolder {
+            l.set_vfolder(path.as_deref());
+        }
+        if let Some(key) = date {
+            l.set_date(key.as_deref());
+        }
+        if changed {
+            l.record_filter();
+        }
+        Ok(serde_json::json!({
+            "gallery": gallery,
+            "vfolder": l.vfolder(),
+            "date": l.date(),
+        }))
+    })
+}
+
+/// What [`BROWSE_COMMAND`]'s arguments ask: for `vfolder` and `date`,
+/// none when not given, `Some(None)` for null (the scope goes).
+///
+/// # Errors
+/// One is neither a string nor null.
+pub fn browse_args(args: &serde_json::Value) -> Result<BrowseArgs, String> {
+    let one = |key: &str| -> Result<Option<Option<String>>, String> {
+        match args.get(key) {
+            None => Ok(None),
+            Some(serde_json::Value::Null) => Ok(Some(None)),
+            Some(serde_json::Value::String(v)) => {
+                let v = v.trim_matches('/');
+                Ok(Some((!v.is_empty()).then(|| v.to_string())))
+            }
+            Some(other) => Err(format!("`{key}`: {other} is neither a string nor null")),
+        }
+    };
+    Ok((one("vfolder")?, one("date")?))
+}
+
+/// [`browse_args`]'s answer: the `vfolder` and `date` asked, each none
+/// when not given and `Some(None)` to drop it.
+pub type BrowseArgs = (Option<Option<String>>, Option<Option<String>>);
+
 /// The mode [`EXPLORER_COMMAND`]'s `mode` names, none when it is not
 /// given.
 ///
@@ -548,5 +615,22 @@ mod tests {
             serde_json::to_value(Explorer::Dates).unwrap(),
             serde_json::json!("dates")
         );
+    }
+
+    #[test]
+    fn browse_takes_a_path_or_null_and_refuses_another_kind() {
+        let args = serde_json::json!({ "vfolder": "/Japan/2019/", "date": null });
+        assert_eq!(
+            browse_args(&args).unwrap(),
+            (Some(Some("Japan/2019".to_string())), Some(None)),
+            "the explorer's absolute path is the key's"
+        );
+        assert_eq!(
+            browse_args(&serde_json::json!({ "vfolder": "/" })).unwrap(),
+            (Some(None), None),
+            "the root: every photo"
+        );
+        assert_eq!(browse_args(&serde_json::json!({})).unwrap(), (None, None));
+        assert!(browse_args(&serde_json::json!({ "date": 2024 })).is_err());
     }
 }

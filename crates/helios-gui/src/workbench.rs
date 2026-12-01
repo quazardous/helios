@@ -35,8 +35,9 @@ pub const PANELS: PluginId = PluginId::from_static("helios.workbench");
 /// other panel closed (small screens, culling).
 pub const IMAGE_FIRST: &str = "Image";
 
-/// The library's arrangement: the vault's grid in the centre, the stacks
-/// and duplicates beside it, every other panel closed.
+/// The library's arrangement, the Commander ([`library`]): Explore and
+/// the Filters on the start side, the vault's grid in the centre, the
+/// Details and the Stacks on the end side, every other panel closed.
 pub const LIBRARY: &str = helios_template::contexts::LIBRARY_ARRANGEMENT;
 
 /// The comparison's arrangement: the photos side by side in the centre,
@@ -281,17 +282,57 @@ pub fn split_filters(layout: &mut Layout) -> bool {
     false
 }
 
-/// The library layout of these panels (see [`LIBRARY`]).
+/// The library layout of these panels (see [`LIBRARY`]), the
+/// **Commander**: the Library as a file commander. Explore on the start
+/// side (its tree) with the Filters under it, both in view; the grid
+/// (`helios.vault`) the whole centre; the current photo's Details on the
+/// end side, the Stacks a tab beside them. Each panel then resizes,
+/// moves, docks, floats and closes as any other, and the layout the user
+/// makes is kept with the place, as every place's.
 pub fn library(specs: &[PanelSpec]) -> Layout {
-    only(
-        specs,
-        &[
-            (Area::StartSide, "helios.filters"),
-            (Area::Center, "helios.vault"),
-            (Area::EndSide, "helios.stacks"),
+    let id = |s: &str| PanelId::new(s).expect("Helios's panel ids are valid");
+    let shown = [
+        crate::library::EXPLORE_PANEL,
+        crate::library::FILTERS_PANEL,
+        crate::library::RESULTS_PANEL,
+        crate::library::DETAILS_PANEL,
+        crate::stack_review::PANEL,
+    ];
+    Layout {
+        areas: vec![
+            (
+                Area::StartSide,
+                Node::Split {
+                    vertical: true,
+                    ratio: EXPLORE_SHARE,
+                    a: Box::new(Node::tab(id(crate::library::EXPLORE_PANEL))),
+                    b: Box::new(Node::tab(id(crate::library::FILTERS_PANEL))),
+                },
+            ),
+            (Area::Center, Node::tab(id(crate::library::RESULTS_PANEL))),
+            (
+                Area::EndSide,
+                Node::Tabs {
+                    panels: vec![
+                        id(crate::library::DETAILS_PANEL),
+                        id(crate::stack_review::PANEL),
+                    ],
+                    active: 0,
+                },
+            ),
         ],
-    )
+        hidden: specs
+            .iter()
+            .filter(|s| !shown.contains(&s.id.as_str()))
+            .map(|s| s.id.clone())
+            .collect(),
+        ..Layout::default()
+    }
 }
+
+/// The share of the start side's height the Commander's Explore panel
+/// opens with, above the Filters.
+const EXPLORE_SHARE: f32 = 0.6;
 
 /// The comparison's layout of these panels (see [`COMPARISON`]): Compare
 /// in the centre, the culling strip under it (a Library view in one row,
@@ -396,6 +437,17 @@ pub fn beside_the_end_side(layout: &mut Layout, lead: &PanelId, offset: f32) -> 
     }
 }
 
+/// Whether the panel `id` is open in the window's layout: docked,
+/// floating or in a window of its own, not closed.
+pub(crate) fn is_open(app: &AppHandle, id: &str) -> bool {
+    let layout = app.layout();
+    PanelId::new(id).is_ok_and(|p| {
+        layout.area_of(&p).is_some()
+            || layout.floating_of(&p).is_some()
+            || layout.auxiliary.iter().any(|a| a.panel == p)
+    })
+}
+
 /// An area by its name: egui-pop's (`center`, `start_side`, `end_side`,
 /// `bottom`), or the one Helios's layouts used before them (`editors`,
 /// `primary_side_bar`, `secondary_side_bar`, `bottom_panel`).
@@ -407,4 +459,72 @@ pub fn area_named(name: &str) -> Option<Area> {
         "bottom_panel" => Some(Area::Bottom),
         _ => None,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn id(s: &str) -> PanelId {
+        PanelId::new(s).unwrap()
+    }
+
+    /// The Commander: Explore (above the Filters) on the start side, the
+    /// grid alone in the centre, the Details with the Stacks beside them
+    /// on the end side, the Details shown; every other panel closed.
+    #[test]
+    fn the_library_template_is_the_commander() {
+        let specs = crate::helios_panels();
+        let layout = library(&specs);
+        let explore = id(crate::library::EXPLORE_PANEL);
+        let details = id(crate::library::DETAILS_PANEL);
+        assert_eq!(layout.area_of(&explore), Some(Area::StartSide));
+        assert_eq!(
+            layout.area_of(&id(crate::library::FILTERS_PANEL)),
+            Some(Area::StartSide)
+        );
+        assert_eq!(
+            layout.area_of(&id(crate::library::RESULTS_PANEL)),
+            Some(Area::Center)
+        );
+        assert_eq!(layout.area_of(&details), Some(Area::EndSide));
+        assert_eq!(
+            layout.area_of(&id(crate::stack_review::PANEL)),
+            Some(Area::EndSide)
+        );
+        assert!(layout.active_in(Area::EndSide).contains(&&details));
+        assert!(layout.active_in(Area::StartSide).contains(&&explore));
+        let center: Vec<_> = layout
+            .areas
+            .iter()
+            .filter(|(a, _)| *a == Area::Center)
+            .collect();
+        assert!(
+            matches!(center.as_slice(), [(_, Node::Tabs { panels, .. })] if panels.len() == 1),
+            "the grid alone in the centre: {center:?}"
+        );
+        for spec in &specs {
+            let placed = layout.area_of(&spec.id).is_some();
+            assert_ne!(placed, layout.hidden.contains(&spec.id), "{}", spec.id);
+        }
+    }
+
+    /// The two panels go on any side, never in the centre, closed until
+    /// a layout (the Commander) or the user opens them: the darkroom's
+    /// layout, made from the panels' areas, leaves them out.
+    #[test]
+    fn explore_and_details_are_side_panels_closed_by_default() {
+        let specs = crate::helios_panels();
+        for (panel, area) in [
+            (crate::library::EXPLORE_PANEL, Area::StartSide),
+            (crate::library::DETAILS_PANEL, Area::EndSide),
+        ] {
+            let spec = specs.iter().find(|s| s.id.as_str() == panel).unwrap();
+            assert_eq!(spec.area, area, "{panel}");
+            assert!(!spec.open, "{panel}");
+            assert_eq!(darkroom(&specs).area_of(&spec.id), None, "{panel}");
+            assert!(!spec.allows(Area::Center), "{panel}");
+            assert!(spec.allows(Area::StartSide) && spec.allows(Area::EndSide));
+        }
+    }
 }

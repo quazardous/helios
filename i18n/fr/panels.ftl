@@ -50,3 +50,9 @@ panel-helios-workshops =
 
 panel-helios-filters =
     .title = Filtres
+
+panel-helios-library-explore =
+    .title = Explorer
+
+panel-helios-library-details =
+    .title = Détails de la photo

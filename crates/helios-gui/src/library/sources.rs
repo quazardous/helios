@@ -82,6 +82,8 @@ enum Row {
     Import(String),
     /// A virtual folder, by its path.
     VFolder(String),
+    /// The virtual tree's root, `/`: every photo.
+    VRoot,
     /// A year, a month or a day, by its `captured:` value.
     Date(String),
 }
@@ -96,7 +98,7 @@ impl Row {
             Row::Album { album, .. } => Some((COLLECTION_COMMAND, "id", album.id.clone())),
             Row::Keyword(path) => Some((KEYWORD_COMMAND, "path", path.clone())),
             Row::Import(id) => Some((IMPORT_SESSION_COMMAND, "id", id.clone())),
-            Row::Volume { .. } | Row::VFolder(_) | Row::Date(_) => None,
+            Row::Volume { .. } | Row::VFolder(_) | Row::VRoot | Row::Date(_) => None,
         }
     }
 }
@@ -116,13 +118,23 @@ fn count(n: impl ToString) -> String {
 impl Library {
     /// The sources: the mode switch, then the mode's tree, one panel.
     pub(super) fn sources_panel(&mut self, ui: &mut Ui) {
+        if self.entries.is_empty() {
+            self.drop_hover.set(None);
+            return;
+        }
+        self.explorer_switch(ui);
+        self.sources_tree(ui);
+    }
+
+    /// The mode's tree, under the mode switch (the sources' column, or
+    /// the Explore panel's scroll).
+    pub(super) fn sources_tree(&mut self, ui: &mut Ui) {
         self.drop_hover.set(None);
         if self.entries.is_empty() {
             return;
         }
         let ctx = ui.ctx().clone();
         let word = |m: Message| crate::i18n::text(&ctx, m);
-        self.explorer_switch(ui);
         let mode = self.explorer();
         let mut sources = Sources::default();
         match mode {
@@ -204,23 +216,21 @@ impl Library {
         }
         let mut runs = runs.into_inner();
         runs.extend(creates.into_inner());
-        // A virtual folder or a date: its term in the filter (a view's
-        // filter is kept with its state); again, the term goes.
-        let local = out.chosen.as_ref().and_then(|(_, item)| {
+        // A virtual folder, the root or a date: its term in the filter (a
+        // view's filter is kept with its state), through the bus
+        // (`library.browse`, as an agent scopes it); again, the term goes.
+        let browse = out.chosen.as_ref().and_then(|(_, item)| {
             let same = selected.contains(&item.id.as_str());
-            match sources.rows.get(&item.id)? {
-                Row::VFolder(path) => Some((true, (!same).then(|| path.clone()))),
-                Row::Date(key) => Some((false, (!same).then(|| key.clone()))),
-                _ => None,
-            }
+            let (key, value) = match sources.rows.get(&item.id)? {
+                Row::VFolder(path) => ("vfolder", (!same).then(|| path.clone())),
+                Row::VRoot => ("vfolder", None),
+                Row::Date(key) => ("date", (!same).then(|| key.clone())),
+                _ => return None,
+            };
+            Some(serde_json::json!({ "gallery": self.view_id, key: value }))
         });
-        if let Some((vfolder, value)) = local {
-            if vfolder {
-                self.set_vfolder(value.as_deref());
-            } else {
-                self.set_date(value.as_deref());
-            }
-            self.record_filter();
+        if let Some(args) = browse {
+            runs.push((super::BROWSE_COMMAND, args));
         } else if let Some((_, item)) = out.chosen
             && let Some((command, key, value)) = sources.rows.get(&item.id).and_then(Row::scope)
         {
@@ -281,8 +291,12 @@ impl Library {
         });
     }
 
-    /// The mode switch: one button per mode, the one shown selected.
-    fn explorer_switch(&mut self, ui: &mut Ui) {
+    /// The mode switch: one of egui-pop's selectable buttons per mode,
+    /// wrapped onto as many lines as the panel's width needs, the mode
+    /// shown selected. (egui-pop's segmented control is the target, once
+    /// its `Wrap` overflow wraps inside a side panel: today its row runs
+    /// past the panel's width, the last modes out of reach.)
+    pub(super) fn explorer_switch(&mut self, ui: &mut Ui) {
         let ctx = ui.ctx().clone();
         let mut mode = self.explorer();
         ui.horizontal_wrapped(|ui| {
@@ -309,12 +323,20 @@ impl Library {
                 .into_iter()
                 .map(|(id, a)| (id, (a.absence.icon(), word(a.reason))))
                 .collect();
+            let home = std::env::home_dir().and_then(|h| home_vfolder(rows, &h));
             section = section
                 .empty(word(Message::new(
                     "gui-library-vfolders-none",
                     "No folder yet",
                 )))
-                .items(vfolder_items(rows, None, &greyed, &mut out.rows));
+                .items(vfolder_root(
+                    ctx,
+                    rows,
+                    home,
+                    self.entries.len(),
+                    &greyed,
+                    &mut out.rows,
+                ));
         }
         out.sections.push(section);
     }
@@ -577,11 +599,73 @@ fn vfolder_items(
                 .children(vfolder_items(rows, Some(r.id), greyed, out));
             match greyed.get(&r.id) {
                 Some((icon, reason)) => item.icon(*icon).dimmed(true).detail(reason.clone()),
-                None => item.detail(r.path.clone()),
+                None => item.detail(absolute(&r.path)),
             }
         })
         .collect()
 }
+
+/// A virtual path as the explorer shows it: from the root, `/`
+/// (`Japan/2019` is `/Japan/2019`). The `vfolder:` key takes it without.
+pub fn absolute(path: &str) -> String {
+    format!("/{}", path.trim_start_matches('/'))
+}
+
+/// The virtual folder mirroring the user's home folder (`home/david` for
+/// `/home/david`, as a library made from the disk's root seeds it), if
+/// the tree has one.
+pub fn home_vfolder<'a>(rows: &'a [VFolderRow], home: &std::path::Path) -> Option<&'a VFolderRow> {
+    let home = home.to_str()?.trim_matches('/');
+    (!home.is_empty())
+        .then(|| rows.iter().find(|r| r.path == home))
+        .flatten()
+}
+
+/// The Folders mode's rows: a Home shortcut first when the tree mirrors
+/// the user's home folder, then the root, `/`, every photo, holding the
+/// tree open.
+fn vfolder_root(
+    ctx: &egui::Context,
+    rows: &[VFolderRow],
+    home: Option<&VFolderRow>,
+    photos: usize,
+    greyed: &HashMap<u64, (&'static str, String)>,
+    out: &mut HashMap<String, Row>,
+) -> Vec<PlaceItem> {
+    if rows.is_empty() {
+        return Vec::new();
+    }
+    let word = |m: Message| crate::i18n::text(ctx, m);
+    let mut items = Vec::new();
+    if let Some(home) = home {
+        // Its own id, apart from the folder's row in the tree: both may
+        // show, the folder's highlighted when it is the scope.
+        let id = format!("vfolder-home:{}", home.path);
+        out.insert(id.clone(), Row::VFolder(home.path.clone()));
+        items.push(
+            PlaceItem::new(id, word(Message::new("gui-library-vfolders-home", "Home")))
+                .icon("phosphor:house")
+                .badge(count(home.recursive))
+                .detail(absolute(&home.path)),
+        );
+    }
+    out.insert(VROOT.to_string(), Row::VRoot);
+    items.push(
+        PlaceItem::new(VROOT, "/")
+            .icon("phosphor:hard-drives")
+            .badge(count(photos))
+            .detail(word(Message::new(
+                "gui-library-vfolders-root-tip",
+                "The Library's root: every photo",
+            )))
+            .open_at_first(true)
+            .children(vfolder_items(rows, None, greyed, out)),
+    );
+    items
+}
+
+/// The virtual tree's root's row id.
+const VROOT: &str = "vfolder-root";
 
 /// The dates' items: a year holds its months, a month its days.
 fn date_items(nodes: &[DateNode], out: &mut HashMap<String, Row>) -> Vec<PlaceItem> {
@@ -694,7 +778,7 @@ fn row_hook(
         }
         Row::Keyword(path) => keyword_row(r, path, selection, hover, runs),
         Row::VFolder(path) => vfolder_row(r, path, hover, runs),
-        Row::Import(_) | Row::Date(_) => {}
+        Row::Import(_) | Row::Date(_) | Row::VRoot => {}
     }
 }
 
@@ -780,5 +864,60 @@ fn keyword_row(
             KEYWORD_MERGE_COMMAND,
             serde_json::json!({ "from": dragged.0, "into": path }),
         ));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn row(id: u64, parent: Option<u64>, path: &str) -> VFolderRow {
+        VFolderRow {
+            id,
+            parent,
+            name: path.rsplit('/').next().unwrap_or_default().to_string(),
+            path: path.to_string(),
+            recursive: 1,
+            photos: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn a_virtual_path_is_shown_from_the_root() {
+        assert_eq!(absolute("home/david/Images"), "/home/david/Images");
+        assert_eq!(absolute("/Japan"), "/Japan");
+        assert_eq!(absolute(""), "/");
+    }
+
+    #[test]
+    fn home_is_the_folder_mirroring_the_user_s_home() {
+        let rows = [
+            row(2, Some(1), "home"),
+            row(3, Some(2), "home/david"),
+            row(4, Some(3), "home/david/Images"),
+        ];
+        let home = home_vfolder(&rows, std::path::Path::new("/home/david"));
+        assert_eq!(home.map(|r| r.id), Some(3));
+        assert!(home_vfolder(&rows, std::path::Path::new("/Users/someone")).is_none());
+        assert!(home_vfolder(&rows, std::path::Path::new("/")).is_none());
+    }
+
+    #[test]
+    fn the_folders_hang_under_the_root_with_home_first() {
+        let rows = [row(2, Some(1), "home"), row(3, Some(2), "home/david")];
+        let ctx = egui::Context::default();
+        let mut out = HashMap::new();
+        let items = vfolder_root(&ctx, &rows, Some(&rows[1]), 7, &HashMap::new(), &mut out);
+        assert_eq!(items.len(), 2);
+        assert_eq!(items[0].name, "Home");
+        assert_eq!(items[0].detail.as_deref(), Some("/home/david"));
+        assert_eq!(items[1].name, "/");
+        assert_eq!(items[1].badge.as_deref(), Some("7"));
+        assert_eq!(items[1].children[0].detail.as_deref(), Some("/home"));
+        assert!(matches!(out.get(VROOT), Some(Row::VRoot)));
+        assert!(
+            vfolder_root(&ctx, &[], None, 0, &HashMap::new(), &mut out).is_empty(),
+            "no folder: the mode's own line"
+        );
     }
 }
