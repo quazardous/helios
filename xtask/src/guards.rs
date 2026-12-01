@@ -46,6 +46,7 @@ pub const VAULT_PREFIXES: &[&str] = &[
     "look",
     "node",
     "nodes",
+    "shared",
     "storage",
     "workflow",
     "workshops",
