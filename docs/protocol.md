@@ -1654,8 +1654,17 @@ merge neither side held whole is written again as the merging node's. A remote w
 is not the write held here, from another writer and with another value,
 was made without seeing it: a **conflict**, resolved by the same rule
 and kept in `shared/conflicts` (the document, the winner and the loser,
-each with writer, seq, time and value) for the Decisions panel. A
-remote write that wins is mirrored
+each with writer, seq, time and value) for the Decisions panel.
+`nodes.conflicts` lists them as decisions (`id`, `kind`, `key`, a
+field's `photo` and `field`, its `group` such as `field:rating`, the
+`winner` and the `other` side with their value, node, name and time,
+and `default`: `winner`), leaving out one a later write made after its
+winner settled. `nodes.conflicts.resolve` (`id`, `keep`: `winner`, the
+default, or `other`) answers one: keeping the other side writes its
+value again as a new write of this node, published at once, so it
+replicates and settles the conflict on the other nodes.
+`nodes.conflicts.accept` (`group`) keeps the winner of every decision of
+a group. A remote write that wins is mirrored
 into the storage document (the fields only this machine knows, its
 `mount` and `free`, are kept) and journaled in `shared/journal`: what,
 who wrote it, when, and through which link it came.

@@ -108,6 +108,7 @@ pub fn handles(id: &str) -> bool {
         || crate::enrol::IDS.contains(&id)
         || crate::broker::IDS.contains(&id)
         || crate::members::IDS.contains(&id)
+        || crate::conflicts::IDS.contains(&id)
 }
 
 /// The commands' specs.
@@ -243,6 +244,7 @@ pub fn specs() -> Vec<CommandSpec> {
     .chain(crate::enrol::specs())
     .chain(crate::broker::specs())
     .chain(crate::members::specs())
+    .chain(crate::conflicts::specs())
     .collect()
 }
 
@@ -361,6 +363,9 @@ pub fn run<S: Store>(vault: &Vault<S>, id: &str, params: &Value) -> Result<Value
         other if crate::enrol::IDS.contains(&other) => crate::enrol::run(vault, other, params),
         other if crate::broker::IDS.contains(&other) => crate::broker::run(vault, other, params),
         other if crate::members::IDS.contains(&other) => crate::members::run(vault, other, params),
+        other if crate::conflicts::IDS.contains(&other) => {
+            crate::conflicts::run(vault, other, params)
+        }
         other => Err(format!("no command `{other}` here")),
     }
 }
@@ -1240,6 +1245,7 @@ mod tests {
             .chain(crate::enrol::IDS)
             .chain(crate::broker::IDS)
             .chain(crate::members::IDS)
+            .chain(crate::conflicts::IDS)
             .copied()
             .collect();
         assert_eq!(ids, all);
@@ -1269,6 +1275,9 @@ mod tests {
                     "refused": "this node does not know node va" }),
             json!({ "token": "t", "vault_ids": ["vb"] }),
             json!({}),
+            json!({}),
+            json!({ "id": "conflict-1", "keep": "other" }),
+            json!({ "group": "field:rating" }),
         ];
         // The offer has two examples: a listener, a refusal.
         let specs: Vec<_> = specs()
