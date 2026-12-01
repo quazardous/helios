@@ -289,13 +289,15 @@ fn own_id<S: Store>(vault: &Vault<S>) -> Result<String, String> {
 }
 
 /// Removes member `vault_id` from the library: a removal in place of
-/// its document, carried by the exchange. False when it was no member.
+/// its document, carried by the exchange, and the member taken out of
+/// this node's exchange (`crate::shared::retire_member`). False when it
+/// was no member.
 ///
 /// # Errors
 /// The vault's.
 pub fn remove<S: Store>(vault: &Vault<S>, vault_id: &str) -> Result<bool, String> {
     let by = own_id(vault)?;
-    vault.shared_transaction(|tx| {
+    let removed = vault.shared_transaction(|tx| {
         let Some(held) = tx.document(MEMBERS, vault_id)? else {
             return Ok(false);
         };
@@ -314,7 +316,11 @@ pub fn remove<S: Store>(vault: &Vault<S>, vault_id: &str) -> Result<bool, String
             })),
         )?;
         Ok(true)
-    })
+    })?;
+    if removed && vault_id != by {
+        crate::shared::retire_member(vault, vault_id)?;
+    }
+    Ok(removed)
 }
 
 /// Brings the known nodes in line with the membership: a member not
@@ -340,6 +346,9 @@ pub fn settle<S: Store>(vault: &Vault<S>) -> Result<Value, String> {
             .map(|(id, _)| id)
             .collect();
         if is_removal(&doc) {
+            // Every node the removal reaches takes the member out of its
+            // exchange: its tombstones wait for it no more.
+            crate::shared::retire_member(vault, &vault_id)?;
             for id in records {
                 vault.set_known_node(id, None)?;
                 crate::link::registry().close(id);

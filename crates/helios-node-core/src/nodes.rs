@@ -290,7 +290,9 @@ pub fn run<S: Store>(vault: &Vault<S>, id: &str, params: &Value) -> Result<Value
             vault.set_known_node(id, None)?;
             link::registry().close(id);
             // A member of the library leaves it everywhere: the removal
-            // travels with the library exchange (`crate::members`).
+            // travels with the library exchange (`crate::members`), and
+            // this node takes it out of its own exchange at once
+            // (`crate::shared::retire_member`, called by the removal).
             let member =
                 crate::members::remove(vault, doc["vault_id"].as_str().unwrap_or_default())?;
             Ok(json!({ "removed": id, "member": member }))
