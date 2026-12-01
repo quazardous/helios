@@ -3119,6 +3119,7 @@ dependencies = [
  "rcgen",
  "rustix 1.1.6",
  "rustls",
+ "rustls-webpki",
  "serde",
  "serde_json",
  "sha2",

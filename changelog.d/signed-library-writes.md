@@ -1,0 +1,3 @@
+kind: added
+
+Every library write is now signed by the node that made it, with its TLS key, and each node checks the signature against the certificate the library's membership pins for that writer, whoever relays the write. A member can pass on the other members' writes but can no longer make one up in their name: a write with a bad or missing signature is refused (`code: signature`) and not applied. Writes from nodes that predate signing are still taken until their writer is known to sign. This changes the library exchange's format (`sig` on each change, `certificates` and `refused` beside the changes).

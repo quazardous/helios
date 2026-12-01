@@ -123,6 +123,9 @@ sha2 = "0.10"
 rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12", "logging"] }
 # MIT OR Apache-2.0: each node's self-signed TLS certificate.
 rcgen = "0.14"
+# ISC: checks a library write's signature against its writer's
+# certificate (already in the tree under rustls).
+webpki = { package = "rustls-webpki", version = "0.103", default-features = false, features = ["ring", "std"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 

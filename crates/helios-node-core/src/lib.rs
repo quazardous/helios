@@ -43,6 +43,7 @@ pub mod reads;
 pub mod reset;
 pub mod settings;
 pub mod shared;
+pub mod signed;
 pub mod tls;
 pub mod volumes;
 pub mod warm;

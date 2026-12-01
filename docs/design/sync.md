@@ -95,6 +95,21 @@ and 2.
   calls) is waited for no more, its writes are refused, even relayed,
   and an exchange with it is refused (`code: member`).
 
+**Signed writes (2026-12-01).** Every write is signed when it is made,
+with its writer's TLS key (ECDSA P-256), over the library id, the stamp
+(writer, seq, time), the kind and key and the hash of the content
+(`helios_node_core::signed`; the format in `docs/protocol.md`, "Signed
+writes"). Every node checks each write it receives, from the node
+exchanging or relayed by it, against the certificate the membership pins
+for its writer, the certificates travelling once per writer beside the
+changes. A write with a bad or missing signature is refused (`code:
+signature`), not applied and not marked seen. So a member relays the
+others' writes but cannot make one up in their name. Compatibility: an
+unsigned write, from a node that predates this, is taken until its
+writer is known to sign (its member document says `signs`, or a signed
+write of it was checked here); after that its unsigned writes are
+refused.
+
 Left: a member no node has heard of yet is not waited for (the
 membership closes this); supports, rules, albums and folders are
 stamped at publish, not at edit; the conflicts and the journal still

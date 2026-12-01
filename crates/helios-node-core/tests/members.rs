@@ -10,7 +10,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU32, Ordering};
 
 use helios_inspect::reach::Reach;
-use helios_node_core::{enrol, link, members, nodes, objects, shared, tls};
+use helios_node_core::{enrol, link, members, nodes, objects, shared, signed, tls};
 use helios_vault::{MemoryStore, Vault};
 use serde_json::{Value, json};
 
@@ -323,4 +323,119 @@ fn writes_a_member_names_as_another_members_are_refused() {
             .iter()
             .any(|(id, _)| id == "written-by-c")
     );
+}
+
+/// The document `<kind>\t<key>` as `vault` holds it.
+fn shared_doc(vault: &Vault<MemoryStore>, kind: &str, key: &str) -> Option<Value> {
+    vault
+        .shared_documents(helios_vault::shared::DOCS)
+        .unwrap()
+        .into_iter()
+        .find(|(k, _)| *k == format!("{kind}\t{key}"))
+        .map(|(_, d)| d)
+}
+
+#[test]
+fn a_member_relays_another_members_writes_but_cannot_forge_one() {
+    let (pc_a, nas, pc_c, a_id, c_id) = three_members();
+    let nas_id = nas.vault_id();
+    let id_on = |node: &Node, vault_id: &str| node.known_as(vault_id).expect("known").0;
+    let sync = |node: &Node, other: &str| {
+        node.run(nodes::SYNC, json!({ "id": other })).unwrap();
+    };
+    // Every member hears of the others through the NAS.
+    sync(&pc_c, &id_on(&pc_c, &nas_id));
+    sync(&pc_a, &id_on(&pc_a, &nas_id));
+    sync(&pc_c, &id_on(&pc_c, &nas_id));
+
+    // A writes, and exchanges with C only: the NAS has not seen it.
+    pc_a.vault
+        .shared_transaction(|tx| {
+            tx.set(
+                helios_vault::storage::NODE_PLACEMENT,
+                &a_id,
+                Some(&json!({ "placement": "preferred" })),
+            )
+        })
+        .unwrap();
+    sync(&pc_a, &id_on(&pc_a, &c_id));
+    let real = shared_doc(&pc_c.vault, shared::NODE, &a_id).expect("C holds A's write");
+    assert_eq!(real["writer"], a_id.as_str());
+    assert!(real["sig"].is_string(), "{real}");
+    let seq = real["seq"].as_u64().unwrap();
+    assert!(shared_doc(&nas.vault, shared::NODE, &a_id).is_none());
+
+    // C sends the NAS writes in A's name, within what it says it holds of
+    // A, with A's certificate: each forged one is refused.
+    let library = shared::library_id(&nas.vault).unwrap();
+    let a_cert = signed::hex(&tls::certificate(&pc_a.vault).unwrap().der);
+    let send = |change: &Value, seen_of_a: u64| {
+        nas.object_request(
+            &pc_c,
+            &json!({ "op": shared::EXCHANGE, "library_id": library, "from": c_id,
+                     "token": "", "seen": { a_id.clone(): seen_of_a },
+                     "changes": [change], "certificates": { a_id.clone(): a_cert } }),
+        )
+    };
+    let mut value = real.clone();
+    value["value"] = json!({ "placement": "avoid" });
+    let mut seq_up = real.clone();
+    seq_up["seq"] = json!(seq + 1);
+    let mut unsigned = value.clone();
+    unsigned.as_object_mut().unwrap().remove("sig");
+    let mut signed_by_c = value.clone();
+    signed::Signer::of(&pc_c.vault)
+        .unwrap()
+        .sign(&library, &mut signed_by_c)
+        .unwrap();
+    for (what, forged, seen) in [
+        ("another value", &value, seq),
+        ("another seq", &seq_up, seq + 1),
+        ("no signature", &unsigned, seq),
+        ("signed by C", &signed_by_c, seq),
+    ] {
+        let answer = send(forged, seen);
+        assert_eq!(answer["ok"], true, "{what}: {answer}");
+        let refused = answer["refused"].as_array().expect("refused listed");
+        assert_eq!(refused.len(), 1, "{what}: {answer}");
+        assert_eq!(refused[0]["code"], signed::CODE, "{what}: {answer}");
+        assert!(
+            shared_doc(&nas.vault, shared::NODE, &a_id).is_none(),
+            "{what}: the forged write was applied"
+        );
+    }
+
+    // A's true write, relayed by C over a real exchange, is taken: the
+    // refused ones were not marked seen.
+    sync(&pc_c, &id_on(&pc_c, &nas_id));
+    let on_nas = shared_doc(&nas.vault, shared::NODE, &a_id).expect("relayed by C");
+    assert_eq!(on_nas["value"], json!({ "placement": "preferred" }));
+    assert_eq!(on_nas["seq"], seq);
+    assert_eq!(on_nas["sig"], real["sig"]);
+}
+
+#[test]
+fn a_node_joining_another_library_signs_its_writes_again_for_it() {
+    let (one, two) = (
+        Vault::new(MemoryStore::default()),
+        Vault::new(MemoryStore::default()),
+    );
+    two.shared_transaction(|tx| {
+        tx.set(
+            helios_vault::storage::NODE_PLACEMENT,
+            "x",
+            Some(&json!({ "placement": "avoid" })),
+        )
+    })
+    .unwrap();
+    shared::publish(&two).unwrap();
+    let signed_before = shared_doc(&two, shared::NODE, "x").unwrap()["sig"].clone();
+    shared::join(&two, &shared::library_id(&one).unwrap()).unwrap();
+    assert_ne!(
+        shared_doc(&two, shared::NODE, "x").unwrap()["sig"],
+        signed_before
+    );
+    let synced = shared::sync_with(&one, &two).unwrap();
+    assert_eq!(synced.refused, 0, "{synced:?}");
+    assert!(shared_doc(&one, shared::NODE, "x").is_some());
 }
