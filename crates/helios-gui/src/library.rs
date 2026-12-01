@@ -857,36 +857,26 @@ fn backup_states(word: &str) -> Option<Vec<helios_vault::BackupState>> {
 }
 
 /// A filter's text cut into words, a double-quoted value kept whole
-/// (`camera:"Z 8"`, `folder:"/photos/2024 trip"`).
+/// (`camera:"Z 8"`, `folder:"/photos/2024 trip"`), as the vault's
+/// grammar cuts it.
 fn tokens(text: &str) -> Vec<String> {
-    let mut out: Vec<String> = Vec::new();
-    let mut open = false;
-    for w in text.split_whitespace() {
-        if open && let Some(last) = out.last_mut() {
-            last.push(' ');
-            last.push_str(w);
-        } else {
-            out.push(w.to_string());
-        }
-        if w.matches('"').count() % 2 == 1 {
-            open = !open;
-        }
-    }
-    out
+    helios_vault::rules::split_terms(text)
+        .into_iter()
+        .map(String::from)
+        .collect()
 }
 
-/// A term's value without its quotes.
+/// A term's value without its quotes, as the vault's grammar reads it.
 fn unquoted(value: &str) -> String {
-    value.trim_matches('"').to_string()
+    helios_vault::rules::read_value(value)
 }
 
-/// A value as a term writes it: quoted when it holds a space.
+/// A value as a term writes it, for the vault's grammar to read it back
+/// whole: quoted when it holds a space, a quote or a parenthesis
+/// (`camera:"Z 8"`). Every term a facet, a chip or a panel writes goes
+/// through it.
 pub fn quoted(value: &str) -> String {
-    if value.contains(char::is_whitespace) {
-        format!("\"{value}\"")
-    } else {
-        value.to_string()
-    }
+    helios_vault::rules::value_text(value)
 }
 
 /// Helios's own keys in a filter's text (the words egui-pop's grammar
@@ -1026,6 +1016,17 @@ fn cull_value(state: &str) -> Message {
         cull::CLIPPED => Message::new("gui-library-cull-clipped", "clipped"),
         _ => Message::new("gui-library-cull-unmeasured", "not measured"),
     }
+}
+
+/// `filter` with a facet's term added: a mark (`rating>=3`, `label:red`,
+/// `flag:pick`) as its chip, any other term in the text whole, as
+/// written ([`quoted`]), never cut at its spaces (`camera:"Z 8"`).
+pub fn with_facet_term(filter: &Filter, term: &str) -> Filter {
+    let mut add = Filter::parse(term);
+    if !add.text.is_empty() {
+        add.text = term.to_string();
+    }
+    filter.merged(&add)
 }
 
 /// The filter term taking a facet's value (`label:red`, `camera:"Z 8"`).
@@ -5131,7 +5132,7 @@ impl Library {
             }
         }
         if let Some(term) = add {
-            let filter = self.view.filter.merged(&Filter::parse(&term));
+            let filter = with_facet_term(&self.view.filter, &term);
             self.apply_filter(filter);
         }
     }
@@ -6431,6 +6432,112 @@ pub fn target_mark(ui: &mut Ui) {
 mod tests {
     use super::*;
     use egui_pop::views::library::filter::Candidate;
+
+    /// Values with a space, a quote, a parenthesis or doubled spaces.
+    const AWKWARD: [&str; 5] = [
+        "Z 8",
+        "Z 8  II",
+        "say \"hi\"",
+        "24-70 (II)",
+        "C:\\Photos\\2024 trip\\",
+    ];
+
+    /// The one condition a filter's text adds after `label:red`.
+    fn added(filter: &Filter) -> helios_vault::rules::Condition {
+        use helios_vault::rules::Rule;
+        let Some(Rule::Group { rules, .. }) = query_of(filter).rules else {
+            panic!("no rules for {filter:?}");
+        };
+        let mut others = rules.into_iter().filter_map(|r| match r {
+            Rule::Condition(c) if c.field.name != "label" => Some(c),
+            _ => None,
+        });
+        let c = others.next().unwrap_or_else(|| panic!("{filter:?}"));
+        assert!(others.next().is_none(), "{filter:?}");
+        c
+    }
+
+    /// Every facet taking any text (camera, lens, type), clicked on a
+    /// value holding a space or a quote, adds the exact value to the
+    /// vault's query, the label already picked kept as its chip.
+    #[test]
+    fn a_facet_value_with_spaces_or_quotes_reaches_the_vault_whole() {
+        let keys = search_keys::SearchKeys::builtin();
+        let red = Filter::parse("label:red");
+        let open: Vec<_> = keys
+            .faceted()
+            .filter(|(k, _)| k.values == search_keys::Values::Open)
+            .map(|(k, f)| (k.key.clone(), f.to_string()))
+            .collect();
+        assert_eq!(
+            open,
+            [
+                ("camera".into(), "camera".into()),
+                ("lens".into(), "lens".into()),
+                ("type".into(), "file_type".to_string())
+            ]
+        );
+        for (key, field) in &open {
+            for v in AWKWARD {
+                let term = keys.get(key).unwrap().term_of(v);
+                let filter = with_facet_term(&red, &term);
+                assert_eq!(filter.labels, red.labels, "{term}");
+                let c = added(&filter);
+                // The vault reads a file type in lower case.
+                let want = if key == "type" {
+                    v.to_lowercase()
+                } else {
+                    v.into()
+                };
+                assert_eq!(
+                    (c.field.name, c.value),
+                    (field.as_str(), json!(want)),
+                    "{term}"
+                );
+            }
+        }
+    }
+
+    /// The other terms written for a value (a keyword's path, a folder,
+    /// an album, an import, a virtual folder) read back whole, by the
+    /// vault and by Helios's own reading of the text.
+    #[test]
+    fn a_written_term_with_spaces_or_quotes_reads_back_whole() {
+        let red = Filter::parse("label:red");
+        for v in AWKWARD {
+            for (key, field) in [
+                ("keyword", "keyword"),
+                ("folder", "folder"),
+                ("collection", "album"),
+                ("import", "import"),
+                ("vfolder", "vfolder"),
+            ] {
+                // A folder on disk is a whole path.
+                let v = if key == "folder" {
+                    format!("/photos/{v}")
+                } else {
+                    v.to_string()
+                };
+                let term = format!("{key}:{}", quoted(&v));
+                let filter = with_facet_term(&red, &term);
+                let c = added(&filter);
+                assert_eq!((c.field.name, c.value), (field, json!(v)), "{term}");
+                assert_eq!(explorer::term(&filter.text, &[key]), Some(v));
+            }
+            let t = helios_terms(&format!("camera:{} lens:{} word", quoted(v), quoted(v)));
+            assert_eq!(
+                (t.cameras, t.lenses, t.words),
+                (
+                    vec![v.to_string()],
+                    vec![v.to_string()],
+                    vec!["word".to_string()]
+                )
+            );
+        }
+        // A plain value stays bare, as the facets bar always wrote it.
+        assert_eq!(quoted("R5"), "R5");
+        assert_eq!(quoted("Z 8"), "\"Z 8\"");
+    }
 
     /// A tooltip names its keys when the command has some, and only then.
     #[test]

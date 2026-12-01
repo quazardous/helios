@@ -969,14 +969,64 @@ fn bare_ok(text: &str) -> bool {
             .any(|c| c.is_whitespace() || matches!(c, '"' | '(' | ')'))
 }
 
-/// A text value after `key:`: quoted when it holds a space, a quote, a
-/// parenthesis, or starts like an operator.
-fn value_text(text: &str) -> String {
+/// A text value after `key:`, as [`parse_text`] reads it back whole:
+/// quoted when it holds a space, a quote, a parenthesis, or starts like
+/// an operator (`camera:"Z 8"`, `lens:"24-70 (II)"`). Whoever writes a
+/// term for this grammar quotes its value with this, never by hand.
+pub fn value_text(text: &str) -> String {
     if bare_ok(text) && !text.starts_with(['<', '>', '=', '!', '~', '@']) {
         text.to_string()
     } else {
         quote(text)
     }
+}
+
+/// A term's value as [`parse_text`] reads it: its quotes taken off and
+/// their escapes undone, the inverse of [`value_text`] (`"Z 8"` is
+/// `Z 8`, `"say \"hi\""` is `say "hi"`); a bare value is kept.
+pub fn read_value(raw: &str) -> String {
+    let mut p = Parser {
+        s: raw,
+        at: 0,
+        depth: 0,
+    };
+    let mut out: String = p.chunk().into_iter().map(|s| s.text).collect();
+    out.push_str(p.rest());
+    out
+}
+
+/// A search text cut at the spaces outside quotes, each term as typed
+/// (`label:red camera:"Z 8"` is `label:red` and `camera:"Z 8"`); a
+/// quote escaped inside quotes does not close them, as [`parse_text`]
+/// reads it.
+pub fn split_terms(text: &str) -> Vec<&str> {
+    let mut out = Vec::new();
+    let mut start = None;
+    let mut open = false;
+    let mut run = 0usize;
+    for (i, c) in text.char_indices() {
+        if c.is_whitespace() && !open {
+            if let Some(s) = start.take() {
+                out.push(&text[s..i]);
+            }
+            continue;
+        }
+        start.get_or_insert(i);
+        match c {
+            '\\' if open => run += 1,
+            '"' => {
+                if !open || run.is_multiple_of(2) {
+                    open = !open;
+                }
+                run = 0;
+            }
+            _ => run = 0,
+        }
+    }
+    if let Some(s) = start {
+        out.push(&text[s..]);
+    }
+    out
 }
 
 /// A text in quotes, read back as it was: a `"` and the backslashes

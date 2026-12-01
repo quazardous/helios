@@ -27,7 +27,9 @@ use serde_json::{Value, json};
 use crate::capture;
 use crate::fields::{self, FLAGS, FieldKind};
 
-pub use crate::rules_text::{ALIASES, ANY_KEYS, KEYS, ParseError, parse_text, to_text};
+pub use crate::rules_text::{
+    ALIASES, ANY_KEYS, KEYS, ParseError, parse_text, read_value, split_terms, to_text, value_text,
+};
 
 /// How deep groups may nest.
 pub const MAX_DEPTH: usize = 8;
