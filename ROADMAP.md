@@ -765,6 +765,13 @@ link, and `nodes.hello` lists the crossable points. Job facts cross too (their
 file names, logs and errors private), so the jobs centre and the
 Activity show a linked node's jobs, read-only, named with their node.
 F1 is done; cancelling another node's job waits for F3.
+(2026-12-01) F2, join once (the owner accepted joining once and trusting
+the library): the library keeps its members (certificate, addresses) as a
+library document; a fresh node that enrols with any member joins that
+member's library, the others learn it by the exchange and reach it on
+their own certificates, with no pairing by hand. Removing a member
+reaches every node, which forgets it and refuses it. The bus link to a
+member learned this way is still to come.
 
 (2026-10-11) **Photos are not code.** No semantic merge: two concurrent edits
 simply coexist as two versions, and the user keeps one or both.

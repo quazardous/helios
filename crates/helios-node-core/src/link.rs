@@ -533,6 +533,22 @@ pub fn answer_control_as<S: helios_vault::Store>(
                     "error": { "code": -32001, "message": message },
                 }),
             }
+        } else if method == crate::nodes::HELLO
+            && request["params"]["token"]
+                .as_str()
+                .unwrap_or_default()
+                .is_empty()
+            && caller.is_some_and(|c| crate::members::by_fingerprint(vault, c).is_some())
+        {
+            // A member of the library, learned through it: its pinned
+            // certificate stands for a pairing token (`crate::members`).
+            match crate::nodes::hello_answer(vault) {
+                Ok(result) => json!({ "jsonrpc": "2.0", "id": id, "result": result }),
+                Err(message) => json!({
+                    "jsonrpc": "2.0", "id": id,
+                    "error": { "code": -32001, "message": message },
+                }),
+            }
         } else if [
             crate::nodes::HELLO,
             crate::nodes::GOODBYE,

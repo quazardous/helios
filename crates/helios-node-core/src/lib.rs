@@ -29,6 +29,7 @@ pub mod jobs;
 pub mod library;
 pub mod link;
 pub mod map;
+pub mod members;
 pub mod node;
 pub mod node_quit;
 pub mod nodes;

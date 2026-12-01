@@ -82,6 +82,8 @@ pub const VFOLDER: &str = "vfolder";
 /// A photo linked to a virtual folder (`<folder key>\t<image>`; the
 /// `vfolder_photos` table).
 pub const VLINK: &str = "vlink";
+/// A member node of the library, by vault id (`nodes/members`).
+pub const MEMBER: &str = "member";
 
 /// This node's virtual folder ids by global key (`{ "local": id }`): a
 /// folder id is local to each vault, so the documents name folders by
@@ -138,6 +140,10 @@ pub const REPLICATED: &[Replicated] = &[
     Replicated {
         kind: VLINK,
         mirrors: "vfolder_photos",
+    },
+    Replicated {
+        kind: MEMBER,
+        mirrors: crate::nodes::MEMBERS,
     },
 ];
 
@@ -351,11 +357,12 @@ pub fn raise(seen: &mut Value, writer: &str, seq: u64) {
 }
 
 /// Namespaces a library transaction may touch: its own, the storage
-/// documents and the collections it mirrors.
+/// documents, the collections and the members it mirrors.
 fn allowed(namespace: &str) -> Result<(), String> {
     if namespace.starts_with("shared/")
         || namespace.starts_with("storage/")
         || namespace == COLLECTIONS
+        || namespace == crate::nodes::MEMBERS
     {
         Ok(())
     } else {

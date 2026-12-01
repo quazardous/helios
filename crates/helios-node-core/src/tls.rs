@@ -615,7 +615,10 @@ fn connection<S: Store + Send + 'static>(
             crate::broker::relay_channel(vault, stream, &channel);
             return;
         }
-        Some("objects") => objects.answer(&mut stream),
+        Some("objects") => {
+            let caller = peer_fingerprint(&stream.conn);
+            objects.answer_as(&mut stream, caller.as_deref());
+        }
         Some("bus") => match bus {
             Some(bus) => {
                 if stream

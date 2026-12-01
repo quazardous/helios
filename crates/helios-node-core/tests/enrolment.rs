@@ -200,9 +200,11 @@ fn each_refusal_says_why_and_records_nothing() {
         &|_| {},
         "refused the enrolment: this enrolment file expired",
     );
-    // The node belongs to another library already.
+    // The node belongs to another library already, and so does the PC
+    // (a PC of no library yet would join the node's instead).
     let (file, _) = nas.file(1);
     shared::join(&nas.vault, "another-library").unwrap();
+    shared::join(&pc, "the-pc-library").unwrap();
     let given = copy_to(&file, &dir, |_| {});
     let err = add(&pc, &given).unwrap_err();
     assert!(err.contains("another library"), "{err}");

@@ -232,7 +232,15 @@ impl<S: Store> Service<S> {
     /// Answers one request on `stream`: for a transport that accepts its
     /// own connections.
     pub fn answer(&self, stream: impl Read + Write) {
-        self.0.stream(stream);
+        self.0.stream(stream, None);
+    }
+
+    /// [`Service::answer`], knowing the fingerprint of the certificate
+    /// the caller presented over TLS: a member of the library learned
+    /// through it presents its certificate in place of a pairing token
+    /// (`crate::members`).
+    pub fn answer_as(&self, stream: impl Read + Write, caller: Option<&str>) {
+        self.0.stream(stream, caller);
     }
 }
 
@@ -380,15 +388,16 @@ impl<S: Store> Shared<S> {
     fn connection(&self, stream: UnixStream) {
         let _ = stream.set_read_timeout(Some(IDLE));
         let _ = stream.set_write_timeout(Some(IDLE));
-        self.stream(stream);
+        self.stream(stream, None);
     }
 
-    /// Answers one request on `stream`, whichever transport gave it.
-    fn stream<T: Read + Write>(&self, stream: T) {
+    /// Answers one request on `stream`, whichever transport gave it,
+    /// `caller` the certificate the caller presented (over TLS).
+    fn stream<T: Read + Write>(&self, stream: T, caller: Option<&str>) {
         let _transfer = Transfer::begin();
         let mut io = BufReader::new(stream);
         let answer = match read_header(&mut io) {
-            Ok(header) => self.request(&header, &mut io),
+            Ok(header) => self.request(&header, &mut io, caller),
             Err(refused) => Err(refused),
         };
         let writer = io.get_mut();
@@ -409,12 +418,16 @@ impl<S: Store> Shared<S> {
         &self,
         header: &Value,
         io: &mut BufReader<T>,
+        caller: Option<&str>,
     ) -> Result<Option<Value>, Refused> {
         let identity = crate::nodes::identity(&self.vault).map_err(|e| Refused::new("vault", e))?;
-        if !crate::nodes::same(
-            identity["pairing"].as_str().unwrap_or_default(),
-            header["token"].as_str().unwrap_or_default(),
-        ) {
+        let token = header["token"].as_str().unwrap_or_default();
+        let paired = crate::nodes::same(identity["pairing"].as_str().unwrap_or_default(), token);
+        // A member learned through the library: no token, its pinned
+        // certificate instead (`crate::members`).
+        let member = token.is_empty()
+            && caller.is_some_and(|c| crate::members::by_fingerprint(&self.vault, c).is_some());
+        if !paired && !member {
             return Err(Refused::new(
                 "unpaired",
                 "this node is not paired with the token presented",

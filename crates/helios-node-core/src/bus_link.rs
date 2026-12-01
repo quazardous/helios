@@ -1568,7 +1568,12 @@ impl<S: Store + Send + 'static> Service<S> {
                 .collect()
         };
         drop(gone);
-        for (id, _) in known.iter().filter(|(id, _)| !linked.contains(id)) {
+        // A member learned through the library has no pairing token: its
+        // bus link is to come (`crate::members`).
+        for (id, _) in known
+            .iter()
+            .filter(|(id, doc)| !linked.contains(id) && !crate::nodes::is_learned_member(doc))
+        {
             let target = match Target::of(&self.vault, id) {
                 Ok(target) => target,
                 Err(e) => {

@@ -128,6 +128,32 @@ pub fn specs() -> Vec<CommandSpec> {
                 json!({ "type": "string", "description": "the vault of the node enrolling" }),
                 false,
             ),
+            (
+                "name",
+                json!({ "type": "string", "description": "the name of the node enrolling" }),
+                false,
+            ),
+            (
+                "fingerprint",
+                json!({ "type": "string",
+                        "description": "the certificate fingerprint of the node enrolling, \
+                                        pinned in the library's membership" }),
+                false,
+            ),
+            (
+                "addresses",
+                json!({ "type": "array", "items": { "type": "string" },
+                        "description": "the tls://host:port addresses the node enrolling \
+                                        listens on" }),
+                false,
+            ),
+            (
+                "fresh",
+                json!({ "type": "boolean",
+                        "description": "the node enrolling belongs to no library yet: it \
+                                        joins this node's when this node belongs to one" }),
+                false,
+            ),
         ])),
         spec(LISTEN_SET, "Set whether a node listens for other nodes").params(object(&[
             (
@@ -352,7 +378,7 @@ fn answer<S: Store>(vault: &Vault<S>, params: &Value) -> Result<Value, String> {
         Ok(())
     };
     usable(&vault.enrolment(&hash)?)?;
-    join_on_enrolment(vault, library)?;
+    join_on_enrolment(vault, library, params["fresh"] == true)?;
     let (left, file) = vault.update_enrolment(&hash, |doc| {
         usable(&doc)?;
         let mut doc = doc.unwrap_or_default();
@@ -371,7 +397,29 @@ fn answer<S: Store>(vault: &Vault<S>, params: &Value) -> Result<Value, String> {
         let _ = std::fs::remove_file(file);
     }
     log::info!(target: "helios::node", "a node enrolled (vault {by}); uses left: {left}");
+    // Joined once: the node enrolling is a member of the library, its
+    // certificate pinned there, and every member learns it by the
+    // exchange (`crate::members`).
     let identity = crate::nodes::identity(vault)?;
+    let addresses: Vec<String> = params["addresses"]
+        .as_array()
+        .map(|a| {
+            a.iter()
+                .filter_map(Value::as_str)
+                .map(str::to_string)
+                .collect()
+        })
+        .unwrap_or_default();
+    crate::members::record_self(vault, &host_name())?;
+    crate::members::record(
+        vault,
+        &by,
+        params["name"].as_str().unwrap_or_default(),
+        params["fingerprint"].as_str().unwrap_or_default(),
+        &addresses,
+        identity["vault_id"].as_str().unwrap_or_default(),
+    )?;
+    crate::members::settle(vault)?;
     Ok(json!({
         "vault_id": identity["vault_id"],
         "version": env!("CARGO_PKG_VERSION"),
@@ -424,12 +472,19 @@ pub fn add_enrolled<S: Store>(vault: &Vault<S>, path: &Path) -> Result<Value, St
     {
         return Err(format!("{name} is known already, as `{known}`"));
     }
+    // A node of no library yet joins the node's library when that one
+    // belongs to one: joining the library through any of its members.
+    let fresh = !shared::belongs(vault)? && vault.known_nodes()?.is_empty();
     let request = json!({
         "jsonrpc": "2.0", "id": 1, "method": ENROL,
         "params": {
             "token": token,
             "library_id": shared::library_id(vault)?,
             "vault_id": crate::nodes::identity(vault)?["vault_id"],
+            "name": host_name(),
+            "fingerprint": crate::tls::certificate(vault)?.fingerprint,
+            "addresses": crate::members::own_addresses(vault)?,
+            "fresh": fresh,
             "_meta": { "origin": "remote:node" },
         },
     });
@@ -498,6 +553,10 @@ pub fn add_enrolled<S: Store>(vault: &Vault<S>, path: &Path) -> Result<Value, St
             ));
         }
         let pairing = result["pairing"].as_str().unwrap_or_default();
+        let theirs = result["library_id"].as_str().unwrap_or_default();
+        if fresh && !theirs.is_empty() && theirs != shared::library_id(vault)? {
+            shared::join(vault, theirs)?;
+        }
         let at = crate::nodes::now_ms();
         let doc = json!({
             "format": crate::nodes::FORMAT,
@@ -517,6 +576,17 @@ pub fn add_enrolled<S: Store>(vault: &Vault<S>, path: &Path) -> Result<Value, St
         });
         vault.set_node_secret(&id, pairing)?;
         vault.set_known_node(&id, Some(&doc))?;
+        crate::members::record_self(vault, &host_name())?;
+        crate::members::record(
+            vault,
+            vault_id,
+            name,
+            fingerprint,
+            &[reach.to_string()],
+            crate::nodes::identity(vault)?["vault_id"]
+                .as_str()
+                .unwrap_or_default(),
+        )?;
         let mut answer = doc;
         answer["id"] = json!(id);
         answer["file"] = if in_temp(path) && std::fs::remove_file(path).is_ok() {
@@ -538,10 +608,11 @@ fn in_temp(path: &Path) -> bool {
     std::fs::canonicalize(path).is_ok_and(|p| p.starts_with(&temp))
 }
 
-/// The listener joins `library`, the library of the node enrolling:
-/// refused when it belongs to another one already (it joined or enrolled
-/// with one, exchanged, or knows other nodes).
-fn join_on_enrolment<S: Store>(vault: &Vault<S>, library: &str) -> Result<(), String> {
+/// The listener joins `library`, the library of the node enrolling, or
+/// keeps its own when the node enrolling is `fresh` (of no library yet:
+/// it joins this node's). Refused when both belong to a library already
+/// (one joined or enrolled with one, exchanged, or knows other nodes).
+fn join_on_enrolment<S: Store>(vault: &Vault<S>, library: &str, fresh: bool) -> Result<(), String> {
     if library.trim().is_empty() {
         return Err("no library to join".into());
     }
@@ -549,7 +620,11 @@ fn join_on_enrolment<S: Store>(vault: &Vault<S>, library: &str) -> Result<(), St
     if current == library {
         return Ok(());
     }
-    if shared::belongs(vault)? || !vault.known_nodes()?.is_empty() {
+    let belongs = shared::belongs(vault)? || !vault.known_nodes()?.is_empty();
+    if belongs && fresh {
+        return Ok(());
+    }
+    if belongs {
         return Err(format!(
             "this node belongs to another library already ({current})"
         ));
@@ -626,18 +701,20 @@ mod tests {
     fn a_listener_joins_the_library_enrolling_unless_it_belongs_to_another() {
         let vault = Vault::new(MemoryStore::default());
         let own = shared::library_id(&vault).unwrap();
-        join_on_enrolment(&vault, &own).unwrap();
+        join_on_enrolment(&vault, &own, false).unwrap();
         assert!(
             !shared::belongs(&vault).unwrap(),
             "alone in its own library"
         );
-        join_on_enrolment(&vault, "lib-a").unwrap();
+        join_on_enrolment(&vault, "lib-a", false).unwrap();
         assert!(shared::belongs(&vault).unwrap());
-        join_on_enrolment(&vault, "lib-a").unwrap();
-        let err = join_on_enrolment(&vault, "lib-b").unwrap_err();
+        join_on_enrolment(&vault, "lib-a", false).unwrap();
+        let err = join_on_enrolment(&vault, "lib-b", false).unwrap_err();
         assert!(err.contains("another library"), "{err}");
+        // A node of no library yet joins this one's instead.
+        join_on_enrolment(&vault, "lib-b", true).unwrap();
         assert_eq!(shared::library_id(&vault).unwrap(), "lib-a");
-        assert!(join_on_enrolment(&vault, " ").is_err());
+        assert!(join_on_enrolment(&vault, " ", false).is_err());
     }
 
     #[test]
