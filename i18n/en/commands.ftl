@@ -469,11 +469,17 @@ command-library-filter-advanced =
 command-library-filter-apply =
     .title = Apply a filter to the library (`query`, typed as in the search field, or `filter` as listed); it becomes the first recent filter
 
+command-library-filter-clear =
+    .title = Drop a Library view's filters (`gallery`: the view, the one in force without), its scope kept: every photo of the scope shows
+
 command-library-filter-pin =
     .title = Pin a filter (`query` or `filter`, else the filter in force), or unpin it with `pinned: false`
 
 command-library-filter-recent =
     .title = List the library's `pinned` and `recent` filters (newest first) and its `smart` albums, each with its `query` and `filter`
+
+command-library-filter-set =
+    .title = Set a Library view's filters within its scope (`query`, typed as in the search field: rating>=3 label:red camera:R5; empty for none; `gallery`: the view, the one in force without), as the Filters panel does; the scope Explore set is kept. Answers the scope, the filters and how many photos show
 
 command-library-filter-switch =
     .title = Show the recent and pinned filters and the smart albums, to apply one to the library

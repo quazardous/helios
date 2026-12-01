@@ -382,6 +382,11 @@ pub struct Gallery {
     pub(super) only: Option<HashSet<String>>,
     /// A query for the host to run.
     pub(super) query: Option<Query>,
+    /// The photos passing the filters alone, whatever the scope, as the
+    /// vault last answered them (Explore's counts after the filters).
+    pub(super) passing: Option<HashSet<String>>,
+    /// The filters' own query for the host to run, apart from `query`.
+    pub(super) passing_query: Option<Query>,
     /// How many photos of the filter carry each value of each facet, as
     /// the vault last counted them.
     pub(super) facets: Option<helios_vault::Facets>,
@@ -437,6 +442,8 @@ impl Gallery {
             matches: None,
             only: None,
             query: None,
+            passing: None,
+            passing_query: None,
             facets: None,
             typed: None,
             sort: super::DEFAULT_SORT,

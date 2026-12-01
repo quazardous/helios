@@ -1601,6 +1601,8 @@ gui-library-compare-tip = The selected photos side by side (C)
 
 gui-library-count = { $shown } of { $total }
 
+gui-library-count-of = { $shown } of { $total }
+
 gui-library-cull-clipped = clipped
 
 gui-library-cull-sharp = sharp
@@ -1632,6 +1634,8 @@ gui-library-duplicate-original = Duplicate Original
 gui-library-empty = No photos yet: import a card or a folder, or drop photos on the window
 
 gui-library-explore-empty = No photos to explore yet
+
+gui-library-explore-filtered = Filtered: { $filters }
 
 gui-library-explorer-dates = Dates
 

@@ -87,6 +87,7 @@ mod grouping;
 mod keywords;
 mod metadata;
 mod pairing;
+pub mod scope;
 mod search_keys;
 mod sources;
 pub mod suggest;
@@ -2095,6 +2096,9 @@ pub struct Library {
     filter_history_wanted: Wanted,
     /// Filters used before the history was read, oldest first.
     used_early: Vec<Filter>,
+    /// The scope and filters each gallery said last on the bus
+    /// ([`Library::take_scope_news`]).
+    said_scope: scope::SaidScope,
     /// Whether the history changed, for the host to write.
     filter_history_write: Wanted,
     tags: TagInputState,
@@ -2261,6 +2265,7 @@ impl Default for Library {
             filter_history: None,
             filter_history_wanted: Wanted::Yes,
             used_early: Vec::new(),
+            said_scope: scope::SaidScope::default(),
             filter_history_write: Wanted::No,
             tags: TagInputState::default(),
             known_tags: Vec::new(),
@@ -3212,6 +3217,11 @@ impl Library {
         if !self.view.filter.is_empty() {
             self.view.query = Some(self.query_for(&self.view.filter));
         }
+        // Explore's counts after the filters, read again with the grid's.
+        if self.view.passing_query.is_none() && self.view.passing.is_some() {
+            let filters = scope::filters_of(&self.view.filter);
+            self.view.passing_query = Some(self.query_for(&filters));
+        }
     }
 
     /// A photo's backups, as last read.
@@ -3649,9 +3659,15 @@ impl Library {
         if let Some(q) = self.view.query.take() {
             out.push((self.view_id.clone(), q));
         }
+        if let Some(q) = self.view.passing_query.take() {
+            out.push((format!("{}{}", self.view_id, scope::FILTERS_QUERY), q));
+        }
         for (id, g) in &mut self.parked {
             if let Some(q) = g.query.take() {
                 out.push((id.clone(), q));
+            }
+            if let Some(q) = g.passing_query.take() {
+                out.push((format!("{id}{}", scope::FILTERS_QUERY), q));
             }
         }
         out
@@ -3665,6 +3681,16 @@ impl Library {
         facets: helios_vault::Facets,
         ids: impl IntoIterator<Item = String>,
     ) {
+        // The filters' own query (Explore's counts): the photos passing
+        // them, whatever the scope.
+        if let Some(gallery) = id.strip_suffix(scope::FILTERS_QUERY) {
+            if self.has_gallery(gallery) {
+                let ids: HashSet<String> = ids.into_iter().collect();
+                self.with_gallery(gallery, |lib| lib.view.passing = Some(ids));
+                self.shown_changed();
+            }
+            return;
+        }
         self.with_gallery(id, |lib| {
             lib.set_facets(facets);
             lib.set_matches(ids);
@@ -5274,8 +5300,11 @@ impl Library {
     /// The main window's Explore panel ([`EXPLORE_PANEL`]): the main
     /// gallery's mode switch and the mode's tree, the whole panel's
     /// height, scrolled. A click scopes the grid through a command
-    /// ([`BROWSE_COMMAND`] and the scope commands).
-    pub fn explore(&mut self, ui: &mut Ui) {
+    /// ([`BROWSE_COMMAND`] and the scope commands). Its counts follow
+    /// the filters ("2 of 3"); while the Filters panel is closed
+    /// (`filters_open` false) and filters still narrow the grid, a chip
+    /// says them, removed to drop them ([`scope::FILTER_CLEAR_COMMAND`]).
+    pub fn explore(&mut self, ui: &mut Ui, filters_open: bool) {
         self.show_part(ui, |library, ui| {
             if library.entries.is_empty() {
                 let text = crate::i18n::text(
@@ -5286,6 +5315,23 @@ impl Library {
                 return;
             }
             library.explorer_switch(ui);
+            if !filters_open && library.has_filters() {
+                let said = crate::i18n::text(
+                    ui.ctx(),
+                    Message::new("gui-library-explore-filtered", "Filtered: { $filters }")
+                        .with("filters", library.filters()),
+                );
+                if helios_ui::restriction(ui, &said) {
+                    crate::dialogs::request(
+                        ui.ctx(),
+                        crate::dialogs::Request::Run(
+                            scope::FILTER_CLEAR_COMMAND.into(),
+                            json!({ "gallery": library.view_id }),
+                            helios_shell::commands::Origin::User,
+                        ),
+                    );
+                }
+            }
             let id = format!("helios.library.explore.{}", library.view_id);
             helios_ui::scroll(ui, &id, Scroll::Region, |ui| library.sources_tree(ui));
         });

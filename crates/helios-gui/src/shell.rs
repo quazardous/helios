@@ -1428,6 +1428,9 @@ impl Shell {
         shell.listen_storage_read();
         // What follows the Library read again, once shown.
         shell.listen_library_filled();
+        // What follows a Library view's scope and filters (Explore's
+        // counts after the filters).
+        shell.listen_library_scope();
         // The Library's import sessions, read again once an import is
         // recorded (`library.changed`).
         if let Err(e) = shell.listen_import_sessions() {
@@ -1862,7 +1865,10 @@ impl Shell {
                             );
                             library.show(ui, &options);
                         }
-                        4 => library.explore(ui),
+                        4 => library.explore(
+                            ui,
+                            crate::workbench::is_open(app, crate::library::FILTERS_PANEL),
+                        ),
                         5 => library.details(ui),
                         1 => library.filmstrip(ui),
                         _ if drawn.is_instance() => {
@@ -2695,6 +2701,66 @@ impl Shell {
         }
         if due.queue.take() {
             self.follow_queue();
+        }
+    }
+
+    /// The shell's listener of the Library's scope and filters
+    /// ([`crate::library_scope::EXPLORE_COUNTS`]): Explore's counts after
+    /// the filters, asked of the vault for the gallery that changed.
+    pub(super) fn listen_library_scope(&mut self) {
+        let bus = self.core.app.handle().bus();
+        let library = self.focus.library.clone();
+        let listened = crate::library_scope::listen_local(
+            &*bus,
+            crate::library_scope::EXPLORE_COUNTS,
+            move |browse| {
+                // Passed from the shell's frame, the Library not borrowed;
+                // one busy (a nested pass) is left for the next change.
+                if let Ok(mut library) = library.try_borrow_mut() {
+                    library.ask_filters_count(&browse.gallery);
+                }
+            },
+        );
+        if let Err(e) = listened {
+            self.notes
+                .push(format!("{}: {e}", crate::library_scope::SCOPE));
+        }
+    }
+
+    /// Passes each Library view's scope and filters that changed since
+    /// the last pass through their points (`helios.library.scope`,
+    /// `helios.library.filters`), then says each on the journal with the
+    /// listeners that ran: whatever changed them (a click in Explore or
+    /// the Filters, an agent's command, an undo), the same way.
+    pub fn library_scope_news(&mut self) {
+        use crate::library_scope as ls;
+        let news = self.focus.library.borrow_mut().take_scope_news();
+        if news.is_empty() {
+            return;
+        }
+        let handle = self.core.app.handle().clone();
+        for n in news {
+            let browse = ls::Browse {
+                gallery: n.gallery,
+                scope: n.scope,
+                filters: n.filters,
+            };
+            for (changed, point) in [
+                (n.scope_changed, ls::SCOPE),
+                (n.filters_changed, ls::FILTERS),
+            ] {
+                if !changed {
+                    continue;
+                }
+                let ran = if point == ls::SCOPE {
+                    ls::pass_scope(&*handle.bus(), browse.clone())
+                } else {
+                    ls::pass_filters(&*handle.bus(), browse.clone())
+                };
+                let mut data = browse.to_json();
+                data["ran"] = json!(ran);
+                handle.publish("helios", None, point, data);
+            }
         }
     }
 
@@ -3822,6 +3888,34 @@ impl Shell {
                 crate::library::explorer::browse_args(a)?;
                 Ok(Action::LibraryView(
                     crate::library::BROWSE_COMMAND,
+                    a.clone(),
+                ))
+            }),
+        );
+        add(
+            CommandSpec::new(
+                crate::library::scope::FILTER_SET_COMMAND,
+                "Set a Library view's filters within its scope (`query`, typed as in the search field: rating>=3 label:red camera:R5; empty for none; `gallery`: the view, the one in force without), as the Filters panel does; the scope Explore set is kept. Answers the scope, the filters and how many photos show",
+                "Library",
+            ),
+            Box::new(|a, _| {
+                // A query refused at once, not at the frame.
+                crate::library::scope::filter_set_query(a)?;
+                Ok(Action::LibraryView(
+                    crate::library::scope::FILTER_SET_COMMAND,
+                    a.clone(),
+                ))
+            }),
+        );
+        add(
+            CommandSpec::new(
+                crate::library::scope::FILTER_CLEAR_COMMAND,
+                "Drop a Library view's filters (`gallery`: the view, the one in force without), its scope kept: every photo of the scope shows",
+                "Library",
+            ),
+            Box::new(|a, _| {
+                Ok(Action::LibraryView(
+                    crate::library::scope::FILTER_CLEAR_COMMAND,
                     a.clone(),
                 ))
             }),
@@ -8197,6 +8291,10 @@ impl Shell {
                     crate::library::explorer::explorer_command(&mut self.library_mut(), &args)
                 } else if command == crate::library::BROWSE_COMMAND {
                     crate::library::explorer::browse_command(&mut self.library_mut(), &args)
+                } else if command == crate::library::scope::FILTER_SET_COMMAND
+                    || command == crate::library::scope::FILTER_CLEAR_COMMAND
+                {
+                    crate::library::scope::filter_command(&mut self.library_mut(), command, &args)
                 } else {
                     crate::library_views::close_command(app, &args)
                 };
@@ -8757,6 +8855,9 @@ impl Shell {
         // listeners left to the shell, in place before anything is drawn.
         self.core.app.handle().drain_asks();
         self.values_heard();
+        // A Library view's scope or filters changed by the commands
+        // above: said on the bus before anything is drawn.
+        self.library_scope_news();
         // The theme asked for is installed here, before anything is drawn.
         self.core.app.logic(&ctx);
         let spec = self.core.app.handle().theme().spec();

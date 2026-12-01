@@ -233,8 +233,10 @@ command-library-files-pair.title b5a280352c7e0f89
 command-library-files-unpair.title d626ff070b6343d4
 command-library-filter-advanced.title b1fc1042c33196c6
 command-library-filter-apply.title 19abeee163bd677a
+command-library-filter-clear.title abf4bb9ae95a6049
 command-library-filter-pin.title 62e6f0bcdff6f1ec
 command-library-filter-recent.title 5ea26540ae874ceb
+command-library-filter-set.title 600247e5983efc04
 command-library-filter-switch.title 1609e681d277603d
 command-library-fitCameraLook.title d44b8305bbedeaeb
 command-library-folder.title 401442b888a6ce54
@@ -1184,6 +1186,7 @@ gui-library-compare-leave e4fe8ae6c13fec9d
 gui-library-compare-leave-tip 37d98832afe242e0
 gui-library-compare-tip e7cd98d9aa0035f5
 gui-library-count e72204ddb791f955
+gui-library-count-of e72204ddb791f955
 gui-library-cull-clipped 1052a836d32a2f0e
 gui-library-cull-sharp ba8a092b58423e8f
 gui-library-cull-soft 77664a4fb499c495
@@ -1200,6 +1203,7 @@ gui-library-duplicate 18bc4e7991234d1c
 gui-library-duplicate-original 1320e6326debf321
 gui-library-empty d1a64591ca82b2f8
 gui-library-explore-empty 5c7029114ff9e571
+gui-library-explore-filtered c9db33e10cc7860f
 gui-library-explorer-dates 4c475312eebd94a4
 gui-library-explorer-physical d13d8e4400480556
 gui-library-facet-backup 20d776af0fba6d57

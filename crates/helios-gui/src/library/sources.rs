@@ -16,7 +16,7 @@
 //!   menu items disabled.
 
 use std::cell::{Cell, RefCell};
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 
 use egui::Ui;
 use egui_pop::api::bus::drag::{self, Seen};
@@ -113,6 +113,53 @@ struct Sources {
 /// A count as an item's badge.
 fn count(n: impl ToString) -> String {
     n.to_string()
+}
+
+/// A node's count as Explore shows it: its photos, or, while filters
+/// narrow the grid, those of them passing the filters out of all
+/// (`2 of 3`), in egui-pop's muted badge tone.
+fn counted(ctx: &egui::Context, item: PlaceItem, total: u64, passing: Option<u64>) -> PlaceItem {
+    match passing {
+        None => item.badge(count(total)),
+        Some(n) => item
+            .badge(crate::i18n::text(
+                ctx,
+                Message::new("gui-library-count-of", "{ $shown } of { $total }")
+                    .with("shown", n.to_string())
+                    .with("total", total.to_string()),
+            ))
+            .badge_tone(egui_pop::core::kit::Tone::Muted),
+    }
+}
+
+/// Each virtual folder's photos passing the filters, those of the
+/// folders below it included, each once: by folder id.
+fn vfolders_passing(rows: &[VFolderRow], passing: &HashSet<String>) -> HashMap<u64, u64> {
+    let mut below: HashMap<u64, Vec<u64>> = HashMap::new();
+    for r in rows {
+        if let Some(p) = r.parent {
+            below.entry(p).or_default().push(r.id);
+        }
+    }
+    let by_id: HashMap<u64, &VFolderRow> = rows.iter().map(|r| (r.id, r)).collect();
+    let mut out = HashMap::new();
+    for r in rows {
+        let mut seen: HashSet<&str> = HashSet::new();
+        let mut stack = vec![r.id];
+        while let Some(id) = stack.pop() {
+            if let Some(row) = by_id.get(&id) {
+                seen.extend(
+                    row.photos
+                        .iter()
+                        .filter(|p| passing.contains(*p))
+                        .map(String::as_str),
+                );
+            }
+            stack.extend(below.get(&id).into_iter().flatten());
+        }
+        out.insert(r.id, seen.len() as u64);
+    }
+    out
 }
 
 impl Library {
@@ -324,13 +371,20 @@ impl Library {
                 .map(|(id, a)| (id, (a.absence.icon(), word(a.reason))))
                 .collect();
             let home = std::env::home_dir().and_then(|h| home_vfolder(rows, &h));
+            let passing = self.filter_passing();
+            let after = Counts {
+                ctx,
+                folders: passing.map(|p| vfolders_passing(rows, p)),
+                all: passing
+                    .map(|p| self.entries.iter().filter(|e| p.contains(&e.id)).count() as u64),
+            };
             section = section
                 .empty(word(Message::new(
                     "gui-library-vfolders-none",
                     "No folder yet",
                 )))
                 .items(vfolder_root(
-                    ctx,
+                    &after,
                     rows,
                     home,
                     self.entries.len(),
@@ -351,7 +405,12 @@ impl Library {
                 "gui-library-dates-none",
                 "No capture date read yet",
             )))
-            .items(date_items(&self.date_nodes(), &mut out.rows));
+            .items(date_items(
+                ctx,
+                &self.date_nodes(),
+                self.dates_passing().as_ref(),
+                &mut out.rows,
+            ));
         out.sections.push(section);
     }
 
@@ -581,6 +640,7 @@ fn folder_item(
 /// offline (`greyed`: its symbol and reason) dimmed, the symbol before
 /// its name and the reason in its tip.
 fn vfolder_items(
+    after: &Counts<'_>,
     rows: &[VFolderRow],
     parent: Option<u64>,
     greyed: &HashMap<u64, (&'static str, String)>,
@@ -594,9 +654,9 @@ fn vfolder_items(
         .map(|r| {
             let id = format!("vfolder:{}", r.path);
             out.insert(id.clone(), Row::VFolder(r.path.clone()));
-            let item = PlaceItem::new(id, r.name.clone())
-                .badge(count(r.recursive))
-                .children(vfolder_items(rows, Some(r.id), greyed, out));
+            let item = after
+                .folder(PlaceItem::new(id, r.name.clone()), r)
+                .children(vfolder_items(after, rows, Some(r.id), greyed, out));
             match greyed.get(&r.id) {
                 Some((icon, reason)) => item.icon(*icon).dimmed(true).detail(reason.clone()),
                 None => item.detail(absolute(&r.path)),
@@ -625,7 +685,7 @@ pub fn home_vfolder<'a>(rows: &'a [VFolderRow], home: &std::path::Path) -> Optio
 /// the user's home folder, then the root, `/`, every photo, holding the
 /// tree open.
 fn vfolder_root(
-    ctx: &egui::Context,
+    after: &Counts<'_>,
     rows: &[VFolderRow],
     home: Option<&VFolderRow>,
     photos: usize,
@@ -635,6 +695,7 @@ fn vfolder_root(
     if rows.is_empty() {
         return Vec::new();
     }
+    let ctx = after.ctx;
     let word = |m: Message| crate::i18n::text(ctx, m);
     let mut items = Vec::new();
     if let Some(home) = home {
@@ -643,23 +704,25 @@ fn vfolder_root(
         let id = format!("vfolder-home:{}", home.path);
         out.insert(id.clone(), Row::VFolder(home.path.clone()));
         items.push(
-            PlaceItem::new(id, word(Message::new("gui-library-vfolders-home", "Home")))
+            after
+                .folder(
+                    PlaceItem::new(id, word(Message::new("gui-library-vfolders-home", "Home"))),
+                    home,
+                )
                 .icon("phosphor:house")
-                .badge(count(home.recursive))
                 .detail(absolute(&home.path)),
         );
     }
     out.insert(VROOT.to_string(), Row::VRoot);
     items.push(
-        PlaceItem::new(VROOT, "/")
+        counted(ctx, PlaceItem::new(VROOT, "/"), photos as u64, after.all)
             .icon("phosphor:hard-drives")
-            .badge(count(photos))
             .detail(word(Message::new(
                 "gui-library-vfolders-root-tip",
                 "The Library's root: every photo",
             )))
             .open_at_first(true)
-            .children(vfolder_items(rows, None, greyed, out)),
+            .children(vfolder_items(after, rows, None, greyed, out)),
     );
     items
 }
@@ -667,18 +730,82 @@ fn vfolder_root(
 /// The virtual tree's root's row id.
 const VROOT: &str = "vfolder-root";
 
-/// The dates' items: a year holds its months, a month its days.
-fn date_items(nodes: &[DateNode], out: &mut HashMap<String, Row>) -> Vec<PlaceItem> {
+/// The dates' items: a year holds its months, a month its days; each
+/// counted after the filters when `passing` holds the photos passing
+/// them, by date.
+fn date_items(
+    ctx: &egui::Context,
+    nodes: &[DateNode],
+    passing: Option<&HashMap<String, u64>>,
+    out: &mut HashMap<String, Row>,
+) -> Vec<PlaceItem> {
     nodes
         .iter()
         .map(|n| {
             let id = format!("date:{}", n.key);
             out.insert(id.clone(), Row::Date(n.key.clone()));
-            PlaceItem::new(id, n.name.clone())
-                .badge(count(n.count))
-                .children(date_items(&n.children, out))
+            let shown = passing.map(|p| p.get(&n.key).copied().unwrap_or(0));
+            counted(ctx, PlaceItem::new(id, n.name.clone()), n.count, shown).children(date_items(
+                ctx,
+                &n.children,
+                passing,
+                out,
+            ))
         })
         .collect()
+}
+
+impl Library {
+    /// The photos passing the filters by capture date (each year, month
+    /// and day), while filters narrow the grid.
+    fn dates_passing(&self) -> Option<HashMap<String, u64>> {
+        let passing = self.filter_passing()?;
+        let tree = super::explorer::date_tree(
+            self.entries
+                .iter()
+                .filter(|e| passing.contains(&e.id))
+                .filter_map(|e| e.day.as_deref()),
+        );
+        let mut out = HashMap::new();
+        let mut stack: Vec<&DateNode> = tree.iter().collect();
+        while let Some(n) = stack.pop() {
+            out.insert(n.key.clone(), n.count);
+            stack.extend(n.children.iter());
+        }
+        Some(out)
+    }
+}
+
+/// Explore's counts after the filters, for the virtual folders: none
+/// while no filter narrows the grid.
+struct Counts<'a> {
+    ctx: &'a egui::Context,
+    /// By folder id.
+    folders: Option<HashMap<u64, u64>>,
+    /// Every photo's.
+    all: Option<u64>,
+}
+
+impl Counts<'_> {
+    /// No filter: the photos' counts as they are.
+    #[cfg(test)]
+    fn none(ctx: &egui::Context) -> Counts<'_> {
+        Counts {
+            ctx,
+            folders: None,
+            all: None,
+        }
+    }
+
+    /// A virtual folder's item counted: its photos, after the filters
+    /// while they narrow the grid.
+    fn folder(&self, item: PlaceItem, row: &VFolderRow) -> PlaceItem {
+        let passing = self
+            .folders
+            .as_ref()
+            .map(|f| f.get(&row.id).copied().unwrap_or(0));
+        counted(self.ctx, item, row.recursive, passing)
+    }
 }
 
 /// The keyword branches below `parent` (none: the top), each with its
@@ -907,7 +1034,14 @@ mod tests {
         let rows = [row(2, Some(1), "home"), row(3, Some(2), "home/david")];
         let ctx = egui::Context::default();
         let mut out = HashMap::new();
-        let items = vfolder_root(&ctx, &rows, Some(&rows[1]), 7, &HashMap::new(), &mut out);
+        let items = vfolder_root(
+            &Counts::none(&ctx),
+            &rows,
+            Some(&rows[1]),
+            7,
+            &HashMap::new(),
+            &mut out,
+        );
         assert_eq!(items.len(), 2);
         assert_eq!(items[0].name, "Home");
         assert_eq!(items[0].detail.as_deref(), Some("/home/david"));
@@ -916,7 +1050,7 @@ mod tests {
         assert_eq!(items[1].children[0].detail.as_deref(), Some("/home"));
         assert!(matches!(out.get(VROOT), Some(Row::VRoot)));
         assert!(
-            vfolder_root(&ctx, &[], None, 0, &HashMap::new(), &mut out).is_empty(),
+            vfolder_root(&Counts::none(&ctx), &[], None, 0, &HashMap::new(), &mut out).is_empty(),
             "no folder: the mode's own line"
         );
     }

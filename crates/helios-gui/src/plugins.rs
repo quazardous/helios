@@ -151,6 +151,8 @@ pub const COMMAND_ICONS: &[(&str, &str)] = &[
     ("library.importAutomatic.pause", "phosphor:pause"),
     ("library.filter.advanced", "phosphor:sliders-horizontal"),
     ("library.filter.apply", "phosphor:funnel"),
+    ("library.filter.clear", "phosphor:funnel-x"),
+    ("library.filter.set", "phosphor:funnel-simple"),
     ("library.filter.pin", "phosphor:push-pin"),
     ("library.filter.recent", "phosphor:list-bullets"),
     ("library.filter.switch", "phosphor:clock-counter-clockwise"),

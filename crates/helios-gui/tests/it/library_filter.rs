@@ -4814,3 +4814,228 @@ fn the_commander_layout_is_kept_and_an_older_one_keeps_the_sources_in_its_filter
     drop((h, persist));
     let _ = std::fs::remove_dir_all(&root);
 }
+
+/// Closes the panel `panel` in the window's layout, as its tab's close
+/// button does.
+fn close_panel(h: &mut Harness<'static, Shell>, panel: &str) {
+    let panel = egui_pop::model::ids::PanelId::new(panel).unwrap();
+    let mut layout = h.state().layout().clone();
+    assert!(layout.remove(&panel), "{panel} was open");
+    layout.hidden.push(panel);
+    h.state_mut().set_layout(layout);
+}
+
+/// What the journal said on a library point (`helios.library.scope`,
+/// `helios.library.filters`), in order.
+fn said_on(h: &Harness<'_, Shell>, point: &str) -> Vec<Value> {
+    h.state()
+        .app()
+        .handle()
+        .events_since(0)
+        .into_iter()
+        .filter(|e| e.name == point)
+        .map(|e| e.data.clone())
+        .collect()
+}
+
+/// The commander's two ways into the photos, linked over the bus:
+/// Explore stacked above the Filters on the start side, left of the
+/// grid; the scope Explore sets (a folder) and the filters typed in the
+/// Filters' search narrow the grid together, the filters within the
+/// scope; Explore's dates count their photos after the filters, not the
+/// scope ("2 of 3"), and again once the filters go.
+#[test]
+fn explore_and_the_filters_stack_left_and_the_filters_narrow_within_the_scope() {
+    use egui_pop::model::panels::Area;
+    let root = temp("commander-linked");
+    let path = vault_file(&root);
+    let (mut h, mut persist) = window(&root, &path);
+    settle(&mut h, &mut persist, 1.0);
+    assert_eq!(area(&h, "helios.library.explore"), Some(Area::StartSide));
+    assert_eq!(area(&h, "helios.filters"), Some(Area::StartSide));
+    // Stacked: Explore's switch above the Filters' search, both left of
+    // the grid.
+    let switch = h.get_by_label("Dates").rect();
+    let search = h.get_by_label("Search images").rect();
+    let grid_x = h.get_by_label("a.jpg").rect().min.x;
+    assert!(switch.max.y <= search.min.y, "{switch:?} above {search:?}");
+    assert!(switch.max.x < grid_x && search.max.x < grid_x);
+
+    h.get_by_label("Dates").click();
+    settle(&mut h, &mut persist, 2.0);
+    let year = {
+        let library = h.state().library();
+        library.entry(&id(1).hex()).unwrap().day.clone().unwrap()[..4].to_string()
+    };
+    h.get_by_label(&format!("{year}, 3"));
+
+    // The scope: the `raw` folder (c.nef).
+    let raw = root.join("raw").to_string_lossy().into_owned();
+    run(&mut h, "library.folder", json!({ "path": raw }));
+    settle(&mut h, &mut persist, 3.0);
+    assert_eq!(grid(&h), ["c.nef"]);
+
+    // A filter clicked in the Filters' facets: red, within the scope
+    // (a.jpg is red too, out of it).
+    h.get_by_label("red 1").click();
+    settle(&mut h, &mut persist, 4.0);
+    assert_eq!(h.state().library().filters(), "label:red");
+    assert_eq!(grid(&h), ["c.nef"], "the filter within the scope");
+    // Explore counts after the filters, whatever the scope: two red.
+    settle(&mut h, &mut persist, 5.0);
+    h.get_by_label(&format!("{year}, 2 of 3"));
+
+    // A filter no photo of the scope passes: the grid empties, the scope
+    // stays, the dates count the one photo passing (a.jpg).
+    run(
+        &mut h,
+        "library.filter.set",
+        json!({ "query": "rating>=1 label:red" }),
+    );
+    settle(&mut h, &mut persist, 6.0);
+    settle(&mut h, &mut persist, 6.5);
+    assert_eq!(h.state().library().filters(), "rating>=1 label:red");
+    assert!(grid(&h).is_empty(), "{:?}", grid(&h));
+    h.get_by_label(&format!("{year}, 1 of 3"));
+    assert!(h.state().library().folder().is_some(), "the scope kept");
+
+    // Dropped, as an agent drops them: the scope's photos, the counts
+    // as they are.
+    run(&mut h, "library.filter.clear", json!({}));
+    settle(&mut h, &mut persist, 7.0);
+    assert_eq!(grid(&h), ["c.nef"]);
+    h.get_by_label(&format!("{year}, 3"));
+    drop((h, persist));
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+/// `library.filter.set` from an agent changes the grid as a click does:
+/// the same filter in force, the scope kept, both points passed and said
+/// on the journal with Explore's listener; a scoping term or a fault is
+/// refused at once.
+#[test]
+fn an_agent_s_filter_set_narrows_the_grid_as_a_click_and_is_said_on_the_bus() {
+    let root = temp("commander-agent");
+    let path = vault_file(&root);
+    let (mut h, mut persist) = window(&root, &path);
+    settle(&mut h, &mut persist, 1.0);
+    let agent = Origin::Agent("helper".into());
+    h.state_mut()
+        .run("library.browse", json!({ "date": "1970" }), agent.clone())
+        .unwrap();
+    settle(&mut h, &mut persist, 2.0);
+    h.state_mut()
+        .run(
+            "library.filter.set",
+            json!({ "query": "label:red" }),
+            agent.clone(),
+        )
+        .unwrap();
+    settle(&mut h, &mut persist, 3.0);
+    assert_eq!(grid(&h), ["a.jpg", "c.nef"]);
+    let library = h.state().library();
+    assert_eq!(library.scope(), "captured:1970");
+    assert_eq!(library.filters(), "label:red");
+    drop(library);
+
+    // The same filter clicked by the user in the facets: the same grid.
+    run(&mut h, "library.filter.clear", json!({}));
+    settle(&mut h, &mut persist, 4.0);
+    assert_eq!(grid(&h), ["a.jpg", "b.jpg", "c.nef"]);
+    assert_eq!(h.state().library().scope(), "captured:1970", "kept");
+    h.get_by_label("red 2").click();
+    settle(&mut h, &mut persist, 5.0);
+    assert_eq!(grid(&h), ["a.jpg", "c.nef"]);
+    assert_eq!(h.state().library().scope(), "captured:1970");
+    assert_eq!(h.state().library().filters(), "label:red", "as the agent's");
+
+    // Said on the bus: the scope once, the filters at each change, each
+    // with Explore's counts listener.
+    let scope = said_on(&h, "helios.library.scope");
+    assert_eq!(scope[0]["scope"], json!("captured:1970"));
+    assert_eq!(scope[0]["ran"], json!(["helios.library.explore.counts"]));
+    let filters: Vec<Value> = said_on(&h, "helios.library.filters")
+        .iter()
+        .map(|d| d["filters"].clone())
+        .collect();
+    assert_eq!(filters, [json!("label:red"), json!(""), json!("label:red")]);
+    let bus = h.state().app().handle().bus();
+    for point in ["helios.library.scope", "helios.library.filters"] {
+        let listeners: Vec<String> = bus
+            .listeners(point)
+            .unwrap_or_default()
+            .into_iter()
+            .map(|l| l.id)
+            .collect();
+        assert_eq!(listeners, ["helios.library.explore.counts"], "{point}");
+    }
+
+    // Refused at once: a scope (library.browse's), a fault.
+    for query in [json!("vfolder:Japan"), json!("(rating>=1"), json!(3)] {
+        assert!(
+            h.state_mut()
+                .run(
+                    "library.filter.set",
+                    json!({ "query": query }),
+                    agent.clone()
+                )
+                .is_err(),
+            "{query}"
+        );
+    }
+    drop((h, persist));
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+/// Each panel works alone. Explore closed: the Filters filter the whole
+/// library, its scope reached through the sources they draw then.
+/// The Filters closed: Explore scopes without filters; filters set
+/// before still narrow the grid, said by a chip at Explore's top whose
+/// removal drops them.
+#[test]
+fn explore_and_the_filters_each_work_alone() {
+    let root = temp("commander-alone");
+    let path = vault_file(&root);
+    let (mut h, mut persist) = window(&root, &path);
+    settle(&mut h, &mut persist, 1.0);
+
+    // Explore closed: the Filters alone, over every photo.
+    close_panel(&mut h, "helios.library.explore");
+    settle(&mut h, &mut persist, 2.0);
+    assert_eq!(area(&h, "helios.library.explore"), None);
+    filter(&mut h, &mut persist, "label:red");
+    settle(&mut h, &mut persist, 3.0);
+    assert_eq!(grid(&h), ["a.jpg", "c.nef"], "the whole library filtered");
+    assert_eq!(h.state().library().scope(), "");
+    let filters = h.state().target_rect("helios.filters").unwrap();
+    assert!(
+        h.query_all_by_label("Dates")
+            .any(|n| filters.contains(n.rect().center())),
+        "the sources in the Filters while Explore is closed"
+    );
+
+    // Explore back, the Filters closed: the filters still in force are
+    // said by a chip in Explore; a scope set there keeps them.
+    run(&mut h, "helios.library.explore.focus", Value::Null);
+    settle(&mut h, &mut persist, 4.0);
+    close_panel(&mut h, "helios.filters");
+    settle(&mut h, &mut persist, 5.0);
+    assert_eq!(area(&h, "helios.filters"), None);
+    let explore = h.state().target_rect("helios.library.explore").unwrap();
+    let chip = h.get_by_label("Remove Filtered: label:red").rect();
+    assert!(explore.contains(chip.center()), "{chip:?} in {explore:?}");
+    let raw = root.join("raw").to_string_lossy().into_owned();
+    run(&mut h, "library.folder", json!({ "path": raw }));
+    settle(&mut h, &mut persist, 6.0);
+    assert_eq!(grid(&h), ["c.nef"]);
+    // The chip removed: Explore scopes alone.
+    h.get_by_label("Remove Filtered: label:red").click();
+    settle(&mut h, &mut persist, 7.0);
+    assert_eq!(h.state().library().filters(), "");
+    assert!(h.query_by_label("Remove Filtered: label:red").is_none());
+    run(&mut h, "library.folder", json!({ "path": Value::Null }));
+    settle(&mut h, &mut persist, 8.0);
+    assert_eq!(grid(&h), ["a.jpg", "b.jpg", "c.nef"]);
+    drop((h, persist));
+    let _ = std::fs::remove_dir_all(&root);
+}

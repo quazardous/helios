@@ -292,6 +292,12 @@ command-library-filter-recent =
 command-library-filter-advanced =
     .title = Ouvrir ou fermer les lignes Avancé sous la recherche de la Bibliothèque (`open` : true ou false, sinon l'inverse), la première ligne prise au clavier ; répond `open` et la `query` de la recherche. Poser les règles avec library.filter.apply : les lignes suivent
 
+command-library-filter-set =
+    .title = Régler les filtres d’une vue de la bibliothèque dans sa portée (`query`, tapée comme dans le champ de recherche : rating>=3 label:red camera:R5 ; vide pour aucun ; `gallery` : la vue, celle en vigueur sinon), comme le panneau Filtres ; la portée réglée par Explorer est gardée. Répond la portée, les filtres et le nombre de photos montrées
+
+command-library-filter-clear =
+    .title = Retirer les filtres d’une vue de la bibliothèque (`gallery` : la vue, celle en vigueur sinon), sa portée gardée : toutes les photos de la portée s’affichent
+
 command-library-filter-apply =
     .title = Appliquer un filtre à la bibliothèque (`query`, tapée comme dans le champ de recherche, ou `filter` tel que listé) ; il devient le premier filtre récent
 

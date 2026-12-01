@@ -80,6 +80,7 @@ pub const PRIVATE: &[&str] = &[
     "library.filter.apply",
     "library.filter.pin",
     "library.filter.recent",
+    "library.filter.set",
     "library.keyword",
     "library.keyword.add",
     "library.keyword.list",
