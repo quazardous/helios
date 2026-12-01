@@ -2216,6 +2216,53 @@ fn config(args: &Args, vault: Option<&Vault>) -> Result<Config, String> {
     Ok(config)
 }
 
+/// What runs the requests a linked node may ask this one, when this node
+/// granted it them (`helios_node_core::cross_requests`): a job's cancel,
+/// a decision's answer (refused once it is answered).
+fn cross_requests(node: &Arc<Node>) -> helios_node_core::cross_requests::Answerers {
+    use helios_node_core::cross_requests::{
+        Answerers, Code, DECISION_ANSWER, JOB_CANCEL, Refusal, job_cancel,
+    };
+    let decisions = node.clone();
+    Answerers::default()
+        .on(JOB_CANCEL, job_cancel(node.jobs.clone()))
+        .on(DECISION_ANSWER, move |input| {
+            let Some(name) = input["node"].as_str().filter(|n| !n.is_empty()) else {
+                return Err(Refusal::new(Code::Invalid, "`node`: the decision's node"));
+            };
+            let values = serde_json::from_value(input["values"].clone())
+                .map_err(|e| Refusal::new(Code::Invalid, format!("`values`: {e}")))?;
+            let status = decisions
+                .book
+                .lock()
+                .expect("book lock")
+                .status(name)
+                .map_err(|e| Refusal::new(Code::NotFound, e))?;
+            if status == helios_decision::Status::Answered {
+                return Err(Refusal::new(
+                    Code::Answered,
+                    format!("the decision `{name}` was answered already"),
+                ));
+            }
+            let answer = control::answer(
+                &decisions,
+                control::Scope::Debug,
+                ControlRequest::DecisionDecide {
+                    node: name.to_string(),
+                    values,
+                    who: "linked node".into(),
+                },
+            );
+            if answer["ok"] == false {
+                return Err(Refusal::new(
+                    Code::Unavailable,
+                    answer["error"].as_str().unwrap_or("refused"),
+                ));
+            }
+            Ok(answer)
+        })
+}
+
 /// The node of `--vault`, stopped once: by a signal, as `main` ends, or
 /// idle; its rendezvous file removed first.
 #[derive(Clone, Default)]
@@ -2940,10 +2987,10 @@ fn serve(args: &Args, stopper: &Stopper) -> ExitCode {
     // The crossable bus facts, shared with the nodes paired with this
     // one (`helios_node::bus_link`); its links shown by the inspect
     // entity `bus_links`.
-    let bus_service = node
-        .importer
-        .as_ref()
-        .map(|importer| helios_node::bus_link::service(importer.vault().clone(), hooks.clone()));
+    let bus_service = node.importer.as_ref().map(|importer| {
+        helios_node::bus_link::service(importer.vault().clone(), hooks.clone())
+            .with_requests(cross_requests(&node))
+    });
     let mut inspector = inspector;
     if let Some(service) = &bus_service {
         inspector = inspector.with(helios_node::bus_link::ENTITY, service.mesh().clone());

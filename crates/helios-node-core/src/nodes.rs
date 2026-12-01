@@ -16,11 +16,18 @@
 //!   this node's library id and documents; `nodes.sync` (`id`) exchanges
 //!   the library documents with a known node now (`crate::shared`).
 //! - `nodes.remove` (`id`) forgets one, its secret and its tunnel.
-//! - `nodes.grant.set` (`id`, `private`) grants a known node this node's
-//!   private data, or withdraws it: the private crossable bus facts
-//!   (`crate::bus_link`) go only to a node granted them, unless the
-//!   person turned on `nodes.private_without_grant`. Kept on the known
-//!   node's record (`grants.private`), shown by `nodes.list`.
+//! - `nodes.grant.set` (`id`, `private`?, `requests`?) grants a known
+//!   node this node's private data, or withdraws it: the private
+//!   crossable bus facts (`crate::bus_link`) go only to a node granted
+//!   them, unless the person turned on `nodes.private_without_grant`.
+//!   `requests` lists the requests of the closed list the node may ask
+//!   this one (`crate::cross_requests`: cancel a job, answer a decision).
+//!   Kept on the known node's record (`grants.private`,
+//!   `grants.requests`), shown by `nodes.list`.
+//! - `nodes.request` (`id`, `request`, `input`?) asks a linked node one
+//!   of those requests over the bus link: its answer, or the refusal's
+//!   plain reason (`not_granted`, `unknown_request`, `offline`,
+//!   `not_found`, `answered`). The target checks its own grants.
 //! - `nodes.ping` (`id`) reaches one now: `online`, `state` (`online`,
 //!   `offline`, `refused`), `latency_ms`, `version`, `vault_id`, and the
 //!   reason when it is not online. A node answering another vault id
@@ -79,13 +86,17 @@ pub const SYNC: &str = "nodes.sync";
 /// Grants a known node this node's private data, or withdraws it.
 pub const GRANT_SET: &str = "nodes.grant.set";
 
+/// Asks a linked node one of the requests of the closed list
+/// (`crate::cross_requests`), over the bus link.
+pub const REQUEST: &str = "nodes.request";
+
 /// Another node, presenting this node's pairing token, says it is going
 /// away (stopping, its machine powering off): it is marked [`ASLEEP`].
 pub const GOODBYE: &str = "nodes.goodbye";
 
 /// The commands, in [`specs`]' order, without [`crate::enrol::IDS`].
 pub const IDS: &[&str] = &[
-    ADD, LIST, REMOVE, PING, HELLO, PAIRING, JOIN, LIBRARY, SYNC, GOODBYE, GRANT_SET,
+    ADD, LIST, REMOVE, PING, HELLO, PAIRING, JOIN, LIBRARY, SYNC, GOODBYE, GRANT_SET, REQUEST,
 ];
 
 /// The format of a known node's document.
@@ -191,8 +202,40 @@ pub fn specs() -> Vec<CommandSpec> {
                     "private",
                     json!({ "type": "boolean",
                             "description": "whether the node gets this node's private \
-                                            facts (paths, people, places) over the bus" }),
+                                            facts (paths, people, places) over the bus; \
+                                            kept as it was when not given" }),
+                    false,
+                ),
+                (
+                    "requests",
+                    json!({ "type": "array",
+                            "items": { "type": "string",
+                                       "enum": crate::cross_requests::REQUESTS
+                                           .iter().map(|(k, _)| *k).collect::<Vec<_>>() },
+                            "description": "the requests the node may ask this one over \
+                                            the bus (helios.job.cancel, \
+                                            helios.decision.answer); the list replaces the \
+                                            one granted before, kept when not given" }),
+                    false,
+                ),
+            ])),
+        spec(REQUEST, "Ask a linked node a request it granted this node")
+            .params(object(&[
+                id(),
+                (
+                    "request",
+                    json!({ "type": "string", "minLength": 1,
+                            "description": "helios.job.cancel, helios.decision.answer, or \
+                                            helios.node.granted (which of them the node \
+                                            granted this one)" }),
                     true,
+                ),
+                (
+                    "input",
+                    json!({ "type": "object",
+                            "description": "the request's input: {id} for a job, \
+                                            {node, values} for a decision" }),
+                    false,
                 ),
             ])),
     ]
@@ -299,11 +342,19 @@ pub fn run<S: Store>(vault: &Vault<S>, id: &str, params: &Value) -> Result<Value
             let Some(mut doc) = vault.known_node(id)? else {
                 return Err(format!("no known node `{id}`"));
             };
-            let private = params["private"].as_bool().unwrap_or(false);
-            doc["grants"]["private"] = json!(private);
+            if let Some(private) = params["private"].as_bool() {
+                doc["grants"]["private"] = json!(private);
+            }
+            if let Some(requests) = params.get("requests").filter(|r| !r.is_null()) {
+                doc["grants"]["requests"] = json!(crate::cross_requests::checked_grant(requests)?);
+            }
+            if doc["grants"]["private"].is_null() {
+                doc["grants"]["private"] = json!(false);
+            }
             vault.set_known_node(id, Some(&doc))?;
             Ok(json!({ "id": id, "grants": doc["grants"] }))
         }
+        REQUEST => request(vault, text("id"), text("request"), &params["input"]),
         other if crate::enrol::IDS.contains(&other) => crate::enrol::run(vault, other, params),
         other if crate::broker::IDS.contains(&other) => crate::broker::run(vault, other, params),
         other if crate::members::IDS.contains(&other) => crate::members::run(vault, other, params),
@@ -327,6 +378,51 @@ pub(crate) fn hello_answer<S: Store>(vault: &Vault<S>) -> Result<Value, String> 
 /// library (`crate::members`), with no pairing token of its own.
 pub fn is_learned_member(doc: &Value) -> bool {
     doc["member"] == true
+}
+
+/// How long [`REQUEST`] waits for the linked node's answer.
+pub const REQUEST_WITHIN: std::time::Duration = std::time::Duration::from_secs(2);
+
+/// Asks the known node `id` (its id here, or its vault id) the request
+/// `kind` with `input` over this
+/// node's bus link to it ([`REQUEST`]): its answer, or the refusal's
+/// plain reason, `<code>: <message>` (`not_granted`, `unknown_request`,
+/// `offline`, `not_found`, `answered`...).
+fn request<S: Store>(
+    vault: &Vault<S>,
+    id: &str,
+    kind: &str,
+    input: &Value,
+) -> Result<Value, String> {
+    // The known node's id, or its vault id (what a desktop reads in a
+    // linked node's facts, `node:<vault id>`).
+    let doc = match vault.known_node(id)? {
+        Some(doc) => doc,
+        None => vault
+            .known_nodes()?
+            .into_iter()
+            .find(|(_, doc)| doc["vault_id"] == id)
+            .map(|(_, doc)| doc)
+            .ok_or_else(|| format!("no known node `{id}`"))?,
+    };
+    let vault_id = doc["vault_id"].as_str().unwrap_or_default();
+    let own = identity(vault)?;
+    let input = if input.is_null() {
+        json!({})
+    } else {
+        input.clone()
+    };
+    let asked = crate::bus_link::mesh_of(own["vault_id"].as_str().unwrap_or_default())
+        .ok_or_else(|| {
+            crate::cross_requests::Refusal::new(
+                crate::cross_requests::Code::Offline,
+                "this node serves no bus links",
+            )
+        })
+        .and_then(|mesh| mesh.ask(vault_id, kind, &input, REQUEST_WITHIN));
+    asked
+        .map(|answer| json!({ "id": id, "request": kind, "answer": answer }))
+        .map_err(|refused| refused.reason())
 }
 
 /// Whether a known node's record grants it this node's private data
@@ -1155,7 +1251,8 @@ mod tests {
             json!({}),
             json!({ "id": "node-1" }),
             json!({ "token": "t", "vault_id": "v" }),
-            json!({ "id": "node-1", "private": true }),
+            json!({ "id": "node-1", "private": true, "requests": ["helios.job.cancel"] }),
+            json!({ "id": "node-1", "request": "helios.job.cancel", "input": { "id": "import-1" } }),
             json!({ "out":"/tmp/nas.enrol", "valid_s": 3600, "uses": 2 }),
             json!({ "token": "t", "library_id": "lib", "vault_id": "v" }),
             json!({ "node": "self", "on": true }),
