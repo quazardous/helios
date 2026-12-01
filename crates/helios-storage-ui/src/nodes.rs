@@ -16,6 +16,13 @@
 //! - `storage.nodes.deleteFile` (`{"path"}`): deletes the enrolment file
 //!   the last add left outside the temp folder (`file.left`), that one
 //!   only.
+//! - `storage.nodes.members` (read-only): the library's members from its
+//!   admission roll (`nodes.members`) as rows (`/members`): their name,
+//!   their state as an icon (a member, this node, removed), who admitted
+//!   them and when in its tooltip.
+//! - `storage.nodes.members.remove` (`{"vault_id"}`): removes a member
+//!   from the library (`nodes.members.remove`: a signed removal record
+//!   the exchange carries to every member), off the interface's thread.
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -41,6 +48,12 @@ pub const ADD_ENROLLED: &str = "storage.nodes.addEnrolled";
 
 /// Deletes the enrolment file the last add left.
 pub const DELETE_FILE: &str = "storage.nodes.deleteFile";
+
+/// Lists the library's members from its admission roll (read-only).
+pub const MEMBERS: &str = "storage.nodes.members";
+
+/// Removes a member from the library.
+pub const REMOVE_MEMBER: &str = "storage.nodes.members.remove";
 
 /// The enrolment file's format, as `helios_node_core::enrol` writes it.
 const FILE_FORMAT: &str = "helios-enrolment";
@@ -209,6 +222,97 @@ pub fn node_row(t: &dyn Fn(Message) -> String, node: &Value) -> Value {
     })
 }
 
+/// A member's row: `vault_id`, `name`, `stateIcon` (a member, this node,
+/// or removed, as an icon cell whose tip says who admitted it and when,
+/// or who removed it), `stateText` (the same words), `removed`, and
+/// `removable` (a current member other than this node).
+pub fn member_row(t: &dyn Fn(Message) -> String, member: &Value) -> Value {
+    let vault_id = member["vault_id"].as_str().unwrap_or_default();
+    let short = vault_id.get(..8).unwrap_or(vault_id);
+    let name = member["name"]
+        .as_str()
+        .filter(|n| !n.is_empty())
+        .unwrap_or(short)
+        .to_string();
+    let removed = member["removed"] == true;
+    let own = member["self"] == true;
+    let admitted = member["admitted"] == true;
+    let by = member["admitted_by_name"]
+        .as_str()
+        .filter(|n| !n.is_empty())
+        .or_else(|| member["admitted_by"].as_str())
+        .unwrap_or_default()
+        .to_string();
+    let day = |key: &str| {
+        member[key]
+            .as_u64()
+            .filter(|ms| *ms > 0)
+            .map(|ms| day_of(ms / 1000))
+    };
+    let admission = match (
+        member["admitted_by"] == member["vault_id"],
+        day("admitted_at"),
+    ) {
+        (true, Some(day)) => t(Message::new(
+            "gui-nodes-member-founder",
+            "Founded the library on { $day }",
+        )
+        .with("day", day)),
+        (true, None) => t(Message::new(
+            "gui-nodes-member-founder-undated",
+            "Founded the library",
+        )),
+        (false, Some(day)) => t(Message::new(
+            "gui-nodes-member-admitted",
+            "Admitted by { $node } on { $day }",
+        )
+        .with("node", by)
+        .with("day", day)),
+        (false, None) => t(Message::new(
+            "gui-nodes-member-pending",
+            "No admission received yet",
+        )),
+    };
+    let (icon, tone, state_text) = if removed {
+        let text = match day("removed_at") {
+            Some(day) => t(Message::new(
+                "gui-nodes-member-removed",
+                "Removed from the library on { $day }",
+            )
+            .with("day", day)),
+            None => t(Message::new(
+                "gui-nodes-member-removed-undated",
+                "Removed from the library",
+            )),
+        };
+        ("phosphor:user-minus", Tone::Danger, text)
+    } else if own {
+        (
+            "phosphor:house",
+            Tone::Success,
+            format!(
+                "{} · {admission}",
+                t(Message::new("gui-nodes-member-self", "This computer"))
+            ),
+        )
+    } else if admitted {
+        ("phosphor:user-check", Tone::Success, admission)
+    } else {
+        ("phosphor:hourglass", Tone::Muted, admission)
+    };
+    let state_icon = IconCell::new(icon)
+        .tone(tone)
+        .tip(CellText::plain(&state_text));
+    json!({
+        "vault_id": vault_id,
+        "name": name,
+        "stateIcon": serde_json::to_value(state_icon).unwrap_or_default(),
+        "stateText": state_text,
+        "removed": removed,
+        "removable": admitted && !removed && !own,
+    })
+}
+
 /// The last add's outcome as one row (`/added`): `state` (`running`,
 /// `added`, `refused`), `text` and `tone`, and `left` (the enrolment
 /// file kept outside the temp folder, to offer deleting it).
@@ -323,7 +427,47 @@ pub fn register_commands(
         l.forget_left();
         Ok(json!({ "deleted": path }))
     });
+    let (l, i18n) = (link.clone(), texts.clone());
+    let members: Handler = Box::new(move |_, _| {
+        let t = |m: Message| helios_i18n::message(&i18n, &m);
+        let rows: Vec<Value> = l.members()?.iter().map(|m| member_row(&t, m)).collect();
+        Ok(json!({ "members": rows }))
+    });
+    let l = link.clone();
+    let remove: Handler = Box::new(move |args, _| {
+        let vault_id = args["vault_id"]
+            .as_str()
+            .filter(|v| !v.is_empty())
+            .ok_or("`vault_id`: the member to remove")?;
+        let member = l
+            .members()?
+            .into_iter()
+            .find(|m| m["vault_id"] == vault_id)
+            .ok_or_else(|| format!("node {vault_id} is no member of this library"))?;
+        if member["self"] == true {
+            return Err("a node does not remove itself from its library".into());
+        }
+        l.remove_member(vault_id)?;
+        Ok(json!({ "removing": vault_id }))
+    });
     for r in [
+        register(
+            CommandSpec::new(
+                MEMBERS,
+                "List the library's members from its admission roll: name, state (a member, this computer, removed), who admitted each and when",
+                "Library",
+            )
+            .read_only(),
+            members,
+        ),
+        register(
+            CommandSpec::new(
+                REMOVE_MEMBER,
+                "Remove a member from the library (`vault_id`): a signed removal record every member receives; final",
+                "Library",
+            ),
+            remove,
+        ),
         register(
             CommandSpec::new(
                 NODES,

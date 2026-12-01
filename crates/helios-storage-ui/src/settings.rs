@@ -459,11 +459,57 @@ pub fn nodes_section(s: &mut SectionBuilder<'_>, t: &dyn Fn(Message) -> String) 
             )
             .refresh("storage.*"),
     );
+    members_table(s, t);
     s.action(
         Action::command(egui_pop::api::admin::CMD_WIZARD_OPEN.as_str())
             .title(&t(Message::new("gui-nodes-add-open", "Add a node…")))
             .args(json!({ "id": ADD_NODE_WIZARD }))
             .primary(),
+    );
+}
+
+/// The library's members (`storage.nodes.members`): each one's name and
+/// state as an icon (who admitted it and when in its tooltip), and
+/// "Remove from the library" on a member other than this computer,
+/// confirmed in the page before the signed removal is written.
+fn members_table(s: &mut SectionBuilder<'_>, t: &dyn Fn(Message) -> String) {
+    use crate::nodes::{MEMBERS, REMOVE_MEMBER};
+    s.table(
+        Records::command("members", "", MEMBERS, "/members", "vault_id")
+            .column("name", &t(Message::new("gui-nodes-member-name", "Member")))
+            .icon(
+                "stateIcon",
+                &t(Message::new("gui-nodes-member-state", "Membership")),
+                None,
+            )
+            .row_action(
+                Action::command(REMOVE_MEMBER)
+                    .title(&t(Message::new(
+                        "gui-nodes-member-remove",
+                        "Remove from the library",
+                    )))
+                    .args(json!({ "vault_id": "${row.vault_id}" }))
+                    .when("row.removable")
+                    .confirmation(Confirmation::new(
+                        &t(Message::new(
+                            "gui-nodes-member-remove-title",
+                            "Remove this computer from the library?",
+                        )),
+                        &t(Message::new(
+                            "gui-nodes-member-remove-explain",
+                            "Every member learns of it and stops exchanging with it. It cannot join the library again.",
+                        )),
+                        &t(Message::new("gui-nodes-member-remove-verb", "Remove")),
+                    )),
+            )
+            .empty(
+                &t(Message::new(
+                    "gui-nodes-members-none",
+                    "The library has no members yet: they come with the first node added.",
+                )),
+                None,
+            )
+            .refresh("storage.*"),
     );
 }
 

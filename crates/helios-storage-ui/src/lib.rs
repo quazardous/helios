@@ -56,6 +56,11 @@ pub const READ_POLICIES: &[(&str, Option<std::time::Duration>, &[&str])] = &[
         &["storage.*", "helios.library.*"],
     ),
     (
+        nodes::MEMBERS,
+        Some(std::time::Duration::from_secs(30)),
+        &["storage.*", "helios.library.*"],
+    ),
+    (
         admin::STRATEGY,
         Some(std::time::Duration::from_secs(30)),
         &["storage.*", "helios.library.*"],

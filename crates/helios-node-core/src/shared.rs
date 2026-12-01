@@ -2360,7 +2360,9 @@ pub fn sync<S: Store>(
     remote: &str,
     thumbs: Option<&Path>,
 ) -> Result<Synced, String> {
-    let (link, token) = match crate::nodes::object_link(vault, remote) {
+    // Its own reach first, then through each listening node known: a
+    // member that listens nowhere is reached that way (`crate::broker`).
+    let (link, token) = match crate::broker::routed(vault, remote) {
         Ok(link) => link,
         Err(e) => {
             crate::nodes::link_down(vault, remote)?;

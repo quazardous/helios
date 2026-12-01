@@ -68,6 +68,19 @@ pub trait StorageLink: Send + Sync {
     }
     /// The file the last add left was deleted: no more offered.
     fn forget_left(&self) {}
+    /// The library's members, as `nodes.members` answers them: each with
+    /// its name, whether it is admitted, who admitted it and when, and
+    /// its removal when it was removed.
+    fn members(&self) -> Result<Vec<Value>, String> {
+        Ok(Vec::new())
+    }
+    /// Removes the member of vault id `vault_id` from the library
+    /// (`nodes.members.remove`: a signed removal record), off the
+    /// caller's thread: [`StorageLink::members`] shows it removed once
+    /// read again.
+    fn remove_member(&self, _vault_id: &str) -> Result<(), String> {
+        Err("no node here to remove a member from".into())
+    }
 }
 
 /// How the last add of a node went.
@@ -123,6 +136,8 @@ struct Read {
     nodes: Vec<Value>,
     /// How the last add of a node went.
     added: Option<Added>,
+    /// The library's members (`nodes.members`).
+    members: Vec<Value>,
     seq: u64,
 }
 
@@ -132,6 +147,7 @@ enum Job {
     Save(Volume),
     Mark(Volume, String),
     Strategy(Option<Strategy>),
+    RemoveMember(String),
 }
 
 impl NodeStorage {
@@ -229,6 +245,9 @@ fn work(node: &Weak<Client>, mounted: &dyn Volumes, cached: &Cached, queue: &Rec
                     Job::Strategy(s) => {
                         node.request("storage.strategy.set", json!({ "strategy": s }))
                     }
+                    Job::RemoveMember(vault_id) => {
+                        node.request("nodes.members.remove", json!({ "vault_id": vault_id }))
+                    }
                     Job::AddNode(enrol, name) => {
                         let answer = node.request("nodes.add", json!({ "enrol": enrol }));
                         let added = match answer {
@@ -296,6 +315,10 @@ fn read_all(node: &Client) -> Result<Read, String> {
         nodes: ask("nodes.list")
             .ok()
             .and_then(|l| l["nodes"].as_array().cloned())
+            .unwrap_or_default(),
+        members: ask("nodes.members")
+            .ok()
+            .and_then(|l| l["members"].as_array().cloned())
             .unwrap_or_default(),
         added: None,
         seq: 0,
@@ -413,6 +436,18 @@ impl StorageLink for NodeStorage {
 
     fn added(&self) -> Option<Added> {
         self.read().added.clone()
+    }
+
+    fn members(&self) -> Result<Vec<Value>, String> {
+        Ok(self.read().members.clone())
+    }
+
+    fn remove_member(&self, vault_id: &str) -> Result<(), String> {
+        if vault_id.is_empty() {
+            return Err("no member named".into());
+        }
+        self.send(Job::RemoveMember(vault_id.to_string()));
+        Ok(())
     }
 
     fn forget_left(&self) {

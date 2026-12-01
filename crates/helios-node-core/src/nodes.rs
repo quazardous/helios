@@ -552,10 +552,13 @@ fn ping<S: Store>(vault: &Vault<S>, id: &str) -> Result<Value, String> {
     let token = secret.unwrap_or_default();
     let started = Instant::now();
     let found = pin.as_ref().map_err(Clone::clone).and_then(|pin| {
+        let Some(reach) = &reach else {
+            return Err(Failed::Offline(NO_ADDRESS.into()));
+        };
         hello_as(
             &Peer {
                 id,
-                reach: &reach,
+                reach,
                 pin: pin.as_deref(),
                 client: None,
             },
@@ -608,6 +611,16 @@ fn ping<S: Store>(vault: &Vault<S>, id: &str) -> Result<Value, String> {
                 .then(|| crate::broker::reachable_through(vault, id))
                 .flatten();
             match via {
+                // A node that listens nowhere is reached that way only:
+                // through a listening node it calls in at, it is online.
+                Some(via) if reach.is_none() => {
+                    doc["state"] = json!("online");
+                    doc["last_seen"] = json!(now);
+                    if let Some(fields) = doc.as_object_mut() {
+                        fields.remove("reason");
+                    }
+                    doc[REACHABLE_VIA] = json!(via);
+                }
                 Some(via) => doc[REACHABLE_VIA] = json!(via),
                 None => {
                     if let Some(fields) = doc.as_object_mut() {
@@ -692,7 +705,7 @@ pub fn say_goodbye<S: Store>(vault: &Vault<S>, within: Duration) -> usize {
         if doc["state"] != "online" {
             continue;
         }
-        let Ok((reach, Ok(pin))) = reach_of(&doc) else {
+        let Ok((Some(reach), Ok(pin))) = reach_of(&doc) else {
             continue;
         };
         let token = vault.node_secret(&id).ok().flatten().unwrap_or_default();
@@ -777,22 +790,50 @@ pub struct Copy {
 
 /// A known node's reach, and the certificate fingerprint its links
 /// require (`Err` for a TLS node paired without one: it is refused).
-fn reach_of(doc: &Value) -> Result<(Reach, Result<Option<String>, Failed>), String> {
-    let reach = Reach::parse(doc["reach"].as_str().unwrap_or_default())?;
+/// No reach for a member learned through the library that listens on
+/// no address ([`listens_nowhere`]): it is reached through a listening
+/// node only (`crate::broker`).
+fn reach_of(doc: &Value) -> Result<(Option<Reach>, PinOf), String> {
     let pin = doc["fingerprint"].as_str().map(str::to_string);
+    if listens_nowhere(doc) {
+        let pin = match pin {
+            Some(pin) => Ok(Some(pin)),
+            None => Err(Failed::Refused(
+                "a member learned with no certificate fingerprint".into(),
+            )),
+        };
+        return Ok((None, pin));
+    }
+    let reach = Reach::parse(doc["reach"].as_str().unwrap_or_default())?;
     let pin = match (&reach, pin) {
         (Reach::Tls { .. }, None) => Err(Failed::Refused(
             "it was paired with no certificate fingerprint: add it again".into(),
         )),
         (_, pin) => Ok(pin),
     };
-    Ok((reach, pin))
+    Ok((Some(reach), pin))
 }
+
+/// The certificate fingerprint a known node's links require, or why it
+/// is refused ([`reach_of`]).
+type PinOf = Result<Option<String>, Failed>;
+
+/// Whether known node `doc` is a member learned through the library
+/// that listens on no address: no reach of its own, reached through a
+/// listening node it calls in at (`crate::broker`).
+pub fn listens_nowhere(doc: &Value) -> bool {
+    is_learned_member(doc) && doc["reach"].as_str().is_none_or(str::is_empty)
+}
+
+/// Why a node that listens nowhere is not dialed directly.
+pub(crate) const NO_ADDRESS: &str =
+    "it listens on no address: it is reached through a listening node";
 
 /// The object service of a known node, through its transport driver.
 pub(crate) struct PeerLink {
     id: String,
-    reach: Reach,
+    /// None for a node that listens nowhere ([`listens_nowhere`]).
+    reach: Option<Reach>,
     pub(crate) pin: Option<String>,
     /// This node's certificate, presented over TLS: the remote binds the
     /// vault id this node claims to it (`crate::members::bind`), and a
@@ -803,14 +844,20 @@ pub(crate) struct PeerLink {
 
 impl objects::Link for PeerLink {
     fn open(&self) -> Result<Box<dyn objects::Duplex>, objects::Refused> {
+        let Some(reach) = &self.reach else {
+            return Err(objects::Refused {
+                code: "offline".into(),
+                message: NO_ADDRESS.into(),
+            });
+        };
         let peer = Peer {
             id: &self.id,
-            reach: &self.reach,
+            reach,
             pin: self.pin.as_deref(),
             client: self.client.as_ref(),
         };
         link::registry()
-            .driver(&self.reach)
+            .driver(reach)
             .and_then(|driver| driver.open(&peer, Channel::Objects))
             .map(|opened| opened.stream)
             .map_err(|e| objects::Refused {
@@ -840,7 +887,7 @@ fn remote_of<S: Store>(vault: &Vault<S>, remote: &str) -> Result<(PeerLink, Stri
     };
     // Over TLS this node always presents its certificate, so the remote
     // can bind the vault id it claims (`crate::members::bind`).
-    let client = if matches!(reach, Reach::Tls { .. }) {
+    let client = if matches!(reach, Some(Reach::Tls { .. })) {
         Some(crate::tls::certificate(vault)?)
     } else {
         None
