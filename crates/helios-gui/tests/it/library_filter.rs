@@ -4434,8 +4434,9 @@ fn a_virtual_folder_whose_photos_are_all_offline_is_greyed_with_its_reason() {
             .unwrap_or_default()
     };
     // Its photos all offline, the folders below it included: greyed, said
-    // unavailable, its symbol the plugs (a disk), the disk in its tip.
-    assert_eq!(said(&h, "Trip, 1"), "Unavailable");
+    // unavailable, then its tip, the reason (egui-pop 0.25 says a dimmed
+    // row's tip after "Unavailable"); its symbol the plugs (a disk).
+    assert_eq!(said(&h, "Trip, 1"), "Unavailable, On uuid:card, unplugged");
     // A folder not greyed is described by its tip, its path (egui-pop's
     // places panel describes a row by its tip when it is not dimmed):
     // one photo at hand is enough, and an empty folder is not greyed.
