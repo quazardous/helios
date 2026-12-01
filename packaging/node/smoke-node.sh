@@ -39,7 +39,16 @@ ldd /usr/bin/helios-node
 
 echo "== the example config"
 runuser -u helios -- helios-node --config /etc/helios/node.toml --print-config | tee /tmp/print.txt
-grep -q '^library_root = /var/lib/helios/library  (file)$' /tmp/print.txt || fail "--print-config"
+grep -q '^library_root = (none)  (default)$' /tmp/print.txt || fail "--print-config: the shipped root is not commented out"
+# The root chosen in node.env, as an administrator does.
+runuser -u helios -- env HELIOS_LIBRARY_ROOT=/var/lib/helios/library \
+  helios-node --config /etc/helios/node.toml --print-config | tee /tmp/print.txt
+grep -q '^library_root = /var/lib/helios/library  (env)$' /tmp/print.txt || fail "--print-config with HELIOS_LIBRARY_ROOT"
+# No root: refused, with a non-zero exit systemd shows.
+if runuser -u helios -- helios-node --config /etc/helios/node.toml 2>/tmp/refused.txt; then
+  fail "the node started with no library root"
+fi
+grep -q 'no library root' /tmp/refused.txt || fail "no clear refusal: $(cat /tmp/refused.txt)"
 runuser -u helios -- helios --version
 
 echo "== a node importing a declared folder"

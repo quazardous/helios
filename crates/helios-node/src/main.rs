@@ -2101,6 +2101,22 @@ fn setup(args: &mut Args) -> Result<bool, String> {
         print!("{}", node.print(&args.sets));
         return Ok(true);
     }
+    // The library root is always chosen: no source, no start.
+    if node.needs_root() {
+        return Err(helios_node::node_config::no_root_message());
+    }
+    if let Some(state) = node.check_root()? {
+        log::info!(
+            target: "helios::node",
+            "library root {} ({}, {})",
+            node.library_root.value.as_deref().unwrap_or(Path::new("")).display(),
+            node.library_root.origin.name(),
+            match state {
+                helios_node::node_config::RootState::New => "new",
+                helios_node::node_config::RootState::Own => "this node's",
+            }
+        );
+    }
     let listen = node
         .listen
         .value
@@ -2109,9 +2125,6 @@ fn setup(args: &mut Args) -> Result<bool, String> {
     let listen = Listen::parse(listen)?;
     args.socket = Some(listen);
     args.listen = node.tls.value;
-    if let Some(root) = &node.library_root.value {
-        std::fs::create_dir_all(root).map_err(|e| format!("{}: {e}", root.display()))?;
-    }
     args.vault.clone_from(&node.vault.value);
     args.node = Some(node);
     Ok(false)
@@ -2482,7 +2495,8 @@ fn main() -> ExitCode {
             eprintln!(
                 "helios-node: {e}
 usage: helios-node [--config FILE] [--print-config] [--graph FILE] [--listen PATH|unix://PATH|tcp://127.0.0.1:PORT|tls://HOST:PORT]... [--socket PATH] [--library-root DIR] [--folder DIR]... [--scan-every 6h|off] [--scan-watch on|off] [--map-dir DIR]... [--auto-import-dir DIR]... [--busy-flag FILE] [--support PATH,role=backup,quota=2TB,class=protected,preferred]... [--global FILE] [--project DIR] [--user FILE] [--vault FILE] [--runs-vault FILE] [--set KEY=VALUE]... [--control PATH] [--batch-control PATH] [--token-file FILE] [--idle-exit SECONDS]
-       helios-node status --busy [--config FILE | --listen PATH | --library-root DIR]"
+       helios-node status --busy [--config FILE | --listen PATH | --library-root DIR]
+environment: HELIOS_LIBRARY_ROOT (after --library-root), HELIOS_NODE_CONFIG (when no --config)"
             );
             return ExitCode::from(2);
         }

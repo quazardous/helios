@@ -51,7 +51,13 @@ expect '[ -n "$user" ] && [ "$(key User)" = "$user" ] && [ "$(key Group)" = "$us
 expect '[ "/var/lib/$(key StateDirectory)" = "$home" ]' \
   "StateDirectory is the $user user's home $home" \
   "StateDirectory '$(key StateDirectory)', the user's home '$home'"
-root="$(sed -n 's/^library_root = "\(.*\)"$/\1/p' "$example")"
+# The example ships its library root commented out (the root is always
+# chosen): the path it suggests must still be writable by the unit.
+root="$(sed -n 's/^# library_root = "\(.*\)"$/\1/p' "$example")"
+expect '[ -n "$root" ] && ! grep -q "^library_root" "$example"' \
+  "the example's library_root is commented out" "the example sets library_root, or suggests none"
+expect "grep -q '^EnvironmentFile=-/etc/helios/node.env\$' \"\$unit\"" \
+  "the unit reads the optional /etc/helios/node.env" "no EnvironmentFile=-/etc/helios/node.env"
 writable=no
 for p in $(key ReadWritePaths); do
   case "$root/" in "$p"/*) writable=yes ;; esac
@@ -100,11 +106,29 @@ trap 'rm -rf "$work"' EXIT
 mkdir -p "$work/lib"
 sed "s|/var/lib/helios|$work/lib|g" "$example" >"$work/plain.toml"
 if "$node" --config "$work/plain.toml" --print-config >"$work/plain.txt" 2>&1 &&
-  grep -q "^library_root = $work/lib/library  (file)$" "$work/plain.txt"; then
-  ok "as shipped: --print-config"
+  grep -q "^library_root = (none)  (default)$" "$work/plain.txt"; then
+  ok "as shipped: --print-config, no library root"
 else
   cat "$work/plain.txt"
   fail "as shipped: --print-config"
+fi
+# As shipped, the node refuses to start and says how to set the root.
+if HELIOS_LIBRARY_ROOT='' timeout 20 "$node" --config "$work/plain.toml" >"$work/refused.txt" 2>&1; then
+  fail "as shipped: the node started with no library root"
+elif grep -q "no library root" "$work/refused.txt" &&
+  grep -q "choosing-the-library-root" "$work/refused.txt"; then
+  ok "as shipped: the node refuses to start, with the three ways"
+else
+  cat "$work/refused.txt"
+  fail "as shipped: no clear refusal"
+fi
+# The root from the environment, as /etc/helios/node.env sets it.
+if HELIOS_LIBRARY_ROOT="$work/lib/library" "$node" --config "$work/plain.toml" --print-config \
+  >"$work/env.txt" 2>&1 && grep -q "^library_root = $work/lib/library  (env)$" "$work/env.txt"; then
+  ok "HELIOS_LIBRARY_ROOT: --print-config"
+else
+  cat "$work/env.txt"
+  fail "HELIOS_LIBRARY_ROOT: --print-config"
 fi
 # Every commented example key on: the lines `# key = …` and `# [table]`,
 # but the tls:// listen, a second `listen` key (checked below).
@@ -124,7 +148,7 @@ else
 fi
 tls="$(sed -n 's/^# \(listen = "tls:.*\)$/\1/p' "$example")"
 [ -n "$tls" ] || fail "no commented tls:// listen line in the example"
-sed "s|/var/lib/helios|$work/lib|g" "$example" >"$work/tls.toml"
+sed -e "s|/var/lib/helios|$work/lib|g" -e 's/^# library_root = /library_root = /' "$example" >"$work/tls.toml"
 echo "$tls" >>"$work/tls.toml"
 want="tls = ${tls#listen = \"}"
 want="${want%\"}  (file)"

@@ -13,7 +13,10 @@ use std::sync::Arc;
 
 use common::disk;
 
-use helios_node::node_config::{Flags, Folder, NodeConfig, Support, SupportRole, seed_supports};
+use helios_node::node_config::{
+    ENV_CONFIG, ENV_LIBRARY_ROOT, Flags, Folder, NodeConfig, Origin, RootState, Support,
+    SupportRole, seed_supports,
+};
 use helios_storage::{Role, SupportClass, Volume, registry};
 use helios_vault::Vault;
 use helios_vault_sqlite::SqliteStore;
@@ -49,11 +52,22 @@ impl Drop for Place {
 }
 
 fn node(args: &[&str]) -> Output {
-    Command::new(env!("CARGO_BIN_EXE_helios-node"))
+    node_env(args, &[])
+}
+
+/// The node with only the environment `vars` of its own: the two it
+/// reads are cleared first, whatever the test runner's.
+fn node_env(args: &[&str], vars: &[(&str, &Path)]) -> Output {
+    let mut command = Command::new(env!("CARGO_BIN_EXE_helios-node"));
+    command
         .args(args)
-        .stdin(std::process::Stdio::null())
-        .output()
-        .unwrap()
+        .env_remove(ENV_LIBRARY_ROOT)
+        .env_remove(ENV_CONFIG)
+        .stdin(std::process::Stdio::null());
+    for (k, v) in vars {
+        command.env(k, v);
+    }
+    command.output().unwrap()
 }
 
 fn text(p: &Path) -> &str {
@@ -284,6 +298,8 @@ preferred = true
     let mut child = Command::new(env!("CARGO_BIN_EXE_helios-node"))
         .arg("--config")
         .arg(&config)
+        .env_remove(ENV_LIBRARY_ROOT)
+        .env_remove(ENV_CONFIG)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
@@ -727,4 +743,212 @@ snapshots_kept_per_support = 2
     let _ = child.wait();
     // Kept next to the catalogue: `snapshots_kept`, the oldest gone.
     assert!(helios_vault_sqlite::snapshot::list_in(&dir).len() <= 3);
+}
+
+/// The library root's three sources, in order: `--library-root`, then
+/// `HELIOS_LIBRARY_ROOT`, then the config file's `library_root`; the
+/// config file from `--config`, else `HELIOS_NODE_CONFIG`.
+#[test]
+fn each_source_sets_the_library_root_in_order() {
+    let p = Place::new("root-sources");
+    let config = p.file("node.toml", "library_root = \"from-file\"\n");
+    let (flag, env_root) = (p.0.join("from-flag"), p.0.join("from-env"));
+    let env_of = |vars: Vec<(&'static str, PathBuf)>| {
+        move |name: &str| {
+            vars.iter()
+                .find(|(k, _)| *k == name)
+                .map(|(_, v)| v.display().to_string())
+        }
+    };
+    let resolve = |flags: &Flags, vars: Vec<(&'static str, PathBuf)>| {
+        NodeConfig::resolve_with(flags, env_of(vars)).unwrap()
+    };
+    let with_config = Flags {
+        config: Some(config.clone()),
+        ..Flags::default()
+    };
+    // The file alone.
+    let n = resolve(&with_config, vec![]);
+    assert_eq!(n.library_root.value, Some(p.0.join("from-file")));
+    assert_eq!(n.library_root.origin, Origin::File);
+    // The environment wins over the file.
+    let n = resolve(&with_config, vec![(ENV_LIBRARY_ROOT, env_root.clone())]);
+    assert_eq!(n.library_root.value, Some(env_root.clone()));
+    assert_eq!(n.library_root.origin, Origin::Env);
+    // The flag wins over both.
+    let with_flag = Flags {
+        library_root: Some(flag.clone()),
+        ..with_config.clone()
+    };
+    let n = resolve(&with_flag, vec![(ENV_LIBRARY_ROOT, env_root.clone())]);
+    assert_eq!(n.library_root.value, Some(flag));
+    assert_eq!(n.library_root.origin, Origin::Flag);
+    // The config file named by the environment.
+    let n = resolve(&Flags::default(), vec![(ENV_CONFIG, config.clone())]);
+    assert_eq!(n.file.as_deref(), Some(config.as_path()));
+    assert_eq!(n.file_origin, Origin::Env);
+    assert_eq!(n.library_root.origin, Origin::File);
+    // A node a client starts on its own socket ignores the environment.
+    let client = Flags {
+        listen: Some(text(&p.0.join("client.sock")).to_string()),
+        ..Flags::default()
+    };
+    let n = resolve(&client, vec![(ENV_LIBRARY_ROOT, env_root)]);
+    assert_eq!(n.library_root.value, None);
+    assert!(!n.needs_root());
+}
+
+/// `--print-config` names where the root and the file came from.
+#[test]
+fn print_config_names_the_root_and_file_origins() {
+    let p = Place::new("root-print");
+    let root = p.0.join("library");
+    let config = p.file("node.toml", "");
+    let out = node_env(
+        &["--print-config"],
+        &[(ENV_CONFIG, &config), (ENV_LIBRARY_ROOT, &root)],
+    );
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert_eq!(
+        line(&stdout, "library_root"),
+        format!("library_root = {}  (env)", root.display())
+    );
+    assert_eq!(
+        line(&stdout, "config"),
+        format!("config = {}  (env)", config.display())
+    );
+    // With no root, the setup still prints, the root `(none)`.
+    let out = node(&["--config", text(&config), "--print-config"]);
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert_eq!(
+        line(&stdout, "library_root"),
+        "library_root = (none)  (default)"
+    );
+    assert_eq!(
+        line(&stdout, "config"),
+        format!("config = {}  (flag)", config.display())
+    );
+}
+
+/// No source: the node refuses to start, and says what the root holds,
+/// the three ways to set it and where to read more.
+#[test]
+fn no_library_root_is_refused_with_the_three_ways() {
+    let p = Place::new("root-none");
+    let config = p.file("node.toml", "");
+    for args in [vec!["--config", text(&config)], vec![]] {
+        let out = node(&args);
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert_eq!(out.status.code(), Some(2), "{args:?}: {stderr}");
+        for needle in [
+            "no library root",
+            "catalogue",
+            "previews",
+            "identity (certificate and key)",
+            "--library-root DIR",
+            "HELIOS_LIBRARY_ROOT=DIR",
+            "library_root = \"DIR\"",
+            "docs/nas.md#choosing-the-library-root",
+        ] {
+            assert!(
+                stderr.contains(needle),
+                "{args:?}: no `{needle}` in {stderr}"
+            );
+        }
+    }
+}
+
+/// The root's start-up checks: an empty or missing folder is a new node
+/// (made), a root holding this node's vault is its own, a folder of
+/// other things, another node's root or a desktop library is refused.
+#[test]
+fn the_library_root_is_empty_new_or_this_nodes_own() {
+    let p = Place::new("root-checks");
+    let check = |root: &Path, vault: Option<PathBuf>| {
+        NodeConfig::resolve_with(
+            &Flags {
+                library_root: Some(root.to_path_buf()),
+                vault,
+                ..Flags::default()
+            },
+            |_| None,
+        )
+        .unwrap()
+        .check_root()
+    };
+    // Missing: made.
+    let missing = p.0.join("new-root");
+    assert_eq!(check(&missing, None), Ok(Some(RootState::New)));
+    assert!(missing.is_dir());
+    // Empty, or holding only a volume's lost+found: new.
+    let empty = p.dir("empty");
+    assert_eq!(check(&empty, None), Ok(Some(RootState::New)));
+    std::fs::create_dir(empty.join("lost+found")).unwrap();
+    assert_eq!(check(&empty, None), Ok(Some(RootState::New)));
+    // A folder of photos: refused.
+    let photos = p.dir("photos");
+    std::fs::write(photos.join("IMG_0001.JPG"), b"x").unwrap();
+    let e = check(&photos, None).unwrap_err();
+    assert!(
+        e.contains("not empty and is not a Helios library root"),
+        "{e}"
+    );
+    assert!(e.contains("IMG_0001.JPG"), "{e}");
+    // This node's root: its vault there.
+    let own = p.dir("own");
+    std::fs::write(own.join("library.helios"), b"").unwrap();
+    assert_eq!(check(&own, None), Ok(Some(RootState::Own)));
+    // Another node's root: a vault there, this node opening another one.
+    let e = check(&own, Some(p.0.join("elsewhere.helios"))).unwrap_err();
+    assert!(e.contains("another node's root"), "{e}");
+    // A desktop library's folder.
+    let desktop = p.dir("desktop");
+    std::fs::write(desktop.join("library.db"), b"").unwrap();
+    let e = check(&desktop, None).unwrap_err();
+    assert!(e.contains("desktop library"), "{e}");
+}
+
+/// A foreign folder stops the node itself, with a non-zero exit.
+#[test]
+fn a_foreign_folder_stops_the_node() {
+    let p = Place::new("root-foreign");
+    let root = p.dir("photos");
+    std::fs::write(root.join("holiday.jpg"), b"x").unwrap();
+    let out = node_env(&[], &[(ENV_LIBRARY_ROOT, &root)]);
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert_eq!(out.status.code(), Some(2), "{stderr}");
+    assert!(stderr.contains("is not a Helios library root"), "{stderr}");
+}
+
+/// A root the node's user cannot write is refused with the reason.
+#[cfg(unix)]
+#[test]
+fn a_read_only_root_is_refused() {
+    use std::os::unix::fs::PermissionsExt;
+    let p = Place::new("root-readonly");
+    let root = p.dir("locked");
+    std::fs::set_permissions(&root, std::fs::Permissions::from_mode(0o555)).unwrap();
+    // Root (uid 0) writes anywhere: nothing to check then.
+    let probe = root.join("probe");
+    if std::fs::write(&probe, b"").is_ok() {
+        let _ = std::fs::remove_file(&probe);
+        return;
+    }
+    let e = NodeConfig::resolve_with(
+        &Flags {
+            library_root: Some(root.clone()),
+            ..Flags::default()
+        },
+        |_| None,
+    )
+    .unwrap()
+    .check_root()
+    .unwrap_err();
+    assert!(e.contains("is not writable"), "{e}");
+    std::fs::set_permissions(&root, std::fs::Permissions::from_mode(0o755)).unwrap();
 }
