@@ -3880,12 +3880,13 @@ impl Shell {
         add(
             CommandSpec::new(
                 crate::library::BROWSE_COMMAND,
-                "Scope a Library view to a virtual folder (`vfolder`: its path from the root; null: every photo) or a capture date (`date`: 2024, 2024-05 or 2024-05-17; null: every date), as a click in the Explore panel does (`gallery`: the view, the one in force without). Without them, says the scope",
+                "Scope a Library view to a virtual folder (`vfolder`: its path from the root; null: every photo), a folder on a disk of any node (`folder`: an absolute folder, another node's folder key, or an object of `node`, `volume` and `path`; null: none) or a capture date (`date`: 2024, 2024-05 or 2024-05-17; null: every date), as a click in the Explore panel does (`gallery`: the view, the one in force without). Without them, says the scope",
                 "Library",
             ),
             Box::new(|a, _| {
                 // Arguments of the wrong kind refused at once, not at the frame.
                 crate::library::explorer::browse_args(a)?;
+                crate::library::explorer::browse_folder(a)?;
                 Ok(Action::LibraryView(
                     crate::library::BROWSE_COMMAND,
                     a.clone(),
@@ -3923,7 +3924,7 @@ impl Shell {
         add(
             CommandSpec::new(
                 crate::library::FOLDER_COMMAND,
-                "Scope the library to a folder and those below it (`path`, absolute; null: the whole library); kept with the workspace. Without `path`, says the folder",
+                "Scope the library to a folder and those below it (`path`: an absolute folder of this computer, a folder key of another node, or an object of `node`, `volume` and `path`; null: the whole library); kept with the workspace. Without `path`, says the folder",
                 "Library",
             ),
             Box::new(|a, origin| Ok(Action::Folder(a.clone(), origin.clone()))),
@@ -6002,11 +6003,9 @@ impl Shell {
     /// answers the folder in force.
     fn folder_library(&mut self, args: &Value, origin: &Origin) -> Result<Value, String> {
         if let Some(path) = args.get("path") {
-            let folder = match path {
-                Value::Null => None,
-                Value::String(p) if Path::new(p).is_absolute() => Some(p.clone()),
-                other => return Err(format!("`path`: {other} is not an absolute folder")),
-            };
+            let folder = crate::library::explorer::folder_of(path)
+                .map_err(|e| format!("`path`: {e}"))?
+                .map(|p| p.key());
             // Kept with the view the user works in (the main panel's or
             // the Library window's).
             let gallery = self.focus.library.borrow().gallery_id().to_string();

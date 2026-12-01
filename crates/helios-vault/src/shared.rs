@@ -775,9 +775,24 @@ impl<S: Store> Vault<S> {
     /// Records a photo whose file sits on another node: the image, put in
     /// the Library, and its `location` there (a place no file of this
     /// machine has). Whether it was new to the Library.
+    ///
+    /// Once the node binds the photo to a volume (its scan of the volumes
+    /// runs after the import that found it), the record names the volume
+    /// and the path inside it: the place it named before, on no volume of
+    /// that node, is the same file and goes, so the photo is not counted
+    /// twice in the folders tree.
     pub fn know_remote_photo(&self, image: &Image, location: &Location) -> Result<bool, String> {
+        let place = crate::Place::parse(&location.path.to_string_lossy());
         let new = self.transaction(|store| {
             store.add_image(image)?;
+            if place.volume.is_some() {
+                for old in store.locations(&image.id)? {
+                    let was = crate::Place::parse(&old.path.to_string_lossy());
+                    if was.node == place.node && was.volume.is_none() && was.is_folder() {
+                        store.remove_location(&old.path)?;
+                    }
+                }
+            }
             store.put_location(&image.id, location)?;
             let on = store.library_flag(&image.id)?.is_some_and(|f| f.in_library);
             if !on {
@@ -862,6 +877,54 @@ mod tests {
             let spec = crate::fields::spec(name).unwrap();
             assert!(!spec.read_only, "`{name}` is read from the file");
         }
+    }
+
+    /// A node's photo first published on no volume (`node:<id>`, its
+    /// absolute path), then bound to the volume holding it: one place
+    /// stays, the volume's, so its folder is not counted twice.
+    #[test]
+    fn a_remote_photo_bound_to_a_volume_leaves_its_place_on_no_volume() {
+        use crate::storage::VolumeId;
+        let vault = Vault::new(MemoryStore::default());
+        let image = Image {
+            id: crate::ImageId(helios_core::ContentHash([1; 32])),
+            size: 10,
+            partial: helios_core::ContentHash([1; 32]),
+        };
+        let at = |key: &str, volume: &str, rel: &str| Location {
+            volume: Some(VolumeId(volume.into())),
+            rel_path: Some(rel.into()),
+            ..Location::seen(key.into(), 10, 1, 1)
+        };
+        let bare = at(
+            "helios-node:nas/node:nas//srv/photo/M20/a.jpg",
+            "node:nas",
+            "/srv/photo/M20/a.jpg",
+        );
+        vault.know_remote_photo(&image, &bare).unwrap();
+        // Another node's place for the same photo stays.
+        let other = at("helios-node:pi/node:pi//p/a.jpg", "node:pi", "/p/a.jpg");
+        vault.know_remote_photo(&image, &other).unwrap();
+        let bound = at(
+            "helios-node:nas/uuid:zfs/M20/a.jpg",
+            "uuid:zfs",
+            "M20/a.jpg",
+        );
+        vault.know_remote_photo(&image, &bound).unwrap();
+        let mut paths: Vec<_> = vault
+            .locations(&image.id)
+            .unwrap()
+            .into_iter()
+            .map(|l| l.path.to_string_lossy().into_owned())
+            .collect();
+        paths.sort();
+        assert_eq!(
+            paths,
+            [
+                "helios-node:nas/uuid:zfs/M20/a.jpg",
+                "helios-node:pi/node:pi//p/a.jpg"
+            ]
+        );
     }
 
     fn doc(writer: &str, seq: u64, at: u64, value: Value, base: Value) -> Value {

@@ -210,7 +210,7 @@ command-init-apply.title b5d8e2de17f580f1
 command-init-libraryFolder.title 28a9f48aafc689ff
 command-keymap-package-remove.title 09c89d2776f3a70e
 command-keymap-package.title dafef66dd3b9bf88
-command-library-browse.title 93ef0283405f5803
+command-library-browse.title e96f3fd66d2037a9
 command-library-chooseFolder.title 3f79579939a31f09
 command-library-collection-add.title bc2b88d961d3487b
 command-library-collection-create.title 715fcdd4f4b1b07a
@@ -239,7 +239,7 @@ command-library-filter-recent.title 5ea26540ae874ceb
 command-library-filter-set.title 600247e5983efc04
 command-library-filter-switch.title 1609e681d277603d
 command-library-fitCameraLook.title d44b8305bbedeaeb
-command-library-folder.title 401442b888a6ce54
+command-library-folder.title 10c8be71d9dd90a9
 command-library-importAutomatic-pause.title 28b2808bc7f059d3
 command-library-importFiles.title 6ec67e45346c8e41
 command-library-importSession.title 11b96190b7917ddd
@@ -1286,6 +1286,10 @@ gui-library-metadata 230b8e9c18c42446
 gui-library-missing-note 02e4f67d1be418c9
 gui-library-no-cursor 581a49943aeb231e
 gui-library-node-offline-since 19e733be7a816e36
+gui-library-node-online 8cd6493c0d4be18b
+gui-library-node-this 288f28f54a120d68
+gui-library-node-this-tip bb6fd902d8ff1297
+gui-library-node-unnamed c3249870c1c840b5
 gui-library-none d2ff532108cdfbd6
 gui-library-not-duplicated 9a03a5f17f940d90
 gui-library-not-removed 6b58bff8c497ba91
@@ -1376,6 +1380,7 @@ gui-library-view-list 52d27082aa325209
 gui-library-view-per-row d8afb42eb5d373ba
 gui-library-view-tip 0f0d790fc91d9686
 gui-library-volume-offline-line 99b0fe0a31f045a5
+gui-library-volume-unnamed a5036994371d041a
 gui-library-where 7975cc669acec011
 gui-library-where-about 48142ea5778dff62
 gui-library-where-choose f08778a9877cc0e8

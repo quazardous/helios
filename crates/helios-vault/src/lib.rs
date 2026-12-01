@@ -105,6 +105,7 @@ pub use fields::{
     Sort,
 };
 pub use files::{FileRole, PhotoFile};
+pub use helios_core::place::Place;
 pub use read_order::ReadOrder;
 pub use sightings::{Folder, FolderState, LibraryFlag, Sighting, ToRead};
 pub use stacks::Stack;
@@ -254,7 +255,7 @@ impl Location {
 /// The prefix of a location on another node: `helios-node:<vault id>/…`.
 /// Its presence follows the node's link (present while the node is
 /// reached, offline once it is not), never a look at a disk here.
-pub const REMOTE: &str = "helios-node:";
+pub const REMOTE: &str = helios_core::place::REMOTE;
 
 /// Whether `path` is a place on another node ([`REMOTE`]).
 pub fn is_remote(path: &std::path::Path) -> bool {

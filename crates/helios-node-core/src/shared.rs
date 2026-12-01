@@ -336,9 +336,9 @@ pub fn is_remote(path: &Path) -> bool {
 
 /// The node vault id a remote place is on (`helios-node:<vault id>/…`).
 pub fn node_of(path: &Path) -> Option<String> {
-    let path = path.to_string_lossy();
-    let rest = path.strip_prefix(REMOTE)?;
-    Some(rest.split('/').next()?.to_string()).filter(|v| !v.is_empty())
+    helios_vault::Place::parse(&path.to_string_lossy())
+        .node
+        .filter(|v| !v.is_empty())
 }
 
 /// Whether the known node holding vault `vault_id` was reached last time
@@ -394,7 +394,7 @@ pub fn follow_link<S: Store>(
 
 /// The place a file on node `vault_id` has here.
 pub(crate) fn remote_path(vault_id: &str, support: &str, path: &str) -> PathBuf {
-    PathBuf::from(format!("{REMOTE}{vault_id}/{support}/{path}"))
+    PathBuf::from(helios_vault::Place::remote(vault_id, Some(support), path).key())
 }
 
 /// The support a photo on node `vault_id` with no volume is offline on.

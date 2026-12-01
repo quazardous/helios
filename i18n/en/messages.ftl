@@ -1801,6 +1801,14 @@ gui-library-no-cursor = No image under the cursor
 
 gui-library-node-offline-since = On { $node }, offline since { $time }
 
+gui-library-node-online = { $node }: reached
+
+gui-library-node-this = This computer
+
+gui-library-node-this-tip = The photos on this computer's disks
+
+gui-library-node-unnamed = Unnamed node
+
 gui-library-none = No images
 
 gui-library-not-duplicated = The photos were not duplicated: { $error }
@@ -1980,6 +1988,8 @@ gui-library-view-per-row = Thumbnails, { $count } per row
 gui-library-view-tip = Show the results as thumbnails so many per row, as a list, or as details in columns
 
 gui-library-volume-offline-line = Offline, last seen { $date }
+
+gui-library-volume-unnamed = Unnamed disk
 
 gui-library-where = Where is your library?
 

@@ -188,6 +188,8 @@ enum Asked {
     FilterHistory,
     /// The photos counted by folder (`library.folders`).
     Folders,
+    /// The other nodes, for the folders tree's names (`nodes.list`).
+    Nodes,
     /// Every virtual folder with its counts (`library.vfolder.list`).
     VFolders,
     /// The albums and the quick collection (`library.albums.list`).
@@ -791,6 +793,12 @@ fn known_nodes(reader: &Reader) -> HashMap<String, NodeNote> {
     let Ok(listed) = reader.read("nodes.list", json!({})) else {
         return HashMap::new();
     };
+    nodes_of(&listed)
+}
+
+/// The other nodes of a `nodes.list` answer, by vault id: their name,
+/// whether each is reached and when it last was.
+fn nodes_of(listed: &Value) -> HashMap<String, NodeNote> {
     listed["nodes"]
         .as_array()
         .into_iter()
@@ -804,7 +812,15 @@ fn known_nodes(reader: &Reader) -> HashMap<String, NodeNote> {
                 .to_string();
             crate::host::name_node(&vault_id, &name);
             let last_seen = n["last_seen"].as_u64();
-            Some((vault_id, NodeNote { name, last_seen }))
+            let online = n["state"] == "online";
+            Some((
+                vault_id,
+                NodeNote {
+                    name,
+                    last_seen,
+                    online,
+                },
+            ))
         })
         .collect()
 }
@@ -875,6 +891,7 @@ fn entry_of(
         nodes.get(&id).cloned().unwrap_or(NodeNote {
             name: id,
             last_seen: None,
+            online: false,
         })
     });
     let present = row.locations.into_iter().find(Location::present);
@@ -1200,6 +1217,8 @@ fn show_asked(shell: &mut Shell, asked: &Asked, answer: Result<Value, helios_ins
             match asked {
                 // The filters' history is a convenience: a warning.
                 Asked::FilterHistory => shell.notify(Level::Warning, e.message),
+                // No list of nodes (a node with no vault): none named.
+                Asked::Nodes => {}
                 Asked::Folders
                 | Asked::VFolders
                 | Asked::Albums
@@ -1225,6 +1244,7 @@ fn show_asked(shell: &mut Shell, asked: &Asked, answer: Result<Value, helios_ins
             Ok(folders) => shell.library_mut().set_folders(folders),
             Err(e) => unreadable(shell, e),
         },
+        Asked::Nodes => shell.library_mut().set_nodes(nodes_of(&answer)),
         Asked::VFolders => shell
             .library_mut()
             .set_vfolders(crate::library::explorer::vfolders_of(&answer)),
@@ -3032,6 +3052,10 @@ impl<S: Store + 'static> Persist<S> {
         // The Folders section open: its counts, one store query, read
         // through the node and shown at a coming frame.
         if shell.library_mut().take_folders_wanted() {
+            // The nodes first: the tree names the other nodes' folders by
+            // their node, never by its id.
+            let nodes = self.node.call("nodes.list", json!({}));
+            held(&self.asked).push((Asked::Nodes, nodes));
             let pending = self.node.call("library.folders", json!({}));
             held(&self.asked).push((Asked::Folders, pending));
         }

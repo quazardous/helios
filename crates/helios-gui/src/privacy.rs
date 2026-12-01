@@ -39,6 +39,8 @@ pub const PRIVATE: &[&str] = &[
     "helios.workflow.submit",
     "init.apply",
     "init.libraryFolder",
+    // A folder of any node, named by its path.
+    "library.browse",
     "library.chooseFolder",
     "library.copyFiles",
     "library.export",
