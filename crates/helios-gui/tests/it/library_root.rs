@@ -460,3 +460,60 @@ fn a_fresh_explicit_root_still_creates() {
     }
     let _ = std::fs::remove_dir_all(&base);
 }
+
+/// `--library-root` naming a folder of other files, never recorded: no
+/// library is made in it. "Where is your library?" opens first on that
+/// folder with why (read through AccessKit); finishing on it is refused;
+/// an empty folder chosen instead is made into the new library.
+#[test]
+fn an_explicit_folder_of_other_files_gets_where_is_your_library() {
+    let base = scratch("foreign");
+    let config = base.join("config");
+    let photos = base.join("photos");
+    std::fs::create_dir_all(&photos).unwrap();
+    std::fs::write(photos.join("a.jpg"), b"").unwrap();
+    let args = vec!["--library-root".to_string(), photos.display().to_string()];
+    let resolved = resolve_library_with(&args, |_| None, &config).unwrap();
+    let Resolved::Foreign { root, origin } = resolved else {
+        panic!("not a foreign folder: {resolved:?}");
+    };
+    assert_eq!(
+        (root.as_path(), origin),
+        (photos.as_path(), LibraryOrigin::Flag)
+    );
+    let (mut shell, restarts) = shell(&config, true);
+    shell.set_library_foreign(root);
+    let mut h = headless::harness(shell, vec2(1280.0, 900.0));
+    until(&mut h, "the page opened first", |h| page(h).is_some());
+    let s = page(&mut h).unwrap();
+    assert_eq!(s["values"]["path"], photos.display().to_string(), "{s}");
+    until(&mut h, "the reason under the folder", |h| {
+        h.query_by_label_contains("This folder holds other files, not a Helios library")
+            .is_some()
+    });
+    run(
+        &mut h,
+        CHOOSE,
+        json!({ "mode": "new", "path": photos.display().to_string() }),
+    )
+    .unwrap();
+    for _ in 0..5 {
+        h.step();
+    }
+    assert_eq!(restarts.load(Ordering::SeqCst), 0, "refused");
+    assert_eq!(pointer(&config), None);
+    assert!(!photos.join("library.db").exists());
+    let empty = base.join("Helios Library");
+    run(
+        &mut h,
+        "admin.wizard.set",
+        json!({ "key": "path", "value": empty.display().to_string() }),
+    )
+    .unwrap();
+    run(&mut h, "admin.wizard.finish", json!({})).unwrap();
+    until(&mut h, "the pointer written", |_| {
+        pointer(&config) == Some(empty.display().to_string())
+    });
+    assert_eq!(restarts.load(Ordering::SeqCst), 1);
+    let _ = std::fs::remove_dir_all(&base);
+}

@@ -102,6 +102,9 @@ pub(crate) struct LibraryRootState {
     pub(super) checked: Option<Instant>,
     /// A restart was asked: nothing more is checked.
     pub(super) restarting: bool,
+    /// The folder of other files the launch named: "Where is your
+    /// library?" opens on it, its reason under the folder.
+    pub(super) foreign: Option<PathBuf>,
 }
 
 /// The page: one step, the two choices and the folder.
@@ -259,6 +262,11 @@ pub fn unreachable_wizard(t: &dyn Fn(Message) -> String) -> Wizard {
     .verb(&t(Message::new("gui-library-where-verb", "Continue")))
 }
 
+/// Why a folder of other files gets no new library.
+pub fn foreign_reason() -> Message {
+    Message::new("gui-library-where-foreign", crate::platform::FOREIGN_FOLDER)
+}
+
 /// The plain reason a root cannot be reached.
 pub fn reason(why: Unreachable) -> Message {
     match why {
@@ -297,6 +305,9 @@ pub fn check(mode: &str, path: &Path) -> Result<Option<u64>, String> {
             path.display()
         ));
     }
+    if crate::platform::is_foreign_folder(path) {
+        return Err(crate::platform::FOREIGN_FOLDER.to_owned());
+    }
     Ok(room_left(path))
 }
 
@@ -314,6 +325,7 @@ pub fn check_hook(t: impl Fn(Message) -> String + Send + Sync + 'static) -> Hook
         };
         let mode = values.get(MODE).and_then(Json::as_str).unwrap_or("new");
         let (tone, message) = match check(mode, Path::new(path)) {
+            Err(e) if e == crate::platform::FOREIGN_FOLDER => (Tone::Danger, t(foreign_reason())),
             Err(e) => (Tone::Danger, e),
             Ok(Some(bytes)) => (
                 Tone::Info,
@@ -348,6 +360,16 @@ impl Shell {
         state.unreachable = Some(unreachable);
         state.checked = Some(Instant::now());
         state.restarting = false;
+        state.ask = true;
+        state.asked = false;
+    }
+
+    /// `--library-root` or `HELIOS_LIBRARY_ROOT` named a folder of other
+    /// files: "Where is your library?" opens first, on that folder, with
+    /// why no library is made in it.
+    pub fn set_library_foreign(&mut self, root: PathBuf) {
+        let state = &mut self.core.library_root;
+        state.foreign = Some(root);
         state.ask = true;
         state.asked = false;
     }
@@ -434,9 +456,14 @@ impl Shell {
     pub(super) fn library_root_open(&mut self) -> Result<Value, String> {
         let app = self.core.app.handle().clone();
         let admin = app.service(&ADMIN).ok_or("no Settings app")?;
-        let suggested = crate::platform::suggested_root_with(|n| std::env::var(n).ok())
-            .map(|p| p.display().to_string())
-            .unwrap_or_default();
+        // The folder of other files the launch named, its reason under
+        // it; else the suggested place.
+        let suggested = match &self.core.library_root.foreign {
+            Some(p) => p.display().to_string(),
+            None => crate::platform::suggested_root_with(|n| std::env::var(n).ok())
+                .map(|p| p.display().to_string())
+                .unwrap_or_default(),
+        };
         let values: egui_pop::api::admin::model::hooks::Values = [
             (MODE.to_owned(), json!("new")),
             (PATH.to_owned(), json!(suggested)),

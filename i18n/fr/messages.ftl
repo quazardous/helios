@@ -3719,6 +3719,8 @@ gui-library-where-verb = Continuer
 
 gui-library-where-room = { $room } libres sur ce disque
 
+gui-library-where-foreign = Ce dossier contient d’autres fichiers, pas une bibliothèque Helios : choisissez un dossier vide ou une bibliothèque existante.
+
 gui-library-unreachable = Votre bibliothèque est introuvable
 
 gui-library-unreachable-about = Helios ne crée pas de bibliothèque vide à sa place : branchez son disque, ou indiquez où elle se trouve maintenant.

@@ -266,6 +266,14 @@ pub enum Resolved {
     Unreachable(UnreachableLibrary),
     /// Nothing named and no library found: the person chooses.
     None,
+    /// `--library-root` or [`ENV_LIBRARY_ROOT`] names a folder holding
+    /// other files and no library, never recorded ([`is_foreign_folder`]):
+    /// nothing is made in it, the person chooses ("Where is your
+    /// library?", this folder and why).
+    Foreign {
+        root: PathBuf,
+        origin: LibraryOrigin,
+    },
 }
 
 impl Resolved {
@@ -312,6 +320,13 @@ pub fn resolve_library_with(
 ) -> Result<Resolved, String> {
     let at_root = |root: PathBuf, origin| match root_unreachable(config, &root, origin) {
         Some(why) => Resolved::Unreachable(UnreachableLibrary { root, origin, why }),
+        // A folder of other files named explicitly: no library made in
+        // it (the node refuses it too).
+        None if matches!(origin, LibraryOrigin::Flag | LibraryOrigin::Env)
+            && is_foreign_folder(&root) =>
+        {
+            Resolved::Foreign { root, origin }
+        }
         None => Resolved::Found(FoundLibrary {
             file: root.join(LIBRARY_FILE),
             origin,
@@ -402,8 +417,20 @@ pub fn suggested_root_with(env: impl Fn(&str) -> Option<String>) -> Option<PathB
     Some(pictures.join("Helios Library"))
 }
 
+/// Why a folder of other files gets no new library
+/// ([`is_foreign_folder`]).
+pub const FOREIGN_FOLDER: &str = "This folder holds other files, not a Helios library: choose an empty folder or an existing library.";
+
+/// Whether `dir` is a folder holding other files and no library: no new
+/// library is made in it.
+pub fn is_foreign_folder(dir: &Path) -> bool {
+    !is_library_root(dir)
+        && std::fs::read_dir(dir).is_ok_and(|mut entries| entries.next().is_some())
+}
+
 /// Checks `dir` for a new library: missing (made) or empty, writable.
-/// Made when missing.
+/// Made when missing. A folder of other files is refused
+/// ([`FOREIGN_FOLDER`]).
 pub fn prepare_new_root(dir: &Path) -> Result<(), String> {
     if !dir.is_absolute() {
         return Err(format!("{}: give a full path", dir.display()));
@@ -413,6 +440,9 @@ pub fn prepare_new_root(dir: &Path) -> Result<(), String> {
             "{} already holds a library: open it instead",
             dir.display()
         ));
+    }
+    if is_foreign_folder(dir) {
+        return Err(format!("{}: {FOREIGN_FOLDER}", dir.display()));
     }
     std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
     let probe = dir.join(".helios-write-check");
@@ -1180,6 +1210,32 @@ mod tests {
             without_library_source(&args(&["-v", "--library-root", "/x", "a.nef"])),
             args(&["-v", "a.nef"])
         );
+        // A folder of other files, never recorded, named by the flag or
+        // the environment: nothing made in it; the person chooses.
+        let photos = base.join("photos");
+        std::fs::create_dir_all(&photos).unwrap();
+        std::fs::write(photos.join("a.jpg"), b"").unwrap();
+        let photos_s = photos.display().to_string();
+        assert_eq!(
+            found(&["--library-root", &photos_s], None),
+            Resolved::Foreign {
+                root: photos.clone(),
+                origin: LibraryOrigin::Flag
+            }
+        );
+        assert_eq!(
+            found(&[], Some(&photos_s)),
+            Resolved::Foreign {
+                root: photos.clone(),
+                origin: LibraryOrigin::Env
+            }
+        );
+        assert!(
+            prepare_new_root(&photos)
+                .unwrap_err()
+                .contains("holds other files")
+        );
+        assert!(!is_library_root(&photos));
         // A new, never recorded folder named by the flag: made, as before.
         let other = base.join("new-library").display().to_string();
         assert!(matches!(

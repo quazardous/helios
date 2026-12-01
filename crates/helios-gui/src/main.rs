@@ -2196,6 +2196,7 @@ fn main() -> Result<(), String> {
     // gone (a disk unplugged) is never replaced by a new, empty one:
     // "Your library is not reachable" opens first instead.
     let resolved = helios_gui::platform::resolve_library(&args)?;
+    let mut foreign_root = None;
     let (found_library, unreachable_library) = match resolved {
         helios_gui::platform::Resolved::Found(found) => {
             log::info!(
@@ -2218,6 +2219,15 @@ fn main() -> Result<(), String> {
         }
         helios_gui::platform::Resolved::None => {
             log::info!(target: "helios", "library: none found, the person chooses");
+            (None, None)
+        }
+        helios_gui::platform::Resolved::Foreign { root, origin } => {
+            log::warn!(
+                target: "helios",
+                "library: {} ({origin:?}) holds other files, not a library; nothing is made in it, the person chooses",
+                root.display()
+            );
+            foreign_root = Some(root);
             (None, None)
         }
     };
@@ -2895,6 +2905,9 @@ fn main() -> Result<(), String> {
                 );
                 if let Some(u) = unreachable_library.clone() {
                     shell.set_library_unreachable(u);
+                }
+                if let Some(root) = foreign_root.clone() {
+                    shell.set_library_foreign(root);
                 }
             }
             if let Err(e) = helios_gui::caches::register(&mut shell) {
