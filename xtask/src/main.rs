@@ -6,7 +6,8 @@
 //!   there: reviewing, committing and tagging stay a human's call.
 //! - `gate <PR>…`: the tester's gate: pull requests merged on a temporary
 //!   branch from `next`, their manifests run on the box, `next` fast-forwarded
-//!   when green (see `gate.rs`).
+//!   when green (see `gate.rs`); several make a merge train, bisected on red
+//!   (`gate --train N,M,K`, see `train.rs`).
 //! - `manifest check [FILE|-] [--base REF] [--head REF]`: the test manifest
 //!   of a pull request into `next`, and the registry guards its diff
 //!   against the base calls for (see `manifest.rs`, `guards.rs`).
@@ -114,6 +115,7 @@ mod raw_egui;
 mod remote;
 mod snapshots;
 mod test_times;
+mod train;
 mod ui_index;
 mod vault_access;
 

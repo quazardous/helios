@@ -39,17 +39,22 @@
 //!    (`build-gui`); a failed build is red. After a green round its programs
 //!    are here, and `cargo xtask install-dev --from <dir>` installs them.
 //!
+//! Several pull requests make a merge train (`train.rs`): the same steps,
+//! but a red round is bisected until the failing pull requests are
+//! isolated, and each green part merges as soon as it is proven.
+//!
 //! The parts that need no network (the plan) are pure and tested; the
 //! rest drives git, gh and `cargo xtask bench-remote`.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode};
 
 use crate::manifest::{self, Manifest};
+use crate::train::{Fate, Mode, RedRun, Rig, Round};
 
-pub const USAGE: &str = "gate <PR>…  (merge pull requests into next on a temporary branch, run their manifests on the box, fast-forward next when green)";
+pub const USAGE: &str = "gate <PR> | gate <PR> <PR>… | gate --train <PR>,<PR>… [--reruns N]  (one pull request: merge it into next on a temporary branch, run its manifest on the box, fast-forward next when green; several: a merge train, the union of their manifests in one run, bisected on red, each green part merged as soon as proven; see train.rs)";
 
 /// A pull request the gate takes.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -59,6 +64,9 @@ pub struct Pr {
     pub base: String,
     pub title: String,
     pub body: String,
+    /// GitHub's word on merging it into its base: `MERGEABLE`,
+    /// `CONFLICTING` or `UNKNOWN` (not computed yet).
+    pub mergeable: String,
 }
 
 /// One box run the gate starts: a job of the batch's merged manifests.
@@ -682,7 +690,7 @@ fn pr(number: u64) -> Result<Pr, String> {
             "view",
             &number.to_string(),
             "--json",
-            "headRefName,baseRefName,title,body",
+            "headRefName,baseRefName,title,body,mergeable",
         ])
         .output()
         .map_err(|e| format!("cannot run gh: {e}"))?;
@@ -701,19 +709,16 @@ fn pr(number: u64) -> Result<Pr, String> {
         base: s("baseRefName"),
         title: s("title"),
         body: s("body"),
+        mergeable: s("mergeable"),
     })
 }
 
 pub fn run(root: &Path, args: &[&str]) -> Option<ExitCode> {
-    let n: Option<Vec<u64>> = args
-        .iter()
-        .map(|a| a.trim_start_matches('#').parse().ok())
-        .collect();
-    let numbers = match n {
-        Some(n) if !n.is_empty() => n,
-        _ => return None,
+    let result = match crate::train::parse_args(args)? {
+        Mode::Single(n) => gate(root, &[n]),
+        Mode::Train { prs, reruns } => train(root, &prs, reruns),
     };
-    Some(match gate(root, &numbers) {
+    Some(match result {
         Ok(report) => {
             println!("{report}");
             ExitCode::SUCCESS
@@ -753,10 +758,23 @@ fn forget_benchfile(root: &Path, branch: &str) -> Result<(), String> {
         .map_err(|e| e.to_string())
 }
 
-/// Runs the gate from the checkout `root`; the report either way.
-fn gate(root: &Path, numbers: &[u64]) -> Result<String, String> {
+/// What the gate knows once its pull requests are read and checked: the
+/// worktree it merges in, `next`'s head it started from, the pull
+/// requests, their heads, and the plan.
+struct Prepared {
+    work: PathBuf,
+    exe: PathBuf,
+    base: String,
+    prs: Vec<Pr>,
+    heads: BTreeMap<u64, String>,
+    plan: Plan,
+}
+
+/// Reads the pull requests and leaves out those that cannot go: a wrong
+/// base or manifest, a red `pr-lint`, a red own `check`; for a train, also
+/// one GitHub calls conflicting, and a cross-cutting one is widened.
+fn prepare(root: &Path, numbers: &[u64], train: bool) -> Result<Prepared, String> {
     let benchfile = std::fs::read_to_string(root.join("tools/bench/Benchfile")).unwrap_or_default();
-    let temp = temp_branch(numbers);
     // A worktree of its own, so the caller's checkout is left alone.
     let work = root.join("target/gate");
     git(root, &["fetch", "-q", "origin", "next", "main"])?;
@@ -776,12 +794,11 @@ fn gate(root: &Path, numbers: &[u64]) -> Result<String, String> {
     git(&work, &["fetch", "-q", "origin", "next"])?;
     git(&work, &["checkout", "-q", "--detach", "origin/next"])?;
     let base = git(&work, &["rev-parse", "HEAD"])?;
-    let mut report = String::new();
 
     let prs: Vec<Pr> = numbers.iter().map(|n| pr(*n)).collect::<Result<_, _>>()?;
     // Each pull request's head, fetched once: its manifest is read against
     // its own Benchfile, and its diff from next gives the registry guards.
-    let mut heads = std::collections::BTreeMap::new();
+    let mut heads = BTreeMap::new();
     for p in &prs {
         if git(&work, &["fetch", "-q", "origin", &p.branch]).is_ok()
             && let Ok(sha) = git(&work, &["rev-parse", "FETCH_HEAD"])
@@ -795,6 +812,9 @@ fn gate(root: &Path, numbers: &[u64]) -> Result<String, String> {
             .and_then(|sha| git(&work, &["show", &format!("{sha}:tools/bench/Benchfile")]).ok())
             .unwrap_or_else(|| benchfile.clone())
     });
+    if train {
+        crate::train::widen_cross_cutting(&mut plan, &prs);
+    }
     add_guards(&mut plan, |n| {
         let sha = heads.get(&n)?;
         manifest::diff(&work, "origin/next", sha).ok()
@@ -805,6 +825,9 @@ fn gate(root: &Path, numbers: &[u64]) -> Result<String, String> {
     // A red or pending `pr-lint` (the English catalogue, the linters) is
     // never merged: leave it out before the box spends a build on it.
     leave_out_red_pr_lint(&mut plan, gh_checks);
+    if train {
+        crate::train::leave_out_conflicting(&mut plan, &prs);
+    }
 
     // Each pull request's own `check` (clippy, every lint at once) first,
     // side by side on its own branch: one that fails is left out with its
@@ -860,45 +883,76 @@ fn gate(root: &Path, numbers: &[u64]) -> Result<String, String> {
             plan.leave_out(number, format!("its own check failed:\n    {why}"));
         }
     }
+    Ok(Prepared {
+        work,
+        exe,
+        base,
+        prs,
+        heads,
+        plan,
+    })
+}
 
-    // Merge the taken branches on the temporary branch.
+/// Resets the gate's worktree to `origin/next` and merges `take`'s
+/// branches on it in order (`--no-ff`): the pull requests merged, and
+/// those that did not with git's error.
+fn assemble(prep: &Prepared, take: &[u64]) -> Result<MergeResult, String> {
+    let work = &prep.work;
+    git(work, &["fetch", "-q", "origin", "next"])?;
+    git(work, &["checkout", "-q", "--detach", "origin/next"])?;
     let mut merged = Vec::new();
-    for p in prs.iter().filter(|p| plan.take.contains(&p.number)) {
-        let head = if let Some(sha) = heads.get(&p.number) {
+    let mut conflicts = Vec::new();
+    for p in prep.prs.iter().filter(|p| take.contains(&p.number)) {
+        let head = if let Some(sha) = prep.heads.get(&p.number) {
             sha.clone()
         } else {
-            git(&work, &["fetch", "-q", "origin", &p.branch])?;
+            git(work, &["fetch", "-q", "origin", &p.branch])?;
             "FETCH_HEAD".to_string()
         };
         let msg = format!(
             "Merge pull request #{} from {}\n\n{}",
             p.number, p.branch, p.title
         );
-        if let Err(e) = git(&work, &["merge", "-q", "--no-ff", "-m", &msg, &head]) {
-            let _ = git(&work, &["merge", "--abort"]);
-            plan.left_out
-                .push((p.number, format!("does not merge into next: {e}")));
+        if let Err(e) = git(work, &["merge", "-q", "--no-ff", "-m", &msg, &head]) {
+            let _ = git(work, &["merge", "--abort"]);
+            conflicts.push((p.number, e));
         } else {
             merged.push(p.number);
         }
     }
-    plan.take.retain(|n| merged.contains(n));
-    plan.jobs.retain(|(n, _)| merged.contains(n));
-    // The union of the manifests, deduplicated and one run per crate's
-    // test binary (`merge`), once the batch is final.
-    let runs = plan.runs(&temp);
-    for note in &plan.notes {
-        let _ = writeln!(report, "{note}");
-    }
-    for (n, why) in &plan.left_out {
-        let _ = writeln!(report, "left out #{n}: {why}");
-    }
-    if plan.take.is_empty() {
-        return Err(format!("{report}nothing to test"));
-    }
-    let tested = git(&work, &["rev-parse", "HEAD"])?;
+    Ok((merged, conflicts))
+}
+
+/// The pull requests merged on a branch, and those that did not with why.
+type MergeResult = (Vec<u64>, Vec<(u64, String)>);
+
+/// What a round on the box gave.
+struct Executed {
+    tested: String,
+    report: String,
+    /// The pull requests the red runs point at.
+    red: BTreeSet<u64>,
+    red_runs: Vec<RedRun>,
+    /// The desktop build's outputs; `None` when it failed.
+    desktop: Option<PathBuf>,
+    own_benchfile: bool,
+}
+
+/// Pushes the worktree's head as `temp` and runs `runs` on it side by
+/// side, beside the desktop build `build_id`; the report of each run.
+fn execute(
+    root: &Path,
+    prep: &Prepared,
+    temp: &str,
+    runs: &[Run],
+    build_id: &str,
+) -> Result<Executed, String> {
+    let work = &prep.work;
+    let exe = &prep.exe;
+    let mut report = String::new();
+    let tested = git(work, &["rev-parse", "HEAD"])?;
     git(
-        &work,
+        work,
         &[
             "push",
             "-q",
@@ -910,30 +964,24 @@ fn gate(root: &Path, numbers: &[u64]) -> Result<String, String> {
     // The box reads the default Benchfile (main's) for a branch it has none
     // for: a job only next declares would be refused. Upload the tested
     // Benchfile under the temporary branch when it differs from main's.
-    let tested_benchfile = git(&work, &["show", "HEAD:tools/bench/Benchfile"]).unwrap_or_default();
+    let tested_benchfile = git(work, &["show", "HEAD:tools/bench/Benchfile"]).unwrap_or_default();
     let main_benchfile =
-        git(&work, &["show", "origin/main:tools/bench/Benchfile"]).unwrap_or_default();
+        git(work, &["show", "origin/main:tools/bench/Benchfile"]).unwrap_or_default();
     let own_benchfile = tested_benchfile != main_benchfile;
     if own_benchfile {
         let path = work.join("tools/bench/Benchfile");
-        upload_benchfile(root, &temp, &path)?;
+        upload_benchfile(root, temp, &path)?;
     }
-    let drop_temp = || {
-        let _ = git(root, &["push", "-q", "origin", "--delete", &temp]);
-        if own_benchfile {
-            let _ = forget_benchfile(root, &temp);
-        }
-    };
 
     // Run the jobs side by side: spawned together, then waited on. The
     // desktop build of the tested commit runs beside them, so a green round
     // brings back the programs to install (`install-dev --from`).
-    let build = Command::new(&exe)
+    let build = Command::new(exe)
         .args([
             "bench-remote",
             "build-gui",
             &format!("branch={temp}"),
-            &format!("ext_job_id={}", build_ext_job_id(&temp)),
+            &format!("ext_job_id={build_id}"),
         ])
         .current_dir(root)
         .stdin(std::process::Stdio::null())
@@ -949,7 +997,7 @@ fn gate(root: &Path, numbers: &[u64]) -> Result<String, String> {
             if i > 0 {
                 std::thread::sleep(std::time::Duration::from_secs(2));
             }
-            Command::new(&exe)
+            Command::new(exe)
                 .arg("bench-remote")
                 .args(&r.args)
                 .current_dir(root)
@@ -962,6 +1010,7 @@ fn gate(root: &Path, numbers: &[u64]) -> Result<String, String> {
         .map(|c| c.and_then(std::process::Child::wait_with_output))
         .collect();
     let mut red = BTreeSet::new();
+    let mut red_runs = Vec::new();
     for (r, out) in runs.iter().zip(children) {
         let (ok, line, text) = match out {
             Ok(o) => {
@@ -993,6 +1042,7 @@ fn gate(root: &Path, numbers: &[u64]) -> Result<String, String> {
             let (who, why) = culprits(r, &text);
             let _ = writeln!(report, "    red points at {}: {why}", list(&who));
             red.extend(who);
+            red_runs.push(RedRun { job: line, why });
         }
     }
 
@@ -1022,6 +1072,95 @@ fn gate(root: &Path, numbers: &[u64]) -> Result<String, String> {
             None
         }
     };
+    if desktop.is_none() {
+        red_runs.push(RedRun {
+            job: "the desktop build (build-gui)".into(),
+            why: "it failed: every pull request of the round is a suspect".into(),
+        });
+    }
+    Ok(Executed {
+        tested,
+        report,
+        red,
+        red_runs,
+        desktop,
+        own_benchfile,
+    })
+}
+
+/// Why a green round did not move `next`.
+enum LandError {
+    /// `next` moved during the run: gate again.
+    Moved,
+    Git(String),
+}
+
+/// Fast-forwards `next` to `tested` (refused if `next` moved meanwhile)
+/// and deletes the merged pull requests' branches; GitHub then marks them
+/// merged.
+fn land(root: &Path, prep: &Prepared, tested: &str, merged: &[u64]) -> Result<(), LandError> {
+    let work = &prep.work;
+    git(work, &["fetch", "-q", "origin", "next"]).map_err(LandError::Git)?;
+    if git(
+        work,
+        &["merge-base", "--is-ancestor", "origin/next", tested],
+    )
+    .is_err()
+    {
+        return Err(LandError::Moved);
+    }
+    git(
+        work,
+        &["push", "-q", "origin", &format!("{tested}:refs/heads/next")],
+    )
+    .map_err(LandError::Git)?;
+    for p in prep.prs.iter().filter(|p| merged.contains(&p.number)) {
+        let _ = git(root, &["push", "-q", "origin", "--delete", &p.branch]);
+    }
+    Ok(())
+}
+
+/// Runs the gate from the checkout `root`; the report either way.
+fn gate(root: &Path, numbers: &[u64]) -> Result<String, String> {
+    let temp = temp_branch(numbers);
+    let mut prep = prepare(root, numbers, false)?;
+    let base = prep.base.clone();
+    let mut report = String::new();
+
+    // Merge the taken branches on the temporary branch.
+    let (merged, conflicts) = assemble(&prep, &prep.plan.take.clone())?;
+    for (n, e) in conflicts {
+        prep.plan
+            .left_out
+            .push((n, format!("does not merge into next: {e}")));
+    }
+    let plan = &mut prep.plan;
+    plan.take.retain(|n| merged.contains(n));
+    plan.jobs.retain(|(n, _)| merged.contains(n));
+    // The union of the manifests, deduplicated and one run per crate's
+    // test binary (`merge`), once the batch is final.
+    let runs = plan.runs(&temp);
+    for note in &plan.notes {
+        let _ = writeln!(report, "{note}");
+    }
+    for (n, why) in &plan.left_out {
+        let _ = writeln!(report, "left out #{n}: {why}");
+    }
+    if plan.take.is_empty() {
+        return Err(format!("{report}nothing to test"));
+    }
+    let ex = execute(root, &prep, &temp, &runs, &build_ext_job_id(&temp))?;
+    report.push_str(&ex.report);
+    let tested = ex.tested;
+    let own_benchfile = ex.own_benchfile;
+    let drop_temp = || {
+        let _ = git(root, &["push", "-q", "origin", "--delete", &temp]);
+        if own_benchfile {
+            let _ = forget_benchfile(root, &temp);
+        }
+    };
+    let red = ex.red;
+    let desktop = ex.desktop;
     if red.is_empty() && desktop.is_none() {
         drop_temp();
         let _ = writeln!(
@@ -1046,27 +1185,18 @@ fn gate(root: &Path, numbers: &[u64]) -> Result<String, String> {
         return Err(report);
     }
     // Green: next fast-forwards to what was tested, unless it moved meanwhile.
-    git(&work, &["fetch", "-q", "origin", "next"])?;
-    if git(
-        &work,
-        &["merge-base", "--is-ancestor", "origin/next", &tested],
-    )
-    .is_err()
-    {
-        drop_temp();
-        return Err(format!(
-            "{report}green, but next moved during the run: gate the same pull requests again"
-        ));
+    match land(root, &prep, &tested, &prep.plan.take) {
+        Ok(()) => {}
+        Err(LandError::Moved) => {
+            drop_temp();
+            return Err(format!(
+                "{report}green, but next moved during the run: gate the same pull requests again"
+            ));
+        }
+        Err(LandError::Git(e)) => return Err(e),
     }
-    git(
-        &work,
-        &["push", "-q", "origin", &format!("{tested}:refs/heads/next")],
-    )?;
     let _ = writeln!(report, "green: next is now {}", &tested[..8]);
     drop_temp();
-    for p in prs.iter().filter(|p| plan.take.contains(&p.number)) {
-        let _ = git(root, &["push", "-q", "origin", "--delete", &p.branch]);
-    }
     if let Some(dir) = &desktop {
         let _ = writeln!(
             report,
@@ -1076,6 +1206,172 @@ fn gate(root: &Path, numbers: &[u64]) -> Result<String, String> {
         );
     }
     Ok(report)
+}
+
+/// Renames a round's runs `<label>-<n>` on the box, so the rounds of one
+/// train branch keep their logs apart.
+fn relabel(runs: &mut [Run], label: &str) {
+    for (i, r) in runs.iter_mut().enumerate() {
+        let ext = crate::remote::clean_ext_job_id(&format!("{label}-{}", i + 1));
+        for a in r.args.iter_mut().filter(|a| a.starts_with("ext_job_id=")) {
+            *a = format!("ext_job_id={ext}");
+        }
+        r.ext_job_id = ext;
+    }
+}
+
+/// The train's git, gh and box work: every round on one branch
+/// `gate/train-<stamp>` (its box target cache stays warm), force-pushed
+/// from the advancing `next`.
+struct BoxRig<'a> {
+    root: &'a Path,
+    prep: Prepared,
+    temp: String,
+    stamp: String,
+    own_benchfile: bool,
+    pushed: bool,
+    /// The desktop build of the last green round.
+    desktop: Option<PathBuf>,
+}
+
+impl Rig for BoxRig<'_> {
+    fn round(&mut self, label: &str, prs: &[u64]) -> Round {
+        let (merged, conflicts) = match assemble(&self.prep, prs) {
+            Ok(m) => m,
+            Err(e) => {
+                return Round {
+                    error: Some(e),
+                    ..Round::default()
+                };
+            }
+        };
+        if merged.is_empty() {
+            return Round {
+                conflicts,
+                ..Round::default()
+            };
+        }
+        let jobs: Vec<(u64, &[manifest::Job])> = self
+            .prep
+            .plan
+            .jobs
+            .iter()
+            .filter(|(n, _)| merged.contains(n))
+            .map(|(n, j)| (*n, j.as_slice()))
+            .collect();
+        let mut runs = merge(&jobs, &self.temp);
+        let label = format!("gate-train-{}-{label}", self.stamp);
+        relabel(&mut runs, &label);
+        let build_id = crate::remote::clean_ext_job_id(&format!("{label}-build"));
+        self.pushed = true;
+        match execute(self.root, &self.prep, &self.temp, &runs, &build_id) {
+            Err(e) => Round {
+                merged,
+                conflicts,
+                error: Some(e),
+                ..Round::default()
+            },
+            Ok(ex) => {
+                self.own_benchfile |= ex.own_benchfile;
+                if ex.red_runs.is_empty() {
+                    self.desktop = ex.desktop;
+                }
+                Round {
+                    merged,
+                    conflicts,
+                    tested: ex.tested,
+                    red: ex.red_runs,
+                    report: ex.report,
+                    error: None,
+                }
+            }
+        }
+    }
+
+    fn land(&mut self, round: &Round) -> Result<String, String> {
+        match land(self.root, &self.prep, &round.tested, &round.merged) {
+            Ok(()) => Ok(round.tested.clone()),
+            Err(LandError::Moved) => Err("next moved during the run".into()),
+            Err(LandError::Git(e)) => Err(e),
+        }
+    }
+
+    fn clean(&mut self) {
+        if !self.pushed {
+            return;
+        }
+        let _ = git(self.root, &["push", "-q", "origin", "--delete", &self.temp]);
+        if self.own_benchfile {
+            let _ = forget_benchfile(self.root, &self.temp);
+        }
+        if let Ok(bench) = crate::remote::Bench::configure(self.root) {
+            let _ = bench
+                .ssh(30, &["storage", "rm", &format!("target/{}", self.temp)])
+                .stdout(std::process::Stdio::null())
+                .status();
+        }
+    }
+}
+
+/// Runs a merge train (`train.rs`) from the checkout `root`.
+fn train(root: &Path, numbers: &[u64], reruns: u32) -> Result<String, String> {
+    let prep = prepare(root, numbers, true)?;
+    let stamp = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs())
+        .to_string();
+    let temp = format!("gate/train-{stamp}");
+    let take: Vec<u64> = numbers
+        .iter()
+        .filter(|n| prep.plan.take.contains(n))
+        .copied()
+        .collect();
+    let dropped = prep.plan.left_out.clone();
+    let mut report = String::new();
+    for note in &prep.plan.notes {
+        let _ = writeln!(report, "{note}");
+    }
+    let _ = writeln!(
+        report,
+        "train {temp}: {} from next {}",
+        take.iter()
+            .map(|n| format!("#{n}"))
+            .collect::<Vec<_>>()
+            .join(", "),
+        &prep.base[..8]
+    );
+    if take.is_empty() {
+        report.push_str(&crate::train::summary(
+            numbers,
+            &dropped,
+            &crate::train::Outcome::default(),
+        ));
+        return Err(format!("{report}nothing to test"));
+    }
+    let mut rig = BoxRig {
+        root,
+        prep,
+        temp,
+        stamp,
+        own_benchfile: false,
+        pushed: false,
+        desktop: None,
+    };
+    let out = crate::train::drive(&mut rig, &take, reruns);
+    report.push_str(&crate::train::summary(numbers, &dropped, &out));
+    if let (Some(dir), Some(tested)) = (&rig.desktop, &out.last_green) {
+        let _ = writeln!(
+            report,
+            "desktop build of next {}: cargo xtask install-dev --from {}",
+            &tested[..tested.len().min(8)],
+            dir.display()
+        );
+    }
+    let all_merged = dropped.is_empty()
+        && take
+            .iter()
+            .all(|n| matches!(out.fates.get(n), Some(Fate::Merged { .. })));
+    if all_merged { Ok(report) } else { Err(report) }
 }
 
 #[cfg(test)]
@@ -1091,6 +1387,7 @@ mod tests {
             base: base.into(),
             title: format!("Change {number}"),
             body: body.into(),
+            mergeable: "MERGEABLE".into(),
         }
     }
 
