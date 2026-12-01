@@ -81,7 +81,7 @@ fn a_fresh_profile_opens_the_setup_and_a_folder_finishes_it() {
         setup(h).is_some()
     });
     until(&mut h, "the folder step drawn", |h| {
-        h.query_by_label("Choose…").is_some()
+        h.query_by_label("Browse…").is_some()
     });
     let s = setup(&mut h).unwrap();
     assert_eq!(s["step"], "library.folder", "{s}");
@@ -222,7 +222,7 @@ fn the_setup_is_a_focus_screen_and_the_library_comes_back_after_it() {
     assert_eq!(s["count"], 1, "the run's steps alone: {s}");
     assert!(!egui_pop::api::admin::in_window(&app), "in the main window");
     until(&mut h, "the folder step drawn", |h| {
-        h.query_by_label("Choose…").is_some()
+        h.query_by_label("Browse…").is_some()
     });
     assert_eq!(
         h.query_all_by_label("Library").count(),
@@ -258,7 +258,7 @@ fn a_path_given_by_command_closes_the_open_setup() {
         setup(h).is_some()
     });
     until(&mut h, "the folder step drawn", |h| {
-        h.query_by_label("Choose…").is_some()
+        h.query_by_label("Browse…").is_some()
     });
     // A draft value the wizard would write on Finish.
     let draft = scratch("draft");
@@ -278,7 +278,7 @@ fn a_path_given_by_command_closes_the_open_setup() {
     out.unwrap();
     h.run();
     until(&mut h, "the setup closed", |h| {
-        setup(h).is_none() && h.query_by_label("Choose…").is_none()
+        setup(h).is_none() && h.query_by_label("Browse…").is_none()
     });
     assert!(
         run(&mut h, "admin.wizard.finish", json!({})).is_err(),

@@ -237,6 +237,22 @@ pub fn descriptor(key: &ConfigKey, label: &str, help: &str) -> Descriptor {
     d.description(help)
 }
 
+/// A path setting's chooser title, a task built from its label ("Download
+/// into": "Choose the folder for Download into").
+fn dialog_title(key: &ConfigKey, label: &str) -> Message {
+    match key.path {
+        Some(PathKind::File) => Message::new(
+            "gui-plugin-setting-file-dialog",
+            "Choose the file for { $setting }",
+        ),
+        _ => Message::new(
+            "gui-plugin-setting-folder-dialog",
+            "Choose the folder for { $setting }",
+        ),
+    }
+    .with("setting", label.to_string())
+}
+
 /// Declares every sound plugin's settings; a plugin whose contract has
 /// problems declares none (its section says why).
 pub fn declare(
@@ -250,7 +266,11 @@ pub fn declare(
             let Ok(id) = SettingId::new(p.setting(name)) else {
                 continue;
             };
-            if let Err(e) = ctx.setting(id, descriptor(key, &label, &help)) {
+            let mut d = descriptor(key, &label, &help);
+            if matches!(key.ty, KeyType::Path) {
+                d = d.dialog_title(&t(dialog_title(key, &label)));
+            }
+            if let Err(e) = ctx.setting(id, d) {
                 log::warn!("plugin `{}`: setting `{name}` not declared: {e:?}", p.id);
             }
         }

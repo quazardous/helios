@@ -389,12 +389,10 @@ enum Action {
     /// Choose the library folder (`library.chooseFolder`'s arguments).
     ChooseLibraryFolder(Value),
     /// The setup's commands (`init_wizard`): every step, the folder step
-    /// (its arguments), the wizard's finish (the draft), the folder
-    /// chooser into the draft.
+    /// (its arguments), the wizard's finish (the draft).
     InitSetUp,
     InitLibraryFolder(Value),
     InitApply(Value),
-    InitChooseFolder,
     /// `helios.app.reimport`: the photos a reset kept, added back in place.
     Reimport,
     /// `helios.app.reimport.folders`: the folders it adds.
@@ -4365,14 +4363,6 @@ impl Shell {
         );
         add(
             CommandSpec::new(
-                init_wizard::CHOOSE,
-                "Choose the library folder for the setup",
-                "Library",
-            ),
-            Box::new(|_, _| Ok(Action::InitChooseFolder)),
-        );
-        add(
-            CommandSpec::new(
                 init_wizard::REIMPORT,
                 "Add the photos of the folders a reset kept back to the library, where they are (nothing copied or moved)",
                 "Library",
@@ -7826,7 +7816,11 @@ impl Shell {
                             &self.text(Message::new("gui-new-workspace-directory", "directory")),
                             helios_values::PathKind::Dir,
                             &[],
-                        ),
+                        )
+                        .dialog_title(&self.text(Message::new(
+                            "gui-new-workspace-dialog",
+                            "Choose a folder for the new workspace",
+                        ))),
                         value: helios_core::Value::Text(String::new()),
                     },
                 ]
@@ -7948,6 +7942,9 @@ impl Shell {
                         &self.text(Message::new("gui-open-workspace-directory", "directory")),
                         helios_values::PathKind::Dir,
                         &[],
+                    )
+                    .dialog_title(
+                        &self.text(Message::new("gui-open-workspace-title", "Open a workspace")),
                     ),
                     value: helios_core::Value::Text(String::new()),
                 }],
@@ -8196,7 +8193,6 @@ impl Shell {
             Action::InitSetUp => return self.init_setup(),
             Action::InitLibraryFolder(args) => return self.init_library_folder(&args),
             Action::InitApply(args) => return self.init_apply(&args),
-            Action::InitChooseFolder => return self.init_choose_folder(),
             Action::Reimport => return self.reimport(),
             Action::ReimportFolders => return Ok(self.reimport_folders()),
             Action::PauseAutomaticImports(args) => return self.pause_automatic_imports(&args),

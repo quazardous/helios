@@ -197,7 +197,6 @@ command-import-reconnect.title e3ca655e143d55ff
 command-import-signOut.title 40a9948271a95cd1
 command-import-sources-add.title 83364a48c6508ba2
 command-init-apply.title b5d8e2de17f580f1
-command-init-chooseFolder.title d39c0d41a5f31271
 command-init-libraryFolder.title 28a9f48aafc689ff
 command-keymap-package-remove.title 09c89d2776f3a70e
 command-keymap-package.title dafef66dd3b9bf88
@@ -690,6 +689,7 @@ gui-export-ended-failed b190214ba6b61b12
 gui-export-ended-skipped 21b84d7f16e52755
 gui-export-failed 0c3ae975b1784a88
 gui-export-folder c1be81aa1156c7cd
+gui-export-folder-dialog 290c5731a2f279bd
 gui-export-form-title 029a945c3985585a
 gui-export-format e7ed9a559f85c8c0
 gui-export-image-failed d8210e8ebe809934
@@ -883,6 +883,7 @@ gui-import-darktable e80677a991ca5776
 gui-import-darktable-failed 734562b386ffbef3
 gui-import-darktable-help 429c1e5b6e9d64d7
 gui-import-darktable-report ecba0a3f2e4918fa
+gui-import-dialog 63d9e19641dc4ab4
 gui-import-dropped-title be60191c7613e69f
 gui-import-ended c5137118d2a51aff
 gui-import-ended-reported 4a72175477f43d3b
@@ -966,7 +967,7 @@ gui-import-window-change-into 3880a2f057085050
 gui-import-window-choices 268af863ae6a6aa7
 gui-import-window-choices-default 86ca7372f03bc56e
 gui-import-window-choices-own 0b92a785701e05c6
-gui-import-window-choose db696f6e530b1a77
+gui-import-window-choose 069ffd7c4a02f1f1
 gui-import-window-choose-on-the-right f7756c068292a0fe
 gui-import-window-contents ad5874f98f978353
 gui-import-window-copy 1910d5f23c0a4434
@@ -1033,12 +1034,13 @@ gui-import-window-title 1bab6c9d205270b1
 gui-import-window-totals e692177a0176e47a
 gui-import-window-types d2cdd4995e123828
 gui-importer-file 585de9c42330e723
+gui-importer-file-dialog 5f1ae940238640e7
 gui-importer-folder c1be81aa1156c7cd
+gui-importer-folder-dialog d6fa9eccc9c86285
 gui-importer-form-title c057dbad928a7616
 gui-importer-refused 1e1ed0715ed2b65f
 gui-importer-scanned da651acfeeecce9b
 gui-importer-warning 48ec8d182f072be9
-gui-init-library-folder-choose 7d571608b37851ba
 gui-init-library-folder-help a60c7feef0a81f7f
 gui-init-reimport 8a0ae3536f258617
 gui-init-reimport-about a2d70b349810e3ca
@@ -1056,6 +1058,7 @@ gui-job-health-done c49af6b352063afb
 gui-job-health-failed 5a20f2d5572d28aa
 gui-job-import-done d7daa44a00483ad8
 gui-job-import-failed f478bfabd63564b9
+gui-job-on-node 36a6fb2f2e98b034
 gui-job-other-done 802542d172a670b0
 gui-job-other-failed 8a2c04a1f1257c71
 gui-jobs-added 120f6f30ff2c03c5
@@ -1492,6 +1495,7 @@ gui-modules-restore-hint c8974d4a6ead1982
 gui-modules-save-workshop 360647b3705a6d87
 gui-modules-save-workshop-hint 981d350acee1fa9d
 gui-new-workspace-created 6ffa8013c877eae5
+gui-new-workspace-dialog 82856ca0e97dacc0
 gui-new-workspace-directory 790976655fc2525e
 gui-new-workspace-form-title 829508c4adb268a4
 gui-new-workspace-template e70109422c5ad48b
@@ -1502,6 +1506,8 @@ gui-no-dialogs 043d25e5150191ec
 gui-nodes-add 186306336105cc9d
 gui-nodes-add-about 0e330cd27154c7a3
 gui-nodes-add-file 52ba3fa4f3d2d62b
+gui-nodes-add-file-dialog a61deaa0d764f1cb
+gui-nodes-add-file-filter 65d4e44a4fb2974e
 gui-nodes-add-file-help c186e41a867beac7
 gui-nodes-add-node-about da4c9f388bf017ea
 gui-nodes-add-open 0b6a23ce30540ba3
@@ -1561,7 +1567,9 @@ gui-params-port-hint 207939d7a4813cda
 gui-params-port-member 6b3de0179d0cc50e
 gui-params-show-values 1ca86a61fcd25ceb
 gui-params-values 0e265cf773d72c36
-gui-pick-choose-folder 60ee6bd014703f9a
+gui-pick-choose-folder 6578df48c0ea7a86
+gui-plugin-setting-file-dialog 980c2986ffec6712
+gui-plugin-setting-folder-dialog 81b148a3188447dc
 gui-pointer-choice-close 4ee816d1021e4e6e
 gui-pointer-choice-darktable 7be5d454e9047774
 gui-pointer-choice-keep bb433e2ea951769e

@@ -108,6 +108,18 @@ pub struct PathHint {
     /// Without the dot, lowercase (`jpg`, `xmp`).
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub extensions: Vec<String>,
+    /// The chooser's title, a task ("Choose the export folder"); none: the
+    /// field's label.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub title: Option<String>,
+    /// The key the chooser's last folder is remembered under; none: the
+    /// form's command and the field's key.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub purpose: Option<String>,
+    /// What the chooser calls the extensions' filter ("Enrolment files");
+    /// none: the extensions joined.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub filter_name: Option<String>,
 }
 
 impl PathHint {
@@ -267,9 +279,40 @@ impl Descriptor {
             path: Some(PathHint {
                 kind,
                 extensions: extensions.iter().map(|e| e.to_lowercase()).collect(),
+                title: None,
+                purpose: None,
+                filter_name: None,
             }),
             ..Self::base(Type::Text, label, Value::Text(String::new()))
         }
+    }
+
+    /// A path's chooser title, a task ("Open a workspace") rather than the
+    /// field's label; nothing for a value that names no path.
+    pub fn dialog_title(mut self, title: &str) -> Self {
+        if let Some(p) = &mut self.path {
+            p.title = Some(title.into());
+        }
+        self
+    }
+
+    /// The key a path's chooser remembers its last folder under (default:
+    /// the form's command and the field's key); nothing for a value that
+    /// names no path.
+    pub fn dialog_purpose(mut self, key: &str) -> Self {
+        if let Some(p) = &mut self.path {
+            p.purpose = Some(key.into());
+        }
+        self
+    }
+
+    /// What a path's chooser calls its extensions' filter ("Enrolment
+    /// files"); nothing for a value that names no path.
+    pub fn filter_name(mut self, name: &str) -> Self {
+        if let Some(p) = &mut self.path {
+            p.filter_name = Some(name.into());
+        }
+        self
     }
 
     /// From a module's parameter and its hint, if any.

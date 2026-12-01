@@ -674,7 +674,7 @@ impl Shell {
         }
         let app = self.core.app.handle();
         let f = app.service(&FILES).ok_or("no folder chooser")?;
-        let title = Message::new("gui-pick-choose-folder", "Choose the library folder…");
+        let title = Message::new("gui-pick-choose-folder", "Choose the library folder");
         let title = self
             .core
             .health

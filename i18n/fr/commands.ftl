@@ -928,9 +928,6 @@ command-helios-app-reimport-folders =
 command-init-apply =
     .title = Écrire les réglages de la configuration (`library.folder` : le dossier de la bibliothèque)
 
-command-init-chooseFolder =
-    .title = Choisir le dossier de la bibliothèque pour la configuration
-
 command-init-libraryFolder =
     .title = Choisir le dossier de la bibliothèque dans la configuration (`path` : réglé aussitôt)
 

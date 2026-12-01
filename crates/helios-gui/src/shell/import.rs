@@ -126,7 +126,11 @@ impl Shell {
                     &self.text(Message::new("gui-import-path", "card or folder")),
                     helios_values::PathKind::Dir,
                     &[],
-                ),
+                )
+                .dialog_title(&self.text(Message::new(
+                    "gui-import-dialog",
+                    "Choose the card or folder to import",
+                ))),
                 value: helios_core::Value::Text(String::new()),
             }];
             fields.extend(self.import_fields());
@@ -212,20 +216,33 @@ impl Shell {
             .cloned()
             .ok_or_else(|| format!("no importer `{importer}` of plugin `{plugin}` is installed"))?;
         let Some(source) = text("source") else {
-            let (label, kind) = match entry.kind {
+            let (label, dialog, kind) = match entry.kind {
                 helios_plugin::manifest::SourceKind::Folder => (
                     Message::new("gui-importer-folder", "folder"),
+                    Message::new(
+                        "gui-importer-folder-dialog",
+                        "Choose the folder to import from { $importer }",
+                    ),
                     helios_values::PathKind::Dir,
                 ),
                 helios_plugin::manifest::SourceKind::File => (
                     Message::new("gui-importer-file", "file"),
+                    Message::new(
+                        "gui-importer-file-dialog",
+                        "Choose the file to import from { $importer }",
+                    ),
                     helios_values::PathKind::File,
                 ),
             };
             let extensions: Vec<&str> = entry.extensions.iter().map(String::as_str).collect();
+            // The filter is named by what the importer reads ("Lightroom
+            // catalogue"), not by its extensions.
+            let importer_name = self.text(entry.message());
             let mut fields = vec![Field {
                 key: "source".into(),
-                descriptor: Descriptor::path(&self.text(label), kind, &extensions),
+                descriptor: Descriptor::path(&self.text(label), kind, &extensions)
+                    .dialog_title(&self.text(dialog.with("importer", importer_name.clone())))
+                    .filter_name(&importer_name),
                 value: helios_core::Value::Text(String::new()),
             }];
             // An import source is a folder of the workspace's: nothing to

@@ -495,6 +495,14 @@ pub fn add_node_wizard(t: &dyn Fn(Message) -> String) -> Wizard {
                     FieldKind::Path,
                 )
                 .open_file(&[EXTENSION])
+                .dialog_title(&t(Message::new(
+                    "gui-nodes-add-file-dialog",
+                    "Choose an enrolment file",
+                )))
+                .filter_name(&t(Message::new(
+                    "gui-nodes-add-file-filter",
+                    "Enrolment files",
+                )))
                 .required()
                 .validate(CHECK_ENROL)
                 .help(&t(Message::new(

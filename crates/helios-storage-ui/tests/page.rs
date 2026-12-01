@@ -33,6 +33,28 @@ use helios_storage_ui::admin::{
 };
 use helios_storage_ui::{NodeStorage, StorageLink, StoragePage, settings};
 
+/// Add a node's enrolment field asks for its file by its task, and names
+/// its filter by what it holds, not by its extension.
+#[test]
+fn the_enrolment_picker_says_its_task_and_its_filter() {
+    use egui_pop::api::admin::model::Item;
+    let w = settings::add_node_wizard(&|m: Message| m.english);
+    let file = w
+        .steps
+        .iter()
+        .flat_map(|s| &s.groups)
+        .flat_map(|g| &g.items)
+        .find_map(|i| match i {
+            Item::Field(f) if f.draft_key() == Some(settings::ENROL_KEY) => f.input.file.clone(),
+            _ => None,
+        })
+        .expect("the enrolment field chooses a file");
+    assert_eq!(file.title, "Choose an enrolment file");
+    assert_eq!(file.filter_name, "Enrolment files");
+    assert_eq!(file.extensions, ["enrol"]);
+    assert!(!file.folder && !file.save);
+}
+
 /// Volumes plugged in and out by the test, read as slowly as it says
 /// (a network drive's free space).
 #[derive(Default)]

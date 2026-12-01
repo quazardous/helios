@@ -280,7 +280,17 @@ pub(crate) fn descriptor(d: &Descriptor) -> pop::Descriptor {
             PathKind::File => pop::PathKind::File,
         };
         let exts: Vec<&str> = p.extensions.iter().map(String::as_str).collect();
-        pop::PathHint::new(kind, &exts)
+        let mut hint = pop::PathHint::new(kind, &exts);
+        if let Some(title) = &p.title {
+            hint = hint.title(title);
+        }
+        if let Some(purpose) = &p.purpose {
+            hint = hint.purpose(purpose);
+        }
+        if let Some(name) = &p.filter_name {
+            hint = hint.filter_name(name);
+        }
+        hint
     });
     out
 }

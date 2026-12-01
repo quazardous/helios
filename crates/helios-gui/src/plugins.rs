@@ -115,7 +115,6 @@ pub const COMMAND_ICONS: &[(&str, &str)] = &[
     ("import.signOut", "phosphor:sign-out"),
     ("import.sources.add", "phosphor:plus-circle"),
     ("init.apply", "phosphor:check-circle"),
-    ("init.chooseFolder", "folder"),
     ("init.libraryFolder", "folder"),
     ("keymap.package", "phosphor:package"),
     ("keymap.package.remove", "delete"),
