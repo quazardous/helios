@@ -378,7 +378,13 @@ fn answer<S: Store>(vault: &Vault<S>, params: &Value) -> Result<Value, String> {
         Ok(())
     };
     usable(&vault.enrolment(&hash)?)?;
+    let before = shared::library_id(vault)?;
     join_on_enrolment(vault, library, params["fresh"] == true)?;
+    if shared::library_id(vault)? != before {
+        // Joined the library of the node enrolling: its root is the one
+        // that node names (`crate::members::root`).
+        crate::members::pin_root(vault, &params["root"])?;
+    }
     let (left, file) = vault.update_enrolment(&hash, |doc| {
         usable(&doc)?;
         let mut doc = doc.unwrap_or_default();
@@ -411,14 +417,19 @@ fn answer<S: Store>(vault: &Vault<S>, params: &Value) -> Result<Value, String> {
         })
         .unwrap_or_default();
     crate::members::record_self(vault, &host_name())?;
+    let fingerprint = params["fingerprint"].as_str().unwrap_or_default();
     crate::members::record(
         vault,
         &by,
         params["name"].as_str().unwrap_or_default(),
-        params["fingerprint"].as_str().unwrap_or_default(),
+        fingerprint,
         &addresses,
         identity["vault_id"].as_str().unwrap_or_default(),
     )?;
+    // A member admits the node enrolling with it: a record it signs
+    // (`crate::members`). A node that is none yet (it joins the library
+    // of the node enrolling) is admitted by that node instead.
+    crate::members::admit(vault, &by, fingerprint)?;
     crate::members::settle(vault)?;
     Ok(json!({
         "vault_id": identity["vault_id"],
@@ -426,6 +437,7 @@ fn answer<S: Store>(vault: &Vault<S>, params: &Value) -> Result<Value, String> {
         "pairing": identity["pairing"],
         "listen": listen_of(vault)?["on"],
         "library_id": shared::library_id(vault)?,
+        "root": crate::members::root_claim(vault)?,
     }))
 }
 
@@ -485,6 +497,7 @@ pub fn add_enrolled<S: Store>(vault: &Vault<S>, path: &Path) -> Result<Value, St
             "fingerprint": crate::tls::certificate(vault)?.fingerprint,
             "addresses": crate::members::own_addresses(vault)?,
             "fresh": fresh,
+            "root": crate::members::root_claim(vault)?,
             "_meta": { "origin": "remote:node" },
         },
     });
@@ -557,6 +570,7 @@ pub fn add_enrolled<S: Store>(vault: &Vault<S>, path: &Path) -> Result<Value, St
         let theirs = result["library_id"].as_str().unwrap_or_default();
         if fresh && !theirs.is_empty() && theirs != shared::library_id(vault)? {
             shared::join(vault, theirs)?;
+            crate::members::pin_root(vault, &result["root"])?;
         }
         let at = crate::nodes::now_ms();
         let doc = json!({
@@ -588,6 +602,17 @@ pub fn add_enrolled<S: Store>(vault: &Vault<S>, path: &Path) -> Result<Value, St
                 .as_str()
                 .unwrap_or_default(),
         )?;
+        // The node enrolled joined this node's library: this node admits
+        // it, and hands it the records at once, so it can admit others
+        // in turn (`crate::members`).
+        if crate::members::admit(vault, vault_id, fingerprint)?
+            && let Err(e) = shared::sync(vault, &id, None)
+        {
+            log::warn!(
+                target: "helios::node",
+                "the admission of {vault_id} waits for the next exchange: {e}"
+            );
+        }
         let mut answer = doc;
         answer["id"] = json!(id);
         answer["file"] = if in_temp(path) && std::fs::remove_file(path).is_ok() {

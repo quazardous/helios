@@ -97,6 +97,9 @@ pub const VFOLDER: &str = "vfolder";
 pub const VLINK: &str = "vlink";
 /// A member node of the library, by vault id (`nodes/members`).
 pub const MEMBER: &str = "member";
+/// An admission or removal record of a member node, by
+/// `<member>\t<by>\t<act>` (`nodes/admissions`): append-only.
+pub const ADMISSION: &str = "admission";
 
 /// This node's virtual folder ids by global key (`{ "local": id }`): a
 /// folder id is local to each vault, so the documents name folders by
@@ -160,6 +163,10 @@ pub const REPLICATED: &[Replicated] = &[
     Replicated {
         kind: MEMBER,
         mirrors: crate::nodes::MEMBERS,
+    },
+    Replicated {
+        kind: ADMISSION,
+        mirrors: crate::nodes::ADMISSIONS,
     },
 ];
 
@@ -557,6 +564,7 @@ fn allowed(namespace: &str) -> Result<(), String> {
         || namespace.starts_with("storage/")
         || namespace == COLLECTIONS
         || namespace == crate::nodes::MEMBERS
+        || namespace == crate::nodes::ADMISSIONS
     {
         Ok(())
     } else {

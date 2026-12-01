@@ -88,8 +88,8 @@ and 2.
   (`set::prune`) is collected once every member's vector holds its
   write, never while one may not have seen it. A write a node has seen
   already is never applied again, so a collected deletion stays one.
-  The members are the library's current members (`nodes/members`,
-  `crate::members`), and this node; a library of no membership yet
+  The members are the library's current members (the admission
+  chain, `crate::members`), and this node; a library of no membership yet
   falls back on this node, every writer it has seen and every node whose
   vector it has heard of (`shared::members` is the one place the list
   is read). A member removed is taken out (`shared::retire_member`) by
@@ -114,6 +114,16 @@ unsigned write, from a node that predates this, is taken until its
 writer is known to sign (its member document says `signs`, or a signed
 write of it was checked here); after that its unsigned writes are
 refused.
+
+**Admission records (2026-12-01).** Membership is no longer a member
+document, which merges by last writer and so lost the enroller's
+signature: a relaying member could introduce a self-signed node no one
+enrolled. A node is a member when a chain of `admission` records reaches
+it from the library's root (its founder, pinned by each node once),
+each record written and signed by an admitting member, append-only, a
+removal being a record of its own that wins. Member documents keep the
+mutable description (name, addresses, `signs`) and pin nothing
+(`docs/protocol.md`, "Admission").
 
 Left: in a library of no membership, a node no node has heard of yet
 is not waited for; supports, rules, albums and folders are
