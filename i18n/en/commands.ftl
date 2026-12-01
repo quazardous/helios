@@ -217,8 +217,14 @@ command-helios-library-explore-float =
 command-helios-library-explore-moveTo =
     .title = Move Explore to an area (`area`)
 
+command-helios-library-retry =
+    .title = Try the library that cannot be reached again: back, Helios starts again on it
+
 command-helios-library-switch =
     .title = Switch library…
+
+command-helios-library-unreachable-state =
+    .title = The library that cannot be reached: its folder and why
 
 command-helios-log-detach =
     .title = Move Log to a new window

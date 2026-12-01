@@ -34,6 +34,7 @@ pub const PRIVATE: &[&str] = &[
     "health.findings",
     "helios.app.reset.plan",
     "helios.library.choose",
+    "helios.library.unreachable.state",
     // Declared `.private()` by `workflow_queue::Commands` itself; listed
     // here so the journal loses its `out` folder too.
     "helios.workflow.submit",

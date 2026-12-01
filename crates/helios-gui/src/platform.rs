@@ -180,26 +180,146 @@ pub fn is_library_root(dir: &Path) -> bool {
     dir.join(LIBRARY_FILE).is_file()
 }
 
+/// The file, in Helios's config directory, that records the roots whose
+/// library the desktop opened: one path per line. A root recorded there
+/// had a library, so finding it empty means its disk is not mounted, not
+/// that it is a new place ([`root_unreachable`]).
+pub const ROOTS_SEEN: &str = "library-roots";
+
+/// The roots recorded in `config` ([`ROOTS_SEEN`]).
+pub fn roots_seen(config: &Path) -> Vec<PathBuf> {
+    std::fs::read_to_string(config.join(ROOTS_SEEN))
+        .unwrap_or_default()
+        .lines()
+        .map(str::trim)
+        .filter(|l| !l.is_empty())
+        .map(PathBuf::from)
+        .filter(|p| p.is_absolute())
+        .collect()
+}
+
+/// Whether a library was opened at `root` ([`ROOTS_SEEN`]).
+pub fn root_seen(config: &Path, root: &Path) -> bool {
+    roots_seen(config).iter().any(|r| r == root)
+}
+
+fn write_roots_seen(config: &Path, roots: &[PathBuf]) -> Result<(), String> {
+    std::fs::create_dir_all(config).map_err(|e| format!("{}: {e}", config.display()))?;
+    let file = config.join(ROOTS_SEEN);
+    let tmp = file.with_extension("tmp");
+    let text = roots.iter().fold(String::new(), |mut text, r| {
+        text.push_str(&r.display().to_string());
+        text.push('\n');
+        text
+    });
+    std::fs::write(&tmp, text)
+        .and_then(|()| std::fs::rename(&tmp, &file))
+        .map_err(|e| format!("{}: {e}", file.display()))
+}
+
+/// Records that a library was opened at `root` ([`ROOTS_SEEN`]); a root
+/// already recorded is left as it is.
+pub fn record_root(config: &Path, root: &Path) -> Result<(), String> {
+    let mut roots = roots_seen(config);
+    if roots.iter().any(|r| r == root) {
+        return Ok(());
+    }
+    roots.push(root.to_path_buf());
+    write_roots_seen(config, &roots)
+}
+
+/// Forgets `root` ([`ROOTS_SEEN`]): the person chose to start a new,
+/// empty library there.
+pub fn forget_root(config: &Path, root: &Path) -> Result<(), String> {
+    let roots = roots_seen(config);
+    if !roots.iter().any(|r| r == root) {
+        return Ok(());
+    }
+    let kept: Vec<PathBuf> = roots.into_iter().filter(|r| r != root).collect();
+    write_roots_seen(config, &kept)
+}
+
+/// Why a library's root cannot be reached.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Unreachable {
+    /// The folder is missing (a disk unplugged, a share offline).
+    Missing,
+    /// The folder is there but its library is not (an empty mount point).
+    NoLibrary,
+}
+
+/// A root the launch named but cannot open: never replaced by a new,
+/// empty library ("Your library is not reachable").
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct UnreachableLibrary {
+    pub root: PathBuf,
+    pub origin: LibraryOrigin,
+    pub why: Unreachable,
+}
+
+/// What a launch found ([`resolve_library_with`]).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Resolved {
+    /// A library to open (made there when the root is new).
+    Found(FoundLibrary),
+    /// The root named had a library that cannot be reached.
+    Unreachable(UnreachableLibrary),
+    /// Nothing named and no library found: the person chooses.
+    None,
+}
+
+impl Resolved {
+    /// The library to open, if any.
+    pub fn found(self) -> Option<FoundLibrary> {
+        match self {
+            Resolved::Found(f) => Some(f),
+            _ => None,
+        }
+    }
+}
+
+/// Whether the root `root`, named by `origin`, cannot be reached: it
+/// holds no library, and either a library was opened there
+/// ([`ROOTS_SEEN`]) or it is the root remembered and its folder is
+/// missing. None: open it (a new library made there when it holds none).
+pub fn root_unreachable(config: &Path, root: &Path, origin: LibraryOrigin) -> Option<Unreachable> {
+    if is_library_root(root) {
+        return None;
+    }
+    let missing = !root.is_dir();
+    if root_seen(config, root) || (missing && origin == LibraryOrigin::Remembered) {
+        return Some(if missing {
+            Unreachable::Missing
+        } else {
+            Unreachable::NoLibrary
+        });
+    }
+    None
+}
+
 /// The library a launch opens, in one order: `--vault FILE`, then
 /// `--library-root DIR`, then [`ENV_LIBRARY_ROOT`], then the root the
 /// desktop remembers (the pointer file in `config`), then a library that
 /// already exists in Helios's data directory (kept as it is, so an
 /// install from before the choice opens as it did). None: nothing found,
-/// the person chooses ("Where is your library?").
+/// the person chooses ("Where is your library?"). A root that had a
+/// library which has gone ([`root_unreachable`]) is never replaced by a
+/// new one: unreachable, the person says what to do.
 pub fn resolve_library_with(
     args: &[String],
     env: impl Fn(&str) -> Option<String>,
     config: &Path,
-) -> Result<Option<FoundLibrary>, String> {
-    let found = |root: PathBuf, origin| {
-        Some(FoundLibrary {
+) -> Result<Resolved, String> {
+    let at_root = |root: PathBuf, origin| match root_unreachable(config, &root, origin) {
+        Some(why) => Resolved::Unreachable(UnreachableLibrary { root, origin, why }),
+        None => Resolved::Found(FoundLibrary {
             file: root.join(LIBRARY_FILE),
             origin,
-        })
+        }),
     };
     if let Some(i) = args.iter().position(|a| a == "--vault") {
         let file = args.get(i + 1).ok_or("--vault takes a FILE")?;
-        return Ok(Some(FoundLibrary {
+        return Ok(Resolved::Found(FoundLibrary {
             file: PathBuf::from(file),
             origin: LibraryOrigin::CatalogueFile,
         }));
@@ -207,24 +327,58 @@ pub fn resolve_library_with(
     if let Some(i) = args.iter().position(|a| a == "--library-root") {
         let dir = args.get(i + 1).ok_or("--library-root takes a DIR")?;
         let dir = std::path::absolute(dir).unwrap_or_else(|_| PathBuf::from(dir));
-        return Ok(found(dir, LibraryOrigin::Flag));
+        return Ok(at_root(dir, LibraryOrigin::Flag));
     }
     if let Some(dir) = env(ENV_LIBRARY_ROOT).filter(|v| !v.trim().is_empty()) {
         let dir = PathBuf::from(dir);
         let dir = std::path::absolute(&dir).unwrap_or(dir);
-        return Ok(found(dir, LibraryOrigin::Env));
+        return Ok(at_root(dir, LibraryOrigin::Env));
     }
     if let Some(dir) = remembered_root(config) {
-        return Ok(found(dir, LibraryOrigin::Remembered));
+        return Ok(at_root(dir, LibraryOrigin::Remembered));
     }
     Ok(data_dir_with(env)
         .filter(|d| is_library_root(d))
-        .and_then(|d| found(d, LibraryOrigin::Legacy)))
+        .map_or(Resolved::None, |d| {
+            Resolved::Found(FoundLibrary {
+                file: d.join(LIBRARY_FILE),
+                origin: LibraryOrigin::Legacy,
+            })
+        }))
+}
+
+/// `args` without the library they name (`--vault FILE`,
+/// `--library-root DIR`): a restart on the root remembered.
+pub fn without_library_source(args: &[String]) -> Vec<String> {
+    let mut out = Vec::with_capacity(args.len());
+    let mut skip = false;
+    for a in args {
+        if std::mem::take(&mut skip) {
+            continue;
+        }
+        if a == "--vault" || a == "--library-root" {
+            skip = true;
+            continue;
+        }
+        out.push(a.clone());
+    }
+    out
+}
+
+/// The root to record once the library `found` opened ([`record_root`]):
+/// a root named by the flag, the environment or the pointer.
+pub fn root_to_record(found: &FoundLibrary) -> Option<PathBuf> {
+    match found.origin {
+        LibraryOrigin::Flag | LibraryOrigin::Env | LibraryOrigin::Remembered => {
+            found.file.parent().map(Path::to_path_buf)
+        }
+        LibraryOrigin::CatalogueFile | LibraryOrigin::Legacy => None,
+    }
 }
 
 /// [`resolve_library_with`] from this process's environment and
 /// Helios's config directory.
-pub fn resolve_library(args: &[String]) -> Result<Option<FoundLibrary>, String> {
+pub fn resolve_library(args: &[String]) -> Result<Resolved, String> {
     resolve_library_with(
         args,
         |name| std::env::var(name).ok(),
@@ -894,23 +1048,34 @@ mod tests {
         };
         let no_env = |name: &str| (name == "XDG_DATA_HOME").then(|| data_s.clone());
         // Nothing: none.
-        assert_eq!(resolve_library_with(&[], no_env, &config).unwrap(), None);
+        assert_eq!(
+            resolve_library_with(&[], no_env, &config).unwrap(),
+            Resolved::None
+        );
         // A library in the data directory, from before: used as it is.
         let legacy = data.join("helios");
         std::fs::create_dir_all(&legacy).unwrap();
         std::fs::write(legacy.join(LIBRARY_FILE), b"").unwrap();
-        let found = resolve_library_with(&[], no_env, &config).unwrap().unwrap();
+        let found = resolve_library_with(&[], no_env, &config)
+            .unwrap()
+            .found()
+            .unwrap();
         assert_eq!(found.origin, LibraryOrigin::Legacy);
         assert_eq!(found.file, legacy.join(LIBRARY_FILE));
         // The root remembered wins over it.
         let remembered = base.join("Pictures/Helios Library");
+        std::fs::create_dir_all(&remembered).unwrap();
         remember_root(&config, &remembered).unwrap();
-        let found = resolve_library_with(&[], no_env, &config).unwrap().unwrap();
+        let found = resolve_library_with(&[], no_env, &config)
+            .unwrap()
+            .found()
+            .unwrap();
         assert_eq!(found.origin, LibraryOrigin::Remembered);
         assert_eq!(found.file, remembered.join(LIBRARY_FILE));
         // The environment over the pointer.
         let found = resolve_library_with(&[], with_env, &config)
             .unwrap()
+            .found()
             .unwrap();
         assert_eq!(found.origin, LibraryOrigin::Env);
         assert_eq!(found.file, env_root.join(LIBRARY_FILE));
@@ -919,17 +1084,113 @@ mod tests {
         let a = args(&["--library-root", &flag.display().to_string()]);
         let found = resolve_library_with(&a, with_env, &config)
             .unwrap()
+            .found()
             .unwrap();
         assert_eq!(found.origin, LibraryOrigin::Flag);
         assert_eq!(found.file, flag.join(LIBRARY_FILE));
         let a = args(&["--vault", "v.db", "--library-root", "x"]);
         let found = resolve_library_with(&a, with_env, &config)
             .unwrap()
+            .found()
             .unwrap();
         assert_eq!(found.origin, LibraryOrigin::CatalogueFile);
         assert!(resolve_library_with(&args(&["--library-root"]), no_env, &config).is_err());
         // The flag's value is not something to open.
         assert!(opens(&args(&["--library-root", "/x"]), None).is_empty());
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    /// The remembered root has gone (a disk unplugged): it is not opened,
+    /// so no new, empty library is made in its place.
+    #[test]
+    fn a_remembered_root_that_is_gone_is_not_opened() {
+        let base = scratch("gone");
+        let config = base.join("config");
+        let gone = base.join("unplugged/Helios Library");
+        remember_root(&config, &gone).unwrap();
+        let found = resolve_library_with(&[], |_| None, &config).unwrap();
+        assert_eq!(
+            found,
+            Resolved::Unreachable(UnreachableLibrary {
+                root: gone.clone(),
+                origin: LibraryOrigin::Remembered,
+                why: Unreachable::Missing,
+            })
+        );
+        // Plugged again: opened.
+        std::fs::create_dir_all(&gone).unwrap();
+        std::fs::write(gone.join(LIBRARY_FILE), b"").unwrap();
+        let found = resolve_library_with(&[], |_| None, &config).unwrap();
+        assert_eq!(found.found().map(|f| f.file), Some(gone.join(LIBRARY_FILE)));
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    /// A root whose library was opened, found empty (a mount point with
+    /// nothing mounted), is not reachable, whoever names it: the pointer,
+    /// the flag or the environment. A new folder, never recorded, still
+    /// becomes a new library; once Create is chosen there, it is
+    /// forgotten.
+    #[test]
+    fn a_recorded_root_found_empty_is_not_reachable() {
+        let base = scratch("seen");
+        let config = base.join("config");
+        let mount = base.join("mnt/photos");
+        std::fs::create_dir_all(&mount).unwrap();
+        let mount_s = mount.display().to_string();
+        let found = |a: &[&str], env: Option<&str>| {
+            let env = env.map(str::to_string);
+            resolve_library_with(
+                &args(a),
+                |n| (n == ENV_LIBRARY_ROOT).then(|| env.clone()).flatten(),
+                &config,
+            )
+            .unwrap()
+        };
+        // New: no record, an empty folder: a library is made there.
+        let flag = ["--library-root", mount_s.as_str()];
+        assert!(matches!(found(&flag, None), Resolved::Found(_)));
+        remember_root(&config, &mount).unwrap();
+        assert!(matches!(found(&[], None), Resolved::Found(_)));
+        // Its library opened once: recorded.
+        let f = found(&[], None).found().unwrap();
+        record_root(&config, &root_to_record(&f).unwrap()).unwrap();
+        record_root(&config, &mount).unwrap();
+        assert_eq!(roots_seen(&config), vec![mount.clone()]);
+        let unreachable = |origin| {
+            Resolved::Unreachable(UnreachableLibrary {
+                root: mount.clone(),
+                origin,
+                why: Unreachable::NoLibrary,
+            })
+        };
+        assert_eq!(found(&[], None), unreachable(LibraryOrigin::Remembered));
+        assert_eq!(found(&flag, None), unreachable(LibraryOrigin::Flag));
+        assert_eq!(found(&[], Some(&mount_s)), unreachable(LibraryOrigin::Env));
+        // Gone altogether: missing.
+        std::fs::remove_dir_all(&mount).unwrap();
+        assert!(matches!(
+            found(&flag, None),
+            Resolved::Unreachable(UnreachableLibrary {
+                why: Unreachable::Missing,
+                ..
+            })
+        ));
+        // A restart on the root remembered drops the flag.
+        assert_eq!(
+            without_library_source(&args(&["-v", "--library-root", "/x", "a.nef"])),
+            args(&["-v", "a.nef"])
+        );
+        // A new, never recorded folder named by the flag: made, as before.
+        let other = base.join("new-library").display().to_string();
+        assert!(matches!(
+            found(&["--library-root", &other], None),
+            Resolved::Found(_)
+        ));
+        // Create chosen at the recorded place: forgotten, made again.
+        forget_root(&config, &mount).unwrap();
+        assert!(roots_seen(&config).is_empty());
+        std::fs::create_dir_all(&mount).unwrap();
+        assert!(matches!(found(&flag, None), Resolved::Found(_)));
         let _ = std::fs::remove_dir_all(&base);
     }
 
