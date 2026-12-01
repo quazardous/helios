@@ -1,8 +1,9 @@
 #!/usr/bin/env bash
 # The test of helios-node-setup.sh: a fake root (HELIOS_SETUP_ROOT) with its
 # own passwd, group and unit, and stubs on PATH for systemctl, loginctl,
-# runuser, ss and helios-node. Nothing outside a temporary folder is read
-# as system state or written. Run it from anywhere: no root, no systemd.
+# runuser, ss, helios-node, helios, firewall-cmd, ufw, ip, findmnt and
+# setfacl. Nothing outside a temporary folder is read as system state or
+# written. Run it from anywhere: no root, no systemd, no firewall.
 #
 #   packaging/node/test-setup.sh
 
@@ -21,9 +22,12 @@ calls=$work/calls
 mkdir -p "$stubs"
 
 # Stubs: each records its call; runuser denies what FAKE_DENY lists
-# ("USER:PATH ...") and runs the rest as the caller; ss reports
-# FAKE_BUSY_PORT as listening; helios-node refuses a config when
-# FAKE_INVALID is set and knows no `enrol` (the node before enrolment).
+# ("USER:PATH ...") and, for a write test only, what FAKE_DENY_WRITE
+# lists, and runs the rest as the caller; ss reports FAKE_BUSY_PORT as
+# listening; helios-node refuses a config when FAKE_INVALID is set.
+# firewall-cmd and ufw keep their rules in $work/fw, one per line; ip
+# gives a default route on eth0 at FAKE_CIDR; findmnt prints
+# FAKE_MOUNT_OPTIONS.
 cat >"$stubs/systemctl" <<EOF
 #!/usr/bin/env bash
 echo "systemctl \$*" >>"$calls"
@@ -41,8 +45,62 @@ for arg in "$@"; do
     for deny in ${FAKE_DENY:-}; do
         [[ $deny == "$user:$arg" ]] && exit 1
     done
+    if [[ " $* " == *" -w "* ]]; then
+        for deny in ${FAKE_DENY_WRITE:-}; do
+            [[ $deny == "$user:$arg" ]] && exit 1
+        done
+    fi
 done
 exec "$@"
+EOF
+cat >"$stubs/firewall-cmd" <<EOF
+#!/usr/bin/env bash
+echo "firewall-cmd \$*" >>"$calls"
+rules=$work/fw
+touch "\$rules"
+for a in "\$@"; do
+    case \$a in
+    --state) echo running; exit 0 ;;
+    --reload) echo success; exit 0 ;;
+    --query-rich-rule=*) grep -qxF "rich:\${a#*=}" "\$rules"; exit ;;
+    --query-port=*) grep -qxF "port:\${a#*=}" "\$rules"; exit ;;
+    --add-rich-rule=*) echo "rich:\${a#*=}" >>"\$rules"; echo success; exit 0 ;;
+    --add-port=*) echo "port:\${a#*=}" >>"\$rules"; echo success; exit 0 ;;
+    --remove-rich-rule=*) grep -vxF "rich:\${a#*=}" "\$rules" >"\$rules.new" || true; mv "\$rules.new" "\$rules"; exit 0 ;;
+    --remove-port=*) grep -vxF "port:\${a#*=}" "\$rules" >"\$rules.new" || true; mv "\$rules.new" "\$rules"; exit 0 ;;
+    esac
+done
+EOF
+cat >"$stubs/ufw" <<EOF
+#!/usr/bin/env bash
+echo "ufw \$*" >>"$calls"
+rules=$work/fw
+touch "\$rules"
+case "\$*" in
+"show added") echo "Added user rules (see 'ufw status' for running firewall):"; cat "\$rules" ;;
+delete\ *) all="\$*"; grep -vxF "ufw \${all#delete }" "\$rules" >"\$rules.new" || true; mv "\$rules.new" "\$rules" ;;
+*) echo "ufw \$*" >>"\$rules"; echo "Rules updated" ;;
+esac
+EOF
+cat >"$stubs/ip" <<'EOF'
+#!/usr/bin/env bash
+cidr=${FAKE_CIDR:-192.168.1.20/24}
+case "$*" in
+"-o -4 route show default") echo "default via 192.168.1.1 dev eth0 proto dhcp src ${cidr%/*} metric 100" ;;
+"-o -4 addr show dev eth0") echo "2: eth0    inet $cidr brd 192.168.1.255 scope global dynamic eth0\       valid_lft 86000sec" ;;
+esac
+EOF
+cat >"$stubs/findmnt" <<'EOF'
+#!/usr/bin/env bash
+echo "${FAKE_MOUNT_OPTIONS:-rw,relatime,xattr,posixacl}"
+EOF
+cat >"$stubs/setfacl" <<EOF
+#!/usr/bin/env bash
+echo "setfacl \$*" >>"$calls"
+EOF
+cat >"$stubs/helios" <<EOF
+#!/usr/bin/env bash
+echo "helios \$*" >>"$calls"
 EOF
 cat >"$stubs/ss" <<'EOF'
 #!/usr/bin/env bash
@@ -73,7 +131,7 @@ fail() {
 
 # fresh: a new fake root, data folders and home; the package's unit in.
 fresh() {
-    rm -rf "${work:?}/root" "${work:?}/data" "${work:?}/home" "$calls"
+    rm -rf "${work:?}/root" "${work:?}/data" "${work:?}/home" "$calls" "${work:?}/fw"
     mkdir -p "$work/root/etc" "$work/root/usr/lib/systemd/system" "$work/home" \
         "$work/data/photos" "$work/data/backup" "$work/data/srv"
     touch "$calls" "$work/root/usr/lib/systemd/system/helios-node.service"
@@ -97,7 +155,8 @@ setup() {
     shift
     status=0
     out=$(env PATH="$stubs:$PATH" HELIOS_SETUP_ROOT="$work/root" HELIOS_SETUP_EUID=1000 \
-        HOME="$work/home" XDG_CONFIG_HOME= ${vars[@]+"${vars[@]}"} \
+        HOME="$work/home" XDG_CONFIG_HOME= HELIOS_CLI="$stubs/helios" HELIOS_SETUP_FIREWALL=firewalld \
+        ${vars[@]+"${vars[@]}"} \
         "$setup" "$@" </dev/null 2>&1) || status=$?
 }
 
@@ -297,6 +356,235 @@ setup -- --dry-run --mode system
 start "no library root: usage error"
 check exit_is 2
 check has "--library-root is required"
+finish
+
+# --- Questions: --no-support and --yes ------------------------------------
+
+fresh
+setup HELIOS_SETUP_TTY=1 -- --dry-run --mode system --library-root "$library"
+start "on a terminal: setup asks what the flags leave out"
+check exit_is 0
+check has "photo folders to scan"
+check has "backup supports DIR:CLASS"
+finish
+
+fresh
+setup HELIOS_SETUP_TTY=1 -- --dry-run --mode system --library-root "$library" \
+    --scan "$photos" --listen "" --no-support
+start "--no-support: no backup support, no question"
+check exit_is 0
+check not has "backup supports DIR:CLASS"
+check has "supports: none"
+check not has "[[supports]]"
+finish
+
+fresh
+setup HELIOS_SETUP_TTY=1 -- --dry-run --mode system --library-root "$library" --yes
+start "--yes: no question at all"
+check exit_is 0
+check not has "photo folders to scan"
+check not has "backup supports DIR:CLASS"
+check not has "listen address"
+finish
+
+fresh
+setup HELIOS_SETUP_TTY=1 -- --dry-run --mode system --non-interactive
+start "--non-interactive without a library root: usage error, no question"
+check exit_is 2
+check has "--library-root is required"
+check not has "library root (the vault"
+finish
+
+fresh
+setup -- --dry-run --mode system --library-root "$library" --no-support --support "$backup:normal"
+start "--no-support with --support: usage error"
+check exit_is 2
+finish
+
+# --- The firewall ---------------------------------------------------------
+
+rich='rule family="ipv4" source address="192.168.1.0/24" port port="7879" protocol="tcp" accept'
+state=$etc/helios/setup.state
+tls=(--mode "user:$me" "${common[@]}" --listen tls://0.0.0.0:7879)
+
+fresh
+setup -- --dry-run "${tls[@]}" --enable
+start "firewalld, dry run: the exact rule, nothing changed"
+check exit_is 0
+check has "would run: firewall-cmd --permanent --add-rich-rule='$rich'"
+check has "would run: firewall-cmd --reload"
+check not called "add-rich-rule"
+check absent "$state"
+finish
+
+fresh
+setup -- --dry-run "${tls[@]}"
+start "firewalld, without --enable: the command as a hint"
+check has "hint: firewall: with --enable, setup runs: firewall-cmd --permanent --add-rich-rule='$rich'"
+check not called "add-rich-rule"
+finish
+
+fresh
+setup HELIOS_SETUP_EUID=0 -- "${tls[@]}" --enable
+start "firewalld: a rich rule for the local subnet, recorded"
+check exit_is 0
+check line_in "$work/fw" "rich:$rich"
+check line_in "$calls" "firewall-cmd --reload"
+check line_in "$state" "firewall=firewalld rich-rule $rich"
+check line_in "$calls" "systemctl enable --now helios-node.service"
+finish
+
+: >"$calls"
+setup HELIOS_SETUP_EUID=0 -- "${tls[@]}" --enable
+start "firewalld: an identical rule is not added again"
+check exit_is 0
+check has "firewall: already open"
+check not called "add-rich-rule"
+check same "$(wc -l <"$work/fw")" 1
+check line_in "$state" "firewall=firewalld rich-rule $rich"
+finish
+
+setup HELIOS_SETUP_EUID=0 -- --listen tls://0.0.0.0:7880 --enable
+start "firewalld: a port change takes the old rule back"
+check exit_is 0
+check same "$(cat "$work/fw")" "rich:${rich/7879/7880}"
+check line_in "$state" "firewall=firewalld rich-rule ${rich/7879/7880}"
+finish
+
+: >"$calls"
+mkdir -p "$library"
+setup HELIOS_SETUP_EUID=0 -- --remove
+start "--remove: drop-in, rule and unit gone; config and library kept"
+check exit_is 0
+check line_in "$calls" "systemctl disable --now helios-node.service"
+check same "$(cat "$work/fw")" ""
+check absent "$state"
+check absent "$dropins/user.conf"
+check test -f "$config"
+check test -d "$library"
+check has "kept: $config"
+finish
+
+fresh
+echo "rich:$rich" >"$work/fw"
+setup HELIOS_SETUP_EUID=0 -- "${tls[@]}" --enable
+setup HELIOS_SETUP_EUID=0 -- --remove
+start "a rule there before setup is not setup's: kept on --remove"
+check exit_is 0
+check line_in "$work/fw" "rich:$rich"
+finish
+
+fresh
+setup FAKE_CIDR=10.1.2.3/16 -- --dry-run "${tls[@]}" --enable
+start "the subnet is the network of the default route's interface"
+check has 'source address="10.1.0.0/16"'
+finish
+
+fresh
+setup HELIOS_SETUP_EUID=0 -- "${tls[@]}" --enable --firewall any
+start "--firewall any: the port, to anyone"
+check exit_is 0
+check line_in "$work/fw" "port:7879/tcp"
+check line_in "$state" "firewall=firewalld port 7879/tcp"
+finish
+
+setup HELIOS_SETUP_EUID=0 -- --enable --firewall off
+start "--firewall off: setup's rule taken back, nothing opened"
+check exit_is 0
+check same "$(cat "$work/fw")" ""
+check absent "$state"
+check has "hint: firewall: not managed (--firewall off)"
+finish
+
+fresh
+setup HELIOS_SETUP_EUID=0 HELIOS_SETUP_FIREWALL=ufw -- "${tls[@]}" --enable
+start "ufw: allow from the local subnet"
+check exit_is 0
+check line_in "$calls" "ufw allow from 192.168.1.0/24 to any port 7879 proto tcp"
+check line_in "$state" "firewall=ufw rule allow from 192.168.1.0/24 to any port 7879 proto tcp"
+finish
+
+: >"$calls"
+setup HELIOS_SETUP_EUID=0 HELIOS_SETUP_FIREWALL=ufw -- --remove
+start "ufw: --remove deletes setup's rule"
+check line_in "$calls" "ufw delete allow from 192.168.1.0/24 to any port 7879 proto tcp"
+check same "$(cat "$work/fw")" ""
+finish
+
+fresh
+setup HELIOS_SETUP_FIREWALL=none -- --dry-run "${tls[@]}" --enable
+start "no firewall found: what to open"
+check exit_is 0
+check has "hint: firewall: no firewalld or ufw found: open TCP port 7879 to 192.168.1.0/24"
+check not called "firewall-cmd\|ufw"
+finish
+
+fresh
+setup -- --dry-run --mode "user:$me" "${common[@]}" --listen tls://127.0.0.1:7879 --enable
+start "a loopback tls:// address: no firewall"
+check not has "firewall"
+finish
+
+# --- The library root's rights --------------------------------------------
+
+fresh
+mkdir -p "$library"
+setup HELIOS_SETUP_EUID=0 "FAKE_DENY_WRITE=$me:$library" -- --mode "user:$me" "${common[@]}" --yes
+start "an empty library root is given to the service's user with --yes"
+check exit_is 0
+check has "chown $me:staff $library (empty"
+check test -f "$config"
+finish
+
+fresh
+setup HELIOS_SETUP_EUID=0 "FAKE_DENY_WRITE=$me:$work/data/srv" -- --mode "user:$me" "${common[@]}" --enable
+start "a missing library root is created for the service's user with --enable"
+check exit_is 0
+check has "create $library, owned by $me:staff"
+check test -d "$library"
+finish
+
+fresh
+mkdir -p "$library"
+setup HELIOS_SETUP_EUID=0 "FAKE_DENY_WRITE=$me:$library" -- --mode "user:$me" "${common[@]}"
+start "an empty library root without --yes: the fix, nothing written"
+check exit_is 1
+check has "fix: chown $me:staff $library"
+check absent "$config"
+finish
+
+fresh
+mkdir -p "$library"
+touch "$library/someone-else.txt"
+setup HELIOS_SETUP_EUID=0 "FAKE_DENY_WRITE=helios:$library" FAKE_MOUNT_OPTIONS=rw,noacl,xattr -- \
+    --mode system "${common[@]}" --yes
+start "noacl mount, a library root not empty: chown or user mode, never setfacl"
+check exit_is 1
+check has "fix: chown -R helios:helios $library"
+check not has "setfacl"
+if ((my_uid >= 1000)); then check has "fix: or run the service as the folder's owner: --mode user:$me"; fi
+check absent "$config"
+finish
+
+fresh
+mkdir -p "$library"
+touch "$library/someone-else.txt"
+setup HELIOS_SETUP_EUID=0 "FAKE_DENY_WRITE=helios:$library" -- --mode system "${common[@]}"
+start "ACLs available: the setfacl fix stays"
+check exit_is 1
+check has "fix: setfacl -R -m u:helios:rwX $library"
+finish
+
+# --- Enrolment ------------------------------------------------------------
+
+host=$(uname -n)
+host=${host%%.*}
+fresh
+setup -- --dry-run "${tls[@]}" --enable
+start "--enable: the enrolment commands, as the service's user"
+check has "sudo -u $me $stubs/helios run nodes.enrolment.create --vault $library/library.helios --json '{\"out\": \"$library/node.enrol\", \"name\": \"$host\"}'"
+check has "sudo -u $me $stubs/helios-node --vault $library/library.helios enrol --out $library/node.enrol --name $host"
+check has "sudo systemctl stop helios-node.service"
 finish
 
 if ((failures)); then

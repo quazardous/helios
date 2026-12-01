@@ -47,57 +47,97 @@ sudo dnf install ./helios-node-VERSION-1.x86_64.rpm ./helios-cli-VERSION-1.x86_6
 sudo apt install ./helios-node_VERSION_amd64.deb ./helios-cli_VERSION_amd64.deb        # Debian, Ubuntu
 ```
 
-## Edit the config
-
-`/etc/helios/node.toml` ships with every key commented, the library root
-included: the node refuses to start until you choose one (see
-[Choosing the library root](#choosing-the-library-root)). Set it in the
-file, or in `/etc/helios/node.env`, which the service reads when it
-exists:
+Then set the node up with `helios-node-setup`, which the package
+installs. It writes `/etc/helios/node.toml` and the service's drop-in,
+checks the rights of the user the service runs as, opens the node's
+port in the firewall and starts the service. Look first with
+`--dry-run`, which prints every file, rule and command and changes
+nothing:
 
 ```bash
-echo 'HELIOS_LIBRARY_ROOT=/srv/photos/library' | sudo tee /etc/helios/node.env
+sudo helios-node-setup --mode system \
+    --library-root /tank/helios/library \
+    --scan /tank/photos \
+    --support /backup/helios:protected:2TB \
+    --listen tls://0.0.0.0:7879 \
+    --dry-run
 ```
 
-Every key and its flag are in
-[cli.md](cli.md#running-a-headless-node-from-a-config-file).
+When it reads right, run the same line with `--enable` in place of
+`--dry-run`. The flags are in
+[cli.md](cli.md#setting-up-a-nas-node); the ones that matter here:
 
-```toml
-library_root = "/srv/photos/library"
+- `--library-root DIR`: the node's own folder (see
+  [Choosing the library root](#choosing-the-library-root)). Missing or
+  empty, `--enable` creates it and gives it to the service's user.
+- `--scan DIR`: a photo folder, only read. Repeat it for each folder.
+- `--support DIR:CLASS[:QUOTA]`, or `--no-support`: the backup supports,
+  or none.
+- `--listen tls://0.0.0.0:7879`: the port the PCs and the other nodes
+  reach the node on. With `--enable`, setup opens it in firewalld or ufw
+  to the local subnet only (`--firewall lan`, the default), to anyone
+  (`--firewall any`), or leaves the firewall alone (`--firewall off`).
+- `--yes`: never asks. Without it, a run on a terminal asks for what the
+  flags leave out.
 
-[[folders]]
-path = "/srv/photos/archive"   # imported in place, never written
+Running it again is safe: a file or a rule that would not change is
+left alone. `sudo helios-node-setup --remove` takes away what it added
+(the drop-in, the firewall rule) and disables the service. It keeps the
+config, the library root and every photo.
 
-[[folders]]
-path = "/srv/photos/incoming"
-import = "copy"                # copied into the library root
+### Which mode
 
-[[supports]]
-path = "/mnt/backup"
-role = "backup"
-class = "protected"
+| Mode | The service runs as | Pick it when |
+|---|---|---|
+| `system` | the package's `helios` user | the photos are shared, or belong to several users; you want a service account that owns nothing but Helios's folders |
+| `user:NAME` | the existing user `NAME`, through a drop-in | everything on the NAS belongs to one user (often the admin's own account), and you would rather not hand the folders to another account |
+| `user-unit` | you, from `~/.config/systemd/user` with lingering | no package and no root: the tarball |
+
+`user:NAME` is fine on a NAS where one user owns everything, but know
+what it gives the service: the rights of that user. The node can then
+write wherever that user can, within the folders the drop-in lists in
+`ReadWritePaths=` (the unit's `ProtectSystem=strict` keeps the rest read
+only). In `system` mode the service can only read the photos it was
+given and write its own folders.
+
+Without `--mode`, setup keeps the current mode; on a first run, the
+owner of the scanned folders picks it (`user:NAME` for one regular user,
+else `system`).
+
+### Rights on ZFS and other mounts without ACLs
+
+Setup checks every folder as the service's user. When that user cannot
+write the library root and the root is missing or empty, `--enable` (or
+`--yes`) creates it or `chown`s it to the service's user: it is Helios's
+own folder. For any other folder it prints the fix and stops. On a
+mount with ACLs, the fix is a `setfacl` line. On a mount without them (a
+ZFS dataset with `acltype=off`, mounted `noacl`, or no `setfacl`), it is
+`chown -R USER:GROUP DIR`, or `--mode user:OWNER` to run the service as
+the folder's owner instead.
+
+### Pairing it with the PC
+
+After `--enable`, setup prints the commands that write the node's
+one-time enrolment file, as the service's user. With the node running:
+
+```bash
+sudo -u helios helios run nodes.enrolment.create --vault /tank/helios/library/library.helios \
+    --json '{"out": "/tank/helios/library/node.enrol", "name": "nas"}'
 ```
 
-- Each folder the node **writes** to (the library root, every support)
-  must be writable by the `helios` user and listed in the service's
-  `ReadWritePaths`: the unit runs with `ProtectSystem=strict`, so the
-  rest of the system is read only to it.
+or, with the node stopped, `sudo -u helios helios-node --vault … enrol
+--out … --name nas` between `systemctl stop` and `systemctl start`. The
+file is valid for 24 hours and one use. Copy it to the PC and open it in
+Helios (File › Add a node…, or drop it on a Helios window), check the
+name, addresses and certificate fingerprint against what the NAS
+printed, then click Add.
 
-  ```bash
-  sudo chown -R helios:helios /srv/photos/library /mnt/backup
-  sudo systemctl edit helios-node
-  # [Service]
-  # ReadWritePaths=/srv/photos/library /mnt/backup
-  ```
+## Upgrading
 
-- Declared folders (`[[folders]]`) are only read, even with
-  `import = "copy"`: they need to be readable by `helios`.
-- Check the result before starting it: each value is printed with where
-  it came from.
-
-  ```bash
-  sudo -u helios helios-node --config /etc/helios/node.toml --print-config
-  ```
+Install the new packages as above, with `dnf` or `apt`. The service
+restarts by itself if it was running, so the node runs the new version;
+a service that was stopped or never enabled stays so. The config, the
+drop-ins and the library are kept.
 
 ## Choosing the library root
 
@@ -161,44 +201,6 @@ makes a new catalogue and a new identity: the desktops and nodes paired
 with the old one no longer recognise its certificate, and each must
 enrol it again. Keep the root, and back it up, as you keep the photos.
 
-## Enable the service
-
-```bash
-sudo systemctl enable --now helios-node
-systemctl status helios-node
-journalctl -u helios-node -f
-```
-
-The unit restarts the node when it fails, and runs it at `Nice=10` with
-the idle I/O class, so the NAS serves its files first.
-
-## Pair it from the PC
-
-The node listens on a Unix socket under its library root (`node.sock`)
-unless `listen` names another place. From the PC, a desktop reaches it
-over SSH (the NAS's SSH server, with a key for an account that may use
-the socket): the desktop's Nodes page asks the node for a pairing code
-(`nodes.pairing`) and adds it with that code (`nodes.add`), the NAS then
-listed among the known nodes. Pairing comes with the node link over SSH;
-until it is in, run the command line on the NAS itself
-(`helios commands --vault /var/lib/helios/library/library.helios`, as
-the `helios` user).
-
-## TLS port and firewall
-
-A node reached without SSH will listen on TLS, `listen =
-"tls://0.0.0.0:7879"`, the node's certificate pinned by the desktop at
-pairing. Open that port to the local network only:
-
-```bash
-sudo firewall-cmd --permanent --add-rich-rule='rule family=ipv4 source address=192.168.1.0/24 port port=7879 protocol=tcp accept'
-sudo firewall-cmd --reload
-```
-
-This release refuses `tls://` with a clear message (TLS listening comes
-with the TLS transport); use SSH until then. `tcp://` takes a loopback
-address only.
-
 ## Docker
 
 Each release publishes the node's image, for linux/amd64 and linux/arm64,
@@ -225,8 +227,6 @@ Its health check runs `helios inspect state` on the node's socket.
 
 ## Not in this release yet
 
-- `listen = "tls://…"` (see above).
-- Pairing from the desktop (`nodes.pairing`, `nodes.add`).
 - Thumbnails made on the node from the embedded previews after each
   import.
 
@@ -256,3 +256,84 @@ Its health check runs `helios inspect state` on the node's socket.
   `nfpm.yaml`, and the example config read by the branch's `helios-node`
   (`packaging/node/check-files.sh`). The box's image has a newer glibc
   than the floor, so the packages are built only by the release.
+
+## Appendix: setting it up by hand
+
+What `helios-node-setup` does, for a NAS where you would rather write
+the files yourself.
+
+### Edit the config
+
+`/etc/helios/node.toml` ships with every key commented, the library root
+included: the node refuses to start until you choose one (see
+[Choosing the library root](#choosing-the-library-root)). Set it in the
+file, or in `/etc/helios/node.env`, which the service reads when it
+exists:
+
+```bash
+echo 'HELIOS_LIBRARY_ROOT=/srv/photos/library' | sudo tee /etc/helios/node.env
+```
+
+Every key and its flag are in
+[cli.md](cli.md#running-a-headless-node-from-a-config-file).
+
+```toml
+library_root = "/srv/photos/library"
+
+[[folders]]
+path = "/srv/photos/archive"   # imported in place, never written
+
+[[folders]]
+path = "/srv/photos/incoming"
+import = "copy"                # copied into the library root
+
+[[supports]]
+path = "/mnt/backup"
+role = "backup"
+class = "protected"
+```
+
+- Each folder the node **writes** to (the library root, every support)
+  must be writable by the `helios` user and listed in the service's
+  `ReadWritePaths`: the unit runs with `ProtectSystem=strict`, so the
+  rest of the system is read only to it.
+
+  ```bash
+  sudo chown -R helios:helios /srv/photos/library /mnt/backup
+  sudo systemctl edit helios-node
+  # [Service]
+  # ReadWritePaths=/srv/photos/library /mnt/backup
+  ```
+
+- Declared folders (`[[folders]]`) are only read, even with
+  `import = "copy"`: they need to be readable by `helios`.
+- Check the result before starting it: each value is printed with where
+  it came from.
+
+  ```bash
+  sudo -u helios helios-node --config /etc/helios/node.toml --print-config
+  ```
+
+### Enable the service
+
+```bash
+sudo systemctl enable --now helios-node
+systemctl status helios-node
+journalctl -u helios-node -f
+```
+
+The unit restarts the node when it fails, and runs it at `Nice=10` with
+the idle I/O class, so the NAS serves its files first.
+
+### Open the TLS port
+
+A node listening on `tls://0.0.0.0:7879` needs that port open to the
+local network only. With firewalld (put your subnet in place of
+`192.168.1.0/24`; `ip -o -4 addr` shows it):
+
+```bash
+sudo firewall-cmd --permanent --add-rich-rule='rule family="ipv4" source address="192.168.1.0/24" port port="7879" protocol="tcp" accept'
+sudo firewall-cmd --reload
+```
+
+With ufw: `sudo ufw allow from 192.168.1.0/24 to any port 7879 proto tcp`.

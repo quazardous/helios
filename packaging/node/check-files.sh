@@ -19,7 +19,9 @@
 # - the example config, its library root moved to a scratch folder, passes
 #   `helios-node --print-config`; with every commented example key turned
 #   on (paths moved to scratch folders) it passes too, and its
-#   `listen = "tls://…"` line is read as the node's TLS port.
+#   `listen = "tls://…"` line is read as the node's TLS port;
+# - the post-install restarts a running node on an upgrade only
+#   (packaging/node/test-scriptlets.sh).
 set -euo pipefail
 
 node="$(realpath "$1")"
@@ -158,6 +160,13 @@ if "$node" --config "$work/tls.toml" --print-config >"$work/tls.txt" 2>&1 &&
 else
   cat "$work/tls.txt"
   fail "$tls not read as the TLS port (want: $want)"
+fi
+
+echo "== the scriptlets"
+if "$here/test-scriptlets.sh"; then
+  ok "post-install: try-restart on an upgrade only"
+else
+  fail "post-install: the upgrade restart (test-scriptlets.sh above)"
 fi
 
 [ "$failed" = 0 ] && echo "node files: all checks passed" || echo "node files: FAILED"

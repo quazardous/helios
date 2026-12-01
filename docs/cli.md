@@ -764,13 +764,14 @@ config file above, then the unit or drop-in that runs the node, and
 reloads systemd. It never writes under a scanned folder.
 
 On a terminal it asks for anything the flags leave out, and offers the
-current setup as the default answers. Without a terminal it takes flags
-only:
+current setup as the default answers. Without a terminal, or with
+`--yes`, it takes flags only:
 
 ```sh
 helios-node-setup [--mode system|user:NAME|user-unit] [--library-root DIR]
-    [--scan DIR]... [--support DIR:CLASS[:QUOTA]]... [--listen ADDRESS]
-    [--enable] [--dry-run]
+    [--scan DIR]... [--support DIR:CLASS[:QUOTA]... | --no-support]
+    [--listen ADDRESS] [--firewall lan|any|off] [--enable] [--yes] [--dry-run]
+helios-node-setup --remove [--dry-run]
 ```
 
 - `--scan DIR`: a photo folder, scanned and imported in place, read only.
@@ -778,12 +779,27 @@ helios-node-setup [--mode system|user:NAME|user-unit] [--library-root DIR]
 - `--support DIR:CLASS[:QUOTA]`: a backup support. The class is
   `temporary`, `unsafe`, `normal` or `protected`, and the optional quota
   is a size such as `500GB` or `2TB`. The flag can be repeated.
-- `--listen`: the node's address, for example `tcp://0.0.0.0:7879` for
-  desktops on the network. Without it the node uses its local socket.
-- `--enable`: also runs `systemctl enable --now`. Without it, the script
-  prints the command.
+- `--no-support`: no backup support, and no question about them.
+- `--listen`: the node's address, for example `tls://0.0.0.0:7879` for
+  the PCs and nodes on the network. Without it the node uses its local
+  socket.
+- `--firewall lan|any|off`: what `--enable` opens for a `tls://` address
+  that is not loopback. `lan`, the default, opens the port to the local
+  subnet only: the network of the default route's interface (`ip -o -4
+  route show default`, then that interface's address). `any` opens it to
+  every address, `off` leaves the firewall alone.
+- `--enable`: also opens the firewall and runs `systemctl enable --now`.
+  Without it, the script prints the commands.
+- `--yes` (or `--non-interactive`): never asks. A value left out takes
+  the current setup, else the default; the library root has none, so
+  `--yes` without it, on a first run, is a usage error.
 - `--dry-run`: prints every file it would write and every command it
-  would run, checks the config with the node, and changes nothing.
+  would run, firewall rules included, checks the config with the node,
+  and changes nothing.
+- `--remove`: takes away what setup added: the drop-in (or the user
+  unit), the firewall rule, and the service's enablement (`systemctl
+  disable --now`). It keeps the config, the library root and every
+  photo.
 
 ### Pick your mode
 
@@ -804,15 +820,29 @@ Before it writes anything, the script checks:
 
 - **rights, as the service's user.** It runs `test` through `runuser`,
   so ACLs count. That user must be able to read each scanned folder and
-  write the library root and each support. A failure prints the fix: a
-  `setfacl` line for a folder that exists, or `install -d -o … -g …` for
-  one to create.
+  write the library root and each support. A library root that is
+  missing or empty is Helios's own folder: with `--enable` or `--yes`,
+  setup creates it or `chown`s it to the service's user and says so.
+  Any other failure prints the fix. Where ACLs work, it is a `setfacl`
+  line. On a mount without them (`noacl` in `findmnt -no OPTIONS`, as a
+  ZFS dataset may be, or no `setfacl`), it is `chown -R USER:GROUP DIR`,
+  or `--mode user:OWNER` to run the service as the folder's owner.
 - **free space**, on the library root, and on each support against its
   quota.
 - **the port**, through `ss`: is it already in use?
-- **the firewall.** If `firewall-cmd` or `ufw` is installed, the script
-  prints the command that opens the port.
 - **the unit.** The system modes need the package's `helios-node.service`.
+
+**The firewall.** With `--enable`, a system mode and a `tls://` address
+that is not loopback, setup opens the port. With firewalld (running), it
+adds a permanent rich rule, `rule family="ipv4" source
+address="SUBNET" port port="PORT" protocol="tcp" accept` (`--add-port`
+for `--firewall any`), then reloads. With ufw, it runs `ufw allow from
+SUBNET to any port PORT proto tcp` (`ufw allow PORT/tcp` for `any`).
+With neither, it prints what to open. A rule already there is not added
+again. The rule setup added is recorded in `setup.state`, next to the
+config, so a later run whose port or `--firewall` changed takes it back
+before adding the new one, and `--remove` takes it away. A rule that
+was there before setup is not recorded, and stays.
 
 A failed check stops the run before anything is written, with exit code
 1. A bad flag stops it with exit code 2. The config is checked with
@@ -823,6 +853,16 @@ Running it again is safe. A file that would not change is left alone,
 and systemd is only reloaded when a unit or drop-in changed. The
 `[scan]` and `[settings]` tables you added to the config are kept.
 Switching modes removes the other mode's drop-in.
+
+**Enrolment.** After `--enable`, setup prints the commands that write
+the node's one-time enrolment file, as the service's user, for the PC
+to add the node. Once the node runs, `sudo -u USER helios run
+nodes.enrolment.create --vault ROOT/library.helios --json '{"out":
+"ROOT/node.enrol", "name": "HOST"}'` asks it (the CLI finds the node by
+the vault's rendezvous file). With the node stopped instead, `sudo -u
+USER helios-node --vault ROOT/library.helios enrol --out
+ROOT/node.enrol --name HOST`, between `systemctl stop` and `systemctl
+start`: `enrol` refuses a vault a running node holds.
 
 ### Walk-through: `user:NAME` on a Fedora NAS
 
@@ -841,7 +881,7 @@ disk, and the backups go on a mirrored volume mounted at `/backup`.
        --library-root /data/helios/library \
        --scan /data/photos \
        --support /backup/helios:protected:2TB \
-       --listen tcp://0.0.0.0:7879
+       --listen tls://0.0.0.0:7879
    ```
 
    The photos belong to `admin`, so the mode is `user:admin`. The
@@ -853,7 +893,7 @@ disk, and the backups go on a mirrored volume mounted at `/backup`.
    library root: /data/helios/library
    scan (read only): /data/photos
    support: /backup/helios class protected quota 2TB
-   listen: tcp://0.0.0.0:7879
+   listen: tls://0.0.0.0:7879
    would write /etc/helios/node.toml:
      | # Written by helios-node-setup; run it again to change it.
      | library_root = "/data/helios/library"
@@ -866,25 +906,25 @@ disk, and the backups go on a mirrored volume mounted at `/backup`.
      | Group=admin
      | ReadWritePaths=/data/helios/library /backup/helios
    would run: systemctl daemon-reload
-   hint: firewall: firewall-cmd --permanent --add-port=7879/tcp && firewall-cmd --reload
+   hint: firewall: with --enable, setup runs: firewall-cmd --permanent --add-rich-rule='rule family="ipv4" source address="192.168.1.0/24" port port="7879" protocol="tcp" accept'
    ```
 
    If `admin` cannot write `/backup`, the run stops on `problem: admin:
    cannot write /backup` with its `fix:` lines. Apply them, then run the
    dry run again.
-3. Write it and start the node:
+3. Write it, open the port to the local subnet and start the node:
 
    ```sh
    sudo helios-node-setup --enable \
        --library-root /data/helios/library --scan /data/photos \
-       --support /backup/helios:protected:2TB --listen tcp://0.0.0.0:7879
-   sudo firewall-cmd --permanent --add-port=7879/tcp && sudo firewall-cmd --reload
+       --support /backup/helios:protected:2TB --listen tls://0.0.0.0:7879
    ```
 
-4. Write the node's enrolment file on the NAS: the script's last line
-   says how (`helios-node --vault /data/helios/library/library.helios
-   enrol --out /data/helios/library/node.enrol`, or
-   `nodes.enrolment.create` on the running node). Bring it to the PC.
+4. Write the node's enrolment file on the NAS: the script's last lines
+   say how (`sudo -u admin helios run nodes.enrolment.create --vault
+   /data/helios/library/library.helios --json '{"out":
+   "/data/helios/library/node.enrol", "name": "nas"}'` on the running
+   node). Bring it to the PC.
    In Helios, open File › Add a node… (or Settings › Storage › Nodes,
    "Add a node…"), choose the file or drop it on any Helios window,
    check the node's name, addresses and certificate fingerprint against
