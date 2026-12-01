@@ -248,6 +248,9 @@ pub fn answer<S: Store>(
         .unwrap_or_default()
         .to_string();
     match method {
+        WAIT | BROKER if crate::members::removed(vault, &text(if method == WAIT { "vault_id" } else { "from" })) => {
+            Err("this node was removed from the library: it no longer calls in nor asks links here".into())
+        }
         WAIT => {
             let vault_id = text("vault_id");
             let caller = bound(caller, &vault_id, pinned(vault, &vault_id)?.as_deref())?;

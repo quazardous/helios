@@ -316,6 +316,12 @@ pub const SCOPES: &[Entry] = &[
         "the nodes of the library and their options, kept across a node's loss",
     ),
     ns(
+        "nodes/members",
+        Library,
+        VAULT,
+        "the library's member nodes (vault id, certificate, addresses) and removals",
+    ),
+    ns(
         "nodes/secrets",
         Node,
         VAULT,

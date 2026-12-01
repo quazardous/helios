@@ -90,7 +90,10 @@ use crate::objects;
 /// The object socket's verb for an exchange.
 pub const EXCHANGE: &str = "library.exchange";
 
-pub use helios_vault::shared::{ALBUM, COPY, FIELD, NODE, PHOTO, RULE, SUPPORT, VFOLDER, VLINK};
+use helios_vault::nodes::MEMBERS;
+pub use helios_vault::shared::{
+    ALBUM, COPY, FIELD, MEMBER, NODE, PHOTO, RULE, SUPPORT, VFOLDER, VLINK,
+};
 
 /// The global key of the virtual root, the same on every node.
 const ROOT_KEY: &str = "root";
@@ -341,6 +344,9 @@ fn current<S: Store>(
     }
     for (node, doc) in tx.documents(NODE_PLACEMENT)? {
         docs.insert(doc_key(NODE, &node), (NODE.to_string(), node, doc));
+    }
+    for (member, doc) in tx.documents(MEMBERS)? {
+        docs.insert(doc_key(MEMBER, &member), (MEMBER.to_string(), member, doc));
     }
     for (id, doc) in tx.documents(COLLECTIONS)? {
         docs.insert(doc_key(ALBUM, &id), (ALBUM.to_string(), id, doc));
@@ -990,6 +996,8 @@ enum After {
     /// into the tables once the batch is in.
     VFolder(String),
     VLink(String, String),
+    /// A member of the library added or removed: the known nodes follow.
+    Member,
 }
 
 /// Applies `changes` from another node, come through `via`: the number
@@ -1013,10 +1021,27 @@ fn apply<S: Store>(vault: &Vault<S>, changes: &[Value], via: &str) -> Result<usi
             if writer == own {
                 continue;
             }
+            // A node removed from the library writes nothing in it any
+            // more (`crate::members`), whoever relays its writes.
+            if tx
+                .document(MEMBERS, writer)?
+                .is_some_and(|d| crate::members::is_removal(&d))
+            {
+                continue;
+            }
             let at = change["at"].as_u64().unwrap_or(0);
             let doc = doc_key(kind, key);
             let incoming = Stamp { at, writer, seq };
             let old = tx.document(DOCS, &doc)?;
+            // A removal from the library is final: no later write names
+            // the member again.
+            if kind == MEMBER
+                && old
+                    .as_ref()
+                    .is_some_and(|d| crate::members::is_removal(&d["value"]))
+            {
+                continue;
+            }
             let held = old.as_ref().and_then(Stamp::of);
             // This write, or a later one of its writer, is held already.
             if held.is_some_and(|h| h.writer == writer && h.seq >= seq) {
@@ -1085,6 +1110,7 @@ fn apply<S: Store>(vault: &Vault<S>, changes: &[Value], via: &str) -> Result<usi
     let mut photos = BTreeSet::new();
     let mut folders = BTreeSet::new();
     let mut links = BTreeSet::new();
+    let mut members = false;
     for effect in after {
         match effect {
             After::Photo(value) => {
@@ -1102,7 +1128,11 @@ fn apply<S: Store>(vault: &Vault<S>, changes: &[Value], via: &str) -> Result<usi
             After::VLink(folder, photo) => {
                 links.insert((folder, photo));
             }
+            After::Member => members = true,
         }
+    }
+    if members {
+        crate::members::settle(vault)?;
     }
     held_fields(vault, &photos)?;
     settle_vfolders(vault, &folders, &links, &photos)?;
@@ -1329,6 +1359,10 @@ fn mirror<S: Store>(
             tx.set(STRATEGIES, key, Some(&doc))
         }
         NODE => tx.set(NODE_PLACEMENT, key, (!value.is_null()).then_some(value)),
+        MEMBER => {
+            after.push(After::Member);
+            tx.set(MEMBERS, key, (!value.is_null()).then_some(value))
+        }
         VFOLDER => {
             after.push(After::VFolder(key.to_string()));
             Ok(())
@@ -1446,6 +1480,13 @@ pub(crate) fn answer<S: Store>(
         return Err(refused(
             "library",
             format!("this node holds library {own}, not library {theirs}: another library"),
+        ));
+    }
+    let from = header["from"].as_str().unwrap_or_default();
+    if crate::members::removed(vault, from) {
+        return Err(refused(
+            "removed",
+            format!("node {from} was removed from this library"),
         ));
     }
     exchanged(vault).map_err(vaulted)?;

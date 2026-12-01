@@ -43,6 +43,11 @@ pub const ENROLMENTS: &str = "nodes/enrolments";
 /// The key of this node's `listen` role document, in [`SELF`].
 pub const LISTEN_KEY: &str = "listen";
 
+/// The library's member nodes, one document per vault id: name,
+/// certificate fingerprint and addresses, or a removal. Library-wide,
+/// mirrored from the library exchange (`member` documents).
+pub const MEMBERS: &str = "nodes/members";
+
 impl<S: Store> Vault<S> {
     /// Every known node's document, by id.
     pub fn known_nodes(&self) -> Result<Vec<(String, Value)>, String> {

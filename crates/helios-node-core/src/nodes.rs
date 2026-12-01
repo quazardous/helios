@@ -93,7 +93,10 @@ pub const FORMAT: u64 = 1;
 
 /// Whether `id` is one of the commands run here.
 pub fn handles(id: &str) -> bool {
-    IDS.contains(&id) || crate::enrol::IDS.contains(&id) || crate::broker::IDS.contains(&id)
+    IDS.contains(&id)
+        || crate::enrol::IDS.contains(&id)
+        || crate::broker::IDS.contains(&id)
+        || crate::members::IDS.contains(&id)
 }
 
 /// The commands' specs.
@@ -196,6 +199,7 @@ pub fn specs() -> Vec<CommandSpec> {
     .into_iter()
     .chain(crate::enrol::specs())
     .chain(crate::broker::specs())
+    .chain(crate::members::specs())
     .collect()
 }
 
@@ -237,12 +241,16 @@ pub fn run<S: Store>(vault: &Vault<S>, id: &str, params: &Value) -> Result<Value
         }
         REMOVE => {
             let id = text("id");
-            if vault.known_node(id)?.is_none() {
+            let Some(doc) = vault.known_node(id)? else {
                 return Err(format!("no known node `{id}`"));
-            }
+            };
             vault.set_known_node(id, None)?;
             link::registry().close(id);
-            Ok(json!({ "removed": id }))
+            // A member of the library leaves it everywhere: the removal
+            // travels with the library exchange (`crate::members`).
+            let member =
+                crate::members::remove(vault, doc["vault_id"].as_str().unwrap_or_default())?;
+            Ok(json!({ "removed": id, "member": member }))
         }
         PING => ping(vault, text("id")),
         HELLO => {
@@ -253,11 +261,7 @@ pub fn run<S: Store>(vault: &Vault<S>, id: &str, params: &Value) -> Result<Value
             ) {
                 return Err("this node is not paired with the token presented".into());
             }
-            Ok(json!({
-                "vault_id": identity["vault_id"],
-                "version": env!("CARGO_PKG_VERSION"),
-                "crossable": crate::bus_link::crossable_points(),
-            }))
+            hello_answer(vault)
         }
         PAIRING => {
             let identity = identity(vault)?;
@@ -302,8 +306,27 @@ pub fn run<S: Store>(vault: &Vault<S>, id: &str, params: &Value) -> Result<Value
         }
         other if crate::enrol::IDS.contains(&other) => crate::enrol::run(vault, other, params),
         other if crate::broker::IDS.contains(&other) => crate::broker::run(vault, other, params),
+        other if crate::members::IDS.contains(&other) => crate::members::run(vault, other, params),
         other => Err(format!("no command `{other}` here")),
     }
+}
+
+/// What [`HELLO`] answers: this vault's id, version and crossable bus
+/// points. Given to the right pairing token, or over TLS to a current
+/// member of the library presenting its pinned certificate
+/// (`crate::link::answer_control_as`).
+pub(crate) fn hello_answer<S: Store>(vault: &Vault<S>) -> Result<Value, String> {
+    Ok(json!({
+        "vault_id": identity(vault)?["vault_id"],
+        "version": env!("CARGO_PKG_VERSION"),
+        "crossable": crate::bus_link::crossable_points(),
+    }))
+}
+
+/// Whether a known node's record is a member learned through the
+/// library (`crate::members`), with no pairing token of its own.
+pub fn is_learned_member(doc: &Value) -> bool {
+    doc["member"] == true
 }
 
 /// Whether a known node's record grants it this node's private data
@@ -414,16 +437,24 @@ fn ping<S: Store>(vault: &Vault<S>, id: &str) -> Result<Value, String> {
     };
     let before = doc.clone();
     let (reach, pin) = reach_of(&doc)?;
-    let token = vault.node_secret(id)?.unwrap_or_default();
+    let secret = vault.node_secret(id)?;
+    // A member learned through the library has no token: it presents
+    // this node's certificate instead (`crate::members`).
+    let client = match &secret {
+        None if is_learned_member(&doc) => Some(crate::tls::certificate(vault)?),
+        _ => None,
+    };
+    let token = secret.unwrap_or_default();
     let started = Instant::now();
     let found = pin.as_ref().map_err(Clone::clone).and_then(|pin| {
-        hello(
+        hello_as(
             &Peer {
                 id,
                 reach: &reach,
                 pin: pin.as_deref(),
             },
             &token,
+            client.as_ref(),
         )
         .map(|(hello, _)| hello)
     });
@@ -656,6 +687,9 @@ pub(crate) struct PeerLink {
     id: String,
     reach: Reach,
     pub(crate) pin: Option<String>,
+    /// This node's certificate, presented in place of a pairing token to
+    /// a member learned through the library (`crate::members`).
+    client: Option<crate::tls::NodeCertificate>,
 }
 
 impl objects::Link for PeerLink {
@@ -665,6 +699,26 @@ impl objects::Link for PeerLink {
             reach: &self.reach,
             pin: self.pin.as_deref(),
         };
+        if let (Some(client), Some(pin)) = (&self.client, &self.pin) {
+            let line = json!({ "channel": Channel::Objects.name() });
+            return crate::tls::dial_as(
+                &self.reach,
+                Some(pin),
+                &line,
+                link::CONTROL_TIMEOUT,
+                Channel::Objects,
+                Some(client),
+            )
+            .map(|opened| opened.stream)
+            .map_err(|e| objects::Refused {
+                code: if e.state == LinkState::Refused {
+                    "refused".into()
+                } else {
+                    "offline".into()
+                },
+                message: e.reason,
+            });
+        }
         link::registry()
             .driver(&self.reach)
             .and_then(|driver| driver.open(&peer, Channel::Objects))
@@ -687,14 +741,21 @@ fn remote_of<S: Store>(vault: &Vault<S>, remote: &str) -> Result<(PeerLink, Stri
         .ok_or_else(|| format!("no known node `{remote}`"))?;
     let (reach, pin) = reach_of(&doc)?;
     let pin = pin.map_err(|f| format!("{remote}: {}", f.reason()))?;
-    let token = vault
-        .node_secret(remote)?
-        .ok_or_else(|| format!("node `{remote}` was never paired"))?;
+    let (token, client) = match vault.node_secret(remote)? {
+        Some(token) => (token, None),
+        // A member learned through the library: no token, this node's
+        // certificate instead, checked against the membership there.
+        None if is_learned_member(&doc) && pin.is_some() => {
+            (String::new(), Some(crate::tls::certificate(vault)?))
+        }
+        None => return Err(format!("node `{remote}` was never paired")),
+    };
     Ok((
         PeerLink {
             id: remote.to_string(),
             reach,
             pin,
+            client,
         },
         token,
     ))
@@ -1023,9 +1084,29 @@ impl From<LinkError> for Failed {
 /// Asks `peer` its `nodes.hello` with `token`: the answer, and the
 /// certificate fingerprint the transport saw (TLS).
 fn hello(peer: &Peer<'_>, token: &str) -> Result<(Value, Option<String>), Failed> {
-    let opened = link::registry()
-        .driver(peer.reach)
-        .and_then(|driver| driver.open(peer, Channel::Control))?;
+    hello_as(peer, token, None)
+}
+
+/// [`hello`], presenting `client` (this node's certificate) over TLS in
+/// place of a token, as a member learned through the library does.
+fn hello_as(
+    peer: &Peer<'_>,
+    token: &str,
+    client: Option<&crate::tls::NodeCertificate>,
+) -> Result<(Value, Option<String>), Failed> {
+    let opened = match client {
+        Some(client) => crate::tls::dial_as(
+            peer.reach,
+            peer.pin,
+            &json!({ "channel": Channel::Control.name() }),
+            link::CONTROL_TIMEOUT,
+            Channel::Control,
+            Some(client),
+        )?,
+        None => link::registry()
+            .driver(peer.reach)
+            .and_then(|driver| driver.open(peer, Channel::Control))?,
+    };
     let request = json!({
         "jsonrpc": "2.0", "id": 1, "method": HELLO,
         "params": { "token": token, "_meta": { "origin": "remote:node" } },
