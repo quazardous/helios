@@ -770,12 +770,17 @@ current setup as the default answers. Without a terminal, or with
 ```sh
 helios-node-setup [--mode system|user:NAME|user-unit] [--library-root DIR]
     [--scan DIR]... [--support DIR:CLASS[:QUOTA]... | --no-support]
-    [--listen ADDRESS] [--firewall lan|any|off] [--enable [--no-restart]] [--yes] [--dry-run]
+    [--listen ADDRESS] [--firewall lan|any|off] [--firewall-zone ZONE] [--enable [--no-restart]] [--yes] [--dry-run]
 helios-node-setup --remove [--dry-run]
 helios-node-setup --enrol [--name NAME] [--out FILE|DIR]
 helios-node-setup --version
 ```
 
+- `--firewall-zone ZONE`: the firewalld zone for the rule. By default,
+  the zone of the interface that holds the default route (its LAN card,
+  often `home` or `internal` on a NAS whose default zone is
+  `FedoraServer`): a rule in another zone than the interface's never
+  applies.
 - `--no-restart`: with `--enable`, leave the service as it is. By default
   `--enable` restarts a node that runs and whose setup changed, or that
   keeps failing (`activating`, `failed`), so it runs the new setup; a

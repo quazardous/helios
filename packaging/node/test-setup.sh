@@ -69,6 +69,7 @@ touch "\$rules"
 for a in "\$@"; do
     case \$a in
     --state) echo running; exit 0 ;;
+    --get-zone-of-interface=*) [[ -n \${FAKE_ZONE:-} ]] || exit 2; echo "\$FAKE_ZONE"; exit 0 ;;
     --reload) echo success; exit 0 ;;
     --query-rich-rule=*) if grep -qxF "rich:\${a#*=}" "\$rules"; then echo yes; exit 0; else echo no; exit 1; fi ;;
     --query-port=*) if grep -qxF "port:\${a#*=}" "\$rules"; then echo yes; exit 0; else echo no; exit 1; fi ;;
@@ -734,6 +735,24 @@ mkdir -p "$library"
 setup HELIOS_SETUP_EUID=0 -- --mode "user:$me" --library-root "$library" --scan "$photos" --no-support --enable
 check called "systemctl enable --now helios-node.service"
 check not called "systemctl restart"
+finish
+
+start "firewalld: the rule goes in the LAN interface's zone, not the default one"
+fresh
+mkdir -p "$library"
+setup HELIOS_SETUP_EUID=0 FAKE_ZONE=home -- --mode system "${common[@]}" --listen tls://0.0.0.0:7879 --enable
+check exit_is 0
+check called "firewall-cmd --permanent --zone=home --add-rich-rule="
+check has "firewall-cmd --permanent --zone=home --add-rich-rule="
+finish
+
+start "--firewall-zone overrides the interface's zone"
+fresh
+mkdir -p "$library"
+setup HELIOS_SETUP_EUID=0 FAKE_ZONE=home -- --mode system "${common[@]}" --listen tls://0.0.0.0:7879 --firewall-zone internal --enable
+check exit_is 0
+check called "firewall-cmd --permanent --zone=internal --add-rich-rule="
+check not called "--zone=home --add"
 finish
 
 if ((failures)); then

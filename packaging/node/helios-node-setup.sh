@@ -39,7 +39,7 @@ readonly SEP=$'\x1f'
 # The release this setup belongs to, written in by the packaging
 # (packages.sh, tarball.sh); left as is in a source checkout.
 readonly SETUP_VERSION="@VERSION@"
-readonly USAGE="usage: helios-node-setup [--mode system|user:NAME|user-unit] [--library-root DIR] [--scan DIR]... [--support DIR:CLASS[:QUOTA]... | --no-support] [--listen ADDRESS] [--firewall lan|any|off] [--enable] [--yes] [--dry-run]
+readonly USAGE="usage: helios-node-setup [--mode system|user:NAME|user-unit] [--library-root DIR] [--scan DIR]... [--support DIR:CLASS[:QUOTA]... | --no-support] [--listen ADDRESS] [--firewall lan|any|off] [--firewall-zone ZONE] [--enable] [--yes] [--dry-run]
        helios-node-setup --remove [--dry-run]
        helios-node-setup --enrol [--name NAME] [--out FILE|DIR]
        helios-node-setup --version"
@@ -256,7 +256,7 @@ section() {
 
 need() { (($1 > 0)) || usage_error "$arg needs a value"; }
 
-MODE="" LIBRARY_ROOT="" LISTEN="" ENABLE=0 DRY_RUN=0 YES=0 REMOVE=0 NO_RESTART=0 ENROL=0 ENROL_NAME="" ENROL_TO=""
+MODE="" LIBRARY_ROOT="" LISTEN="" ENABLE=0 DRY_RUN=0 YES=0 REMOVE=0 NO_RESTART=0 FW_ZONE="" ENROL=0 ENROL_NAME="" ENROL_TO=""
 LISTEN_SET=0 NO_SUPPORT=0 FIREWALL=lan
 FOLDERS=() SUPPORTS=()
 while (($#)); do
@@ -279,6 +279,7 @@ while (($#)); do
     --remove) REMOVE=1 ;;
     --enrol) ENROL=1 ;;
     --no-restart) NO_RESTART=1 ;;
+    --firewall-zone) need $#; FW_ZONE=$1; shift ;;
     --name) need $#; ENROL_NAME=$1; shift ;;
     --out) need $#; ENROL_TO=$1; shift ;;
     --dry-run) DRY_RUN=1 ;;
@@ -370,13 +371,30 @@ firewall_tool() {
     fi
 }
 
+# lan_dev: the default route's interface (enp0s31f6); fails when none.
+lan_dev() {
+    local dev
+    dev=$(ip -o -4 route show default 2>/dev/null |
+        awk '{ for (i = 1; i < NF; i++) if ($i == "dev") { print $(i + 1); exit } }')
+    [[ -n $dev ]] || return 1
+    echo "$dev"
+}
+
+# lan_zone: the firewalld zone of the default route's interface (empty:
+# the default zone). A rule in another zone than the interface's never
+# applies: a NAS's LAN card is often in `home` or `internal` while the
+# default zone is FedoraServer.
+lan_zone() {
+    local dev
+    dev=$(lan_dev) || return 0
+    with_sbin firewall-cmd --get-zone-of-interface="$dev" 2>/dev/null || true
+}
+
 # lan_subnet: the network of the default route's interface, in CIDR form
 # (192.168.1.0/24); fails when there is none.
 lan_subnet() {
     local dev cidr ip bits mask net
-    dev=$(ip -o -4 route show default 2>/dev/null |
-        awk '{ for (i = 1; i < NF; i++) if ($i == "dev") { print $(i + 1); exit } }')
-    [[ -n $dev ]] || return 1
+    dev=$(lan_dev) || return 1
     cidr=$(ip -o -4 addr show dev "$dev" 2>/dev/null |
         awk '{ for (i = 1; i < NF; i++) if ($i == "inet") { print $(i + 1); exit } }')
     [[ $cidr =~ ^([0-9]+)\.([0-9]+)\.([0-9]+)\.([0-9]+)/([0-9]+)$ ]] || return 1
@@ -388,15 +406,21 @@ lan_subnet() {
 }
 
 # A rule is "TOOL KIND VALUE": firewalld rich-rule RULE, firewalld port
-# PORT/tcp, or ufw rule ARGS (the words after `ufw`).
+# PORT/tcp, or ufw rule ARGS (the words after `ufw`). A firewalld KIND
+# may carry its zone, `rich-rule@home`; without one, the default zone.
+
+# fw_zone_opt KIND: firewall-cmd's --zone= option for KIND (empty: none).
+fw_zone_opt() { [[ $1 != *@* ]] || echo "--zone=${1#*@} "; }
 
 # fw_shown add|remove RULE: the command, as one would type it.
 fw_shown() {
     local op=$1 tool kind value
     read -r tool kind value <<<"$2"
-    case $tool/$kind in
-    firewalld/rich-rule) echo "firewall-cmd --permanent --$op-rich-rule='$value'" ;;
-    firewalld/port) echo "firewall-cmd --permanent --$op-port=$value" ;;
+    local zone
+    zone=$(fw_zone_opt "$kind")
+    case $tool/${kind%@*} in
+    firewalld/rich-rule) echo "firewall-cmd --permanent $zone--$op-rich-rule='$value'" ;;
+    firewalld/port) echo "firewall-cmd --permanent $zone--$op-port=$value" ;;
     ufw/rule)
         if [[ $op == add ]]; then echo "ufw $value"; else echo "ufw delete $value"; fi
         ;;
@@ -407,9 +431,11 @@ fw_shown() {
 fw_do() {
     local op=$1 tool kind value
     read -r tool kind value <<<"$2"
-    case $tool/$kind in
-    firewalld/rich-rule) with_sbin firewall-cmd --permanent "--$op-rich-rule=$value" >/dev/null ;;
-    firewalld/port) with_sbin firewall-cmd --permanent "--$op-port=$value" >/dev/null ;;
+    local zone=()
+    [[ $kind != *@* ]] || zone=("--zone=${kind#*@}")
+    case $tool/${kind%@*} in
+    firewalld/rich-rule) with_sbin firewall-cmd --permanent ${zone[@]+"${zone[@]}"} "--$op-rich-rule=$value" >/dev/null ;;
+    firewalld/port) with_sbin firewall-cmd --permanent ${zone[@]+"${zone[@]}"} "--$op-port=$value" >/dev/null ;;
     ufw/rule)
         case $op in
         add) with_sbin ufw $value ;;
@@ -856,13 +882,20 @@ if [[ $LISTEN =~ tls://(\[[^]]*\]|[^:/\"]+):([0-9]+) ]]; then
             FIREWALL=none
         fi
         tool=$(firewall_tool)
+        zone=""
+        if [[ $tool == firewalld ]]; then
+            zone=${FW_ZONE:-$(lan_zone)}
+        elif [[ -n $FW_ZONE ]]; then
+            WARNINGS+=("--firewall-zone $FW_ZONE: zones are firewalld's; ignored with $tool")
+        fi
+        at=${zone:+@$zone}
         case $FIREWALL/$tool in
         off/*) FW_SAY="not managed (--firewall off): open TCP port $tls_port to the PCs and nodes yourself" ;;
         none/*) ;;
         lan/firewalld)
-            WANT_FW="firewalld rich-rule rule family=\"ipv4\" source address=\"$subnet\" port port=\"$tls_port\" protocol=\"tcp\" accept"
+            WANT_FW="firewalld rich-rule$at rule family=\"ipv4\" source address=\"$subnet\" port port=\"$tls_port\" protocol=\"tcp\" accept"
             ;;
-        any/firewalld) WANT_FW="firewalld port $tls_port/tcp" ;;
+        any/firewalld) WANT_FW="firewalld port$at $tls_port/tcp" ;;
         lan/ufw) WANT_FW="ufw rule allow from $subnet to any port $tls_port proto tcp" ;;
         any/ufw) WANT_FW="ufw rule allow $tls_port/tcp" ;;
         lan/none) FW_SAY="no firewalld or ufw found: open TCP port $tls_port to $subnet" ;;
