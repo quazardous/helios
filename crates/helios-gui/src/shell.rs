@@ -102,6 +102,7 @@ mod import_chosen;
 mod import_pick_listing;
 pub use import_accounts::LibraryFolder;
 pub use import_accounts::{KnownRemote, RemoteImport};
+pub use library_root::LibraryRootHost;
 mod import_auto;
 mod import_choices;
 mod import_detail;
@@ -121,6 +122,7 @@ pub mod init_wizard;
 mod library_imports;
 mod library_keywords;
 mod library_meta;
+pub mod library_root;
 mod library_storage;
 mod lifetime;
 pub mod photo_history;
@@ -393,6 +395,9 @@ enum Action {
     InitSetUp,
     InitLibraryFolder(Value),
     InitApply(Value),
+    /// "Switch library…" and the page's finish (`library_root`).
+    LibraryRootSwitch,
+    LibraryRootChoose(Value),
     /// `helios.app.reimport`: the photos a reset kept, added back in place.
     Reimport,
     /// `helios.app.reimport.folders`: the folders it adds.
@@ -1349,6 +1354,7 @@ impl Shell {
             no_library: None,
             health: health::HealthPage::new(plugin_settings),
             init: init_wizard::InitState::default(),
+            library_root: library_root::LibraryRootState::default(),
             storage: helios_storage_ui::StoragePage::default(),
             reads: None,
             photo_history: None,
@@ -4408,6 +4414,18 @@ impl Shell {
                 "Helios",
             ),
             Box::new(|a, _| Ok(Action::InitApply(a.clone()))),
+        );
+        add(
+            CommandSpec::new(library_root::SWITCH, "Switch library…", "Library"),
+            Box::new(|_, _| Ok(Action::LibraryRootSwitch)),
+        );
+        add(
+            CommandSpec::new(
+                library_root::CHOOSE,
+                "Choose the library's folder (`mode`: new, made empty, or open, an existing library; `path`): remembered, then Helios starts again on it",
+                "Library",
+            ),
+            Box::new(|a, _| Ok(Action::LibraryRootChoose(a.clone()))),
         );
         add(
             CommandSpec::new(
@@ -8243,6 +8261,8 @@ impl Shell {
             Action::InitSetUp => return self.init_setup(),
             Action::InitLibraryFolder(args) => return self.init_library_folder(&args),
             Action::InitApply(args) => return self.init_apply(&args),
+            Action::LibraryRootSwitch => return self.library_root_open(),
+            Action::LibraryRootChoose(args) => return self.library_root_choose(&args),
             Action::Reimport => return self.reimport(),
             Action::ReimportFolders => return Ok(self.reimport_folders()),
             Action::PauseAutomaticImports(args) => return self.pause_automatic_imports(&args),
@@ -8770,6 +8790,7 @@ impl Shell {
         self.status_bar(&ctx);
         self.status_items(&ctx);
         self.health_tick(&ctx);
+        self.library_root_tick();
         self.init_tick();
         // Duplicates an import asks about: said once, answered in the
         // Duplicates panel.

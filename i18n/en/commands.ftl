@@ -190,6 +190,9 @@ command-helios-graph-float =
 command-helios-graph-moveTo =
     .title = Move Graph to an area (`area`)
 
+command-helios-library-choose =
+    .title = Choose the library's folder (`mode`: new, made empty, or open, an existing library; `path`): remembered, then Helios starts again on it
+
 command-helios-library-details-detach =
     .title = Move Photo details to a new window
 
@@ -213,6 +216,9 @@ command-helios-library-explore-float =
 
 command-helios-library-explore-moveTo =
     .title = Move Explore to an area (`area`)
+
+command-helios-library-switch =
+    .title = Switch library…
 
 command-helios-log-detach =
     .title = Move Log to a new window

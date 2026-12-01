@@ -718,7 +718,8 @@ pub fn manifest(
     .wizard(helios_storage_ui::settings::add_node_wizard(t))
     .wizard(crate::reset::wizard(t))
     .wizard(crate::forget::wizard(t))
-    .wizard(init_wizard(&helios_node_core::init::registry(), t));
+    .wizard(init_wizard(&helios_node_core::init::registry(), t))
+    .wizard(crate::shell::library_root::wizard(t));
     // Storage › Nodes, right after Volumes.
     plugins::sections(m, plugins, t).section("storage/nodes", &t(title("storage/nodes")), |s| {
         helios_storage_ui::settings::nodes_section(s, t);
@@ -1428,6 +1429,14 @@ impl Plugin for BridgePlugin {
         admin.hook(
             crate::shell::init_wizard::CHECK_FOLDER,
             check_library_folder(move |m| match &words {
+                Some(i) => helios_i18n::message(i, &m),
+                None => m.english,
+            }),
+        );
+        let words = self.i18n.clone();
+        admin.hook(
+            crate::shell::library_root::CHECK,
+            crate::shell::library_root::check_hook(move |m| match &words {
                 Some(i) => helios_i18n::message(i, &m),
                 None => m.english,
             }),

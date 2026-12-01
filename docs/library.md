@@ -112,15 +112,30 @@ and a glob covers what the folder it names holds. A glob starting with
 `!` re-includes what a default excludes; the last rule that matches
 wins (`helios_storage::exclude`).
 
-## The default library
+## Where the library is
 
-`helios-gui` opens a library at every launch: the vault file given with
-`--vault FILE`, else the default library, `library.db` in Helios's data
-directory (`$XDG_DATA_HOME/helios/library.db`, else
-`~/.local/share/helios/library.db`; `%LOCALAPPDATA%\helios\library.db`
-on Windows, `~/Library/Application Support/helios/library.db` on macOS),
-made with its folder on the first launch. The import window's choices
-are kept per library file.
+The library is a folder (its root) holding `library.db`, the catalogue,
+and the previews beside it. `helios-gui` never picks one silently; it
+opens, in this order:
+
+1. `--vault FILE`, a catalogue file named directly;
+2. `--library-root DIR`;
+3. `HELIOS_LIBRARY_ROOT`;
+4. the root it remembers: `library-root` in Helios's config folder
+   (`~/.config/helios/library-root`), one line, the folder's path;
+5. a library already in Helios's data directory
+   (`$XDG_DATA_HOME/helios`, else `~/.local/share/helios`;
+   `%LOCALAPPDATA%\helios` on Windows, `~/Library/Application
+   Support/helios` on macOS), the place used before the root was chosen:
+   found and used as it is.
+
+With none, the first page is "Where is your library?", before the
+first-run setup: create a new library (a folder, `Pictures/Helios
+Library` suggested, with the room left on its disk) or open an existing
+one (a folder holding `library.db`). The choice is remembered and Helios
+starts again on it: the library is opened before the window, so it is
+not swapped in place. "Switch library…" (Library menu) offers the same
+two choices. The import window's choices are kept per library file.
 
 When the library cannot be opened (an error reading it, a read-only
 disk), a toast says why and Helios runs without one: the import window
