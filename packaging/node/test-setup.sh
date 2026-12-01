@@ -62,8 +62,8 @@ for a in "\$@"; do
     case \$a in
     --state) echo running; exit 0 ;;
     --reload) echo success; exit 0 ;;
-    --query-rich-rule=*) grep -qxF "rich:\${a#*=}" "\$rules"; exit ;;
-    --query-port=*) grep -qxF "port:\${a#*=}" "\$rules"; exit ;;
+    --query-rich-rule=*) if grep -qxF "rich:\${a#*=}" "\$rules"; then echo yes; exit 0; else echo no; exit 1; fi ;;
+    --query-port=*) if grep -qxF "port:\${a#*=}" "\$rules"; then echo yes; exit 0; else echo no; exit 1; fi ;;
     --add-rich-rule=*) echo "rich:\${a#*=}" >>"\$rules"; echo success; exit 0 ;;
     --add-port=*) echo "port:\${a#*=}" >>"\$rules"; echo success; exit 0 ;;
     --remove-rich-rule=*) grep -vxF "rich:\${a#*=}" "\$rules" >"\$rules.new" || true; mv "\$rules.new" "\$rules"; exit 0 ;;
@@ -116,6 +116,7 @@ case \$1 in
     [[ -z \${FAKE_INVALID:-} ]] || { echo "helios-node: bad config"; exit 1; }
     grep -q '^library_root = ' "\$3" || { echo "helios-node: no library_root"; exit 1; }
     echo "config = \$3" ;;
+--version) echo "helios-node 9.9.9" ;;
 *) echo "helios-node: unknown argument \\\`\$1\\\`"; exit 2 ;;
 esac
 EOF
@@ -585,6 +586,20 @@ start "--enable: the enrolment commands, as the service's user"
 check has "sudo -u $me $stubs/helios run nodes.enrolment.create --vault $library/library.helios --json '{\"out\": \"$library/node.enrol\", \"name\": \"$host\"}'"
 check has "sudo -u $me $stubs/helios-node --vault $library/library.helios enrol --out $library/node.enrol --name $host"
 check has "sudo systemctl stop helios-node.service"
+finish
+
+start "--version names the setup and the node it goes with"
+fresh
+setup -- --version
+check exit_is 0
+check has "helios-node-setup"
+check has "helios-node 9.9.9"
+finish
+
+start "firewall-cmd's yes/no answers never leak into the output"
+fresh
+setup -- --mode system "${common[@]}" --listen tls://0.0.0.0:7879 --enable
+check not grep -qxE "yes|no" <<<"$out"
 finish
 
 if ((failures)); then

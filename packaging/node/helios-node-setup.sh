@@ -37,7 +37,8 @@ readonly LOW_SPACE=1000000000
 # so an empty field (no quota) stays a field.
 readonly SEP=$'\x1f'
 readonly USAGE="usage: helios-node-setup [--mode system|user:NAME|user-unit] [--library-root DIR] [--scan DIR]... [--support DIR:CLASS[:QUOTA]... | --no-support] [--listen ADDRESS] [--firewall lan|any|off] [--enable] [--yes] [--dry-run]
-       helios-node-setup --remove [--dry-run]"
+       helios-node-setup --remove [--dry-run]
+       helios-node-setup --version"
 
 ROOT=${HELIOS_SETUP_ROOT:-}
 if [[ -n $ROOT ]]; then
@@ -56,6 +57,22 @@ else
 fi
 USER_CONFIG="$CONFIG_HOME/helios/node.toml"
 USER_UNIT="$CONFIG_HOME/systemd/user/$SERVICE"
+
+# print_version: the setup and the node it goes with (the package ships
+# both at one version; a copied script says which node it found).
+print_version() {
+    local node=${HELIOS_NODE:-} here
+    if [[ -z $node ]]; then
+        here=$(dirname "$(readlink -f "$0")")
+        if [[ -x $here/helios-node ]]; then node=$here/helios-node; else node=$(command -v helios-node || true); fi
+    fi
+    echo "helios-node-setup ($0)"
+    if [[ -n $node ]]; then
+        echo "with: $("$node" --version 2>/dev/null || echo "helios-node, version unknown") ($node)"
+    else
+        echo "with: helios-node not found"
+    fi
+}
 
 die() {
     printf 'helios-node-setup: %s\n' "$*" >&2
@@ -252,6 +269,7 @@ while (($#)); do
     --remove) REMOVE=1 ;;
     --dry-run) DRY_RUN=1 ;;
     -h | --help) echo "$USAGE"; exit 0 ;;
+    -V | --version) print_version; exit 0 ;;
     *) usage_error "unknown flag '$arg'" ;;
     esac
 done
@@ -374,8 +392,8 @@ fw_do() {
     local op=$1 tool kind value
     read -r tool kind value <<<"$2"
     case $tool/$kind in
-    firewalld/rich-rule) with_sbin firewall-cmd --permanent "--$op-rich-rule=$value" ;;
-    firewalld/port) with_sbin firewall-cmd --permanent "--$op-port=$value" ;;
+    firewalld/rich-rule) with_sbin firewall-cmd --permanent "--$op-rich-rule=$value" >/dev/null ;;
+    firewalld/port) with_sbin firewall-cmd --permanent "--$op-port=$value" >/dev/null ;;
     ufw/rule)
         case $op in
         add) with_sbin ufw $value ;;

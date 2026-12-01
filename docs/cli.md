@@ -772,7 +772,11 @@ helios-node-setup [--mode system|user:NAME|user-unit] [--library-root DIR]
     [--scan DIR]... [--support DIR:CLASS[:QUOTA]... | --no-support]
     [--listen ADDRESS] [--firewall lan|any|off] [--enable] [--yes] [--dry-run]
 helios-node-setup --remove [--dry-run]
+helios-node-setup --version
 ```
+
+- `--version`: the setup and the `helios-node` it found (beside the script,
+  else on PATH), with that node's version.
 
 - `--scan DIR`: a photo folder, scanned and imported in place, read only.
   The flag can be repeated.
