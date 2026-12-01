@@ -510,6 +510,7 @@ pub fn add_enrolled<S: Store>(vault: &Vault<S>, path: &Path) -> Result<Value, St
             id: &id,
             reach: &reach,
             pin: Some(fingerprint),
+            client: None,
         };
         let started = Instant::now();
         // The pin is checked in the handshake: the token is sent only to

@@ -150,6 +150,10 @@ pub struct Peer<'a> {
     /// The certificate fingerprint pinned when it was paired; `None`
     /// while pairing (the certificate is not trusted yet).
     pub pin: Option<&'a str>,
+    /// This node's certificate, presented to the peer by a transport that
+    /// can (TLS): a member of the library acts under the vault id its
+    /// certificate is pinned for (`crate::members::bind`).
+    pub client: Option<&'a crate::tls::NodeCertificate>,
 }
 
 /// A stream opened, its timeouts set.

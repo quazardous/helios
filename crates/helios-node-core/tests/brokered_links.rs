@@ -214,6 +214,7 @@ fn anonymous(nas: &Nas, method: &str, mut params: Value) -> Result<Value, String
                     id: "anonymous",
                     reach: &reach,
                     pin: Some(nas.tls.fingerprint()),
+                    client: None,
                 },
                 Channel::Control,
             )

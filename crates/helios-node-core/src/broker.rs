@@ -286,7 +286,12 @@ pub fn answer<S: Store>(
 
 /// The certificate fingerprint this node pinned for the node of vault
 /// `vault_id`, when it knows it.
+/// The membership's pin comes first: a member acts under the certificate
+/// the library pins for it (`crate::members::bind`).
 fn pinned<S: Store>(vault: &Vault<S>, vault_id: &str) -> Result<Option<String>, String> {
+    if let Some(pin) = crate::members::pinned(vault, vault_id) {
+        return Ok(Some(pin));
+    }
     Ok(vault
         .known_nodes()?
         .into_iter()
@@ -893,6 +898,7 @@ impl Listener {
             id: &self.id,
             reach: &self.reach,
             pin: self.pin.as_deref(),
+            client: self.own.as_deref(),
         }
     }
 

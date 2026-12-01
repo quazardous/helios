@@ -1000,14 +1000,59 @@ enum After {
     Member,
 }
 
-/// Applies `changes` from another node, come through `via`: the number
+/// The node an exchange's changes come from, as bound to its link
+/// (`crate::members::bind`), and its version vector: what decides which
+/// relayed writes are taken (`crate::members::relay_refused`).
+struct Sender<'a> {
+    vault_id: &'a str,
+    seen: BTreeMap<String, u64>,
+}
+
+/// The library's current members, with those `changes` add: a write
+/// relayed with its member's own document in the same batch is taken
+/// whatever their order.
+fn current_members<S: Store>(
+    tx: &SharedTx<'_, S>,
+    changes: &[Value],
+) -> Result<BTreeSet<String>, String> {
+    let held = tx.documents(MEMBERS)?;
+    let removed: BTreeSet<&String> = held
+        .iter()
+        .filter(|(_, d)| crate::members::is_removal(d))
+        .map(|(id, _)| id)
+        .collect();
+    let mut members: BTreeSet<String> = held
+        .iter()
+        .filter(|(_, d)| !crate::members::is_removal(d))
+        .map(|(id, _)| id.clone())
+        .collect();
+    for change in changes {
+        if change["kind"] == MEMBER
+            && let Some(key) = change["key"].as_str()
+            && !crate::members::is_removal(&change["value"])
+            && !change["value"].is_null()
+            && !removed.contains(&key.to_string())
+        {
+            members.insert(key.to_string());
+        }
+    }
+    Ok(members)
+}
+
+/// Applies `changes` from node `from`, come through `via`: the number
 /// of documents that won here.
-fn apply<S: Store>(vault: &Vault<S>, changes: &[Value], via: &str) -> Result<usize, String> {
+fn apply<S: Store>(
+    vault: &Vault<S>,
+    changes: &[Value],
+    via: &str,
+    from: &Sender<'_>,
+) -> Result<usize, String> {
     let own = own_vault(vault)?;
     let mut after = Vec::new();
     let won = vault.shared_transaction(|tx| {
         let mut state = state_of(tx)?;
         let mut won = 0;
+        let members = current_members(tx, changes)?;
         for change in changes {
             let (Some(kind), Some(key), Some(writer), Some(seq)) = (
                 change["kind"].as_str(),
@@ -1017,10 +1062,21 @@ fn apply<S: Store>(vault: &Vault<S>, changes: &[Value], via: &str) -> Result<usi
             ) else {
                 continue;
             };
-            raise(&mut state["seen"], writer, seq);
             if writer == own {
+                raise(&mut state["seen"], writer, seq);
                 continue;
             }
+            // A write names its writer: the node exchanging, or a member
+            // whose write it relays and holds (`crate::members`).
+            if let Some(why) =
+                crate::members::relay_refused(&members, writer, seq, from.vault_id, &from.seen)
+            {
+                // Not marked seen: a write refused for a member not heard
+                // of yet comes again once its document has.
+                log::info!(target: "helios::node", "a write refused from {via}: {why}");
+                continue;
+            }
+            raise(&mut state["seen"], writer, seq);
             // A node removed from the library writes nothing in it any
             // more (`crate::members`), whoever relays its writes.
             if tx
@@ -1492,7 +1548,11 @@ pub(crate) fn answer<S: Store>(
     exchanged(vault).map_err(vaulted)?;
     let changes = header["changes"].as_array().cloned().unwrap_or_default();
     let via = format!("vault {}", header["from"].as_str().unwrap_or("?"));
-    apply(vault, &changes, &via).map_err(vaulted)?;
+    let peer = Sender {
+        vault_id: from,
+        seen: seen_of(&header["seen"]),
+    };
+    apply(vault, &changes, &via, &peer).map_err(vaulted)?;
     publish(vault).map_err(vaulted)?;
     let (changes, more) = changes_since(vault, &seen_of(&header["seen"])).map_err(vaulted)?;
     let state = state(vault).map_err(vaulted)?;
@@ -1535,10 +1595,16 @@ pub fn sync<S: Store>(
             return Err(e);
         }
     };
+    // The node answering is the one paired or learned: its certificate
+    // is pinned, and the vault id it answers must be the one recorded.
+    let expected = vault
+        .known_node(remote)?
+        .and_then(|d| d["vault_id"].as_str().map(str::to_string))
+        .unwrap_or_default();
     let (mut synced, remote_vault) = rounds(vault, remote, &format!("node {remote}"), |header| {
         let mut header = header.clone();
         header["token"] = json!(token);
-        objects::exchange(&link, &header).map_err(|e| {
+        let answer = objects::exchange(&link, &header).map_err(|e| {
             crate::nodes::object_link_failed(remote, &e);
             if e.code == "offline"
                 && let Err(down) = crate::nodes::link_down(vault, remote)
@@ -1546,7 +1612,15 @@ pub fn sync<S: Store>(
                 return format!("{remote}: {e}; {down}");
             }
             format!("{remote}: {e}")
-        })
+        })?;
+        let answered = answer["vault_id"].as_str().unwrap_or_default();
+        if !expected.is_empty() && answered != expected {
+            return Err(format!(
+                "{remote}: identity: it answers as vault {answered}, not the vault {expected} \
+                 it was recorded with"
+            ));
+        }
+        Ok(answer)
     })?;
     crate::nodes::link_up(vault, remote)?;
     if let Some(dir) = thumbs {
@@ -1607,7 +1681,11 @@ fn rounds<S: Store>(
             .clone_into(&mut remote_vault);
         synced.sent += outgoing.len();
         let changes = answer["changes"].as_array().cloned().unwrap_or_default();
-        synced.received += apply(vault, &changes, via)?;
+        let peer = Sender {
+            vault_id: &remote_vault,
+            seen: seen_of(&answer["seen"]),
+        };
+        synced.received += apply(vault, &changes, via, &peer)?;
         theirs = Some(seen_of(&answer["seen"]));
         let in_more = answer["more"] == json!(true);
         if !in_more && !out_more && outgoing.is_empty() {

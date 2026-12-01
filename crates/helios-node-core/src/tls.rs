@@ -265,7 +265,14 @@ pub struct TlsClient {
 impl TlsClient {
     fn connect(peer: &Peer<'_>, channel: Channel) -> Result<Opened, LinkError> {
         let line = json!({ "channel": channel.name() });
-        dial(peer.reach, peer.pin, &line, link::CONTROL_TIMEOUT, channel)
+        dial_as(
+            peer.reach,
+            peer.pin,
+            &line,
+            link::CONTROL_TIMEOUT,
+            channel,
+            peer.client,
+        )
     }
 }
 
@@ -627,7 +634,8 @@ fn connection<S: Store + Send + 'static>(
                     .is_ok()
                 {
                     // The pump owns the stream until the link ends.
-                    bus.answer(Box::new(stream));
+                    let caller = peer_fingerprint(&stream.conn);
+                    bus.answer_as(Box::new(stream), caller.as_deref());
                 }
                 return;
             }

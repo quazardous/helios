@@ -343,6 +343,7 @@ fn the_tls_control_channel_answers_hello_only() {
         id: "probe",
         reach: &reach,
         pin: Some(nas.tls.fingerprint()),
+        client: None,
     };
     let driver = link::registry().driver(&reach).unwrap();
     let opened = driver.open(&peer, link::Channel::Control).unwrap();

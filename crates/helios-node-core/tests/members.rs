@@ -9,7 +9,8 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU32, Ordering};
 
-use helios_node_core::{enrol, members, nodes, objects, shared, tls};
+use helios_inspect::reach::Reach;
+use helios_node_core::{enrol, link, members, nodes, objects, shared, tls};
 use helios_vault::{MemoryStore, Vault};
 use serde_json::{Value, json};
 
@@ -17,7 +18,7 @@ use serde_json::{Value, json};
 struct Node {
     dir: PathBuf,
     vault: Arc<Vault<MemoryStore>>,
-    _tls: tls::Server,
+    tls: tls::Server,
 }
 
 impl Node {
@@ -44,12 +45,33 @@ impl Node {
         Node {
             dir,
             vault,
-            _tls: server,
+            tls: server,
         }
     }
 
     fn run(&self, id: &str, params: Value) -> Result<Value, String> {
         nodes::run(&self.vault, id, &params)
+    }
+
+    /// Sends one object request to this node over TLS, presenting the
+    /// certificate of `as_node`: its answer line.
+    fn object_request(&self, as_node: &Node, header: &Value) -> Value {
+        let reach = Reach::parse(&format!("tls://{}", self.tls.addr())).unwrap();
+        let cert = tls::certificate(&as_node.vault).unwrap();
+        let opened = link::registry()
+            .driver(&reach)
+            .unwrap()
+            .open(
+                &link::Peer {
+                    id: "probe",
+                    reach: &reach,
+                    pin: Some(self.tls.fingerprint()),
+                    client: Some(&cert),
+                },
+                link::Channel::Objects,
+            )
+            .unwrap();
+        link::request(opened.stream, header).unwrap()
     }
 
     fn vault_id(&self) -> String {
@@ -200,4 +222,105 @@ fn a_removed_members_writes_are_refused_wherever_they_come_from() {
     let members = members::all(&two).unwrap();
     let three_doc = &members.iter().find(|(k, _)| *k == three_id).unwrap().1;
     assert!(members::is_removal(three_doc), "{three_doc}");
+}
+
+/// Three members over TLS: A and C enrol the NAS, so the NAS pins both
+/// certificates. Returns them, with A's and C's vault ids.
+fn three_members() -> (Node, Node, Node, String, String) {
+    let (pc_a, nas, pc_c) = (Node::new("a"), Node::new("nas"), Node::new("c"));
+    for pc in [&pc_a, &pc_c] {
+        pc.run(nodes::ADD, json!({ "enrol": nas.enrolment("nas") }))
+            .unwrap();
+    }
+    let (a_id, c_id) = (pc_a.vault_id(), pc_c.vault_id());
+    assert!(members::pinned(&nas.vault, &a_id).is_some());
+    assert!(members::pinned(&nas.vault, &c_id).is_some());
+    (pc_a, nas, pc_c, a_id, c_id)
+}
+
+#[test]
+fn a_member_claiming_another_members_vault_id_is_refused() {
+    let (_pc_a, nas, pc_c, a_id, _c_id) = three_members();
+    let library = shared::library_id(&nas.vault).unwrap();
+    // C, on its own certificate, says it is A: refused, with the NAS's
+    // pairing token as without it.
+    let token = nas.run(nodes::PAIRING, json!({})).unwrap()["token"].clone();
+    for token in [json!(""), token] {
+        let answer = nas.object_request(
+            &pc_c,
+            &json!({ "op": shared::EXCHANGE, "library_id": library, "from": a_id,
+                     "token": token, "seen": {}, "changes": [] }),
+        );
+        assert_eq!(answer["ok"], false, "{answer}");
+        assert_eq!(answer["code"], "identity", "{answer}");
+    }
+    // A link presenting no certificate cannot claim a member either.
+    let reach = Reach::parse(&format!("tls://{}", nas.tls.addr())).unwrap();
+    let opened = link::registry()
+        .driver(&reach)
+        .unwrap()
+        .open(
+            &link::Peer {
+                id: "probe-anonymous",
+                reach: &reach,
+                pin: Some(nas.tls.fingerprint()),
+                client: None,
+            },
+            link::Channel::Objects,
+        )
+        .unwrap();
+    let answer = link::request(
+        opened.stream,
+        &json!({ "op": shared::EXCHANGE, "library_id": library, "from": a_id,
+                 "token": nas.run(nodes::PAIRING, json!({})).unwrap()["token"],
+                 "seen": {}, "changes": [] }),
+    )
+    .unwrap();
+    assert_eq!(answer["code"], "identity", "{answer}");
+}
+
+#[test]
+fn writes_a_member_names_as_another_members_are_refused() {
+    let (_pc_a, nas, pc_c, a_id, c_id) = three_members();
+    let library = shared::library_id(&nas.vault).unwrap();
+    let forged = |key: &str, writer: &str, seq: u64| {
+        json!({ "kind": shared::MEMBER, "key": key, "writer": writer, "seq": seq,
+                "at": 1_000,
+                "value": { "name": key, "fingerprint": "f".repeat(64),
+                           "addresses": [], "added_by": writer } })
+    };
+    // C, as itself, sends writes it names as A's, beyond what its own
+    // vector says it holds of A, and a write of a node of no membership.
+    let answer = nas.object_request(
+        &pc_c,
+        &json!({ "op": shared::EXCHANGE, "library_id": library, "from": c_id,
+                 "token": "", "seen": { c_id.clone(): 1, "stranger": 5 },
+                 "changes": [forged("forged-by-a", &a_id, 7),
+                             forged("forged-by-stranger", "stranger", 5)] }),
+    );
+    assert_eq!(answer["ok"], true, "{answer}");
+    let held: Vec<String> = members::all(&nas.vault)
+        .unwrap()
+        .into_iter()
+        .map(|(id, _)| id)
+        .collect();
+    assert!(!held.contains(&"forged-by-a".to_string()), "{held:?}");
+    assert!(
+        !held.contains(&"forged-by-stranger".to_string()),
+        "{held:?}"
+    );
+    // C's own write, in its own name, is taken.
+    let answer = nas.object_request(
+        &pc_c,
+        &json!({ "op": shared::EXCHANGE, "library_id": library, "from": c_id,
+                 "token": "", "seen": { c_id.clone(): 1_000 },
+                 "changes": [forged("written-by-c", &c_id, 1_000)] }),
+    );
+    assert_eq!(answer["ok"], true, "{answer}");
+    assert!(
+        members::all(&nas.vault)
+            .unwrap()
+            .iter()
+            .any(|(id, _)| id == "written-by-c")
+    );
 }

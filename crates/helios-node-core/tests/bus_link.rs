@@ -22,7 +22,7 @@
 //!   merged, and the file it is on crosses only under a grant.
 #![cfg(unix)]
 
-use std::io::{BufRead, BufReader, Write};
+use std::io::{BufRead, BufReader, Read, Write};
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -681,4 +681,124 @@ fn a_nas_job_shows_on_the_pc_with_its_origin_its_progress_merged_its_file_under_
     );
     assert!(pc.wait_for(jobs::LOG, &from_nas));
     drop(link);
+}
+
+/// Two members of the library that learned each other through it (no
+/// pairing token either way) link their buses on their certificates
+/// alone, and a crossable fact crosses (`helios_node_core::members`).
+#[test]
+fn two_learned_members_link_their_buses_on_their_certificates() {
+    let (pc, laptop) = (Node::new("pc"), Node::new("laptop"));
+    let library = helios_node_core::shared::library_id(&pc.vault).unwrap();
+    helios_node_core::shared::join(&laptop.vault, &library).unwrap();
+    // Each learns the other as a member, as the library exchange brings
+    // it: its certificate pinned, its TLS address, no token.
+    for (here, there) in [(&pc, &laptop), (&laptop, &pc)] {
+        helios_node_core::members::record(
+            &here.vault,
+            &there.vault_id(),
+            "other",
+            &tls::certificate(&there.vault).unwrap().fingerprint,
+            &[there.reach(true)],
+            &there.vault_id(),
+        )
+        .unwrap();
+        helios_node_core::members::settle(&here.vault).unwrap();
+        let (id, doc) = here
+            .vault
+            .known_nodes()
+            .unwrap()
+            .into_iter()
+            .find(|(_, d)| d["vault_id"] == there.vault_id().as_str())
+            .expect("learned");
+        assert_eq!(doc["member"], true);
+        assert!(here.vault.node_secret(&id).unwrap().is_none(), "no token");
+    }
+
+    let _pc_links = pc.links();
+    let _laptop_links = laptop.links();
+    assert!(
+        until(SOON, || pc.connected().0 + pc.connected().1 > 0),
+        "the learned members link: {}",
+        pc.service.mesh().status()
+    );
+    laptop.facts.publish("laptop", None, &Crossing { n: 1 });
+    let from_laptop = format!("node:{}", laptop.vault_id());
+    assert!(
+        pc.wait_for(Crossing::KIND, &from_laptop),
+        "{:?}",
+        pc.sources(Crossing::KIND)
+    );
+}
+
+/// A node presenting a member's certificate links under that member's
+/// vault id only: claiming another one is refused (`identity`).
+#[test]
+fn a_member_claiming_another_vault_id_on_the_bus_is_refused() {
+    let (pc, laptop, other) = (Node::new("pc"), Node::new("laptop"), Node::new("other"));
+    for there in [&laptop, &other] {
+        helios_node_core::members::record(
+            &pc.vault,
+            &there.vault_id(),
+            "member",
+            &tls::certificate(&there.vault).unwrap().fingerprint,
+            &[there.reach(true)],
+            &pc.vault_id(),
+        )
+        .unwrap();
+    }
+    helios_node_core::members::settle(&pc.vault).unwrap();
+    // The laptop dials the PC with its own certificate, and says it is
+    // the other member.
+    let reach = helios_inspect::reach::Reach::parse(&pc.reach(true)).unwrap();
+    let cert = tls::certificate(&laptop.vault).unwrap();
+    let pin = tls::certificate(&pc.vault).unwrap().fingerprint;
+    let mut stream = link::registry()
+        .driver(&reach)
+        .unwrap()
+        .open(
+            &link::Peer {
+                id: "probe",
+                reach: &reach,
+                pin: Some(&pin),
+                client: Some(&cert),
+            },
+            link::Channel::Bus,
+        )
+        .unwrap()
+        .stream;
+    let line = |stream: &mut Box<dyn link::Duplex>, v: Value| {
+        let mut bytes = serde_json::to_vec(&v).unwrap();
+        bytes.push(b'\n');
+        stream.write_all(&bytes).unwrap();
+        stream.flush().unwrap();
+    };
+    // The bus channel's reads time out often: a byte at a time, through
+    // the timeouts, until the line ends.
+    let read = |stream: &mut Box<dyn link::Duplex>| {
+        let (mut text, mut byte) = (Vec::new(), [0u8; 1]);
+        let end = Instant::now() + SOON;
+        while Instant::now() < end {
+            match stream.read(&mut byte) {
+                Ok(1) if byte[0] == b'\n' => break,
+                Ok(1) => text.push(byte[0]),
+                Ok(_) => break,
+                Err(e)
+                    if matches!(
+                        e.kind(),
+                        std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut
+                    ) => {}
+                Err(e) => panic!("{e}"),
+            }
+        }
+        serde_json::from_slice::<Value>(&text).unwrap()
+    };
+    line(&mut stream, json!({ "token": "" }));
+    assert_eq!(read(&mut stream)["vault_id"], pc.vault_id().as_str());
+    line(
+        &mut stream,
+        json!({ "from": other.vault_id(), "from_token": "" }),
+    );
+    let answer = read(&mut stream);
+    assert_eq!(answer["refused"], "identity", "{answer}");
 }

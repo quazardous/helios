@@ -368,6 +368,7 @@ fn add<S: Store>(
         id: &id,
         reach: &reach,
         pin: fingerprint,
+        client: None,
     };
     let (hello, presented) = match hello(&peer, token) {
         Ok(found) => found,
@@ -452,6 +453,7 @@ fn ping<S: Store>(vault: &Vault<S>, id: &str) -> Result<Value, String> {
                 id,
                 reach: &reach,
                 pin: pin.as_deref(),
+                client: None,
             },
             &token,
             client.as_ref(),
@@ -598,6 +600,7 @@ pub fn say_goodbye<S: Store>(vault: &Vault<S>, within: Duration) -> usize {
                     id: &id,
                     reach: &reach,
                     pin: pin.as_deref(),
+                    client: None,
                 };
                 let said = goodbye(&peer, &token, &vault_id);
                 link::registry().close(&id);
@@ -687,8 +690,10 @@ pub(crate) struct PeerLink {
     id: String,
     reach: Reach,
     pub(crate) pin: Option<String>,
-    /// This node's certificate, presented in place of a pairing token to
-    /// a member learned through the library (`crate::members`).
+    /// This node's certificate, presented over TLS: the remote binds the
+    /// vault id this node claims to it (`crate::members::bind`), and a
+    /// member learned through the library takes it in place of a pairing
+    /// token.
     client: Option<crate::tls::NodeCertificate>,
 }
 
@@ -698,27 +703,8 @@ impl objects::Link for PeerLink {
             id: &self.id,
             reach: &self.reach,
             pin: self.pin.as_deref(),
+            client: self.client.as_ref(),
         };
-        if let (Some(client), Some(pin)) = (&self.client, &self.pin) {
-            let line = json!({ "channel": Channel::Objects.name() });
-            return crate::tls::dial_as(
-                &self.reach,
-                Some(pin),
-                &line,
-                link::CONTROL_TIMEOUT,
-                Channel::Objects,
-                Some(client),
-            )
-            .map(|opened| opened.stream)
-            .map_err(|e| objects::Refused {
-                code: if e.state == LinkState::Refused {
-                    "refused".into()
-                } else {
-                    "offline".into()
-                },
-                message: e.reason,
-            });
-        }
         link::registry()
             .driver(&self.reach)
             .and_then(|driver| driver.open(&peer, Channel::Objects))
@@ -741,14 +727,19 @@ fn remote_of<S: Store>(vault: &Vault<S>, remote: &str) -> Result<(PeerLink, Stri
         .ok_or_else(|| format!("no known node `{remote}`"))?;
     let (reach, pin) = reach_of(&doc)?;
     let pin = pin.map_err(|f| format!("{remote}: {}", f.reason()))?;
-    let (token, client) = match vault.node_secret(remote)? {
-        Some(token) => (token, None),
+    let token = match vault.node_secret(remote)? {
+        Some(token) => token,
         // A member learned through the library: no token, this node's
         // certificate instead, checked against the membership there.
-        None if is_learned_member(&doc) && pin.is_some() => {
-            (String::new(), Some(crate::tls::certificate(vault)?))
-        }
+        None if is_learned_member(&doc) && pin.is_some() => String::new(),
         None => return Err(format!("node `{remote}` was never paired")),
+    };
+    // Over TLS this node always presents its certificate, so the remote
+    // can bind the vault id it claims (`crate::members::bind`).
+    let client = if matches!(reach, Reach::Tls { .. }) {
+        Some(crate::tls::certificate(vault)?)
+    } else {
+        None
     };
     Ok((
         PeerLink {
@@ -1094,19 +1085,13 @@ fn hello_as(
     token: &str,
     client: Option<&crate::tls::NodeCertificate>,
 ) -> Result<(Value, Option<String>), Failed> {
-    let opened = match client {
-        Some(client) => crate::tls::dial_as(
-            peer.reach,
-            peer.pin,
-            &json!({ "channel": Channel::Control.name() }),
-            link::CONTROL_TIMEOUT,
-            Channel::Control,
-            Some(client),
-        )?,
-        None => link::registry()
-            .driver(peer.reach)
-            .and_then(|driver| driver.open(peer, Channel::Control))?,
+    let peer = Peer {
+        client: client.or(peer.client),
+        ..*peer
     };
+    let opened = link::registry()
+        .driver(peer.reach)
+        .and_then(|driver| driver.open(&peer, Channel::Control))?;
     let request = json!({
         "jsonrpc": "2.0", "id": 1, "method": HELLO,
         "params": { "token": token, "_meta": { "origin": "remote:node" } },
