@@ -274,12 +274,13 @@ pub(crate) fn descriptor(d: &Descriptor) -> pop::Descriptor {
     out.choices.clone_from(&d.choices);
     out.count = d.count;
     out.capacity = d.capacity;
-    out.path = d.path.as_ref().map(|p| pop::PathHint {
-        kind: match p.kind {
+    out.path = d.path.as_ref().map(|p| {
+        let kind = match p.kind {
             PathKind::Dir => pop::PathKind::Dir,
             PathKind::File => pop::PathKind::File,
-        },
-        extensions: p.extensions.clone(),
+        };
+        let exts: Vec<&str> = p.extensions.iter().map(String::as_str).collect();
+        pop::PathHint::new(kind, &exts)
     });
     out
 }
