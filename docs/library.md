@@ -154,7 +154,11 @@ library…** opens it from its new place (a folder holding `library.db`),
 remembered from then on. **Create a new library…** says the new library
 starts empty, then makes it. A root that is neither remembered nor
 recorded (a new `--library-root` folder, missing or empty) is made into a
-new library, as before. After Locate or Create, Helios starts again on
+new library, as before. A `--library-root` or `HELIOS_LIBRARY_ROOT`
+folder that holds other files and no library gets none made inside it
+(as the node refuses it): "Where is your library?" opens on that folder,
+saying it holds other files, so the person picks an empty folder or an
+existing library. After Locate or Create, Helios starts again on
 the root remembered, without the `--library-root` or
 `HELIOS_LIBRARY_ROOT` it was launched with.
 

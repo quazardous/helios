@@ -264,7 +264,12 @@ pub fn unreachable_wizard(t: &dyn Fn(Message) -> String) -> Wizard {
 
 /// Why a folder of other files gets no new library.
 pub fn foreign_reason() -> Message {
-    Message::new("gui-library-where-foreign", crate::platform::FOREIGN_FOLDER)
+    // The words of `platform::FOREIGN_FOLDER`, written out for the
+    // catalogue's extractor.
+    Message::new(
+        "gui-library-where-foreign",
+        "This folder holds other files, not a Helios library: choose an empty folder or an existing library.",
+    )
 }
 
 /// The plain reason a root cannot be reached.

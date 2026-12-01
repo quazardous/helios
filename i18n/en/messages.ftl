@@ -2009,6 +2009,8 @@ gui-library-where-choose = Choose the library's folder
 
 gui-library-where-folder = Folder
 
+gui-library-where-foreign = This folder holds other files, not a Helios library: choose an empty folder or an existing library.
+
 gui-library-where-mode = Library
 
 gui-library-where-new = Create a new library

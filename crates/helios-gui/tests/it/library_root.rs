@@ -488,7 +488,8 @@ fn an_explicit_folder_of_other_files_gets_where_is_your_library() {
     let s = page(&mut h).unwrap();
     assert_eq!(s["values"]["path"], photos.display().to_string(), "{s}");
     until(&mut h, "the reason under the folder", |h| {
-        h.query_by_label_contains("This folder holds other files, not a Helios library")
+        h.query_all_by_label_contains("This folder holds other files, not a Helios library")
+            .next()
             .is_some()
     });
     run(
