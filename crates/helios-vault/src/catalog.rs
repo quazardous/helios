@@ -176,6 +176,8 @@ impl<S: Store> Vault<S> {
                     continue;
                 }
                 store.set_field(&image, &field, new.as_ref())?;
+                // Stamped now for the library exchange, not when published.
+                crate::shared::record_edit(store, &image, &field)?;
                 let entry = AuditEntry {
                     seq: 0,
                     at: now,

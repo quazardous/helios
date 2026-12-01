@@ -75,8 +75,8 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use helios_core::ContentHash;
 use helios_vault::collections::COLLECTIONS;
 use helios_vault::shared::{
-    CONFLICTS, DOCS, FIELDS, JOURNAL, SETS, STATE, STATE_KEY, SharedTx, Stamp, THUMBS, VFOLDER_IDS,
-    VFOLDER_KEYS, concurrent, raise, set, unseen,
+    CONFLICTS, DOCS, EDITS, FIELDS, Hlc, JOURNAL, SETS, STATE, STATE_KEY, Seen, SharedTx, Stamp,
+    THUMBS, VFOLDER_IDS, VFOLDER_KEYS, concurrent, raise, set, unseen,
 };
 use helios_vault::storage::{
     NODE_PLACEMENT, STRATEGIES, STRATEGY_FORMAT, VERIFIED, VOLUME_FORMAT, VOLUMES, VolumeId,
@@ -227,6 +227,24 @@ use helios_vault::shared::seen_of;
 
 fn doc_key(kind: &str, key: &str) -> String {
     format!("{kind}\t{key}")
+}
+
+/// A write of this node's: the document `kind`/`key` holding `value`,
+/// written by `own` at its counter `seq` and clock time `at`, on top of
+/// the write `base`.
+fn write_doc(
+    kind: &str,
+    key: &str,
+    value: Value,
+    own: &str,
+    seq: u64,
+    at: Hlc,
+    base: Value,
+) -> Value {
+    json!({
+        "kind": kind, "key": key, "value": value,
+        "writer": own, "seq": seq, "at": at.at, "lc": at.lc, "base": base,
+    })
 }
 
 fn without(mut value: Value, fields: &[&str]) -> Value {
@@ -417,7 +435,6 @@ pub fn publish<S: Store>(vault: &Vault<S>) -> Result<usize, String> {
             let now = current(&library, tx, &own, &published)?;
             let mut state = state_of(tx)?;
             let mut seq = state["seq"].as_u64().unwrap_or(0);
-            let at = now_ms();
             let mut written = 0;
             let mut write = |tx: &mut SharedTx<'_, S>, kind: &str, key: &str, value: Value| {
                 seq += 1;
@@ -427,10 +444,8 @@ pub fn publish<S: Store>(vault: &Vault<S>) -> Result<usize, String> {
                 let base = held
                     .and_then(Stamp::of)
                     .map_or(Value::Null, |s| s.as_base());
-                let mut body = json!({
-                    "kind": kind, "key": key, "value": value,
-                    "writer": own, "seq": seq, "at": at, "base": base,
-                });
+                let at = tx.tick_clock()?;
+                let mut body = write_doc(kind, key, value.clone(), &own, seq, at, base);
                 if kind == ALBUM {
                     body["members"] = album_members(held, &value, &own, seq);
                 }
@@ -523,9 +538,14 @@ fn publish_fields<S: Store>(vault: &Vault<S>, own: &str) -> Result<usize, String
                 return Ok(0);
             }
             let mut seq = state["seq"].as_u64().unwrap_or(0);
-            let at = now_ms();
             let mut written = 0;
             for (image, field) in &keys {
+                // The clock time of the edit, kept when it was made.
+                let edit_key = format!("{}\t{field}", image.hex());
+                let edited = tx.document(EDITS, &edit_key)?.map(|d| Hlc::of(&d));
+                if edited.is_some() {
+                    tx.set(EDITS, &edit_key, None)?;
+                }
                 if !tx.knows(image)? {
                     continue;
                 }
@@ -552,13 +572,14 @@ fn publish_fields<S: Store>(vault: &Vault<S>, own: &str) -> Result<usize, String
                     .map_or(Value::Null, |s| s.as_base());
                 seq += 1;
                 written += 1;
+                let at = match edited {
+                    Some(at) => at,
+                    None => tx.tick_clock()?,
+                };
                 tx.set(
                     DOCS,
                     &doc,
-                    Some(&json!({
-                        "kind": FIELD, "key": key, "value": value,
-                        "writer": own, "seq": seq, "at": at, "base": base,
-                    })),
+                    Some(&write_doc(FIELD, &key, value, own, seq, at, base)),
                 )?;
             }
             state["seq"] = json!(seq);
@@ -578,21 +599,28 @@ fn publish_fields<S: Store>(vault: &Vault<S>, own: &str) -> Result<usize, String
 struct FolderKeys {
     ids: BTreeMap<String, FolderId>,
     keys: BTreeMap<FolderId, String>,
+    /// The keys of folders deleted here, their deletion not published yet
+    /// (`helios_vault::shared::retire_folder_key`): named by no folder.
+    retired: BTreeSet<String>,
 }
 
 impl FolderKeys {
     fn read<S: Store>(tx: &SharedTx<'_, S>) -> Result<Self, String> {
-        let ids = tx
-            .documents(VFOLDER_IDS)?
-            .into_iter()
-            .filter_map(|(k, d)| Some((k, d["local"].as_u64()?)))
-            .collect();
+        let mut ids = BTreeMap::new();
+        let mut retired = BTreeSet::new();
+        for (k, d) in tx.documents(VFOLDER_IDS)? {
+            if d["retired"] == json!(true) {
+                retired.insert(k);
+            } else if let Some(id) = d["local"].as_u64() {
+                ids.insert(k, id);
+            }
+        }
         let keys = tx
             .documents(VFOLDER_KEYS)?
             .into_iter()
             .filter_map(|(id, d)| Some((id.parse().ok()?, d["key"].as_str()?.to_string())))
             .collect();
-        Ok(Self { ids, keys })
+        Ok(Self { ids, keys, retired })
     }
 
     /// The local folder a global key names, the root included.
@@ -617,6 +645,7 @@ impl FolderKeys {
         key: &str,
         id: FolderId,
     ) -> Result<(), String> {
+        self.retired.remove(key);
         self.ids.insert(key.to_string(), id);
         tx.set(VFOLDER_IDS, key, Some(&json!({ "local": id })))?;
         if let std::collections::btree_map::Entry::Vacant(entry) = self.keys.entry(id) {
@@ -698,9 +727,11 @@ fn publish_vfolders<S: Store>(vault: &Vault<S>, own: &str) -> Result<usize, Stri
         let mut keys = FolderKeys::read(tx)?;
         let exists = |id: FolderId| tree.folders.contains_key(&id);
         let mut writes: Vec<(&str, String, Value)> = Vec::new();
-        // Gone here: published deleted.
+        // Gone here: published deleted. A retired key is a folder deleted
+        // here, whatever folder holds its old local id now.
         for (k, d) in &folders {
-            if !d["value"].is_null() && keys.local(k).is_some_and(|id| !exists(id)) {
+            let gone = keys.retired.contains(k) || keys.local(k).is_some_and(|id| !exists(id));
+            if !d["value"].is_null() && gone {
                 writes.push((VFOLDER, k.clone(), Value::Null));
             }
         }
@@ -708,21 +739,31 @@ fn publish_vfolders<S: Store>(vault: &Vault<S>, own: &str) -> Result<usize, Stri
             let Some((folder, photo)) = k.split_once('\t') else {
                 continue;
             };
-            let (Some(id), Ok(photo)) = (keys.local(folder), ImageId::from_hex(photo)) else {
+            let Ok(photo) = ImageId::from_hex(photo) else {
                 continue;
             };
-            let gone = !exists(id) || (!links.contains(&(id, photo)) && tx.knows(&photo)?);
+            let gone = if keys.retired.contains(folder) {
+                true
+            } else if let Some(id) = keys.local(folder) {
+                !exists(id) || (!links.contains(&(id, photo)) && tx.knows(&photo)?)
+            } else {
+                continue;
+            };
             if !d["value"].is_null() && gone {
                 writes.push((VLINK, k.clone(), Value::Null));
             }
         }
         keys.drop_gone(tx, exists)?;
-        // A folder never published gets its key.
+        for k in std::mem::take(&mut keys.retired) {
+            tx.set(VFOLDER_IDS, &k, None)?;
+        }
+        // A folder never published gets its key: one no document has
+        // held, so a folder never takes a deleted one's.
         for &id in tree.folders.keys().filter(|id| **id != ROOT) {
             if keys.key(id).is_none() {
                 let mut key = format!("{own}:{id}");
                 let mut n = 1;
-                while keys.ids.contains_key(&key) {
+                while keys.ids.contains_key(&key) || folders.contains_key(&key) {
                     key = format!("{own}:{id}.{n}");
                     n += 1;
                 }
@@ -751,7 +792,6 @@ fn publish_vfolders<S: Store>(vault: &Vault<S>, own: &str) -> Result<usize, Stri
         }
         let mut state = state_of(tx)?;
         let mut seq = state["seq"].as_u64().unwrap_or(0);
-        let at = now_ms();
         for (kind, key, value) in &writes {
             seq += 1;
             let held = if *kind == VFOLDER {
@@ -762,13 +802,11 @@ fn publish_vfolders<S: Store>(vault: &Vault<S>, own: &str) -> Result<usize, Stri
             let base = held
                 .and_then(Stamp::of)
                 .map_or(Value::Null, |s| s.as_base());
+            let at = tx.tick_clock()?;
             tx.set(
                 DOCS,
                 &doc_key(kind, key),
-                Some(&json!({
-                    "kind": kind, "key": key, "value": value,
-                    "writer": own, "seq": seq, "at": at, "base": base,
-                })),
+                Some(&write_doc(kind, key, value.clone(), own, seq, at, base)),
             )?;
         }
         state["seq"] = json!(seq);
@@ -1051,6 +1089,7 @@ fn apply<S: Store>(
     let mut after = Vec::new();
     let won = vault.shared_transaction(|tx| {
         let mut state = state_of(tx)?;
+        let retired = retired_of(&state);
         let mut won = 0;
         let members = current_members(tx, changes)?;
         for change in changes {
@@ -1062,6 +1101,12 @@ fn apply<S: Store>(
             ) else {
                 continue;
             };
+            // A member taken out of the library writes no more; a write
+            // seen already is merged or superseded here, and its document
+            // may have been collected since: never applied twice.
+            if retired.contains(writer) || !unseen(&seen_of(&state["seen"]), writer, seq) {
+                continue;
+            }
             if writer == own {
                 raise(&mut state["seen"], writer, seq);
                 continue;
@@ -1087,7 +1132,13 @@ fn apply<S: Store>(
             }
             let at = change["at"].as_u64().unwrap_or(0);
             let doc = doc_key(kind, key);
-            let incoming = Stamp { at, writer, seq };
+            let incoming = Stamp {
+                at,
+                lc: change["lc"].as_u64().unwrap_or(0),
+                writer,
+                seq,
+            };
+            tx.observe_clock(incoming.hlc())?;
             let old = tx.document(DOCS, &doc)?;
             // A removal from the library is final: no later write names
             // the member again.
@@ -1127,12 +1178,16 @@ fn apply<S: Store>(
                     let mine = state["seq"].as_u64().unwrap_or(0) + 1;
                     state["seq"] = json!(mine);
                     raise(&mut state["seen"], &own, mine);
-                    let held_at = held.map_or(0, |h| h.at);
-                    stored = json!({
-                        "kind": kind, "key": key, "value": value,
-                        "writer": own, "seq": mine, "at": at.max(held_at),
-                        "base": held.map_or(Value::Null, |h| h.as_base()),
-                    });
+                    let time = held.map_or(incoming.hlc(), |h| h.hlc().max(incoming.hlc()));
+                    stored = write_doc(
+                        kind,
+                        key,
+                        value,
+                        &own,
+                        mine,
+                        time,
+                        held.map_or(Value::Null, |h| h.as_base()),
+                    );
                     if !members.is_null() {
                         stored["members"] = members;
                     }
@@ -1277,7 +1332,8 @@ fn conflict<S: Store>(
     };
     let side = |d: &Value| {
         json!({
-            "writer": d["writer"], "seq": d["seq"], "at": d["at"], "value": d["value"],
+            "writer": d["writer"], "seq": d["seq"], "at": d["at"], "lc": d["lc"],
+            "value": d["value"],
         })
     };
     tx.set(
@@ -1545,25 +1601,218 @@ pub(crate) fn answer<S: Store>(
             format!("node {from} was removed from this library"),
         ));
     }
+    if retired_of(&state(vault).map_err(vaulted)?).contains(from) {
+        return Err(refused(
+            "member",
+            format!("vault {from} was taken out of library {own}"),
+        ));
+    }
     exchanged(vault).map_err(vaulted)?;
+    // The edits made here before the caller's changes come are stamped
+    // first: their clock time is not moved past what comes.
+    publish(vault).map_err(vaulted)?;
     let changes = header["changes"].as_array().cloned().unwrap_or_default();
-    let via = format!("vault {}", header["from"].as_str().unwrap_or("?"));
+    let via = format!("vault {}", if from.is_empty() { "?" } else { from });
     let peer = Sender {
         vault_id: from,
         seen: seen_of(&header["seen"]),
     };
     apply(vault, &changes, &via, &peer).map_err(vaulted)?;
     publish(vault).map_err(vaulted)?;
+    acknowledged(vault, from, &header["seen"], &header["acks"]).map_err(vaulted)?;
     let (changes, more) = changes_since(vault, &seen_of(&header["seen"])).map_err(vaulted)?;
     let state = state(vault).map_err(vaulted)?;
-    Ok(json!({
+    let answer = json!({
         "ok": true,
         "library_id": own,
         "vault_id": own_vault(vault).map_err(vaulted)?,
         "seen": state["seen"],
+        "acks": acks_of(&state),
         "changes": changes,
         "more": more,
-    }))
+    });
+    collect(vault).map_err(vaulted)?;
+    Ok(answer)
+}
+
+/// The members taken out of the library ([`retire_member`]).
+fn retired_of(state: &Value) -> BTreeSet<String> {
+    state["retired"]
+        .as_object()
+        .map(|o| o.keys().cloned().collect())
+        .unwrap_or_default()
+}
+
+/// What each other member has acknowledged, as this node knows it: its
+/// version vector, by vault id (`acks` in `shared/state`). This node's
+/// own is its `seen`, sent beside.
+fn acks_of(state: &Value) -> Value {
+    if state["acks"].is_object() {
+        state["acks"].clone()
+    } else {
+        json!({})
+    }
+}
+
+/// Keeps what an exchange taught of the members' vectors: the other
+/// side's `seen` as its acknowledgement, and the vectors it knows of the
+/// others. Vectors only rise: each is merged by the greater counter.
+fn acknowledged<S: Store>(
+    vault: &Vault<S>,
+    other: &str,
+    seen: &Value,
+    acks: &Value,
+) -> Result<(), String> {
+    let own = own_vault(vault)?;
+    vault.shared_transaction(|tx| {
+        let mut state = state_of(tx)?;
+        if !state["acks"].is_object() {
+            state["acks"] = json!({});
+        }
+        let retired = retired_of(&state);
+        let mut learn = |member: &str, vector: &Value| {
+            if member.is_empty() || member == own || retired.contains(member) {
+                return;
+            }
+            for (writer, seq) in seen_of(vector) {
+                raise(&mut state["acks"][member], &writer, seq);
+            }
+        };
+        learn(other, seen);
+        for (member, vector) in acks.as_object().into_iter().flatten() {
+            learn(member, vector);
+        }
+        tx.set(STATE, STATE_KEY, Some(&state))
+    })
+}
+
+/// The members of this library whose acknowledgement a tombstone waits
+/// for: this node, every writer it has seen and every node whose vector
+/// it has heard of, but the members taken out ([`retire_member`]).
+///
+/// This is the one place the member list is read: the library
+/// membership (who joined, who left) replaces it once it exists, and
+/// until then a member no node has heard of yet is not waited for.
+fn members(state: &Value, own: &str) -> BTreeSet<String> {
+    let retired = retired_of(state);
+    let mut all: BTreeSet<String> = [own.to_string()].into();
+    for list in [&state["seen"], &state["acks"]] {
+        all.extend(
+            list.as_object()
+                .into_iter()
+                .flatten()
+                .map(|(k, _)| k.clone()),
+        );
+    }
+    all.retain(|m| !retired.contains(m));
+    all
+}
+
+/// Whether every member has acknowledged the write `(writer, seq)`.
+fn acked_by_all(
+    acks: &BTreeMap<String, Seen>,
+    members: &BTreeSet<String>,
+    stamp: &Stamp<'_>,
+) -> bool {
+    members.iter().all(|m| {
+        acks.get(m)
+            .is_some_and(|v| !unseen(v, stamp.writer, stamp.seq))
+    })
+}
+
+/// Whether a held document is a tombstone: a deletion (no value), or a
+/// set holding removes ([`set::prune`]).
+fn is_tombstone(doc: &Value) -> bool {
+    doc["value"].is_null()
+        || (set::is_set(&doc["value"]) && set::has_tombstones(&doc["value"]))
+        || (set::is_set(&doc["members"]) && set::has_tombstones(&doc["members"]))
+}
+
+/// The tombstones this node holds, by document key.
+///
+/// # Errors
+/// The vault's.
+pub fn tombstones<S: Store>(vault: &Vault<S>) -> Result<Vec<String>, String> {
+    Ok(vault
+        .shared_documents(DOCS)?
+        .into_iter()
+        .filter(|(_, d)| is_tombstone(d))
+        .map(|(k, _)| k)
+        .collect())
+}
+
+/// Collects the tombstones every member has acknowledged: a deleted
+/// document is forgotten, a set drops the adds its removes took. Never
+/// one a member may not have seen: that member could still send the
+/// add back. A write seen already is never applied again ([`apply`]), so
+/// a collected deletion stays one. The number collected.
+///
+/// # Errors
+/// The vault's.
+pub fn collect<S: Store>(vault: &Vault<S>) -> Result<usize, String> {
+    let own = own_vault(vault)?;
+    vault.shared_transaction(|tx| {
+        let state = state_of(tx)?;
+        let members = members(&state, &own);
+        let mut acks: BTreeMap<String, Seen> = state["acks"]
+            .as_object()
+            .into_iter()
+            .flatten()
+            .map(|(m, v)| (m.clone(), seen_of(v)))
+            .collect();
+        acks.insert(own.clone(), seen_of(&state["seen"]));
+        let mut collected = 0;
+        for (key, doc) in tx.documents(DOCS)? {
+            if !is_tombstone(&doc) {
+                continue;
+            }
+            let Some(stamp) = Stamp::of(&doc) else {
+                continue;
+            };
+            if !acked_by_all(&acks, &members, &stamp) {
+                continue;
+            }
+            if doc["value"].is_null() {
+                tx.set(DOCS, &key, None)?;
+            } else {
+                let mut pruned = doc.clone();
+                for part in ["value", "members"] {
+                    if set::is_set(&doc[part]) {
+                        pruned[part] = set::prune(&doc[part]);
+                    }
+                }
+                tx.set(DOCS, &key, Some(&pruned))?;
+            }
+            collected += 1;
+        }
+        Ok(collected)
+    })
+}
+
+/// Takes the member `vault_id` out of this node's library: its writes
+/// are refused from now on, an exchange with it too, and the tombstones
+/// no longer wait for its acknowledgement. The hook the library
+/// membership calls when a member leaves.
+///
+/// # Errors
+/// This node's own id, or the vault's.
+pub fn retire_member<S: Store>(vault: &Vault<S>, vault_id: &str) -> Result<(), String> {
+    let own = own_vault(vault)?;
+    if vault_id.is_empty() || vault_id == own {
+        return Err("a node does not take itself out of its library".into());
+    }
+    vault.shared_transaction(|tx| {
+        let mut state = state_of(tx)?;
+        if !state["retired"].is_object() {
+            state["retired"] = json!({});
+        }
+        let seen = state["seen"][vault_id].as_u64().unwrap_or(0);
+        state["retired"][vault_id] = json!({ "seen": seen });
+        if let Some(acks) = state["acks"].as_object_mut() {
+            acks.remove(vault_id);
+        }
+        tx.set(STATE, STATE_KEY, Some(&state))
+    })
 }
 
 /// What one sync with a node did.
@@ -1663,9 +1912,10 @@ fn rounds<S: Store>(
             Some(seen) => changes_since(vault, seen)?,
             None => (Vec::new(), true),
         };
+        let held = state(vault)?;
         let header = json!({
             "op": EXCHANGE, "library_id": library, "from": own,
-            "seen": state(vault)?["seen"], "changes": outgoing,
+            "seen": held["seen"], "acks": acks_of(&held), "changes": outgoing,
         });
         let answer = send(&header)?;
         if answer["library_id"] != json!(library) {
@@ -1674,11 +1924,14 @@ fn rounds<S: Store>(
                 answer["library_id"].as_str().unwrap_or("?")
             ));
         }
-        exchanged(vault)?;
         answer["vault_id"]
             .as_str()
             .unwrap_or_default()
             .clone_into(&mut remote_vault);
+        if retired_of(&held).contains(&remote_vault) {
+            return Err(format!("{name} was taken out of the library"));
+        }
+        exchanged(vault)?;
         synced.sent += outgoing.len();
         let changes = answer["changes"].as_array().cloned().unwrap_or_default();
         let peer = Sender {
@@ -1686,12 +1939,14 @@ fn rounds<S: Store>(
             seen: seen_of(&answer["seen"]),
         };
         synced.received += apply(vault, &changes, via, &peer)?;
+        acknowledged(vault, &remote_vault, &answer["seen"], &answer["acks"])?;
         theirs = Some(seen_of(&answer["seen"]));
         let in_more = answer["more"] == json!(true);
         if !in_more && !out_more && outgoing.is_empty() {
             break;
         }
     }
+    collect(vault)?;
     Ok((synced, remote_vault))
 }
 
@@ -1884,6 +2139,7 @@ pub fn summary<S: Store>(vault: &Vault<S>) -> Result<Value, String> {
         "library_id": state["library_id"],
         "seen": state["seen"],
         "documents": kinds,
+        "tombstones": tombstones(vault)?.len(),
     }))
 }
 

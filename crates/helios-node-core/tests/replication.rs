@@ -14,7 +14,14 @@
 //!   a third converges, and a removal (a link, a folder) propagates;
 //! - keywords and album members are add-wins sets: concurrent adds on two
 //!   nodes both survive, a remove takes only what it saw;
-//! - losing a node loses none of it.
+//! - losing a node loses none of it;
+//! - a folder id the vault hands out again after a delete is a new
+//!   folder, never the deleted one under its old key;
+//! - a write is stamped when it is made (a hybrid logical clock), not
+//!   when its node publishes it;
+//! - a tombstone is kept while a member may not have seen it, collected
+//!   once every member has, and a member taken out of the library writes
+//!   no more.
 
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU32, Ordering};
@@ -22,6 +29,7 @@ use std::time::Duration;
 
 use helios_node_core::{nodes, shared};
 use helios_vault::fields::Command;
+use helios_vault::shared::DOCS;
 use helios_vault::vfolders::{FolderId, ROOT};
 use helios_vault::{ImageId, MemoryStore, Vault};
 use serde_json::{Value, json};
@@ -48,6 +56,13 @@ impl Node {
             shared::join(&vault, library).unwrap();
         }
         Node { dir, vault }
+    }
+
+    fn vault_id(&self) -> String {
+        nodes::run(&self.vault, nodes::PAIRING, &json!({})).unwrap()["vault_id"]
+            .as_str()
+            .unwrap()
+            .to_string()
     }
 
     fn library(&self) -> String {
@@ -418,4 +433,139 @@ fn replication_backs_off_while_quiet_and_waits_while_busy() {
     assert_eq!(pace.wait(40), Duration::from_mins(8), "capped");
     assert!(pace.busy(7.0, 8));
     assert!(!pace.busy(2.0, 8));
+}
+
+#[test]
+fn a_folder_id_reused_after_a_delete_never_takes_the_deleted_folders_key() {
+    let (a, b, c) = three();
+    let ids = a.imports(&[("one.jpg", b"first photo"), ("two.jpg", b"second photo")]);
+    let (trip, _) = a.vault.create_vfolder(ROOT, "Trip").unwrap();
+    mesh(&[&a, &b, &c]);
+    // A deletes Trip and makes Other, which gets Trip's local id back,
+    // with no publish between; apart, B puts a photo in Trip.
+    a.vault.delete_vfolder(trip.id, true).unwrap();
+    let (other, _) = a.vault.create_vfolder(ROOT, "Other").unwrap();
+    assert_eq!(other.id, trip.id, "the vault hands the id out again");
+    b.vault
+        .add_to_vfolder(b.folder("Trip").unwrap(), &ids[1..])
+        .unwrap();
+    mesh(&[&a, &b, &c]);
+    mesh(&[&a, &b, &c]);
+    for node in [&a, &b, &c] {
+        // Other is a new folder: B's photo went to Trip, not to it.
+        assert_eq!(node.folder_photos("Other"), Vec::<ImageId>::new());
+        // Trip, deleted while B filled it, stays with B's photo (an add
+        // wins over a concurrent delete).
+        assert_eq!(
+            node.folder_photos("Trip"),
+            vec![ids[1]],
+            "{:?}",
+            node.top_folders()
+        );
+    }
+}
+
+#[test]
+fn a_write_is_stamped_when_made_not_when_its_node_publishes() {
+    let (a, b, c) = three();
+    let id = a.imports(&[("one.jpg", b"a photo")])[0];
+    mesh(&[&a, &b, &c]);
+    // B rates first and C after; C's node publishes first, B's later.
+    b.vault
+        .apply(&[Command::set(id, "rating", json!(2))], "user", None, 1)
+        .unwrap();
+    std::thread::sleep(Duration::from_millis(5));
+    c.vault
+        .apply(&[Command::set(id, "rating", json!(5))], "user", None, 1)
+        .unwrap();
+    shared::publish(&c.vault).unwrap();
+    std::thread::sleep(Duration::from_millis(5));
+    shared::publish(&b.vault).unwrap();
+    mesh(&[&a, &b, &c]);
+    for node in [&a, &b, &c] {
+        assert_eq!(node.field(id, "rating"), json!(5), "the later edit wins");
+    }
+    // Each stamp carries its clock's counter beside its time.
+    let docs = a.vault.shared_documents(DOCS).unwrap();
+    let rating = docs
+        .iter()
+        .find(|(k, _)| k.ends_with("\trating"))
+        .map(|(_, d)| d)
+        .unwrap();
+    assert!(rating["lc"].is_u64(), "{rating}");
+}
+
+fn holds_tombstone(node: &Node, key_start: &str) -> bool {
+    shared::tombstones(&node.vault)
+        .unwrap()
+        .iter()
+        .any(|k| k.starts_with(key_start))
+}
+
+#[test]
+fn a_tombstone_is_kept_while_a_member_lags_and_collected_once_all_have_seen_it() {
+    let (a, b, c) = three();
+    let ids = a.imports(&[("one.jpg", b"first photo")]);
+    let (trip, _) = a.vault.create_vfolder(ROOT, "Trip").unwrap();
+    a.vault.add_to_vfolder(trip.id, &ids).unwrap();
+    a.mark(&[Command::add(ids[0], "tags", "Sea")]);
+    mesh(&[&a, &b, &c]);
+    // A takes the photo out of Trip and the keyword off; only B hears.
+    a.vault.remove_from_vfolder(trip.id, &ids).unwrap();
+    a.mark(&[Command::remove(ids[0], "tags", "Sea")]);
+    a.sync(&b);
+    b.sync(&a);
+    let link = format!("{}\t", shared::VLINK);
+    let tags = format!("{}\t{}\ttags", shared::FIELD, ids[0].hex());
+    for node in [&a, &b] {
+        assert!(holds_tombstone(node, &link), "C lags: the unlink is kept");
+        assert!(holds_tombstone(node, &tags), "C lags: the remove is kept");
+    }
+    // C catches up through B, and the acknowledgements travel back to A.
+    c.sync(&b);
+    b.sync(&a);
+    mesh(&[&a, &b, &c]);
+    for node in [&a, &b, &c] {
+        assert!(
+            shared::tombstones(&node.vault).unwrap().is_empty(),
+            "{:?}",
+            shared::tombstones(&node.vault)
+        );
+    }
+    // Collected, the removals hold: nothing brings them back.
+    mesh(&[&a, &b, &c]);
+    for node in [&a, &b, &c] {
+        assert_eq!(node.folder_photos("Trip"), Vec::<ImageId>::new());
+        assert_eq!(node.set(ids[0], "tags"), Vec::<String>::new());
+    }
+}
+
+#[test]
+fn a_late_add_from_a_member_taken_out_is_refused_not_resurrected() {
+    let (a, b, c) = three();
+    let ids = a.imports(&[("one.jpg", b"first photo"), ("two.jpg", b"second photo")]);
+    let (trip, _) = a.vault.create_vfolder(ROOT, "Trip").unwrap();
+    a.vault.add_to_vfolder(trip.id, &ids[..1]).unwrap();
+    mesh(&[&a, &b, &c]);
+    // C leaves; A takes it out of the library, unlinks the photo and
+    // tells B, which has not taken C out yet.
+    shared::retire_member(&a.vault, &c.vault_id()).unwrap();
+    a.vault.remove_from_vfolder(trip.id, &ids[..1]).unwrap();
+    a.sync(&b);
+    b.sync(&a);
+    let link = format!("{}\t", shared::VLINK);
+    assert!(!holds_tombstone(&a, &link), "A waits for no one left");
+    assert!(holds_tombstone(&b, &link), "B still waits for C");
+    // C, late, puts the other photo in Trip and reaches B; B relays it.
+    c.vault
+        .add_to_vfolder(c.folder("Trip").unwrap(), &ids[1..])
+        .unwrap();
+    c.sync(&b);
+    b.sync(&a);
+    // Neither the old add (collected on A) nor C's late one comes back.
+    assert_eq!(a.folder_photos("Trip"), Vec::<ImageId>::new());
+    // And C itself is refused, both ways.
+    assert!(shared::sync_with(&c.vault, &a.vault).is_err());
+    assert!(shared::sync_with(&a.vault, &c.vault).is_err());
+    assert_eq!(a.folder_photos("Trip"), Vec::<ImageId>::new());
 }

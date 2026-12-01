@@ -56,11 +56,50 @@ person makes.
 - **The free fields**: `title`, `description`, `creator`, `copyright`
   and `rotation`, last writer per field.
 
-Still not section 5's design: the stamp is the publishing time in ms,
-not a hybrid logical clock; tombstones are never collected; a folder
-id reused locally between a delete and the next publish could take the
-deleted folder's key. Next slices: versions and stacks, then the
-conflicts in the Decisions panel.
+**Slice 3 built (2026-12-01)**: the correctness leftovers of slices 1
+and 2.
+
+- **A deleted folder's key is never reused.** A vault hands a folder id
+  out again once the folder with the greatest id is deleted; a folder
+  made with that id before the next publish used to inherit the deleted
+  folder's global key, so the other nodes saw a rename, and a photo put
+  in the old folder meanwhile landed in the new one. Now a deletion
+  retires the folder's key in its own transaction
+  (`helios_vault::shared::retire_folder_key`, marked `retired` in
+  `shared/vfolder_ids`); the next publish sends its tombstone and forgets
+  it, and a new folder gets a key no held document has. An undo of the
+  deletion before that publish gives the folder its key back.
+- **A hybrid logical clock.** Each vault keeps one (`shared/clock`, wall
+  time in ms and a logical counter, `helios_vault::shared::Hlc`). A
+  local event ticks it, a received stamp moves it past what came, so a
+  write made after seeing another is stamped after it whatever the two
+  wall clocks say. A field is stamped when it is edited: the edit's
+  transaction ticks the clock and keeps the time (`shared/edits`) for
+  the write that publishes it, so a rating made first and published last
+  no longer wins. The other documents (supports, rules, albums, folders)
+  are still stamped when published, which an exchange does before it
+  applies what comes. A stamp carries `lc` beside `at`; one written
+  before (no `lc`) reads as counter 0. The order is `(at, lc, writer)`,
+  the vault-id tie-break kept.
+- **Tombstones are collected.** Each node keeps what every member has
+  acknowledged (`acks` in `shared/state`: the member's version vector,
+  learnt from its `seen` in an exchange and from the vectors other nodes
+  pass on). A deletion, a link removed, or a set's removed adds
+  (`set::prune`) is collected once every member's vector holds its
+  write, never while one may not have seen it. A write a node has seen
+  already is never applied again, so a collected deletion stays one.
+  The members are, for now, this node, every writer it has seen and
+  every node whose vector it has heard of; the library membership will
+  supply the list (`shared::members` is the one place it is read). A
+  member taken out (`shared::retire_member`, the hook the membership
+  calls) is waited for no more, its writes are refused, even relayed,
+  and an exchange with it is refused (`code: member`).
+
+Left: a member no node has heard of yet is not waited for (the
+membership closes this); supports, rules, albums and folders are
+stamped at publish, not at edit; the conflicts and the journal still
+grow. Next slices: versions and stacks, then the conflicts in the
+Decisions panel.
 The inventory describes the code on `next` as of that date.
 
 ROADMAP 2.3 took git's *model* for the library (2026-10-10): content

@@ -288,9 +288,14 @@ pub(crate) fn write<S: Store + ?Sized>(
         return match value {
             Some(v) => {
                 let f: VFolder = serde_json::from_value(v.clone()).map_err(|e| e.to_string())?;
-                store.put_vfolder(&f)
+                store.put_vfolder(&f)?;
+                // An undone deletion, not yet published: the same folder.
+                crate::shared::restore_folder_key(store, f.id)
             }
-            None => store.remove_vfolder(id).map(|_| ()),
+            None => {
+                crate::shared::retire_folder_key(store, id)?;
+                store.remove_vfolder(id).map(|_| ())
+            }
         };
     }
     let (f, p) = parse_link_key(key)?;
@@ -363,6 +368,8 @@ fn put<S: Store + ?Sized>(
     match &after {
         Some(f) => store.put_vfolder(f)?,
         None => {
+            // A deleted folder's global key is never handed to another.
+            crate::shared::retire_folder_key(store, id)?;
             store.remove_vfolder(id)?;
         }
     }

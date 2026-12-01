@@ -1473,7 +1473,7 @@ node imported. They travel on the object socket, as one more verb:
 
 | Verb | Header | Answer |
 |---|---|---|
-| `library.exchange` | `library_id`, `from` (the caller's vault id), `seen`, `changes` | `library_id`, `vault_id`, `seen`, `changes`, `more` |
+| `library.exchange` | `library_id`, `from` (the caller's vault id), `seen`, `acks`, `changes` | `library_id`, `vault_id`, `seen`, `acks`, `changes`, `more` |
 
 **The documents** (`helios_node_core::shared`), one per kind and key:
 
@@ -1493,10 +1493,14 @@ mirrors in `helios_vault::shared::REPLICATED`, and a test refuses one
 whose table or namespace is node-local (`helios_vault::scope`).
 
 Each change carries its write: `writer` (a vault id), `seq` (that
-writer's counter, kept in the writer's vault), `at` (ms) and `base` (the
-`writer` and `seq` of the write it replaced on its node, `null` for a
-first write). **The last writer wins**, by `(at, writer)`, so a tie
-goes to the greater vault id on every node. The sets merge instead: a
+writer's counter, kept in the writer's vault), its time on the writer's
+hybrid logical clock, `at` (ms) and `lc` (the logical counter; a change
+without one reads as 0), and `base` (the `writer` and `seq` of the write
+it replaced on its node, `null` for a first write). A field's time is
+taken when it is edited, the others' when they are published; a node's
+clock moves past every time it receives, so a write made after seeing
+another is later. **The last writer wins**, by `(at, lc, writer)`, so a
+tie goes to the greater vault id on every node. The sets merge instead: a
 merge neither side held whole is written again as the merging node's. A remote write whose `base`
 is not the write held here, from another writer and with another value,
 was made without seeing it: a **conflict**, resolved by the same rule
@@ -1527,7 +1531,20 @@ rows above the last one published (`audit` in `shared/state`).
 ```
 
 The caller then sends its own changes above the answer's `seen`, until
-neither side has more. `nodes.sync` (`id`) runs one exchange now; the
+neither side has more.
+
+**Tombstones.** A deleted document (`value: null`) and a set's removed
+adds are kept until every member of the library has acknowledged them.
+Each side sends `acks`, the version vectors it knows of the other
+members (by vault id); with the other side's `seen`, each node keeps
+every member's vector, raised by the greater counter. A tombstone whose
+write every member's vector holds is collected: the document forgotten,
+the set's removed adds dropped. A change a node has seen already (its
+`seq` at or below `seen` for its writer) is never applied again. A
+member taken out of the library writes no more: its changes are
+refused, even relayed by another node, and an exchange with it is
+refused (`code: member`). `nodes.library` counts the `tombstones`
+held. `nodes.sync` (`id`) runs one exchange now; the
 link watch runs one with each node it finds online. The watch is gentle:
 it publishes every period, but exchanges with a node whose exchanges
 brought nothing back off (twice the wait after each quiet one, up to 16
