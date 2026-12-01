@@ -136,6 +136,8 @@ pub fn parse_listen(text: &str) -> Result<ListenAt, String> {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Origin {
     Flag,
+    /// An environment variable ([`ENV_LIBRARY_ROOT`], [`ENV_CONFIG`]).
+    Env,
     File,
     Default,
 }
@@ -144,11 +146,57 @@ impl Origin {
     pub fn name(self) -> &'static str {
         match self {
             Self::Flag => "flag",
+            Self::Env => "env",
             Self::File => "file",
             Self::Default => "default",
         }
     }
 }
+
+/// The environment variable naming the library root, between the flag
+/// and the config file.
+pub const ENV_LIBRARY_ROOT: &str = "HELIOS_LIBRARY_ROOT";
+
+/// The environment variable naming the config file, when `--config` is
+/// not given.
+pub const ENV_CONFIG: &str = "HELIOS_NODE_CONFIG";
+
+/// Where an administrator reads how to choose the library root.
+pub const ROOT_DOC: &str =
+    "https://github.com/quazardous/helios/blob/main/docs/nas.md#choosing-the-library-root";
+
+/// The refusal of a headless node given no library root: what the root
+/// holds, the three ways to set it, where to read more.
+pub fn no_root_message() -> String {
+    format!(
+        "no library root: a headless node never picks one on its own.\n\
+         The library root holds the node's catalogue (library.helios), its previews, \
+         its identity (certificate and key) and its state.\n\
+         Set it one of three ways:\n  \
+         --library-root DIR\n  \
+         {ENV_LIBRARY_ROOT}=DIR in the environment (for the service: /etc/helios/node.env)\n  \
+         library_root = \"DIR\" in the config file (/etc/helios/node.toml)\n\
+         Choosing it: {ROOT_DOC}"
+    )
+}
+
+/// What a library root holds at start ([`NodeConfig::check_root`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RootState {
+    /// Missing or empty: a new node, its root made on the first start.
+    New,
+    /// This node's own: the vault it opens lies there.
+    Own,
+}
+
+/// Entries a root may hold and still count as empty: a file system's
+/// `lost+found` (a fresh volume's mount point), and what a first start
+/// cut short leaves before its vault exists (the socket, the `.helios`
+/// folder).
+const EMPTY_ENOUGH: &[&str] = &["lost+found", DEFAULT_SOCKET, ".helios"];
+
+/// A desktop library's catalogue file (`helios-gui`).
+const DESKTOP_LIBRARY: &str = "library.db";
 
 /// A value and where it came from.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -551,8 +599,10 @@ enum Quota {
 /// A node's resolved setup.
 #[derive(Clone, Debug)]
 pub struct NodeConfig {
-    /// The config file read, if any.
+    /// The config file read, if any: `--config`, else [`ENV_CONFIG`].
     pub file: Option<PathBuf>,
+    /// Where the config file's name came from.
+    pub file_origin: Origin,
     pub library_root: Sourced<Option<PathBuf>>,
     /// The vault file: `--vault`, else `library.helios` under the root.
     pub vault: Sourced<Option<PathBuf>>,
@@ -605,9 +655,39 @@ fn absolute(path: &Path, base: Option<&Path>) -> PathBuf {
 }
 
 impl NodeConfig {
-    /// Resolves `flags` over the config file they name, if any.
+    /// Resolves `flags` over the config file they name, if any, with
+    /// this process's environment ([`Self::resolve_with`]).
     pub fn resolve(flags: &Flags) -> Result<Self, String> {
-        let (file, base) = match &flags.config {
+        Self::resolve_with(flags, |name| std::env::var(name).ok())
+    }
+
+    /// Resolves `flags`, the environment `env` gives and the config file.
+    /// The library root comes from `--library-root`, then
+    /// [`ENV_LIBRARY_ROOT`], then the file's `library_root`; the file from
+    /// `--config`, then [`ENV_CONFIG`]. The environment is read only for
+    /// a node started as a service: one a client starts names its socket
+    /// or its vault (`--socket`, `--listen`, `--vault`) and is set up by
+    /// its flags alone.
+    pub fn resolve_with(
+        flags: &Flags,
+        env: impl Fn(&str) -> Option<String>,
+    ) -> Result<Self, String> {
+        let service = flags.listen.is_none() && flags.vault.is_none();
+        let env = |name: &str| {
+            if service {
+                env(name)
+                    .filter(|v| !v.trim().is_empty())
+                    .map(PathBuf::from)
+            } else {
+                None
+            }
+        };
+        let (config, file_origin) = match (&flags.config, env(ENV_CONFIG)) {
+            (Some(c), _) => (Some(c.clone()), Origin::Flag),
+            (None, Some(c)) => (Some(c), Origin::Env),
+            (None, None) => (None, Origin::Default),
+        };
+        let (file, base) = match &config {
             None => (File::default(), None),
             Some(path) => {
                 let text = std::fs::read_to_string(path)
@@ -690,10 +770,11 @@ impl NodeConfig {
             scan.value.watch = parse_switch(watch).map_err(|e| format!("--scan-watch: {e}"))?;
             scan.origin = Origin::Flag;
         }
-        let library_root = pick(
-            flags.library_root.as_deref().map(|p| absolute(p, None)),
-            file.library_root.as_ref().map(in_file),
-        );
+        let library_root = match (&flags.library_root, env(ENV_LIBRARY_ROOT)) {
+            (Some(p), _) => Sourced::new(Some(absolute(p, None)), Origin::Flag),
+            (None, Some(p)) => Sourced::new(Some(absolute(&p, None)), Origin::Env),
+            (None, None) => pick(None, file.library_root.as_ref().map(in_file)),
+        };
         let vault = match (&flags.vault, &library_root.value) {
             (Some(v), _) => Sourced::new(Some(absolute(v, None)), Origin::Flag),
             (None, Some(root)) => Sourced::new(Some(root.join(VAULT_FILE)), Origin::Default),
@@ -811,7 +892,8 @@ impl NodeConfig {
             Some(table) => Some(toml::to_string(&table).map_err(|e| format!("[settings]: {e}"))?),
         };
         Ok(Self {
-            file: flags.config.clone(),
+            file: config,
+            file_origin,
             library_root,
             vault,
             folders,
@@ -876,6 +958,78 @@ impl NodeConfig {
         Ok(())
     }
 
+    /// Whether this setup must name a library root to start: a headless
+    /// node's (a config file), or one given no socket nor vault at all. A
+    /// node a client starts on its own socket needs none.
+    pub fn needs_root(&self) -> bool {
+        self.library_root.value.is_none()
+            && (self.file.is_some() || (self.listen.value.is_none() && self.vault.value.is_none()))
+    }
+
+    /// The start-up checks of the library root, with plain reasons: it is
+    /// writable by the node's user, and either missing or empty (a new
+    /// node, made here) or this node's own (it holds the vault the node
+    /// opens). A folder holding other things, another node's vault or a
+    /// desktop library is refused. Makes the root when it is missing.
+    pub fn check_root(&self) -> Result<Option<RootState>, String> {
+        let Some(root) = &self.library_root.value else {
+            return Ok(None);
+        };
+        let shown = root.display();
+        let user = std::env::var("USER").unwrap_or_else(|_| "the node's user".into());
+        let not_writable = |e: std::io::Error| {
+            format!(
+                "library_root {shown} is not writable by {user} ({e}): give that user the folder \
+                 (chown) and, under systemd, list it in the service's ReadWritePaths"
+            )
+        };
+        if !root.exists() {
+            std::fs::create_dir_all(root).map_err(not_writable)?;
+            return Ok(Some(RootState::New));
+        }
+        let probe = root.join(format!(".helios-write-check-{}", std::process::id()));
+        std::fs::write(&probe, b"").map_err(not_writable)?;
+        let _ = std::fs::remove_file(&probe);
+        let names: Vec<String> = std::fs::read_dir(root)
+            .map_err(|e| format!("library_root {shown}: {e}"))?
+            .filter_map(Result::ok)
+            .map(|e| e.file_name().to_string_lossy().into_owned())
+            .collect();
+        let own_vault = root.join(VAULT_FILE);
+        if names.iter().any(|n| n == VAULT_FILE) {
+            return match &self.vault.value {
+                Some(v) if *v != own_vault => Err(format!(
+                    "library_root {shown} is another node's root: it holds that node's catalogue \
+                     and identity ({VAULT_FILE}), while this node opens {}. A root belongs to one \
+                     node: choose an empty folder, or start this node on that root without --vault",
+                    v.display()
+                )),
+                _ => Ok(Some(RootState::Own)),
+            };
+        }
+        if names.iter().any(|n| n == DESKTOP_LIBRARY) {
+            return Err(format!(
+                "library_root {shown} is a desktop library's folder ({DESKTOP_LIBRARY}), not a \
+                 node's root: a node keeps a library of its own; choose an empty folder"
+            ));
+        }
+        let others: Vec<&String> = names
+            .iter()
+            .filter(|n| !EMPTY_ENOUGH.contains(&n.as_str()))
+            .collect();
+        if others.is_empty() {
+            return Ok(Some(RootState::New));
+        }
+        let sample: Vec<&str> = others.iter().take(3).map(|n| n.as_str()).collect();
+        Err(format!(
+            "library_root {shown} is not empty and is not a Helios library root (it holds {}{}): \
+             the root is the node's own folder, never a folder of photos; choose an empty or \
+             missing folder (made on the first start), or the root this node already uses",
+            sample.join(", "),
+            if others.len() > 3 { ", …" } else { "" }
+        ))
+    }
+
     /// Whether Helios may write at `path`: never under a declared folder.
     pub fn may_write(&self, path: &Path) -> bool {
         !self.folders.value.iter().any(|f| path.starts_with(&f.path))
@@ -893,7 +1047,12 @@ impl NodeConfig {
             );
         };
         if let Some(f) = &self.file {
-            let _ = writeln!(out, "config = {}", f.display());
+            let _ = writeln!(
+                out,
+                "config = {}  ({})",
+                f.display(),
+                self.file_origin.name()
+            );
         }
         let path = |p: &Option<PathBuf>| p.as_ref().map(|p| p.display().to_string());
         one(

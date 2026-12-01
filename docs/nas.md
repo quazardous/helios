@@ -19,7 +19,7 @@ Ubuntu 22.04 and later) are built from one nfpm config
 | `/usr/lib/systemd/system/helios-node.service` | the service, installed **disabled** |
 | `/usr/lib/sysusers.d/helios-node.conf` | the `helios` system user the service runs as |
 | `/etc/helios/node.toml` | the example config, `root:helios`, mode `0640`, kept on upgrade |
-| `/var/lib/helios` | the `helios` user's folder, the example's library root |
+| `/var/lib/helios` | the `helios` user's folder, the example's suggested library root |
 
 - The programs link only the C library and `libgcc_s`: no GPU, no
   display library. The processing modules run on the CPU.
@@ -49,9 +49,18 @@ sudo apt install ./helios-node_VERSION_amd64.deb ./helios-cli_VERSION_amd64.deb 
 
 ## Edit the config
 
-`/etc/helios/node.toml` starts with a library root under
-`/var/lib/helios` and every other key commented. Every key and its flag
-are in [cli.md](cli.md#running-a-headless-node-from-a-config-file).
+`/etc/helios/node.toml` ships with every key commented, the library root
+included: the node refuses to start until you choose one (see
+[Choosing the library root](#choosing-the-library-root)). Set it in the
+file, or in `/etc/helios/node.env`, which the service reads when it
+exists:
+
+```bash
+echo 'HELIOS_LIBRARY_ROOT=/srv/photos/library' | sudo tee /etc/helios/node.env
+```
+
+Every key and its flag are in
+[cli.md](cli.md#running-a-headless-node-from-a-config-file).
 
 ```toml
 library_root = "/srv/photos/library"
@@ -89,6 +98,68 @@ class = "protected"
   ```bash
   sudo -u helios helios-node --config /etc/helios/node.toml --print-config
   ```
+
+## Choosing the library root
+
+The library root is the node's own folder. It holds:
+
+- the catalogue (`library.helios`): every photo's record, its edits,
+  tags, ratings, and the node's settings;
+- the previews and thumbnails (`.helios/thumbs`);
+- the node's identity: the certificate and key other nodes pinned when
+  they paired with it (inside `library.helios`);
+- its state: the socket (`node.sock`, unless `listen` says otherwise),
+  the catalogue snapshots, and the photos a `copy` import brings in.
+
+It does not hold the photos of the folders imported in place (they stay
+in their declared folder, only read), nor the backup copies (they go to
+the supports).
+
+**How big.** Per 10,000 photos, about 0.5 GB: some 100–200 MB of
+catalogue, 150–250 MB of thumbnails (256 px JPEGs), and the larger
+1024 px previews, kept within a 2 GB cache whatever the library's size.
+Count the photos a `copy` import brings in on top, at their own size.
+
+**Where.** On the data array, next to the photos, not on the system
+disk: the catalogue grows with the library, and a system disk is often
+small and the first one replaced. Never inside a declared folder (or
+holding one): a declared folder is only read, and the node refuses a
+root there, so that a scan never imports Helios's own previews and a
+cleanup of the photos never takes the catalogue with it. An empty or
+missing folder is a new node, made on the first start; a folder that
+already holds other files, another node's root or a desktop library is
+refused with its reason. The folder must be writable by the `helios`
+user and listed in the service's `ReadWritePaths`.
+
+**Setting it.** One of, the first given wins:
+
+1. `--library-root DIR` on the command line;
+2. `HELIOS_LIBRARY_ROOT=DIR` in the environment (for the service:
+   `/etc/helios/node.env`);
+3. `library_root = "DIR"` in `/etc/helios/node.toml`.
+
+`helios-node --print-config` says which one was used. With none, the
+node exits with an error that lists these three ways, and systemd shows
+the unit as failed.
+
+**Moving it.** Stop the node, move the whole folder, point the source
+at the new place, start it again:
+
+```bash
+sudo systemctl stop helios-node
+sudo mv /var/lib/helios/library /srv/photos/library
+echo 'HELIOS_LIBRARY_ROOT=/srv/photos/library' | sudo tee /etc/helios/node.env
+sudo systemctl edit helios-node   # ReadWritePaths=/srv/photos/library
+sudo systemctl start helios-node
+```
+
+The identity is in the folder, so it follows: the paired desktops and
+nodes still know this node.
+
+**A fresh root is a new node.** Pointing the node at an empty folder
+makes a new catalogue and a new identity: the desktops and nodes paired
+with the old one no longer recognise its certificate, and each must
+enrol it again. Keep the root, and back it up, as you keep the photos.
 
 ## Enable the service
 
@@ -138,8 +209,12 @@ the node's socket and the supports are volumes (`/library`,
 `/run/helios`, `/supports`); the config is read from
 `/etc/helios/node.toml`, mounted read-only:
 
+The library root is never implied: give it, as `library_root =
+"/library"` in the mounted `node.toml` or `-e HELIOS_LIBRARY_ROOT=/library`:
+
 ```bash
 docker run -d --name helios-node \
+  -e HELIOS_LIBRARY_ROOT=/library \
   -v /srv/helios/node.toml:/etc/helios/node.toml:ro \
   -v /srv/helios/library:/library -v /srv/helios/run:/run/helios \
   -v /srv/photos:/photos:ro \

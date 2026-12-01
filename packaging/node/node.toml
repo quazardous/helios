@@ -8,9 +8,12 @@
 # be in the service's ReadWritePaths (systemctl edit helios-node), and be
 # writable by the helios user.
 
-# The vault (library.helios) and imported copies live here; created on
-# the first run.
-library_root = "/var/lib/helios/library"
+# The library root: the node's catalogue, previews, identity and state.
+# Required: set it here, or HELIOS_LIBRARY_ROOT in /etc/helios/node.env
+# (docs/nas.md, "Choosing the library root"); the node refuses to start
+# without one. An empty or missing folder on the data array, made on the
+# first start; never inside a declared folder.
+# library_root = "/var/lib/helios/library"
 
 # Where the node listens (a top-level key: keep it above the tables). The
 # default is a socket under the library root (node.sock); reach it from a

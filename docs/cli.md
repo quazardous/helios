@@ -513,10 +513,17 @@ Exit code 3 when no node can be reached or started.
 ## Running a headless node from a config file
 
 A machine with no desktop (a NAS, a server) runs `helios-node` from one
-config file, `helios-node --config node.toml`. Every key has a matching
-flag; a flag wins over the file, the file over the defaults, and
-`--set KEY=VALUE` still wins over every settings layer. Installing it
-as a service from the `helios-node` package is in [nas.md](nas.md).
+config file, `helios-node --config node.toml` (or `HELIOS_NODE_CONFIG`
+naming it). Every key has a matching flag; a flag wins over the file,
+the file over the defaults, and `--set KEY=VALUE` still wins over every
+settings layer. Installing it as a service from the `helios-node`
+package is in [nas.md](nas.md).
+
+The library root is always chosen: `--library-root DIR`, else
+`HELIOS_LIBRARY_ROOT`, else the file's `library_root`. With none of
+them the node refuses to start (exit code 2) and says what the root
+holds and how to set it; choosing one is in
+[nas.md](nas.md#choosing-the-library-root).
 
 ```toml
 # node.toml, on a NAS
@@ -557,7 +564,8 @@ busy_flag = "/run/helios/busy"   # there only while the node works (off by defau
 
 | Key | Flag | Default |
 |---|---|---|
-| `library_root` | `--library-root DIR` | none |
+| `library_root` | `--library-root DIR`, then `HELIOS_LIBRARY_ROOT` | none: the node refuses to start |
+| (the config file) | `--config FILE`, then `HELIOS_NODE_CONFIG` | none |
 | (the vault) | `--vault FILE` | `library.helios` under the library root |
 | `[[folders]]` | `--folder DIR[,import=copy]`, repeatable | none |
 | `[scan]` | `--scan-every 6h\|off`, `--scan-watch on\|off` (or `--scan-every=off`) | `every = "6h"`, `workers = 1`, `watch = true` |
@@ -581,12 +589,23 @@ busy_flag = "/run/helios/busy"   # there only while the node works (off by defau
   never TCP: give `--batch-control PATH` there.
 - Relative paths in the file are relative to the file's folder. A list
   given by flags replaces the file's list.
+- The two environment variables configure a node run as a service
+  (systemd reads them from the optional `/etc/helios/node.env`). A node a
+  client starts on its own socket or vault (`--socket`, `--listen`,
+  `--vault`) is set up by its flags alone and ignores them.
 - `--print-config` prints the resolved setup, each value with where it
-  came from (`flag`, `file` or `default`), and exits.
+  came from (`flag`, `env`, `file` or `default`), and exits. It prints
+  even with no library root, the root then `(none)`.
 - Refused, exit code 2: an unknown key, a folder that does not exist, a
   bad quota, a support path that is not a folder, an `import` other than
   `in-place` or `copy`, and a declared folder holding, or inside, the
   library root or a support (a declared folder is read only).
+- Refused at start, exit code 2: no library root; a root the node's user
+  cannot write; a root that is neither empty (or missing) nor this
+  node's own. A folder holding other files, another node's root (its
+  `library.helios` while this node opens another vault) or a desktop
+  library's folder (`library.db`) is refused with its reason. A volume's
+  `lost+found` alone counts as empty.
 - The first run creates the library root, the vault under it, and makes
   the root the library folder imports copy into.
 - Each support becomes a volume with its role: a volume mounted at its

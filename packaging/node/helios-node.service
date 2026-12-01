@@ -14,6 +14,9 @@ Wants=network-online.target
 Type=simple
 User=helios
 Group=helios
+# Optional: HELIOS_LIBRARY_ROOT=/srv/photos/library (the library root,
+# over node.toml's library_root); the leading "-" lets the file be absent.
+EnvironmentFile=-/etc/helios/node.env
 ExecStart=/usr/bin/helios-node --config /etc/helios/node.toml
 Restart=on-failure
 RestartSec=10s
