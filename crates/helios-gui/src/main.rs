@@ -2159,9 +2159,23 @@ fn main() -> Result<(), String> {
     let nodes = node_links(&args)?;
     // One invocation's settings (`--set KEY=VALUE`, the run layer).
     let run_settings = helios_gui::workshops::run_layer(&args)?;
-    // `--vault FILE`, else the default library in Helios's data
-    // directory, made on the first launch.
-    let vault_file = helios_gui::platform::library_file(&args)?;
+    // The library, chosen explicitly (`platform::resolve_library`):
+    // `--vault FILE`, `--library-root DIR`, `HELIOS_LIBRARY_ROOT`, the
+    // root remembered, else a library already in the data directory.
+    // None found: Helios starts with no library and asks "Where is your
+    // library?" first (`shell::library_root`).
+    let found_library = helios_gui::platform::resolve_library(&args)?;
+    match &found_library {
+        Some(found) => log::info!(
+            target: "helios",
+            "library: {} ({:?})",
+            found.file.display(),
+            found.origin
+        ),
+        None => log::info!(target: "helios", "library: none found, the person chooses"),
+    }
+    let ask_library = found_library.is_none();
+    let vault_file = found_library.map(|f| f.file);
     // The import window's choices are kept per library: a file named
     // after the vault's path.
     let import_choices = {
@@ -2791,6 +2805,22 @@ fn main() -> Result<(), String> {
                 ctx,
             ) {
                 shell.notes.push(format!("reset commands: {e}"));
+            }
+            {
+                // "Where is your library?" and "Switch library…": the
+                // root remembered, then Helios starts again on it.
+                let egui = ctx.clone();
+                shell.set_library_root(
+                    helios_gui::shell::LibraryRootHost {
+                        config: helios_gui::shell::config_dir(),
+                        restart: Arc::new(move || {
+                            RESTART.store(true, Ordering::Relaxed);
+                            QUIT_ASKED.store(true, Ordering::SeqCst);
+                            egui.request_repaint();
+                        }),
+                    },
+                    ask_library,
+                );
             }
             if let Err(e) = helios_gui::caches::register(&mut shell) {
                 shell.notes.push(format!("cache commands: {e}"));

@@ -67,6 +67,9 @@ pub const NOT_FOR_AGENTS: &[&str] = &[
     // Adds back the photos of the folders a reset kept, in place: run by
     // the person from the first-run setup (`shell::init_wizard`).
     "helios.app.reimport",
+    // Points Helios at another library and restarts it: the person's
+    // choice on "Where is your library?" (`shell::library_root`).
+    "helios.library.choose",
 ];
 
 /// Whether the agent bridge refuses `command` ([`NOT_FOR_AGENTS`]).

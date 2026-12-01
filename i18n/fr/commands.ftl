@@ -946,6 +946,12 @@ command-library-importAutomatic-pause =
 command-helios-setUp =
     .title = Configurer Helios…
 
+command-helios-library-switch =
+    .title = Changer de bibliothèque…
+
+command-helios-library-choose =
+    .title = Choisir le dossier de la bibliothèque (`mode` : new, un dossier vide créé, ou open, une bibliothèque existante ; `path`) : retenu, puis Helios redémarre dessus
+
 command-helios-app-reimport =
     .title = Ajouter de nouveau à la bibliothèque les photos des dossiers qu’une réinitialisation a gardés, là où elles sont (rien n’est copié ni déplacé)
 

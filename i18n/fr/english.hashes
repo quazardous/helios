@@ -139,6 +139,7 @@ command-helios-graph-detach.title 9c66660e81a92c56
 command-helios-graph-dock.title efbd19a0b99d9c4b
 command-helios-graph-float.title e5e1d50eabaf97e1
 command-helios-graph-moveTo.title a9c4be3b4ae86089
+command-helios-library-choose.title 73e2e23bbbb47484
 command-helios-library-details-detach.title 0304bfc1e2cdf808
 command-helios-library-details-dock.title c26d91e41fbe0cf9
 command-helios-library-details-float.title 477c2900d401216f
@@ -147,6 +148,7 @@ command-helios-library-explore-detach.title bdf169061fe0f87f
 command-helios-library-explore-dock.title 30f1e6a8ad136290
 command-helios-library-explore-float.title e669c04362f440e6
 command-helios-library-explore-moveTo.title 0825d7e87b6f80e8
+command-helios-library-switch.title 8e1dddfcaa24740c
 command-helios-log-detach.title 5c7afdaeea8cdbe0
 command-helios-log-dock.title 2c67f32e22590285
 command-helios-log-float.title 45dac3ab70392d6b
@@ -1370,6 +1372,16 @@ gui-library-view-list 52d27082aa325209
 gui-library-view-per-row d8afb42eb5d373ba
 gui-library-view-tip 0f0d790fc91d9686
 gui-library-volume-offline-line 99b0fe0a31f045a5
+gui-library-where 7975cc669acec011
+gui-library-where-about 48142ea5778dff62
+gui-library-where-choose f08778a9877cc0e8
+gui-library-where-folder 385fe1e894da806d
+gui-library-where-mode 6d7e88ea6aaf5346
+gui-library-where-new e521d19229fa833b
+gui-library-where-open bd9921e0ceeb92a0
+gui-library-where-room aa13e321be60166e
+gui-library-where-step 6d7e88ea6aaf5346
+gui-library-where-verb f11ffbc98a822522
 gui-library-window 6d7e88ea6aaf5346
 gui-library-window-elsewhere b1b3b086f19f7352
 gui-log-clear 238f7a82e564b550

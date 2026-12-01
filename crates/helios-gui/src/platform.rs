@@ -117,6 +117,171 @@ pub fn library_file_with(
     Ok(data_dir_with(env).map(|d| d.join(LIBRARY_FILE)))
 }
 
+/// The environment variable naming the library root, after
+/// `--library-root` (the headless node reads the same one).
+pub const ENV_LIBRARY_ROOT: &str = "HELIOS_LIBRARY_ROOT";
+
+/// The file, in Helios's config directory, that remembers the desktop's
+/// library root: one line, the folder's path.
+pub const ROOT_POINTER: &str = "library-root";
+
+/// Where a launch's library came from ([`resolve_library_with`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LibraryOrigin {
+    /// `--vault FILE`: a catalogue file named directly.
+    CatalogueFile,
+    /// `--library-root DIR`.
+    Flag,
+    /// [`ENV_LIBRARY_ROOT`].
+    Env,
+    /// The root the desktop remembers ([`ROOT_POINTER`]).
+    Remembered,
+    /// A library already in Helios's data directory (the place used
+    /// before the root was chosen), found and kept.
+    Legacy,
+}
+
+/// The library a launch opens, and where that came from.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct FoundLibrary {
+    /// The catalogue file ([`LIBRARY_FILE`] in the root).
+    pub file: PathBuf,
+    pub origin: LibraryOrigin,
+}
+
+/// The pointer file's path in the config directory `config`.
+pub fn root_pointer(config: &Path) -> PathBuf {
+    config.join(ROOT_POINTER)
+}
+
+/// The root the pointer file in `config` remembers, if any.
+pub fn remembered_root(config: &Path) -> Option<PathBuf> {
+    std::fs::read_to_string(root_pointer(config))
+        .ok()
+        .map(|t| t.trim().to_string())
+        .filter(|t| !t.is_empty())
+        .map(PathBuf::from)
+        .filter(|p| p.is_absolute())
+}
+
+/// Remembers `root` as the desktop's library root: the pointer file in
+/// `config`, written whole (a temporary file renamed over it).
+pub fn remember_root(config: &Path, root: &Path) -> Result<(), String> {
+    std::fs::create_dir_all(config).map_err(|e| format!("{}: {e}", config.display()))?;
+    let file = root_pointer(config);
+    let tmp = file.with_extension("tmp");
+    std::fs::write(&tmp, format!("{}\n", root.display()))
+        .and_then(|()| std::fs::rename(&tmp, &file))
+        .map_err(|e| format!("{}: {e}", file.display()))
+}
+
+/// Whether `dir` is a desktop library root: it holds [`LIBRARY_FILE`].
+pub fn is_library_root(dir: &Path) -> bool {
+    dir.join(LIBRARY_FILE).is_file()
+}
+
+/// The library a launch opens, in one order: `--vault FILE`, then
+/// `--library-root DIR`, then [`ENV_LIBRARY_ROOT`], then the root the
+/// desktop remembers (the pointer file in `config`), then a library that
+/// already exists in Helios's data directory (kept as it is, so an
+/// install from before the choice opens as it did). None: nothing found,
+/// the person chooses ("Where is your library?").
+pub fn resolve_library_with(
+    args: &[String],
+    env: impl Fn(&str) -> Option<String>,
+    config: &Path,
+) -> Result<Option<FoundLibrary>, String> {
+    let found = |root: PathBuf, origin| {
+        Some(FoundLibrary {
+            file: root.join(LIBRARY_FILE),
+            origin,
+        })
+    };
+    if let Some(i) = args.iter().position(|a| a == "--vault") {
+        let file = args.get(i + 1).ok_or("--vault takes a FILE")?;
+        return Ok(Some(FoundLibrary {
+            file: PathBuf::from(file),
+            origin: LibraryOrigin::CatalogueFile,
+        }));
+    }
+    if let Some(i) = args.iter().position(|a| a == "--library-root") {
+        let dir = args.get(i + 1).ok_or("--library-root takes a DIR")?;
+        let dir = std::path::absolute(dir).unwrap_or_else(|_| PathBuf::from(dir));
+        return Ok(found(dir, LibraryOrigin::Flag));
+    }
+    if let Some(dir) = env(ENV_LIBRARY_ROOT).filter(|v| !v.trim().is_empty()) {
+        let dir = PathBuf::from(dir);
+        let dir = std::path::absolute(&dir).unwrap_or(dir);
+        return Ok(found(dir, LibraryOrigin::Env));
+    }
+    if let Some(dir) = remembered_root(config) {
+        return Ok(found(dir, LibraryOrigin::Remembered));
+    }
+    Ok(data_dir_with(env)
+        .filter(|d| is_library_root(d))
+        .and_then(|d| found(d, LibraryOrigin::Legacy)))
+}
+
+/// [`resolve_library_with`] from this process's environment and
+/// Helios's config directory.
+pub fn resolve_library(args: &[String]) -> Result<Option<FoundLibrary>, String> {
+    resolve_library_with(
+        args,
+        |name| std::env::var(name).ok(),
+        &crate::shell::config_dir(),
+    )
+}
+
+/// The suggested place of a new library: `Helios Library` in the
+/// person's pictures folder (`$XDG_PICTURES_DIR`, else `~/Pictures`;
+/// `%USERPROFILE%\Pictures` on Windows).
+pub fn suggested_root_with(env: impl Fn(&str) -> Option<String>) -> Option<PathBuf> {
+    let absolute = |v: Option<String>| v.map(PathBuf::from).filter(|p| p.is_absolute());
+    let pictures = if cfg!(windows) {
+        absolute(env("USERPROFILE"))?.join("Pictures")
+    } else {
+        match absolute(env("XDG_PICTURES_DIR")) {
+            Some(p) => p,
+            None => absolute(env("HOME"))?.join("Pictures"),
+        }
+    };
+    Some(pictures.join("Helios Library"))
+}
+
+/// Checks `dir` for a new library: missing (made) or empty, writable.
+/// Made when missing.
+pub fn prepare_new_root(dir: &Path) -> Result<(), String> {
+    if !dir.is_absolute() {
+        return Err(format!("{}: give a full path", dir.display()));
+    }
+    if is_library_root(dir) {
+        return Err(format!(
+            "{} already holds a library: open it instead",
+            dir.display()
+        ));
+    }
+    std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+    let probe = dir.join(".helios-write-check");
+    std::fs::write(&probe, b"").map_err(|e| format!("{} is not writable: {e}", dir.display()))?;
+    let _ = std::fs::remove_file(&probe);
+    Ok(())
+}
+
+/// Checks `dir` as an existing library: a Helios root holding
+/// [`LIBRARY_FILE`].
+pub fn check_existing_root(dir: &Path) -> Result<(), String> {
+    if !dir.is_dir() {
+        return Err(format!("{}: no such folder", dir.display()));
+    }
+    if !is_library_root(dir) {
+        return Err(format!(
+            "{} is not a Helios library: it holds no {LIBRARY_FILE}",
+            dir.display()
+        ));
+    }
+    Ok(())
+}
+
 /// Opens the library (vault file) at `path` for the desktop's embedded
 /// node: the node opens it ([`helios_node_core::node::open_library`]),
 /// a restore asked for put in place first.
@@ -346,8 +511,9 @@ impl Opens {
 }
 
 /// Flags of `helios-gui` followed by a value that is not something to open.
-const VALUED: [&str; 5] = [
+const VALUED: [&str; 6] = [
     "--vault",
+    "--library-root",
     "--node",
     "--token-file",
     crate::mask_display::FLAG,
@@ -700,6 +866,95 @@ mod tests {
             );
         }
         assert_eq!(library_file_with(&[], |_| None).unwrap(), None);
+    }
+
+    fn scratch(name: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("helios-root-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    /// One order: `--vault`, `--library-root`, `HELIOS_LIBRARY_ROOT`, the
+    /// root remembered, then a library already in the data directory
+    /// (found and used as it is, so an install from before keeps it);
+    /// nothing else found: none, the person chooses.
+    #[cfg(all(unix, not(target_os = "macos")))]
+    #[test]
+    fn the_library_is_found_in_one_order() {
+        let base = scratch("order");
+        let (config, data) = (base.join("config"), base.join("data"));
+        let env_root = base.join("from-env");
+        let data_s = data.display().to_string();
+        let env_s = env_root.display().to_string();
+        let with_env = |name: &str| match name {
+            "XDG_DATA_HOME" => Some(data_s.clone()),
+            ENV_LIBRARY_ROOT => Some(env_s.clone()),
+            _ => None,
+        };
+        let no_env = |name: &str| (name == "XDG_DATA_HOME").then(|| data_s.clone());
+        // Nothing: none.
+        assert_eq!(resolve_library_with(&[], no_env, &config).unwrap(), None);
+        // A library in the data directory, from before: used as it is.
+        let legacy = data.join("helios");
+        std::fs::create_dir_all(&legacy).unwrap();
+        std::fs::write(legacy.join(LIBRARY_FILE), b"").unwrap();
+        let found = resolve_library_with(&[], no_env, &config).unwrap().unwrap();
+        assert_eq!(found.origin, LibraryOrigin::Legacy);
+        assert_eq!(found.file, legacy.join(LIBRARY_FILE));
+        // The root remembered wins over it.
+        let remembered = base.join("Pictures/Helios Library");
+        remember_root(&config, &remembered).unwrap();
+        let found = resolve_library_with(&[], no_env, &config).unwrap().unwrap();
+        assert_eq!(found.origin, LibraryOrigin::Remembered);
+        assert_eq!(found.file, remembered.join(LIBRARY_FILE));
+        // The environment over the pointer.
+        let found = resolve_library_with(&[], with_env, &config)
+            .unwrap()
+            .unwrap();
+        assert_eq!(found.origin, LibraryOrigin::Env);
+        assert_eq!(found.file, env_root.join(LIBRARY_FILE));
+        // The flag over the environment, `--vault` over all.
+        let flag = base.join("from-flag");
+        let a = args(&["--library-root", &flag.display().to_string()]);
+        let found = resolve_library_with(&a, with_env, &config)
+            .unwrap()
+            .unwrap();
+        assert_eq!(found.origin, LibraryOrigin::Flag);
+        assert_eq!(found.file, flag.join(LIBRARY_FILE));
+        let a = args(&["--vault", "v.db", "--library-root", "x"]);
+        let found = resolve_library_with(&a, with_env, &config)
+            .unwrap()
+            .unwrap();
+        assert_eq!(found.origin, LibraryOrigin::CatalogueFile);
+        assert!(resolve_library_with(&args(&["--library-root"]), no_env, &config).is_err());
+        // The flag's value is not something to open.
+        assert!(opens(&args(&["--library-root", "/x"]), None).is_empty());
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    /// A new library's folder: missing or empty, made; one holding a
+    /// library is opened instead. An existing one must hold a library.
+    #[test]
+    fn new_and_existing_roots_are_checked() {
+        let base = scratch("checks");
+        let new = base.join("new");
+        prepare_new_root(&new).unwrap();
+        assert!(new.is_dir());
+        assert!(
+            check_existing_root(&new)
+                .unwrap_err()
+                .contains("not a Helios library")
+        );
+        std::fs::write(new.join(LIBRARY_FILE), b"").unwrap();
+        assert!(
+            prepare_new_root(&new)
+                .unwrap_err()
+                .contains("open it instead")
+        );
+        check_existing_root(&new).unwrap();
+        assert!(prepare_new_root(Path::new("relative")).is_err());
+        let _ = std::fs::remove_dir_all(&base);
     }
 
     #[cfg(unix)]

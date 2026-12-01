@@ -84,6 +84,8 @@ pub(super) struct Core {
     pub(super) health: health::HealthPage,
     /// The first-run setup and its partial runs.
     pub(super) init: super::init_wizard::InitState,
+    /// "Where is your library?" (`library_root`).
+    pub(super) library_root: super::library_root::LibraryRootState,
     /// The Storage page (a page of the Settings app).
     pub(super) storage: helios_storage_ui::StoragePage,
     /// The node facts the Settings app's read kernel follows

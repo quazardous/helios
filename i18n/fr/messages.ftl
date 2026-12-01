@@ -3580,3 +3580,23 @@ gui-plugin-setting-folder-dialog = Choisir le dossier pour « { $setting } »
 gui-plugin-setting-file-dialog = Choisir le fichier pour « { $setting } »
 
 gui-job-on-node = Sur { $node }
+
+gui-library-where = Où est votre bibliothèque ?
+
+gui-library-where-about = Le dossier de la bibliothèque contient le catalogue d’Helios, les aperçus et les réglages de vos photos.
+
+gui-library-where-step = Bibliothèque
+
+gui-library-where-mode = Bibliothèque
+
+gui-library-where-new = Créer une nouvelle bibliothèque
+
+gui-library-where-open = Ouvrir une bibliothèque existante
+
+gui-library-where-folder = Dossier
+
+gui-library-where-choose = Choisir le dossier de la bibliothèque
+
+gui-library-where-verb = Continuer
+
+gui-library-where-room = { $room } libres sur ce disque

@@ -102,6 +102,8 @@ pub const COMMAND_ICONS: &[(&str, &str)] = &[
     ("health.ignore", "phosphor:bell-slash"),
     ("helios.app.reimport", "phosphor:folder-plus"),
     ("helios.app.reimport.folders", "folder"),
+    ("helios.library.choose", "phosphor:folder-open"),
+    ("helios.library.switch", "phosphor:folders"),
     ("helios.quit.confirmed", "phosphor:sign-out"),
     ("helios.quit.unsaved", "phosphor:floppy-disk"),
     ("helios.setUp", "phosphor:wrench"),

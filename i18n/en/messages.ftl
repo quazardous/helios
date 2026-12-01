@@ -1977,6 +1977,26 @@ gui-library-view-tip = Show the results as thumbnails so many per row, as a list
 
 gui-library-volume-offline-line = Offline, last seen { $date }
 
+gui-library-where = Where is your library?
+
+gui-library-where-about = The library folder holds Helios's catalogue, previews and settings for your photos.
+
+gui-library-where-choose = Choose the library's folder
+
+gui-library-where-folder = Folder
+
+gui-library-where-mode = Library
+
+gui-library-where-new = Create a new library
+
+gui-library-where-open = Open an existing library
+
+gui-library-where-room = { $room } free on this disk
+
+gui-library-where-step = Library
+
+gui-library-where-verb = Continue
+
 gui-library-window = Library
 
 gui-library-window-elsewhere = The Library is open in its own window
