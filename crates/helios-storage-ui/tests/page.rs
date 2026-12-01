@@ -926,3 +926,76 @@ fn a_node_added_through_the_form_shows_in_the_list() {
     drop(server);
     let _ = std::fs::remove_dir_all(kept);
 }
+
+/// Storage › Nodes lists the library's members from its admission roll:
+/// each one's name, its state as an icon whose words (its tooltip and
+/// accessible name) say who admitted it and when. "Remove from the
+/// library" is offered on the other members only, asks first, then
+/// writes the signed removal: the member shows as removed.
+#[test]
+fn the_members_list_shows_who_admitted_each_and_removes_one() {
+    use helios_node_core::members;
+    let (world, mut h) = World::new("members", vec2(1600.0, 900.0));
+    // This computer founds the library and admits the NAS.
+    members::record_self(&*world.vault, "Studio PC").unwrap();
+    let own =
+        helios_node_core::nodes::run(&*world.vault, helios_node_core::nodes::PAIRING, &json!({}))
+            .unwrap()["vault_id"]
+            .as_str()
+            .unwrap()
+            .to_string();
+    let nas_fp = "ab".repeat(32);
+    assert!(members::admit(&*world.vault, "v-nas", &nas_fp).unwrap());
+    members::record(&*world.vault, "v-nas", "NAS", &nas_fp, &[], &own).unwrap();
+    world.link.refresh();
+    world.settle(&mut h);
+    run(&mut h, "admin.open", json!({ "path": "storage/nodes" })).unwrap();
+    until(&mut h, "both members", |h| {
+        h.query_by_label("NAS").is_some() && h.query_by_label("Studio PC").is_some()
+    });
+    settle_reads(&mut h);
+    let admitted = h
+        .query_by_label_contains("Admitted by Studio PC on ")
+        .expect("the NAS admitted by this computer");
+    assert_eq!(
+        admitted.accesskit_node().role(),
+        egui::accesskit::Role::Image,
+        "the member's state is an icon"
+    );
+    assert!(
+        h.query_by_label_contains("This computer · Founded the library")
+            .is_some(),
+        "this computer founded it"
+    );
+    // Offered on the NAS only: never on this computer.
+    assert_eq!(h.query_all_by_label("Remove from the library").count(), 1);
+    h.get_by_label("Remove from the library").click();
+    until(&mut h, "the confirmation", |h| {
+        h.query_by_label("Remove this computer from the library?")
+            .is_some()
+    });
+    assert!(
+        !members::removed(&*world.vault, "v-nas"),
+        "nothing is written before the confirmation"
+    );
+    h.get_by_label("Remove").click();
+    until(&mut h, "the removal written", |_| {
+        members::removed(&*world.vault, "v-nas")
+    });
+    world.link.refresh();
+    world.settle(&mut h);
+    until(&mut h, "the NAS shown removed", |h| {
+        h.query_by_label_contains("Removed from the library on ")
+            .is_some()
+    });
+    assert_eq!(h.query_all_by_label("Remove from the library").count(), 0);
+    // This computer cannot be removed from here.
+    assert!(
+        run(
+            &mut h,
+            helios_storage_ui::nodes::REMOVE_MEMBER,
+            json!({ "vault_id": own }),
+        )
+        .is_err()
+    );
+}

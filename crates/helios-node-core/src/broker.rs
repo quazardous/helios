@@ -1031,6 +1031,11 @@ pub struct Routed {
     from: String,
     to: String,
     listeners: Vec<Listener>,
+    /// This node's certificate, presented to the target on a brokered
+    /// or relayed stream: a member learned through the library, which
+    /// holds no pairing token of the target, is taken on it
+    /// (`crate::members::bind`).
+    own: Option<Arc<tls::NodeCertificate>>,
     last: Mutex<Option<(Route, Option<String>)>>,
 }
 
@@ -1057,12 +1062,13 @@ impl Routed {
                 ticket,
                 ..
             } => {
-                let stream = dial_brokered(address, pin, ticket).map_err(|e| e.reason)?;
+                let stream = dial_brokered_as(address, pin, ticket, self.own.as_deref())
+                    .map_err(|e| e.reason)?;
                 self.took(Route::Brokered, Some(via));
                 Ok(stream)
             }
             Chosen::Relay { via, ticket, .. } => {
-                let stream = open_relay(via, pin, ticket)?;
+                let stream = open_relay(via, pin, ticket, Channel::Objects)?;
                 self.took(Route::Relay, Some(&via.id));
                 Ok(stream)
             }
@@ -1085,7 +1091,7 @@ impl Routed {
             .flatten()
             .filter_map(Value::as_str)
         {
-            match dial_brokered(address, pin, &ticket) {
+            match dial_brokered_as(address, pin, &ticket, self.own.as_deref()) {
                 Ok(stream) => {
                     chosen().insert(
                         self.remote.clone(),
@@ -1112,7 +1118,7 @@ impl Routed {
             )
             .map_err(|e| format!("brokered: {failed}; relay: {e}"))?;
         let ticket = relay["ticket"].as_str().unwrap_or_default().to_string();
-        let stream = open_relay(listener, pin, &ticket)
+        let stream = open_relay(listener, pin, &ticket, Channel::Objects)
             .map_err(|e| format!("brokered: {failed}; relay: {e}"))?;
         chosen().insert(
             self.remote.clone(),
@@ -1177,6 +1183,11 @@ pub fn routed<S: Store>(vault: &Vault<S>, remote: &str) -> Result<(Routed, Strin
     let (direct, token) = nodes::object_link(vault, remote)?;
     let doc = vault.known_node(remote)?.unwrap_or_default();
     let own = nodes::identity(vault)?;
+    let listeners = listeners(vault, remote)?;
+    let cert = match listeners.first() {
+        Some(listener) => listener.own.clone(),
+        None => None,
+    };
     Ok((
         Routed {
             pin: direct.pin.clone(),
@@ -1184,11 +1195,94 @@ pub fn routed<S: Store>(vault: &Vault<S>, remote: &str) -> Result<(Routed, Strin
             remote: remote.to_string(),
             from: own["vault_id"].as_str().unwrap_or_default().to_string(),
             to: doc["vault_id"].as_str().unwrap_or_default().to_string(),
-            listeners: listeners(vault, remote)?,
+            listeners,
+            own: cert,
             last: Mutex::new(None),
         },
         token,
     ))
+}
+
+/// The listening nodes through which this node's bus link to a known
+/// node goes when its own reach does not answer (`crate::bus_link`):
+/// over a temporary listener each brokers, the target's certificate
+/// pinned. The bus does not go through a relay: its pump needs a short
+/// read wait the relayed stream cannot be given.
+#[derive(Clone)]
+pub(crate) struct BusRoutes {
+    listeners: Vec<Listener>,
+    from: String,
+    to: String,
+}
+
+impl std::fmt::Debug for BusRoutes {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("BusRoutes")
+            .field(
+                "via",
+                &self.listeners.iter().map(|l| &l.id).collect::<Vec<_>>(),
+            )
+            .field("from", &self.from)
+            .field("to", &self.to)
+            .finish()
+    }
+}
+
+impl BusRoutes {
+    /// A bus stream to the target, pinned to `pin`, through the first
+    /// listening node that brokers one.
+    ///
+    /// # Errors
+    /// No listening node known, or none brokered a link that answers.
+    pub(crate) fn open(&self, pin: &str) -> Result<Box<dyn Duplex>, String> {
+        if self.listeners.is_empty() || self.to.is_empty() {
+            return Err("no listening node known to reach it through".into());
+        }
+        let mut why = Vec::new();
+        for listener in &self.listeners {
+            let link = match listener.request(
+                BROKER,
+                json!({ "from": self.from, "to": self.to, "to_fingerprint": pin,
+                        "mode": "direct" }),
+            ) {
+                Ok(link) => link,
+                Err(e) => {
+                    why.push(format!("through {}: {e}", listener.id));
+                    continue;
+                }
+            };
+            let ticket = link["ticket"].as_str().unwrap_or_default();
+            for address in link["addresses"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(Value::as_str)
+            {
+                match dial_ticketed(address, pin, ticket, listener.own.as_deref(), Channel::Bus) {
+                    Ok(stream) => return Ok(stream),
+                    Err(e) => why.push(format!("through {}: {address}: {}", listener.id, e.reason)),
+                }
+            }
+        }
+        Err(why.join("; "))
+    }
+}
+
+/// The bus routes to known node `remote` through the listening nodes
+/// known here ([`BusRoutes`]).
+///
+/// # Errors
+/// The vault's.
+pub(crate) fn bus_routes<S: Store>(vault: &Vault<S>, remote: &str) -> Result<BusRoutes, String> {
+    let doc = vault.known_node(remote)?.unwrap_or_default();
+    Ok(BusRoutes {
+        listeners: listeners(vault, remote)?,
+        from: nodes::identity(vault)?["vault_id"]
+            .as_str()
+            .unwrap_or_default()
+            .to_string(),
+        to: doc["vault_id"].as_str().unwrap_or_default().to_string(),
+    })
 }
 
 /// Sends one control request `method` to the listening node `listener`
@@ -1263,13 +1357,41 @@ pub fn dial_brokered(
     pin: &str,
     ticket: &str,
 ) -> Result<Box<dyn Duplex>, link::LinkError> {
+    dial_brokered_as(address, pin, ticket, None)
+}
+
+/// [`dial_brokered`], presenting `client` (this node's certificate): the
+/// target takes a member of its library on it in place of a pairing
+/// token.
+///
+/// # Errors
+/// As [`dial_brokered`].
+pub(crate) fn dial_brokered_as(
+    address: &str,
+    pin: &str,
+    ticket: &str,
+    client: Option<&tls::NodeCertificate>,
+) -> Result<Box<dyn Duplex>, link::LinkError> {
+    dial_ticketed(address, pin, ticket, client, Channel::Objects)
+}
+
+/// Dials a temporary listener at `address` for `channel` (objects, or
+/// the bus), pinned to `pin`, with its `ticket`.
+fn dial_ticketed(
+    address: &str,
+    pin: &str,
+    ticket: &str,
+    client: Option<&tls::NodeCertificate>,
+    channel: Channel,
+) -> Result<Box<dyn Duplex>, link::LinkError> {
     let reach = Reach::parse(address).map_err(link::LinkError::down)?;
-    tls::dial(
+    tls::dial_as(
         &reach,
         Some(pin),
-        &json!({ "channel": "objects", "ticket": ticket }),
+        &json!({ "channel": channel.name(), "ticket": ticket }),
         DIRECT_DIAL,
-        Channel::Objects,
+        channel,
+        client,
     )
     .map(|opened| opened.stream)
 }
@@ -1309,7 +1431,12 @@ fn read_json_line(stream: &mut impl Read) -> Result<Value, String> {
 
 /// Opens `listener`'s relay with `ticket`, then TLS inside it to the
 /// target, pinned to `pin`: a stream to the target's objects.
-fn open_relay(listener: &Listener, pin: &str, ticket: &str) -> Result<Box<dyn Duplex>, String> {
+fn open_relay(
+    listener: &Listener,
+    pin: &str,
+    ticket: &str,
+    channel: Channel,
+) -> Result<Box<dyn Duplex>, String> {
     let opened = tls::dial(
         &listener.reach,
         listener.pin.as_deref(),
@@ -1326,10 +1453,11 @@ fn open_relay(listener: &Listener, pin: &str, ticket: &str) -> Result<Box<dyn Du
             .unwrap_or("the relay refused")
             .to_string());
     }
-    let mut inner = tls::client_over(stream, pin, "the relayed node").map_err(|e| e.reason)?;
+    let mut inner = tls::client_over(stream, pin, "the relayed node", listener.own.as_deref())
+        .map_err(|e| e.reason)?;
     write_line(
         &mut inner,
-        &json!({ "channel": "objects", "ticket": ticket }),
+        &json!({ "channel": channel.name(), "ticket": ticket }),
     )
     .map_err(|e| format!("the relayed node: {e}"))?;
     Ok(inner)
@@ -1403,6 +1531,21 @@ pub fn call_in<S: Store + Send + 'static>(
     service: &objects::Service<S>,
     options: &CallOptions,
 ) -> Result<Caller, String> {
+    call_in_with(vault, service, None, options)
+}
+
+/// [`call_in`], its temporary listeners serving the bus channel too
+/// with `bus` (`crate::bus_link`): a node that does not listen keeps a
+/// bus link with a member it reaches only through a listening node.
+///
+/// # Errors
+/// As [`call_in`].
+pub fn call_in_with<S: Store + Send + 'static>(
+    vault: &Arc<Vault<S>>,
+    service: &objects::Service<S>,
+    bus: Option<&crate::bus_link::Service<S>>,
+    options: &CallOptions,
+) -> Result<Caller, String> {
     let own = nodes::identity(vault)?["vault_id"]
         .as_str()
         .unwrap_or_default()
@@ -1413,6 +1556,7 @@ pub fn call_in<S: Store + Send + 'static>(
     let mut follow = Follow {
         vault: vault.clone(),
         service: service.clone(),
+        bus: bus.cloned(),
         config,
         own,
         options: options.clone(),
@@ -1443,6 +1587,7 @@ pub fn call_in<S: Store + Send + 'static>(
 struct Follow<S: Store> {
     vault: Arc<Vault<S>>,
     service: objects::Service<S>,
+    bus: Option<crate::bus_link::Service<S>>,
     config: Arc<ServerConfig>,
     own: String,
     options: CallOptions,
@@ -1472,6 +1617,7 @@ impl<S: Store + Send + 'static> Follow<S> {
             let call = Call {
                 vault: self.vault.clone(),
                 service: self.service.clone(),
+                bus: self.bus.clone(),
                 config: self.config.clone(),
                 own: self.own.clone(),
                 options: self.options.clone(),
@@ -1499,6 +1645,7 @@ impl<S: Store + Send + 'static> Follow<S> {
 struct Call<S: Store> {
     vault: Arc<Vault<S>>,
     service: objects::Service<S>,
+    bus: Option<crate::bus_link::Service<S>>,
     config: Arc<ServerConfig>,
     own: String,
     options: CallOptions,
@@ -1642,8 +1789,9 @@ impl<S: Store + Send + 'static> Call<S> {
         let ticket = new_token();
         let until = Instant::now() + self.options.ttl;
         let expires_at = nodes::now_ms() + ms(self.options.ttl);
-        let (service, config, stop, kept) = (
+        let (service, bus, config, stop, kept) = (
             self.service.clone(),
+            self.bus.clone(),
             self.config.clone(),
             self.stop.clone(),
             ticket.clone(),
@@ -1654,8 +1802,8 @@ impl<S: Store + Send + 'static> Call<S> {
                 while !stop.load(Ordering::SeqCst) && Instant::now() < until {
                     match listener.accept() {
                         Ok((tcp, _)) => {
-                            let (service, config, ticket) =
-                                (service.clone(), config.clone(), kept.clone());
+                            let (service, bus, config, ticket) =
+                                (service.clone(), bus.clone(), config.clone(), kept.clone());
                             let _ = std::thread::Builder::new()
                                 .name("helios-node-temporary-link".into())
                                 .spawn(move || {
@@ -1666,7 +1814,13 @@ impl<S: Store + Send + 'static> Call<S> {
                                         return;
                                     }
                                     if let Ok(stream) = tls::server_over(tcp, config) {
-                                        answer_ticketed(stream, &service, &ticket, until);
+                                        answer_ticketed(
+                                            stream,
+                                            &service,
+                                            bus.as_ref(),
+                                            &ticket,
+                                            until,
+                                        );
                                     }
                                 });
                         }
@@ -1706,9 +1860,13 @@ impl<S: Store + Send + 'static> Call<S> {
                 match opened {
                     Ok(opened) => {
                         if let Ok(stream) = tls::server_over(opened.stream, config) {
-                            answer_ticketed(
+                            // No bus through a relay: its pump needs
+                            // the short read wait the relayed stream
+                            // cannot be given.
+                            answer_ticketed::<S, _>(
                                 stream,
                                 &service,
+                                None,
                                 &ticket,
                                 Instant::now() + objects::IDLE,
                             );
@@ -1722,11 +1880,35 @@ impl<S: Store + Send + 'static> Call<S> {
     }
 }
 
-/// Answers one object request on `stream` when its channel line carries
-/// `ticket` before `until`; else refuses it, plainly.
-fn answer_ticketed<S: Store, T: Read + Write>(
+/// A stream a temporary listener or a relay answers on, and how to give
+/// it the bus channel's short read wait.
+trait Ticketed: Read + Write + Send + 'static {
+    /// Sets the read wait of the stream under TLS; an error where it
+    /// cannot be set (a relayed stream).
+    fn set_read_timeout(&self, wait: Duration) -> io::Result<()>;
+}
+
+impl Ticketed for std::net::TcpStream {
+    fn set_read_timeout(&self, wait: Duration) -> io::Result<()> {
+        std::net::TcpStream::set_read_timeout(self, Some(wait))
+    }
+}
+
+impl Ticketed for Box<dyn Duplex> {
+    fn set_read_timeout(&self, _: Duration) -> io::Result<()> {
+        Err(io::Error::other("a relayed stream keeps its read wait"))
+    }
+}
+
+/// Answers one stream when its channel line carries `ticket` before
+/// `until`: an object request, or the bus channel when `bus` is given;
+/// else refuses it, plainly. The certificate the dialing node presented
+/// goes with the request: a member of the library is taken on it in
+/// place of a pairing token (`crate::members::bind`).
+fn answer_ticketed<S: Store + Send + 'static, T: Ticketed>(
     mut stream: StreamOwned<ServerConnection, T>,
     service: &objects::Service<S>,
+    bus: Option<&crate::bus_link::Service<S>>,
     ticket: &str,
     until: Instant,
 ) {
@@ -1734,20 +1916,36 @@ fn answer_ticketed<S: Store, T: Read + Write>(
         return;
     };
     let presented = line["ticket"].as_str().unwrap_or_default();
-    if line["channel"] == "objects" && Instant::now() < until && nodes::same(ticket, presented) {
-        service.answer(&mut stream);
-    } else {
-        log::info!(target: "helios::node", "a link with a wrong or expired ticket was refused");
-        // The request read first, so the refusal is not lost to a reset.
-        let mut header = Vec::new();
-        let _ = BufReader::new(&mut stream)
-            .take(MAX_LINE)
-            .read_until(b'\n', &mut header);
-        let _ = write_line(
-            &mut stream,
-            &json!({ "ok": false, "code": "ticket",
-                     "error": "the link ticket is wrong or expired" }),
-        );
+    let valid = Instant::now() < until && nodes::same(ticket, presented);
+    let caller = tls::peer_fingerprint(&stream.conn);
+    match (line["channel"].as_str(), bus) {
+        (Some("objects"), _) if valid => {
+            service.answer_as(&mut stream, caller.as_deref());
+        }
+        (Some("bus"), Some(bus))
+            if valid
+                && stream
+                    .sock
+                    .set_read_timeout(Channel::Bus.read_timeout())
+                    .is_ok() =>
+        {
+            // The pump owns the stream until the link ends.
+            bus.answer_as(Box::new(stream), caller.as_deref());
+            return;
+        }
+        _ => {
+            log::info!(target: "helios::node", "a link with a wrong or expired ticket was refused");
+            // The request read first, so the refusal is not lost to a reset.
+            let mut header = Vec::new();
+            let _ = BufReader::new(&mut stream)
+                .take(MAX_LINE)
+                .read_until(b'\n', &mut header);
+            let _ = write_line(
+                &mut stream,
+                &json!({ "ok": false, "code": "ticket",
+                         "error": "the link ticket is wrong or expired" }),
+            );
+        }
     }
     stream.conn.send_close_notify();
     let _ = stream.flush();

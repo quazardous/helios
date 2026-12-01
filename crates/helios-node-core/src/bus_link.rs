@@ -924,7 +924,9 @@ fn accept_handshake<S: Store, T>(
 struct Target {
     /// The known node's id here.
     id: String,
-    reach: Reach,
+    /// None for a member that listens nowhere
+    /// (`crate::nodes::listens_nowhere`).
+    reach: Option<Reach>,
     pin: Option<String>,
     /// Its pairing token; empty for a member learned through the
     /// library, which takes this node's certificate instead.
@@ -936,6 +938,9 @@ struct Target {
     own_token: String,
     /// This node's certificate, presented over TLS (`crate::members`).
     client: Option<crate::tls::NodeCertificate>,
+    /// The listening nodes it is reached through when its own reach
+    /// does not answer, or it has none (`crate::broker`).
+    via: crate::broker::BusRoutes,
 }
 
 impl Target {
@@ -945,9 +950,13 @@ impl Target {
             .known_node(node)
             .map_err(refuse)?
             .ok_or_else(|| refuse(format!("no known node `{node}`")))?;
-        let reach = Reach::parse(doc["reach"].as_str().unwrap_or_default()).map_err(refuse)?;
+        let reach = if crate::nodes::listens_nowhere(&doc) {
+            None
+        } else {
+            Some(Reach::parse(doc["reach"].as_str().unwrap_or_default()).map_err(refuse)?)
+        };
         let pin = doc["fingerprint"].as_str().map(str::to_string);
-        if matches!(reach, Reach::Tls { .. }) && pin.is_none() {
+        if !matches!(reach, Some(Reach::Local(_) | Reach::Ssh { .. })) && pin.is_none() {
             return Err(refuse(format!(
                 "`{node}` was paired with no certificate fingerprint: add it again"
             )));
@@ -959,13 +968,16 @@ impl Target {
             None => return Err(refuse(format!("node `{node}` was never paired"))),
         };
         let own = crate::nodes::identity(vault).map_err(|e| HandshakeError::new("vault", e))?;
-        let client = if matches!(reach, Reach::Tls { .. }) {
+        let client = if matches!(reach, Some(Reach::Tls { .. })) {
             Some(crate::tls::certificate(vault).map_err(|e| HandshakeError::new("vault", e))?)
         } else {
             None
         };
+        let via =
+            crate::broker::bus_routes(vault, node).map_err(|e| HandshakeError::new("vault", e))?;
         Ok(Self {
             id: node.to_string(),
+            via,
             reach,
             pin,
             token,
@@ -984,26 +996,40 @@ impl Target {
 
     /// Opens the bus channel and runs the dialing side's handshake.
     fn open(&self) -> Result<Box<dyn Duplex>, HandshakeError> {
-        let peer = Peer {
-            id: &self.id,
-            reach: &self.reach,
-            pin: self.pin.as_deref(),
-            client: self.client.as_ref(),
+        let direct = match &self.reach {
+            Some(reach) => {
+                let peer = Peer {
+                    id: &self.id,
+                    reach,
+                    pin: self.pin.as_deref(),
+                    client: self.client.as_ref(),
+                };
+                link::registry()
+                    .driver(reach)
+                    .and_then(|driver| driver.open(&peer, Channel::Bus))
+                    .map(|opened| opened.stream)
+                    .map_err(|e| {
+                        HandshakeError::new(
+                            if e.state == LinkState::Refused {
+                                "refused"
+                            } else {
+                                "offline"
+                            },
+                            e.reason,
+                        )
+                    })
+            }
+            None => Err(HandshakeError::new("offline", crate::nodes::NO_ADDRESS)),
         };
-        let mut stream = link::registry()
-            .driver(&self.reach)
-            .and_then(|driver| driver.open(&peer, Channel::Bus))
-            .map_err(|e| {
-                HandshakeError::new(
-                    if e.state == LinkState::Refused {
-                        "refused"
-                    } else {
-                        "offline"
-                    },
-                    e.reason,
-                )
-            })?
-            .stream;
+        // Not reached by its own reach: through a listening node.
+        let mut stream = match (direct, self.pin.as_deref()) {
+            (Ok(stream), _) => stream,
+            (Err(e), Some(pin)) if e.code == "offline" => self
+                .via
+                .open(pin)
+                .map_err(|via| HandshakeError::new("offline", format!("{}; {via}", e.message)))?,
+            (Err(e), _) => return Err(e),
+        };
         let deadline = Instant::now() + HANDSHAKE;
         write_line(&mut *stream, &json!({ "token": self.token })).map_err(HandshakeError::link)?;
         let answer = read_line(&mut *stream, deadline).map_err(HandshakeError::link)?;

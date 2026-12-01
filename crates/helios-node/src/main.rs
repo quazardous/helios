@@ -3222,9 +3222,12 @@ fn serve(args: &Args, stopper: &Stopper) -> ExitCode {
     // link, a relay).
     let _caller = match (&node.importer, &objects_service, args.listen) {
         (Some(importer), Some(service), None) => {
-            match helios_node_core::broker::call_in(
+            // Its temporary listeners serve its bus too: a member that
+            // listens nowhere keeps its bus link through the listener.
+            match helios_node_core::broker::call_in_with(
                 importer.vault(),
                 service,
+                bus_service.as_ref(),
                 &helios_node_core::broker::CallOptions::default(),
             ) {
                 Ok(caller) => Some(caller),

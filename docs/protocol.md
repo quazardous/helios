@@ -1266,7 +1266,19 @@ about its member nodes:
   and `added_at`. They merge by last writer and grant nothing.
 
 `nodes.members` lists the member documents (`self` marks this node's
-own, `admitted` whether an admission chain reaches it).
+own, `admitted` whether an admission chain reaches it), and each member
+the admissions name whose document has not come yet. Each says who
+admitted it and when (`admitted_by`, `admitted_by_name`, `admitted_at`;
+the root names itself), and a removed one `removed: true`,
+`removed_at` and `removed_by`.
+
+`nodes.members.remove {vault_id}` removes a member from the library: it
+writes the signed removal record (below) and the removal in place of
+its member document, then brings the known nodes in line (the member's
+record, link and grants go). It refuses this node's own vault id and a
+node no admission or member document names. Storage › Nodes runs it
+from its members table ("Remove from the library", confirmed in the
+page first).
 
 **Admission.** A node is a member only when a chain of admission records
 reaches it from the library's root. An admission record is a library
@@ -1325,8 +1337,11 @@ travel with the library exchange (`admission` and `member` documents).
 A member this node does not know becomes a known node (`member: true`,
 the certificate its admission pins, the first `tls://` address its
 member document gives as its reach, no pairing token; `learned_from`
-names who added it). A member that listens nowhere is not recorded
-yet. A node known as a learned member that no admission chain reaches
+names who added it). A member that listens nowhere (its member
+document gives no address: a PC behind a router) is recorded with no
+`reach`; it is reached through a listening node it calls in at (see
+"Links brokered by a listening node"). Once its member document gives a
+`tls://` address, that address becomes its reach. A node known as a learned member that no admission chain reaches
 any more is forgotten.
 
 **Linking without a token.** Toward a member learned that way, a node
@@ -1530,6 +1545,22 @@ lasts. Each copy says its route (`direct`, `brokered` or `relay`) and
 the listening node it went through; the known node's record keeps the
 last (`route: {path, via}`, shown by `nodes.list`), and
 `broker::routes()` counts the transfers by route.
+
+**Members that listen nowhere.** A member learned through the library
+with no reach (above) is dialed through the listening nodes only. Its
+ping asks each listening node known whether it called in lately
+(`nodes.link.reachable`); when one says so the member is `online`, with
+that node as `reachable_via`. The library exchange (`library.exchange`)
+goes by the same routes as the copies: its own reach when it has one,
+then a temporary listener a listening node brokers, then that node's
+relay. The bus channel goes through a brokered temporary listener too
+(its channel line `{"channel": "bus", "ticket"}`, served when the
+target's node calls in with its bus), but not through a relay: the bus
+pump needs a short read wait a relayed stream cannot be given. On a
+brokered or relayed stream the dialing node presents its own
+certificate, and the target takes it as a member's in place of a pairing
+token, as on a direct link (`members::bind`): two PCs that never paired
+exchange through the NAS.
 
 **Refusals**, each a plain reason: the wrong token; the node does not
 broker links (its listen option is off); the target has not called in

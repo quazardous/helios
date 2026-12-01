@@ -2319,6 +2319,34 @@ gui-nodes-listen = Listen role
 
 gui-nodes-listens = Listens
 
+gui-nodes-member-admitted = Admitted by { $node } on { $day }
+
+gui-nodes-member-founder = Founded the library on { $day }
+
+gui-nodes-member-founder-undated = Founded the library
+
+gui-nodes-member-name = Member
+
+gui-nodes-member-pending = No admission received yet
+
+gui-nodes-member-remove = Remove from the library
+
+gui-nodes-member-remove-explain = Every member learns of it and stops exchanging with it. It cannot join the library again.
+
+gui-nodes-member-remove-title = Remove this computer from the library?
+
+gui-nodes-member-remove-verb = Remove
+
+gui-nodes-member-removed = Removed from the library on { $day }
+
+gui-nodes-member-removed-undated = Removed from the library
+
+gui-nodes-member-self = This computer
+
+gui-nodes-member-state = Membership
+
+gui-nodes-members-none = The library has no members yet: they come with the first node added.
+
 gui-nodes-name = Name
 
 gui-nodes-never = Not reached yet

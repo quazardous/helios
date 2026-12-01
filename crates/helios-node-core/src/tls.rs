@@ -414,8 +414,9 @@ pub(crate) fn client_over(
     stream: Box<dyn link::Duplex>,
     pin: &str,
     what: &str,
+    client: Option<&NodeCertificate>,
 ) -> Result<Box<dyn link::Duplex>, LinkError> {
-    let (stream, _) = client_handshake(stream, "helios-node", Some(pin), what, None)?;
+    let (stream, _) = client_handshake(stream, "helios-node", Some(pin), what, client)?;
     Ok(Box::new(stream))
 }
 

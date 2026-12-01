@@ -1025,3 +1025,82 @@ fn a_linked_node_cancels_a_job_and_answers_a_decision_only_under_the_target_s_gr
         .is_err()
     );
 }
+
+/// Knows `other` (its vault id, certificate and pairing token) at a
+/// reach that answers nothing: a PC that does not listen. Its id here.
+fn know_unreachable(node: &Node, other: &Node) -> String {
+    let pairing = other.pairing();
+    let id = format!("node-{}", other.vault_id());
+    node.vault
+        .set_known_node(
+            &id,
+            Some(&json!({
+                "format": nodes::FORMAT, "name": "pc", "reach": "tls://127.0.0.1:1",
+                "vault_id": pairing["vault_id"], "fingerprint": pairing["fingerprint"],
+                "state": "offline", "supports": [],
+            })),
+        )
+        .unwrap();
+    node.vault
+        .set_node_secret(&id, pairing["token"].as_str().unwrap())
+        .unwrap();
+    id
+}
+
+/// Two PCs whose own reach answers nothing link their buses through a
+/// listening node: PC-B calls in at the NAS with its bus, and PC-A's
+/// bus channel goes over a temporary listener the NAS brokers.
+#[test]
+fn a_bus_link_goes_through_a_listening_node_when_the_node_listens_nowhere() {
+    use helios_node_core::{broker, enrol};
+    let (nas, pc_a, pc_b) = (Node::new("nas"), Node::new("pca"), Node::new("pcb"));
+    nodes::run(
+        &nas.vault,
+        enrol::LISTEN_SET,
+        &json!({ "node": "self", "on": true }),
+    )
+    .unwrap();
+    for pc in [&pc_a, &pc_b] {
+        let id = pc.pair(&nas, true);
+        nodes::run(
+            &pc.vault,
+            enrol::LISTEN_SET,
+            &json!({ "node": id, "on": true }),
+        )
+        .unwrap();
+    }
+    let b_on_a = know_unreachable(&pc_a, &pc_b);
+    know_unreachable(&pc_b, &pc_a);
+    let objects_b = objects::service(
+        pc_b.vault.clone(),
+        objects::Options {
+            volumes: Arc::new(Vec::<helios_storage::Volume>::new()),
+            map_dirs: Vec::new(),
+            catalogue_kept: helios_node_core::catalogue::KEPT_PER_SUPPORT,
+        },
+    );
+    let options = broker::CallOptions {
+        bind: "127.0.0.1".parse().unwrap(),
+        ..broker::CallOptions::default()
+    };
+    let _calls =
+        broker::call_in_with(&pc_b.vault, &objects_b, Some(&pc_b.service), &options).unwrap();
+    // Linked once PC-B has called in.
+    let mut link = None;
+    assert!(until(Duration::from_secs(10), || {
+        link = bus_link::connect(&pc_a.vault, pc_a.bus(), &b_on_a).ok();
+        link.is_some()
+    }));
+    let link = link.unwrap();
+    assert_eq!(link.vault_id(), pc_b.vault_id());
+    pc_b.facts.publish("pcb.jobs", None, &Crossing { n: 1 });
+    let from_b = format!("node:{}", pc_b.vault_id());
+    assert!(
+        pc_a.wait_for(Crossing::KIND, &from_b),
+        "{:?}",
+        pc_a.sources(Crossing::KIND)
+    );
+    pc_a.facts.publish("pca", None, &Crossing { n: 2 });
+    assert!(pc_b.wait_for(Crossing::KIND, &format!("node:{}", pc_a.vault_id())));
+    drop(link);
+}

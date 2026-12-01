@@ -1,0 +1,3 @@
+kind: added
+
+Library members that listen on no address, such as two PCs behind their routers, now reach each other through a listening node like the NAS: each is recorded with no address of its own, shows online when it calls in at the NAS, and exchanges the library (and links its bus) over a link the NAS brokers or relays, with no pairing between the PCs. Storage › Nodes lists the library's members, each with an icon whose tooltip says who admitted it and when, and offers "Remove from the library" on the others, confirmed in the page: the signed removal reaches every member (`nodes.members.remove`).

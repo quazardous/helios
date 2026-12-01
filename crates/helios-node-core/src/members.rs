@@ -36,7 +36,10 @@
 //!
 //! A member learned this way becomes a known node of its own here
 //! ([`settle`]): `member: true`, its certificate pinned, its first
-//! address as its reach, and no pairing token. Its object link presents
+//! address as its reach, and no pairing token. A member that listens on
+//! no address (a PC behind a router) is recorded with no reach: it is
+//! reached through a listening node it calls in at (`crate::broker`),
+//! by a brokered link or a relay, for the exchange and the bus link. Its object link presents
 //! this node's certificate in place of a token (`crate::objects`), which
 //! the other side accepts from a current member's pinned certificate.
 //!
@@ -125,6 +128,11 @@ pub struct Roll {
     pub admitted: BTreeMap<String, String>,
     /// The nodes a member removed, with when.
     pub removed: BTreeMap<String, u64>,
+    /// Who admitted each node and when, by the admission taken (the
+    /// root: itself, at its own admission when one is held).
+    pub admitted_by: BTreeMap<String, (String, u64)>,
+    /// Who removed each removed node.
+    pub removed_by: BTreeMap<String, String>,
 }
 
 impl Roll {
@@ -170,6 +178,13 @@ impl Roll {
     fn pass(root: &str, root_fp: &str, sorted: &[&Value], known: &BTreeMap<String, u64>) -> Self {
         let mut roll = Self::default();
         roll.admitted.insert(root.to_string(), root_fp.to_string());
+        let founded = sorted
+            .iter()
+            .find(|r| r["act"] == ADMIT && r["member"] == root && r["by"] == root)
+            .and_then(|r| r["at"].as_u64())
+            .unwrap_or(0);
+        roll.admitted_by
+            .insert(root.to_string(), (root.to_string(), founded));
         let removed_at =
             |roll: &Self, id: &str| known.get(id).or_else(|| roll.removed.get(id)).copied();
         loop {
@@ -187,12 +202,15 @@ impl Roll {
                 if record["act"] == REMOVE {
                     if !roll.removed.contains_key(member) {
                         roll.removed.insert(member.to_string(), at);
+                        roll.removed_by.insert(member.to_string(), by.to_string());
                         grew = true;
                     }
                 } else if !roll.admitted.contains_key(member) {
                     let fingerprint = record["fingerprint"].as_str().unwrap_or_default();
                     roll.admitted
                         .insert(member.to_string(), fingerprint.to_string());
+                    roll.admitted_by
+                        .insert(member.to_string(), (by.to_string(), at));
                     grew = true;
                 }
             }
@@ -355,8 +373,12 @@ fn write_record<S: Store>(
 /// Lists the library's members.
 pub const LIST: &str = "nodes.members";
 
+/// Removes a member from the library by its vault id: the signed removal
+/// record ([`remove`]), then the known nodes follow ([`settle`]).
+pub const REMOVE_MEMBER: &str = "nodes.members.remove";
+
 /// The commands of this module.
-pub const IDS: &[&str] = &[LIST];
+pub const IDS: &[&str] = &[LIST, REMOVE_MEMBER];
 
 /// Whether a member document is a removal.
 pub fn is_removal(doc: &Value) -> bool {
@@ -673,22 +695,35 @@ pub fn settle<S: Store>(vault: &Vault<S>) -> Result<Value, String> {
         if *vault_id == own || !seen.insert(vault_id) {
             continue;
         }
-        if known
+        let doc = docs.get(vault_id).cloned().unwrap_or(Value::Null);
+        // Its first TLS address as its reach; a member that listens on
+        // none is recorded with no reach, and reached through a
+        // listening node it calls in at (`crate::broker`).
+        let reach = doc["addresses"]
+            .as_array()
+            .and_then(|a| {
+                a.iter()
+                    .filter_map(Value::as_str)
+                    .find(|r| r.starts_with("tls://"))
+            })
+            .unwrap_or_default();
+        if let Some((id, held)) = known
             .iter()
-            .any(|(_, k)| k["vault_id"] == vault_id.as_str())
+            .find(|(_, k)| k["vault_id"] == vault_id.as_str())
         {
+            // Learned listening nowhere, and listening since: its reach.
+            if !reach.is_empty() && crate::nodes::listens_nowhere(held) {
+                let mut held = held.clone();
+                held["reach"] = json!(reach);
+                vault.set_known_node(id, Some(&held))?;
+            }
             continue;
         }
-        let doc = docs.get(vault_id).cloned().unwrap_or(Value::Null);
-        let Some(reach) = doc["addresses"]
+        let listens = doc["addresses"]
             .as_array()
-            .and_then(|a| a.iter().find_map(Value::as_str))
-        else {
-            // A member that listens nowhere: reached through a listening
-            // node, or reaching out itself, once it pairs (to come).
-            continue;
-        };
-        if !reach.starts_with("tls://") {
+            .is_some_and(|a| a.iter().any(|r| r.as_str().is_some_and(|r| !r.is_empty())));
+        if reach.is_empty() && listens {
+            // It listens, over another transport than TLS: not for here.
             continue;
         }
         let id = format!("node-{}", &helios_inspect::transport::new_token()[..16]);
@@ -725,28 +760,78 @@ pub fn specs() -> Vec<crate::commands::CommandSpec> {
             .needs(Need::Vault)
             .params(object(&[]))
             .read_only(),
+        CommandSpec::new(
+            REMOVE_MEMBER,
+            "Remove a member node from the library (`vault_id`): a signed removal record the \
+             exchange carries to every member; final",
+            "Nodes",
+        )
+        .needs(Need::Vault)
+        .params(object(&[(
+            "vault_id",
+            json!({ "type": "string", "minLength": 1,
+                    "description": "the vault id of the member to remove" }),
+            true,
+        )])),
     ]
 }
 
 /// Runs command `id` on `vault`.
 ///
 /// # Errors
-/// The vault's.
-pub fn run<S: Store>(vault: &Vault<S>, id: &str, _params: &Value) -> Result<Value, String> {
+/// The vault's; for a removal, no such member, or this node itself.
+pub fn run<S: Store>(vault: &Vault<S>, id: &str, params: &Value) -> Result<Value, String> {
     match id {
         LIST => {
             let own = own_id(vault)?;
             let roll = roll(vault);
-            let members: Vec<Value> = all(vault)?
+            let mut docs: BTreeMap<String, Value> = all(vault)?.into_iter().collect();
+            // A node the admissions make a member, its document not come
+            // yet: listed all the same.
+            for vault_id in roll.admitted.keys() {
+                docs.entry(vault_id.clone()).or_insert_with(|| json!({}));
+            }
+            let names: BTreeMap<String, Value> = docs
+                .iter()
+                .map(|(id, doc)| (id.clone(), doc["name"].clone()))
+                .collect();
+            let members: Vec<Value> = docs
                 .into_iter()
                 .map(|(vault_id, mut doc)| {
                     doc["admitted"] = json!(roll.is_member(&vault_id));
                     doc["self"] = json!(vault_id == own);
+                    if let Some((by, at)) = roll.admitted_by.get(&vault_id) {
+                        doc["admitted_by"] = json!(by);
+                        doc["admitted_by_name"] = names.get(by).cloned().unwrap_or(Value::Null);
+                        doc["admitted_at"] = json!(at);
+                    }
+                    if let Some(at) = roll.removed.get(&vault_id) {
+                        doc["removed"] = json!(true);
+                        doc["removed_at"] = json!(at);
+                        doc["removed_by"] = json!(roll.removed_by.get(&vault_id));
+                    }
                     doc["vault_id"] = json!(vault_id);
                     doc
                 })
                 .collect();
             Ok(json!({ "members": members }))
+        }
+        REMOVE_MEMBER => {
+            let vault_id = params["vault_id"].as_str().unwrap_or_default();
+            if vault_id.is_empty() {
+                return Err("`vault_id`: the member to remove".into());
+            }
+            if vault_id == own_id(vault)? {
+                return Err("a node does not remove itself from its library".into());
+            }
+            if !roll(vault).admitted.contains_key(vault_id)
+                && !all(vault)?.iter().any(|(id, _)| id == vault_id)
+            {
+                return Err(format!("node {vault_id} is no member of this library"));
+            }
+            let removed = remove(vault, vault_id)?;
+            let settled = settle(vault)?;
+            Ok(json!({ "vault_id": vault_id, "removed": removed, "forgot": settled["forgot"] }))
         }
         other => Err(format!("no command `{other}` here")),
     }
