@@ -256,7 +256,7 @@ section() {
 
 need() { (($1 > 0)) || usage_error "$arg needs a value"; }
 
-MODE="" LIBRARY_ROOT="" LISTEN="" ENABLE=0 DRY_RUN=0 YES=0 REMOVE=0 ENROL=0 ENROL_NAME="" ENROL_TO=""
+MODE="" LIBRARY_ROOT="" LISTEN="" ENABLE=0 DRY_RUN=0 YES=0 REMOVE=0 NO_RESTART=0 ENROL=0 ENROL_NAME="" ENROL_TO=""
 LISTEN_SET=0 NO_SUPPORT=0 FIREWALL=lan
 FOLDERS=() SUPPORTS=()
 while (($#)); do
@@ -278,6 +278,7 @@ while (($#)); do
     -y | --yes | --non-interactive) YES=1 ;;
     --remove) REMOVE=1 ;;
     --enrol) ENROL=1 ;;
+    --no-restart) NO_RESTART=1 ;;
     --name) need $#; ENROL_NAME=$1; shift ;;
     --out) need $#; ENROL_TO=$1; shift ;;
     --dry-run) DRY_RUN=1 ;;
@@ -1110,21 +1111,38 @@ fi
 # --- The commands ---------------------------------------------------------
 
 if [[ $MODE == user-unit ]]; then
-    ((!UNIT_CHANGED)) || run systemctl --user daemon-reload
-    run loginctl enable-linger "$SVC_USER"
-    ((!ENABLE)) || run systemctl --user enable --now "$SERVICE"
+    sctl=(systemctl --user)
     user_flag=" --user"
     sudo=""
 else
-    ((!UNIT_CHANGED)) || run systemctl daemon-reload
-    ((!ENABLE)) || run systemctl enable --now "$SERVICE"
+    sctl=(systemctl)
     user_flag=""
     sudo="sudo "
 fi
+# The service's state before: a node that runs, starts or keeps failing
+# is restarted with --enable when something changed or it is not up, so
+# it runs this setup (unless --no-restart).
+was_state=""
+((!ENABLE || DRY_RUN)) || was_state=$("${sctl[@]}" is-active "$SERVICE" 2>/dev/null || true)
+((!UNIT_CHANGED)) || run "${sctl[@]}" daemon-reload
+[[ $MODE != user-unit ]] || run loginctl enable-linger "$SVC_USER"
+((!ENABLE)) || run "${sctl[@]}" enable --now "$SERVICE"
+restart=0
+if ((ENABLE)); then
+    case $was_state in
+    active) ((!CHANGED && !UNIT_CHANGED)) || restart=1 ;;
+    activating | reloading | failed | deactivating) restart=1 ;;
+    esac
+fi
+if ((ENABLE && DRY_RUN && !NO_RESTART)); then
+    echo "${VERB}run: ${sctl[*]} restart $SERVICE, if it runs or keeps failing and something changed"
+elif ((restart && !NO_RESTART)); then
+    run "${sctl[@]}" restart "$SERVICE"
+elif ((restart)); then
+    HINTS+=("restart: systemctl$user_flag restart $SERVICE, to run this setup (--no-restart left it)")
+fi
 if ((!ENABLE)); then
     HINTS+=("start: systemctl$user_flag enable --now $SERVICE (or restart it, if it runs)")
-elif ((CHANGED)); then
-    HINTS+=("restart: systemctl$user_flag restart $SERVICE, if it already ran")
 fi
 for h in ${HINTS[@]+"${HINTS[@]}"}; do echo "hint: $h"; done
 

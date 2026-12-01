@@ -31,8 +31,14 @@ mkdir -p "$stubs"
 cat >"$stubs/systemctl" <<EOF
 #!/usr/bin/env bash
 echo "systemctl \$*" >>"$calls"
-# is-active: the node runs only when FAKE_ACTIVE is set.
-[[ \$* != *is-active* || -n \${FAKE_ACTIVE:-} ]] || exit 3
+# is-active: FAKE_STATE (active when FAKE_ACTIVE is set), else inactive.
+if [[ \$* == *is-active* ]]; then
+    state=\${FAKE_STATE:-}
+    [[ -n \$state || -z \${FAKE_ACTIVE:-} ]] || state=active
+    state=\${state:-inactive}
+    [[ \$* == *--quiet* ]] || echo "\$state"
+    [[ \$state == active ]] || exit 3
+fi
 EOF
 cat >"$stubs/loginctl" <<EOF
 #!/usr/bin/env bash
@@ -683,6 +689,51 @@ setup HELIOS_SETUP_EUID=0 -- --mode "user:$me" --library-root "$library" --scan 
 setup -- --enrol --out "$work/nowhere/x.enrol"
 check not exit_is 0
 check has "no such folder"
+finish
+
+start "--enable restarts a node that keeps failing (the owner's case)"
+fresh
+mkdir -p "$library"
+setup HELIOS_SETUP_EUID=0 FAKE_STATE=activating -- --mode "user:$me" --library-root "$library" --scan "$photos" --no-support --enable
+check exit_is 0
+check called "systemctl restart helios-node.service"
+finish
+
+start "--enable on a running node with nothing changed: no restart"
+fresh
+mkdir -p "$library"
+setup HELIOS_SETUP_EUID=0 -- --mode "user:$me" --library-root "$library" --scan "$photos" --no-support --enable
+: >"$calls"
+setup HELIOS_SETUP_EUID=0 FAKE_ACTIVE=1 -- --mode "user:$me" --library-root "$library" --scan "$photos" --no-support --enable
+check exit_is 0
+check not called "systemctl restart"
+finish
+
+start "--enable on a running node whose config changed: restarted"
+fresh
+mkdir -p "$library"
+setup HELIOS_SETUP_EUID=0 -- --mode "user:$me" --library-root "$library" --scan "$photos" --no-support --enable
+: >"$calls"
+setup HELIOS_SETUP_EUID=0 FAKE_ACTIVE=1 -- --mode "user:$me" --library-root "$library" --scan "$photos" --no-support --listen tls://0.0.0.0:7880 --enable
+check exit_is 0
+check called "systemctl restart helios-node.service"
+finish
+
+start "--no-restart leaves it, with the hint"
+fresh
+mkdir -p "$library"
+setup HELIOS_SETUP_EUID=0 FAKE_STATE=failed -- --mode "user:$me" --library-root "$library" --scan "$photos" --no-support --enable --no-restart
+check exit_is 0
+check not called "systemctl restart"
+check has "--no-restart left it"
+finish
+
+start "a first --enable starts the node once (no restart)"
+fresh
+mkdir -p "$library"
+setup HELIOS_SETUP_EUID=0 -- --mode "user:$me" --library-root "$library" --scan "$photos" --no-support --enable
+check called "systemctl enable --now helios-node.service"
+check not called "systemctl restart"
 finish
 
 if ((failures)); then

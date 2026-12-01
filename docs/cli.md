@@ -770,12 +770,16 @@ current setup as the default answers. Without a terminal, or with
 ```sh
 helios-node-setup [--mode system|user:NAME|user-unit] [--library-root DIR]
     [--scan DIR]... [--support DIR:CLASS[:QUOTA]... | --no-support]
-    [--listen ADDRESS] [--firewall lan|any|off] [--enable] [--yes] [--dry-run]
+    [--listen ADDRESS] [--firewall lan|any|off] [--enable [--no-restart]] [--yes] [--dry-run]
 helios-node-setup --remove [--dry-run]
 helios-node-setup --enrol [--name NAME] [--out FILE|DIR]
 helios-node-setup --version
 ```
 
+- `--no-restart`: with `--enable`, leave the service as it is. By default
+  `--enable` restarts a node that runs and whose setup changed, or that
+  keeps failing (`activating`, `failed`), so it runs the new setup; a
+  stopped node is only started, and an unchanged running one is left.
 - `--enrol`: writes the node's one-time enrolment file as the service's
   user (the running node, or a stopped one), into `--out` (a file, or a
   folder that gets `NAME.enrol`; the caller's home by default), mode
