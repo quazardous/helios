@@ -26,7 +26,7 @@
 //! it so. The photo fields that replicate are [`FIELDS`].
 //!
 //! **The merge** is per document, last writer wins, but for the sets
-//! ([`SETS`] and an album's members, [`set`]): those merge adds and
+//! ([`SETS`], an album's and a stack's members, [`set`]): those merge adds and
 //! removes, an add-wins set. Otherwise: a write's [`Stamp`]
 //! is its hybrid logical clock time ([`Hlc`]: wall time in ms and a
 //! logical counter), its writer (a vault id) and that writer's counter;
@@ -88,6 +88,14 @@ pub const FIELD: &str = "field";
 /// A collection: an album, a smart album, a set, a quick collection
 /// (`library/collections`).
 pub const ALBUM: &str = "album";
+
+/// A stack (its id; the `stacks` namespace): its members merge as an
+/// add-wins set, as an album's do, its top is the last writer's.
+pub const STACK: &str = "stack";
+/// A version of a photo's edit (its id; the `versions` table): the photo
+/// it is a version of (its master), its parents and its edit. A version
+/// is named by its content, so it never changes: it is only added.
+pub const VERSION: &str = "version";
 
 /// A virtual folder (a global key, `<vault id>:<local id>` of the node
 /// that made it; the `vfolders` table).
@@ -151,6 +159,14 @@ pub const REPLICATED: &[Replicated] = &[
     Replicated {
         kind: ALBUM,
         mirrors: COLLECTIONS,
+    },
+    Replicated {
+        kind: STACK,
+        mirrors: crate::stacks::STACKS,
+    },
+    Replicated {
+        kind: VERSION,
+        mirrors: "versions",
     },
     Replicated {
         kind: VFOLDER,
@@ -558,11 +574,12 @@ pub fn raise(seen: &mut Value, writer: &str, seq: u64) {
 }
 
 /// Namespaces a library transaction may touch: its own, the storage
-/// documents, the collections and the members it mirrors.
+/// documents, the collections, the stacks and the members it mirrors.
 fn allowed(namespace: &str) -> Result<(), String> {
     if namespace.starts_with("shared/")
         || namespace.starts_with("storage/")
         || namespace == COLLECTIONS
+        || namespace == crate::stacks::STACKS
         || namespace == crate::nodes::MEMBERS
         || namespace == crate::nodes::ADMISSIONS
     {
@@ -600,7 +617,7 @@ impl<S: Store> SharedTx<'_, S> {
     /// namespace.
     pub fn set(&mut self, namespace: &str, key: &str, doc: Option<&Value>) -> Result<(), String> {
         allowed(namespace)?;
-        if namespace == COLLECTIONS {
+        if namespace == COLLECTIONS || namespace == crate::stacks::STACKS {
             self.moved = true;
         }
         self.store.set_document(namespace, key, doc)
