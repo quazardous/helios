@@ -3044,6 +3044,9 @@ impl<S: Store + 'static> Persist<S> {
             held(&self.asked).push((Asked::VFolders, pending));
         }
         self.edit_albums(shell);
+        // A scope or filters changed while the panels drew: said on the
+        // bus, its listeners' queries asked with the grid's.
+        shell.library_scope_news();
         let queries = shell.library_mut().take_queries();
         for (gallery, query) in queries {
             // How many photos carry each value of each facet, then the

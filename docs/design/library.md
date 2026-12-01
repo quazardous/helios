@@ -1040,7 +1040,7 @@ Decided by the owner (2026-12-01). The Library works like a file
 commander: the workbench suggests a layout and the user remodels it
 freely. It has three parts: a multi-mode exploration tree, the filters
 (their own panel, linked to the tree), and the current photo's details.
-Slice 1 of 3 (slice 2: the filters linked to the tree over the bus;
+Slices 1 and 2 of 3 (slice 2: the filters linked to the tree over the bus;
 slice 3: a list mode and the Compare template):
 
 - **Explore** (`helios.library.explore`, start side): the explorer's
@@ -1062,6 +1062,39 @@ slice 3: a list mode and the Compare template):
   ("No image under the cursor" without one).
 - **Filters** (`helios.filters`) keep the search, the restrictions and
   the facets; the sources and the marks left them for the two panels.
+- **The tree and the filters, linked over the bus** (slice 2, owner
+  decision: two panels that know the bus, not each other). A gallery's
+  filter is two states: its **scope**, the terms Explore sets
+  (`vfolder:`, `in:`, `captured:`, `date:`, `folder:`, `collection:`,
+  `import:`), and its **filters**, every other term (rating, labels,
+  pick, keywords, file type, camera, a date range such as
+  `captured>=2024`, the words searched). The grid shows the scope's
+  photos that pass the filters. Each change, whoever made it (a click,
+  an agent, an undo), passes through its hook point,
+  `helios.library.scope` or `helios.library.filters`, with the
+  gallery's `{ gallery, scope, filters }`, then is said on the journal
+  under the point's name with the listeners that ran
+  (`helios.library.explore.counts`). Agents drive the filters as a
+  click does: `library.filter.set` (`query`, typed as in the search
+  field; a scoping term is refused, that is `library.browse`'s) and
+  `library.filter.clear`, the scope kept by both.
+- **Counts after the filters.** While filters narrow the grid, each of
+  Explore's virtual folders, the root and each date counts its photos
+  passing them out of all ("2 of 3", in egui-pop's muted badge tone).
+  The photos passing the filters alone, whatever the scope, are the
+  vault's answer to the filters' own query, asked by Explore's listener
+  while a scope narrows the grid (without a scope, the grid's own
+  answer serves). The other modes (folders on disk, albums, keywords,
+  imports) keep their counts as the vault reads them.
+- **Each panel works alone.** With Explore closed, the Filters filter
+  the whole library (nothing else sets a scope), and they still draw
+  the sources, so a scope set before stays in reach. With the Filters
+  closed, Explore scopes without filters; filters set before stay in
+  force, said by a chip at Explore's top ("Filtered: rating>=3",
+  the removable restriction chip) that drops them. The Filters'
+  fallback (the sources while Explore is closed, the marks while the
+  Photo details are) stays: removing it would put a scope or the
+  marks out of reach in a layout saved before the commander.
 - **The Commander template** (the place's arrangement, still named
   `Library` for the frames and saved places that name it): Explore above
   the Filters on the start side, the grid alone in the centre, the

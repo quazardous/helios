@@ -229,6 +229,11 @@ pub fn schema(command: &str) -> Option<Json> {
         // Filters.
         "library.filter.advanced" => object(&[], &[("open", boolean())]),
         "library.filter.apply" => object(&[], &[("query", any()), ("filter", any())]),
+        "library.filter.set" => object(
+            &["query"],
+            &[("query", string()), ("gallery", string_or_null())],
+        ),
+        "library.filter.clear" => object(&[], &[("gallery", string_or_null())]),
         "library.filter.pin" => object(
             &[],
             &[("query", any()), ("filter", any()), ("pinned", boolean())],

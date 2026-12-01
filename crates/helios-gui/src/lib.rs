@@ -57,6 +57,7 @@ pub mod keys;
 pub mod library;
 pub mod library_changed;
 pub mod library_history;
+pub mod library_scope;
 pub mod library_vfolders;
 pub mod library_views;
 pub mod library_write;

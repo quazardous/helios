@@ -165,6 +165,8 @@ mod tests {
             "sets or removes metadata; Ctrl+Z takes it back",
         ),
         ("library.show", "clears the filter, a view"),
+        ("library.filter.clear", "drops a view's filters, no data"),
+        ("library.filter.set", "sets a view's filters, no data"),
         (
             "helios.app.reimport.folders",
             "read-only: lists the photo folders a reset kept",
