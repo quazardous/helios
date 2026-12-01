@@ -1211,6 +1211,56 @@ the node starts with. `nodes.listen.set {node: "self" | ID, on}` sets
 it. The node reads its own option when it starts; starting or stopping
 the listener as the option changes is to come.
 
+### The library's members: joining once
+
+A node joins the library once (`helios_node_core::members`;
+`docs/design/federated-bus.md`, slice F2). The library keeps its
+**members**, one document per vault id (`nodes/members`, library-wide):
+`name`, the `fingerprint` of its certificate, the `addresses` it listens
+on, `added_by` and `added_at`. `nodes.members` lists them (`self` marks
+this node's own).
+
+**Joining.** An enrolment records both nodes as members on both sides:
+the enrolling node sends its `name`, `fingerprint` and `addresses` with
+`nodes.enrol`, beside `fresh` (it belongs to no library yet). When the
+listening node belongs to a library already and the enrolling node is
+fresh, the enrolling node **joins the listener's library** instead of
+being refused: a second PC enrols with the NAS and is in the library the
+first PC made. Two nodes that both belong to a library are still
+refused.
+
+**Learning the others.** The members travel with the library exchange
+as `member` documents, the last writer winning per member. A member
+this node does not know becomes a known node (`member: true`, its
+certificate pinned, its first `tls://` address as its reach, no pairing
+token; `learned_from` names who added it). A member that listens
+nowhere is not recorded yet.
+
+**Linking without a token.** Toward a member learned that way, a node
+presents its own certificate over TLS in place of the pairing token:
+the ping's `nodes.hello` (with an empty `token`) on the control channel,
+and the object channel (an empty `token`, so `library.exchange` and the
+copies). The other side accepts a caller whose certificate is the one
+the membership pins for a current member. The bus channel to a learned
+member is to come: it still needs a pairing both ways.
+
+**Trust** is transitive through the library only: a member learned from
+another is trusted because the membership says so, and the membership
+comes only through the authenticated exchange (a paired node's token
+and pinned certificate, or a member's pinned certificate). No separate
+signature: each write names its writer, and the exchange that carried
+it was authenticated. The privacy grant (`nodes.grant.set`) stays per
+node: a member learned is granted nothing.
+
+**Removal.** `nodes.remove` of a member writes a removal in place of its
+document (`removed: true`, `removed_by`, `removed_at`), which the
+exchange carries to every node. A removal is final: a later write
+naming the member again is dropped. Each node forgets its known record
+of the removed node (its link closed, its token and its grants gone),
+drops every write the removed node made that reaches it afterwards,
+from it or relayed by another, refuses its exchanges (`code: removed`)
+and its calling in and link requests at a listening node.
+
 ### Links brokered by a listening node
 
 Two PCs that do not listen cannot dial each other; a NAS that listens

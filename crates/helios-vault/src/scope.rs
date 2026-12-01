@@ -640,6 +640,7 @@ mod tests {
             "library/cull",
             // Written through the library exchange's transaction (`tx.set`).
             "storage/node_placement",
+            "nodes/members",
         ];
         let found = namespaces_in_code();
         // The guard reads something: a scan that finds nothing proves nothing.

@@ -403,7 +403,12 @@ fn answer<S: Store>(vault: &Vault<S>, params: &Value) -> Result<Value, String> {
     let identity = crate::nodes::identity(vault)?;
     let addresses: Vec<String> = params["addresses"]
         .as_array()
-        .map(|a| a.iter().filter_map(Value::as_str).map(str::to_string).collect())
+        .map(|a| {
+            a.iter()
+                .filter_map(Value::as_str)
+                .map(str::to_string)
+                .collect()
+        })
         .unwrap_or_default();
     crate::members::record_self(vault, &host_name())?;
     crate::members::record(
@@ -607,11 +612,7 @@ fn in_temp(path: &Path) -> bool {
 /// keeps its own when the node enrolling is `fresh` (of no library yet:
 /// it joins this node's). Refused when both belong to a library already
 /// (one joined or enrolled with one, exchanged, or knows other nodes).
-fn join_on_enrolment<S: Store>(
-    vault: &Vault<S>,
-    library: &str,
-    fresh: bool,
-) -> Result<(), String> {
+fn join_on_enrolment<S: Store>(vault: &Vault<S>, library: &str, fresh: bool) -> Result<(), String> {
     if library.trim().is_empty() {
         return Err("no library to join".into());
     }
