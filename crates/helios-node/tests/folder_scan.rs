@@ -509,3 +509,45 @@ fn a_file_settling_at_start_is_imported_once_it_settles_without_watch_or_schedul
     scans.stop();
     node.stop();
 }
+
+/// A file the scan cannot read is counted failed and kept with its
+/// reason, in the scan's status, for `helios report scan`.
+#[cfg(unix)]
+#[test]
+fn a_file_that_cannot_be_read_is_kept_with_its_reason() {
+    use std::os::unix::fs::PermissionsExt as _;
+    let p = Place::new("failure");
+    let folder = p.0.join("archive");
+    photo(&folder.join("a.jpg"), 3, 16);
+    // A photo nobody may read: listed, its import fails.
+    let locked = folder.join("broken.jpg");
+    photo(&locked, 5, 16);
+    std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o000)).unwrap();
+    if std::fs::read(&locked).is_ok() {
+        // Run as root: every file is readable, nothing to fail.
+        return;
+    }
+    let node = node(&p);
+    let mut scanner = Scanner::new(
+        node.importer().clone(),
+        vec![Folder::in_place(&folder)],
+        ScanTerms::default(),
+    );
+    scanner.settle = Duration::ZERO;
+    let counts = scanner.scan();
+    assert_eq!(counts.failed, 1, "{counts:?}");
+    assert_eq!(counts.imported, 1, "{counts:?}");
+    assert_eq!(counts.failures.len(), 1, "{counts:?}");
+    assert_eq!(
+        counts.failures[0].path,
+        folder.join("broken.jpg").display().to_string()
+    );
+    assert!(!counts.failures[0].reason.is_empty());
+    let status = serde_json::to_value(scanner.status()).unwrap();
+    assert_eq!(
+        status["last"]["failures"][0]["path"],
+        folder.join("broken.jpg").display().to_string()
+    );
+    assert!(status["current"].is_null(), "no scan running");
+    node.stop();
+}

@@ -3027,6 +3027,7 @@ dependencies = [
  "bus-contract-crossing",
  "egui-pop-hooks",
  "egui-pop-model",
+ "fluent-bundle",
  "helios-ai",
  "helios-cache",
  "helios-calibrate",

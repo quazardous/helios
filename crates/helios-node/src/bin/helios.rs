@@ -60,7 +60,18 @@
 //!     helios doctor display
 //!     helios doctor ai
 //!     helios doctor plugins [--vault FILE|--node ADDRESS]
+//!
+//!     helios report NAME[,NAME...] [--vault FILE|--node ADDRESS] [--json] [--limit N]
+//!     helios report --list
 //! ```
+//!
+//! `report` checks a library from a shell, read-only
+//! (`helios_node::report`): `summary`, `scan` and `folders`, read from
+//! the node holding the library (found as for `import`, the default
+//! library without `--vault`) through its read commands. Aligned tables
+//! in the user's language (`helios_node::words`), or JSON with `--json`;
+//! exit 0 when clean, 1 when a report found a problem, 2 on a usage
+//! error, 3 when no node can be reached.
 //!
 //! `batch` applies a network to many images, each exported to a file in
 //! `--out` (named by `--name`, `{stem}.{ext}` by default; a name already
@@ -238,7 +249,9 @@ const USAGE: &str = "usage:
              [--keep-going] [--json] [--window W] [--request-id KEY]
   helios doctor display
   helios doctor ai
-  helios doctor plugins [--vault FILE|--node ADDRESS]";
+  helios doctor plugins [--vault FILE|--node ADDRESS]
+  helios report NAME[,NAME...] [--vault FILE|--node ADDRESS] [--json] [--limit N]
+  helios report --list";
 
 fn usage(error: &str) -> ExitCode {
     eprintln!("helios: {error}\n{USAGE}");
@@ -1715,6 +1728,87 @@ fn doctor(args: &[String]) -> ExitCode {
     }
 }
 
+/// `helios report`: read-only reports on a library, from its node.
+fn report(args: &[String]) -> ExitCode {
+    use helios_node::report;
+    let words = helios_node::words::Words::from_env(|n| std::env::var(n).ok());
+    let (mut vault, mut node, mut json, mut list, mut limit) = (None, None, false, false, 50);
+    let mut names = None;
+    let mut words_in = args.iter();
+    while let Some(word) = words_in.next() {
+        match word.as_str() {
+            "--vault" => match words_in.next() {
+                Some(v) => vault = Some(PathBuf::from(v)),
+                None => return usage("--vault takes a FILE"),
+            },
+            "--node" => match words_in.next() {
+                Some(n) => node = Some(n.clone()),
+                None => return usage("--node takes an ADDRESS"),
+            },
+            "--json" => json = true,
+            "--list" => list = true,
+            "--limit" => match number(words_in.next().cloned(), "--limit") {
+                Ok(n) if n > 0 => limit = usize::try_from(n).unwrap_or(usize::MAX),
+                Ok(_) => return usage("--limit needs a number above 0"),
+                Err(e) => return usage(&e),
+            },
+            other if other.starts_with("--") => {
+                return usage(&format!("report: unknown option `{other}`"));
+            }
+            other if names.is_none() => names = Some(other.to_string()),
+            other => return usage(&format!("report: one list of names, got `{other}` too")),
+        }
+    }
+    if list {
+        for line in report::list(&words) {
+            out!("{line}");
+        }
+        return ExitCode::SUCCESS;
+    }
+    let asked = match report::parse(names.as_deref().unwrap_or_default()) {
+        Ok(asked) => asked,
+        Err(m) => return usage(&words.text(&m)),
+    };
+    let vault = match vault {
+        Some(v) => Some(v),
+        None if helios_node::connect::explicit(node.as_deref()).is_some() => None,
+        None => helios_node_core::reset::Places::from_env(|n| std::env::var(n).ok(), None)
+            .map(|p| p.data.join("library.db")),
+    };
+    let client = match vault_client(vault.as_deref(), node.as_deref()) {
+        Ok(c) => c,
+        Err(code) => return code,
+    };
+    let facts: report::Facts = report::needs(&asked)
+        .into_iter()
+        .map(|command| {
+            let call = serde_json::json!({ "id": command, "origin": "cli",
+                                           "params": report::params_of(command) });
+            let answer = client
+                .call("command.run", call)
+                .wait()
+                .map_err(|e| e.message);
+            (command, answer)
+        })
+        .collect();
+    let built = report::run(&asked, &facts, &words, limit);
+    if json {
+        out!(
+            "{}",
+            serde_json::to_string_pretty(&built.json).expect("JSON values serialize")
+        );
+    } else {
+        for line in &built.text {
+            out!("{line}");
+        }
+    }
+    if built.problem {
+        ExitCode::from(1)
+    } else {
+        ExitCode::SUCCESS
+    }
+}
+
 /// The desktop's command answering its plugin tool refusals.
 const REFUSALS_COMMAND: &str = "helios.plugins.refusals";
 
@@ -1861,6 +1955,9 @@ fn main() -> ExitCode {
     }
     if args.first().is_some_and(|a| a == "doctor") {
         return doctor(&args[1..]);
+    }
+    if args.first().is_some_and(|a| a == "report") {
+        return report(&args[1..]);
     }
     let call = match parse(args) {
         Ok(c) => c,
