@@ -25,7 +25,11 @@ fi
 mkdir -p "$root/var/lib/helios"
 chown helios:helios "$root/var/lib/helios"
 chmod 0750 "$root/var/lib/helios"
-chgrp helios "$root/etc/helios" "$root/etc/helios/node.toml"
+# The config to the helios group on a first install only: an upgrade keeps
+# the group helios-node-setup gave it (a user mode runs in another one).
+if [ "$upgrade" = 0 ]; then
+  chgrp helios "$root/etc/helios" "$root/etc/helios/node.toml"
+fi
 if [ -d "$root/run/systemd/system" ]; then
   systemctl daemon-reload || :
   if [ "$upgrade" = 1 ]; then

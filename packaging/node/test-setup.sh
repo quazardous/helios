@@ -612,6 +612,21 @@ setup -- --mode system "${common[@]}" --listen tls://0.0.0.0:7879 --enable
 check not grep -qxE "yes|no" <<<"$out"
 finish
 
+start "a user mode gives the config and its folder to the service's group"
+fresh
+mkdir -p "$etc/helios" && printf 'library_root = "%s"\n' "$library" >"$config"
+setup -- --mode user:helios --library-root "$library" --scan "$photos" --no-support --dry-run
+check exit_is 0
+check has "rights: $etc/helios $config to group helios"
+finish
+
+start "the config already the service's group: no rights change"
+fresh
+setup -- --mode "user:$me" --library-root "$library" --scan "$photos" --no-support --dry-run
+check exit_is 0
+check not has "rights:"
+finish
+
 if ((failures)); then
     echo "$failures failure(s)"
     exit 1

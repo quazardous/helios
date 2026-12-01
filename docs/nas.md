@@ -100,6 +100,12 @@ write wherever that user can, within the folders the drop-in lists in
 only). In `system` mode the service can only read the photos it was
 given and write its own folders.
 
+The package ships `/etc/helios` and `node.toml` to the `helios` group
+(`0750`/`0640`). In a user mode, setup gives both to the service's group,
+so the node can read its config; root alone still writes it, and a package
+upgrade keeps that group. Setup checks the config as the service's user,
+so a config the service cannot read stops setup instead of the service.
+
 Without `--mode`, setup keeps the current mode; on a first run, the
 owner of the scanned folders picks it (`user:NAME` for one regular user,
 else `system`).

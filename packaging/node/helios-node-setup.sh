@@ -915,21 +915,54 @@ put() {
     fi
 }
 
-# validate FILE: the node reads it as it will at start.
+# validate FILE: the node reads it as it will at start, as the service's
+# user when setup can run as them (a config the service cannot read fails
+# here, not in a restart loop), else as the caller.
 validate() {
-    local out
-    if ! out=$("$NODE" --print-config --config "$1" 2>&1); then
+    local out rc=0
+    out=$(as_service "$NODE" --print-config --config "$1" 2>&1) || rc=$?
+    if ((rc == 2)) && [[ -z $out ]]; then
+        rc=0
+        out=$("$NODE" --print-config --config "$1" 2>&1) || rc=$?
+    fi
+    if ((rc)); then
         printf '%s\n' "$out" >&2
         return 1
     fi
 }
 
+# config_rights: the system config and its folder readable by the
+# service's group (root keeps writing them): the package ships them to the
+# `helios` group, which a user mode does not run in.
+config_rights() {
+    [[ $MODE != user-unit && -n $SVC_GID ]] || return 0
+    local dir path want=()
+    dir=$(dirname "$CONFIG")
+    for path in "$dir" "$CONFIG"; do
+        [[ -e $path ]] || continue
+        [[ "$(stat -c %g "$path")" == "$SVC_GID" ]] || want+=("$path")
+    done
+    ((${#want[@]})) || return 0
+    if ((!DRY_RUN)) && [[ $(id -u) != 0 ]]; then
+        HINTS+=("rights: chgrp ${SVC_GROUP:-$SVC_GID} ${want[*]} (as root), so the service can read its config")
+        return 0
+    fi
+    echo "${VERB}rights: ${want[*]} to group ${SVC_GROUP:-$SVC_GID} (read only for it)"
+    CHANGED=1
+    ((DRY_RUN)) && return 0
+    chgrp "$SVC_GID" "${want[@]}"
+    chmod 0750 "$dir"
+    chmod 0640 "$CONFIG"
+}
+
 content=$(render_config)
 if [[ -f $CONFIG && "$(cat "$CONFIG")" == "$content" ]]; then
     echo "unchanged: $CONFIG"
+    config_rights
 elif ((DRY_RUN)); then
     show "$CONFIG" "$content"
     CHANGED=1
+    config_rights
     tmp=$(mktemp "${TMPDIR:-/tmp}/helios-node-setup.XXXXXX.toml")
     printf '%s\n' "$content" >"$tmp"
     if validate "$tmp"; then
@@ -946,6 +979,7 @@ else
         cp -p "$CONFIG" "$backup"
     fi
     put "$CONFIG" "$content" || true
+    config_rights
     if validate "$CONFIG"; then
         echo "checked: $NODE --print-config reads it"
         [[ -z $backup ]] || rm -f "$backup"

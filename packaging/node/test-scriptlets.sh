@@ -31,11 +31,17 @@ postinst() {
   fi
   local got=no
   ! grep -qxF "systemctl try-restart helios-node.service" "$calls" || got=yes
-  if [[ $got == "$want" ]] && grep -qxF "systemctl daemon-reload" "$calls" &&
+  # The config's group: set on a first install, kept on an upgrade
+  # (helios-node-setup may have given it to a user mode's group).
+  local chgrp=no
+  ! grep -q "^chgrp helios .*/etc/helios/node.toml" "$calls" || chgrp=yes
+  local want_chgrp=yes
+  [[ $want == no ]] || want_chgrp=no
+  if [[ $got == "$want" && $chgrp == "$want_chgrp" ]] && grep -qxF "systemctl daemon-reload" "$calls" &&
     ! grep -q "enable\|systemctl start\|systemctl restart" "$calls"; then
     echo "ok   $name"
   else
-    echo "FAIL $name (try-restart: $got, want $want)"; sed 's/^/     | /' "$calls"
+    echo "FAIL $name (try-restart: $got, want $want; config chgrp: $chgrp, want $want_chgrp)"; sed 's/^/     | /' "$calls"
     failures=$((failures + 1))
   fi
 }
