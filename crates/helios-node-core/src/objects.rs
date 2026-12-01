@@ -434,7 +434,7 @@ impl<S: Store> Shared<S> {
             header["from"].as_str().unwrap_or_default(),
         )
         .map_err(|e| Refused::new("identity", e))?;
-        if !paired && !(token.is_empty() && member.is_some()) {
+        if !(paired || (token.is_empty() && member.is_some())) {
             return Err(Refused::new(
                 "unpaired",
                 "this node is not paired with the token presented",
