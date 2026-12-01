@@ -1250,6 +1250,29 @@ The PC then deletes the file it was given when it lies in the temp
 folder; otherwise the answer's `file.left` names it, for the GUI to
 offer deleting it.
 
+The PC also admits the node and runs the first library exchange in the
+same call. `exchange: false` leaves that exchange to the caller
+(`nodes.sync {id}`), and the answer's `exchanged` says whether it ran.
+
+**On the desktop** (Storage › Nodes, "Add a node…"), the add is a job
+of the jobs centre with four steps, each with its time limit:
+
+| Step | Request | Limit |
+|---|---|---|
+| Enrolling | `nodes.add {enrol, exchange: false}` | 1 min |
+| Joining the library | `nodes.library`: the same `library_id` as the node's | 15 s |
+| First exchange | `nodes.sync {id}` | 3 min |
+| Linked | `nodes.ping {id}`: `online` | 30 s |
+
+The steps run on the Storage link's thread, never on a frame; each
+result is handed back through a hand-back that wakes the window
+(`helios_shell::handback`). The node shows in Storage › Nodes as soon
+as the add starts, its step as its state icon. A refused enrolment
+records nothing and needs a (new) file. A step failing after the
+enrolment leaves the node enrolled: its row says the step and the
+reason, and "Finish adding" (`storage.nodes.resumeAdd {id}`) runs the
+steps after the enrolment again, with no new enrolment file.
+
 **Refusals**, each with its reason: the file expired; the token was
 used already; the certificate does not match the file's fingerprint;
 the node belongs to another library already (it joined or enrolled

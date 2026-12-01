@@ -84,6 +84,8 @@ impl Shell {
     /// Reads and writes volumes through `link`: the Storage page, and the
     /// names of offline photos' volumes in the Library.
     pub fn set_storage(&mut self, link: Arc<dyn StorageLink>) {
+        // An add of a node reports in the jobs centre, step by step.
+        link.set_jobs(self.core.jobs.clone());
         self.register_storage_commands(&link);
         self.core
             .storage

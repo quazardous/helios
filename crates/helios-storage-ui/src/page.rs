@@ -249,6 +249,13 @@ impl StoragePage {
         let Some(link) = self.read.borrow().link.clone() else {
             return;
         };
+        // What the link's thread reads lands with a repaint: the page shows
+        // it with no input, in whichever window shows it.
+        if let Some(handback) = link.handback()
+            && !handback.wakes()
+        {
+            handback.set_wake(repaint_wake(&app.egui()));
+        }
         let seq = link.seq();
         if seq == self.seen {
             return;
@@ -307,6 +314,14 @@ impl StoragePage {
         );
         true
     }
+}
+
+/// The wake a worker's hand-back calls: a frame of the application's
+/// root window, in whose pass the detached windows (immediate viewports)
+/// are drawn too.
+pub fn repaint_wake(ctx: &egui_pop::egui::Context) -> helios_shell::handback::Wake {
+    let ctx = ctx.clone();
+    std::sync::Arc::new(move || ctx.request_repaint_of(egui_pop::egui::ViewportId::ROOT))
 }
 
 /// A backup job ended: passed through `backup.ended` on `app`'s bus (the

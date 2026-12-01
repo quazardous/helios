@@ -10,9 +10,14 @@
 //!   enrolment file says, for the form: the node's name, its addresses,
 //!   a short fingerprint, when it expires. The token is never read out:
 //!   it is only checked to be there.
-//! - `storage.nodes.addEnrolled` (`{"enrol": PATH}`): adds the node
-//!   (`nodes.add {enrol}`) off the interface's thread; `storage.nodes`
-//!   says how it ended, with the node's refusal as its reason.
+//! - `storage.nodes.addEnrolled` (`{"enrol": PATH}`): adds the node off
+//!   the interface's thread, as a job of the jobs centre with its steps
+//!   (enrolling, joining the library, first exchange, linked), each with
+//!   its time limit. The node shows at once in `storage.nodes`, in its
+//!   step; a refused enrolment says why, and a step failing after the
+//!   enrolment leaves the node to finish adding.
+//! - `storage.nodes.resumeAdd` (`{"id"}`): finishes adding a node that
+//!   enrolled and stopped at a later step, with no new enrolment file.
 //! - `storage.nodes.deleteFile` (`{"path"}`): deletes the enrolment file
 //!   the last add left outside the temp folder (`file.left`), that one
 //!   only.
@@ -34,7 +39,7 @@ use helios_shell::commands::CommandSpec;
 use serde_json::{Value, json};
 
 use crate::admin::{Handler, Register};
-use crate::link::{Added, StorageLink};
+use crate::link::{AddStep, Added, StorageLink};
 use crate::page::day_of;
 
 /// Lists the known nodes and the last add's outcome (read-only).
@@ -45,6 +50,9 @@ pub const ENROL_FILE: &str = "storage.nodes.enrolFile";
 
 /// Adds a node with its enrolment file.
 pub const ADD_ENROLLED: &str = "storage.nodes.addEnrolled";
+
+/// Finishes adding a node that enrolled already.
+pub const RESUME_ADD: &str = "storage.nodes.resumeAdd";
 
 /// Deletes the enrolment file the last add left.
 pub const DELETE_FILE: &str = "storage.nodes.deleteFile";
@@ -313,6 +321,76 @@ pub fn member_row(t: &dyn Fn(Message) -> String, member: &Value) -> Value {
     })
 }
 
+/// An add's step, in words.
+pub fn step_text(t: &dyn Fn(Message) -> String, step: AddStep) -> String {
+    t(match step {
+        AddStep::Enrolling => Message::new("gui-nodes-step-enrolling", "Enrolling"),
+        AddStep::Joining => Message::new("gui-nodes-step-joining", "Joining the library"),
+        AddStep::Exchanging => Message::new("gui-nodes-step-exchanging", "First exchange"),
+        AddStep::Linking => Message::new("gui-nodes-step-linking", "Linked"),
+    })
+}
+
+/// The known nodes' rows, the node being added (or left to finish) in
+/// its state: shown at once, before it is read back from the node.
+pub fn node_rows(
+    t: &dyn Fn(Message) -> String,
+    nodes: &[Value],
+    added: Option<&Added>,
+) -> Vec<Value> {
+    let mut rows: Vec<Value> = nodes.iter().map(|n| node_row(t, n)).collect();
+    let (id, name, icon, tone, text, resumable) = match added {
+        Some(Added::Running { name, step, id }) => (
+            id.clone().unwrap_or_else(|| ADDING_ROW.to_string()),
+            name.clone(),
+            "phosphor:arrows-clockwise",
+            Tone::Info,
+            t(Message::new("gui-nodes-joining", "Joining: { $step }")
+                .with("step", step_text(t, *step))),
+            false,
+        ),
+        Some(Added::Unfinished {
+            name,
+            id,
+            step,
+            reason,
+            ..
+        }) => (
+            id.clone(),
+            name.clone(),
+            "phosphor:link-break",
+            Tone::Warning,
+            t(Message::new(
+                "gui-nodes-not-linked",
+                "Not linked yet ({ $step }): { $reason }",
+            )
+            .with("step", step_text(t, *step))
+            .with("reason", reason.clone())),
+            true,
+        ),
+        _ => return rows,
+    };
+    let state_icon = IconCell::new(icon).tone(tone).tip(CellText::plain(&text));
+    let at = rows
+        .iter()
+        .position(|r| r["id"] == id.as_str())
+        .unwrap_or_else(|| {
+            rows.push(json!({ "id": id, "name": name, "listen": false, "listenText": "" }));
+            rows.len() - 1
+        });
+    let row = &mut rows[at];
+    row["state"] = json!(if resumable { "unfinished" } else { "joining" });
+    row["online"] = json!(false);
+    row["stateText"] = json!(text);
+    row["stateIcon"] = serde_json::to_value(state_icon).unwrap_or_default();
+    row["tone"] = Value::Null;
+    row["resumable"] = json!(resumable);
+    rows
+}
+
+/// The row id of a node being enrolled, before it has its own.
+const ADDING_ROW: &str = "adding";
+
 /// The last add's outcome as one row (`/added`): `state` (`running`,
 /// `added`, `refused`), `text` and `tone`, and `left` (the enrolment
 /// file kept outside the temp folder, to offer deleting it).
@@ -321,10 +399,26 @@ fn added_rows(t: &dyn Fn(Message) -> String, added: Option<&Added>) -> Value {
         return json!([]);
     };
     let row = match added {
-        Added::Running { name } => json!({
+        Added::Running { name, step, .. } => json!({
             "state": "running",
-            "text": t(Message::new("gui-nodes-adding", "Adding { $node }…").with("node", name.clone())),
+            "text": t(Message::new("gui-nodes-adding-step", "Adding { $node }: { $step }…")
+                .with("node", name.clone())
+                .with("step", step_text(t, *step))),
             "tone": "info",
+            "left": Value::Null,
+        }),
+        Added::Unfinished {
+            name, step, reason, ..
+        } => json!({
+            "state": "unfinished",
+            "text": t(Message::new(
+                "gui-nodes-add-unfinished",
+                "{ $node } enrolled, not linked yet ({ $step }): { $reason }",
+            )
+            .with("node", name.clone())
+            .with("step", step_text(t, *step))
+            .with("reason", reason.clone())),
+            "tone": "warning",
             "left": Value::Null,
         }),
         Added::Done { answer } => {
@@ -372,7 +466,7 @@ pub fn register_commands(
     let (l, i18n) = (link.clone(), texts.clone());
     let nodes: Handler = Box::new(move |_, _| {
         let t = |m: Message| helios_i18n::message(&i18n, &m);
-        let rows: Vec<Value> = l.nodes()?.iter().map(|n| node_row(&t, n)).collect();
+        let rows = node_rows(&t, &l.nodes()?, l.added().as_ref());
         let online = rows.iter().filter(|r| r["online"] == true).count();
         Ok(json!({
             "nodes": rows,
@@ -410,6 +504,15 @@ pub fn register_commands(
         let e = read_enrolment(&path).map_err(t)?;
         l.add_node(&path, &e.name)?;
         Ok(json!({ "adding": e.name }))
+    });
+    let l = link.clone();
+    let resume: Handler = Box::new(move |args, _| {
+        let id = args["id"]
+            .as_str()
+            .filter(|v| !v.is_empty())
+            .ok_or("`id`: the node to finish adding")?;
+        l.resume_add(id)?;
+        Ok(json!({ "resuming": id }))
     });
     let l = link.clone();
     let delete: Handler = Box::new(move |args, _| {
@@ -489,10 +592,18 @@ pub fn register_commands(
         register(
             CommandSpec::new(
                 ADD_ENROLLED,
-                "Add the node an enrolment file names (`enrol`: its path), off the interface's thread; storage.nodes says how it ended",
+                "Add the node an enrolment file names (`enrol`: its path), off the interface's thread, as a job with its steps; storage.nodes shows it at once in its step and says how it ended",
                 "Library",
             ),
             add,
+        ),
+        register(
+            CommandSpec::new(
+                RESUME_ADD,
+                "Finish adding a node (`id`) that enrolled and stopped at a later step (joining the library, the first exchange, the link): no new enrolment file; storage.nodes says how it ended",
+                "Library",
+            ),
+            resume,
         ),
         register(
             CommandSpec::new(

@@ -172,8 +172,47 @@ struct World {
     studio: Volume,
 }
 
+/// The desktop's node, its first library exchange (`nodes.sync`) held
+/// back while `slow` says so: a node slow to answer.
+struct Slow {
+    service: Arc<dyn helios_inspect::rpc::Service>,
+    slow: Arc<std::sync::atomic::AtomicBool>,
+}
+
+impl helios_inspect::rpc::Service for Slow {
+    fn call(
+        &self,
+        method: &str,
+        params: serde_json::Value,
+        call: &helios_inspect::rpc::Call,
+    ) -> Result<serde_json::Value, helios_inspect::rpc::Error> {
+        if method == "nodes.sync" && self.slow.load(std::sync::atomic::Ordering::SeqCst) {
+            std::thread::sleep(Duration::from_secs(3));
+        }
+        self.service.call(method, params, call)
+    }
+}
+
 impl World {
     fn new(name: &str, size: egui::Vec2) -> (Self, H<'static>) {
+        Self::over(name, size, None)
+    }
+
+    /// [`World::new`], the node's exchanges slow while `slow` holds (and
+    /// each add step given 1 s).
+    fn slow(
+        name: &str,
+        size: egui::Vec2,
+        slow: Arc<std::sync::atomic::AtomicBool>,
+    ) -> (Self, H<'static>) {
+        Self::over(name, size, Some(slow))
+    }
+
+    fn over(
+        name: &str,
+        size: egui::Vec2,
+        slow: Option<Arc<std::sync::atomic::AtomicBool>>,
+    ) -> (Self, H<'static>) {
         let dir = folder(name);
         let (a, b) = (dir.join("studio"), dir.join("backup"));
         std::fs::create_dir_all(&a).unwrap();
@@ -185,14 +224,27 @@ impl World {
             Arc::new(helios_core::Bus::new()),
         );
         let vault = library.vault().clone();
-        let node = Arc::new(Client::in_process(Arc::new(library.service("test"))));
+        let service: Arc<dyn helios_inspect::rpc::Service> = Arc::new(library.service("test"));
+        let service: Arc<dyn helios_inspect::rpc::Service> = match &slow {
+            Some(slow) => Arc::new(Slow {
+                service,
+                slow: slow.clone(),
+            }),
+            None => service,
+        };
+        let node = Arc::new(Client::in_process(service));
         vault.import_file(&file, 1).unwrap();
         let studio = disk("uuid:studio", "Studio", &a);
         let backup = disk("uuid:backup", "Backup", &b);
         let plugged = Arc::new(Plugged::default());
         plugged.set(&[&studio, &backup]);
         scan::scan(&vault, &plugged.volumes(), "studio-pc", FIRST, None).unwrap();
-        let link = Arc::new(NodeStorage::new(&node, plugged.clone(), "test"));
+        let link = NodeStorage::new(&node, plugged.clone(), "test");
+        let link = Arc::new(if slow.is_some() {
+            link.with_step_limit(Duration::from_secs(1))
+        } else {
+            link
+        });
         assert!(
             link.settle(Duration::from_secs(10)),
             "read through the node"
@@ -925,6 +977,209 @@ fn a_node_added_through_the_form_shows_in_the_list() {
     );
     drop(server);
     let _ = std::fs::remove_dir_all(kept);
+}
+
+/// A listening node serving TLS on localhost, and a copy of its
+/// enrolment file kept outside the temp folder (`dir`, from `name`).
+#[cfg(unix)]
+struct Nas {
+    vault: Arc<Vault<helios_vault::MemoryStore>>,
+    _server: helios_node_core::tls::Server,
+    file: PathBuf,
+    dir: PathBuf,
+}
+
+#[cfg(unix)]
+impl Nas {
+    fn new(name: &str) -> Self {
+        use helios_node_core::{enrol, nodes, objects, tls};
+        let vault = Arc::new(Vault::new(helios_vault::MemoryStore::default()));
+        let service = objects::service(
+            vault.clone(),
+            objects::Options {
+                volumes: Arc::new(Vec::<Volume>::new()),
+                map_dirs: Vec::new(),
+                catalogue_kept: helios_node_core::catalogue::KEPT_PER_SUPPORT,
+            },
+        );
+        let server = tls::serve(vault.clone(), service, "127.0.0.1:0".parse().unwrap()).unwrap();
+        enrol::seed_listen(&vault, server.addr()).unwrap();
+        let dir = PathBuf::from(env!("CARGO_TARGET_TMPDIR"))
+            .join(format!("{name}-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let written = dir.join("on-the-nas.enrol");
+        nodes::run(
+            &vault,
+            enrol::CREATE,
+            &json!({ "out": written.to_string_lossy(), "name": "NAS" }),
+        )
+        .unwrap();
+        let file = dir.join("nas.enrol");
+        std::fs::copy(&written, &file).unwrap();
+        Nas {
+            vault,
+            _server: server,
+            file,
+            dir,
+        }
+    }
+}
+
+#[cfg(unix)]
+impl Drop for Nas {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.dir);
+    }
+}
+
+/// Counts the repaints asked from the Storage link's thread.
+fn repaints_from_the_link(h: &H<'_>) -> Arc<std::sync::atomic::AtomicUsize> {
+    let asked = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let counted = asked.clone();
+    // Every request, called on the thread that made it (the repaint
+    // callback is skipped while a repaint is pending already).
+    h.ctx.set_repaint_observer(move |_| {
+        if std::thread::current().name() == Some("storage-node") {
+            counted.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        }
+    });
+    asked
+}
+
+/// Owner bug: File › Add a node… with an enrolment file showed "Adding
+/// NAS…" until the window focus changed, though the node had accepted at
+/// once: the link's thread kept the result and asked for no frame. Each
+/// result the link's thread hands back now asks for one, so the node
+/// shows with no input.
+#[cfg(unix)]
+#[test]
+fn a_node_added_asks_for_the_frame_that_shows_it() {
+    let (world, mut h) = World::new("nodes-woken", vec2(1600.0, 900.0));
+    let nas = Nas::new("nodes-woken");
+    run(&mut h, "admin.open", json!({ "path": "storage/nodes" })).unwrap();
+    settle_reads(&mut h);
+    let asked = repaints_from_the_link(&h);
+    run(
+        &mut h,
+        helios_storage_ui::nodes::ADD_ENROLLED,
+        json!({ "enrol": nas.file.to_string_lossy() }),
+    )
+    .unwrap();
+    // No frame, no input meanwhile: only the link's thread runs.
+    assert!(world.link.settle(Duration::from_secs(20)), "the add ends");
+    assert!(
+        asked.load(std::sync::atomic::Ordering::SeqCst) > 0,
+        "the link's thread asked for no frame: the node shows only at the next input"
+    );
+    until(&mut h, "the node added and listed", |h| {
+        h.query_by_label("NAS added").is_some() && h.query_by_label("Online").is_some()
+    });
+}
+
+/// The steps of an add as the jobs centre folds them, from the bus.
+fn job_steps(bus: &helios_core::Bus) -> Vec<(String, serde_json::Value)> {
+    bus.since(0)
+        .iter()
+        .filter(|e| e.kind.starts_with("helios.job."))
+        .map(|e| (e.kind.to_string(), e.payload.clone()))
+        .collect()
+}
+
+/// An add whose first exchange is slow: the frames stay short, the node
+/// shows at once in its step as an icon named by its words, the step
+/// fails at its time limit with its reason, and the add is finished with
+/// no new enrolment file once the node answers.
+#[cfg(unix)]
+#[test]
+fn a_slow_first_exchange_fails_its_step_then_the_add_is_finished() {
+    let slow = Arc::new(std::sync::atomic::AtomicBool::new(true));
+    let (world, mut h) = World::slow("nodes-slow", vec2(1600.0, 900.0), slow.clone());
+    let jobs_bus = Arc::new(helios_core::Bus::new());
+    world
+        .link
+        .set_jobs(helios_core::jobs::Jobs::new(jobs_bus.clone()));
+    let nas = Nas::new("nodes-slow");
+    run(&mut h, "admin.open", json!({ "path": "storage/nodes" })).unwrap();
+    settle_reads(&mut h);
+    run(
+        &mut h,
+        helios_storage_ui::nodes::ADD_ENROLLED,
+        json!({ "enrol": nas.file.to_string_lossy() }),
+    )
+    .unwrap();
+    // The node shows at once in its step, and no frame waits on the node.
+    let deadline = Instant::now() + Duration::from_secs(20);
+    let mut seen_step = false;
+    while world.link.busy() {
+        let started = Instant::now();
+        h.step();
+        within(
+            "a frame while the node is slow",
+            started.elapsed(),
+            Duration::from_millis(500),
+        );
+        seen_step |= h
+            .query_by_label_contains("Joining: First exchange")
+            .is_some_and(|n| n.accesskit_node().role() == egui::accesskit::Role::Image);
+        assert!(Instant::now() < deadline, "the add never ended");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    assert!(seen_step, "the node showed in its step, as an icon");
+    until(&mut h, "the step's failure and its reason", |h| {
+        h.query_by_label_contains("Not linked yet (First exchange)")
+            .is_some()
+            && h.query_by_label("Finish adding").is_some()
+    });
+    // The job: its steps, the failure with the step and its reason.
+    let events = job_steps(&jobs_bus);
+    let started = &events.first().expect("a job").1;
+    let titles: Vec<&str> = started["steps"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|s| s["title"].as_str())
+        .collect();
+    assert_eq!(
+        titles,
+        [
+            "Enrolling",
+            "Joining the library",
+            "First exchange",
+            "Linked"
+        ]
+    );
+    let (kind, failed) = events.last().unwrap();
+    assert_eq!(kind, "helios.job.failed");
+    assert!(
+        failed["error"]
+            .as_str()
+            .is_some_and(|e| e.starts_with("First exchange: ") && e.contains("no answer within")),
+        "{failed}"
+    );
+    // Enrolled once: finished with no new enrolment file.
+    assert_eq!(world.vault.known_nodes().unwrap().len(), 1);
+    let id = world.vault.known_nodes().unwrap()[0].0.clone();
+    slow.store(false, std::sync::atomic::Ordering::SeqCst);
+    run(
+        &mut h,
+        helios_storage_ui::nodes::RESUME_ADD,
+        json!({ "id": id }),
+    )
+    .unwrap();
+    assert!(world.link.settle(Duration::from_secs(20)), "the add ends");
+    until(&mut h, "the node added and online", |h| {
+        h.query_by_label("NAS added").is_some() && h.query_by_label("Online").is_some()
+    });
+    assert_eq!(
+        world.vault.known_nodes().unwrap().len(),
+        1,
+        "no second node"
+    );
+    assert_eq!(
+        job_steps(&jobs_bus).last().map(|(k, _)| k.as_str()),
+        Some("helios.job.finished")
+    );
+    assert!(nas.vault.known_nodes().is_ok());
 }
 
 /// Storage › Nodes lists the library's members from its admission roll:

@@ -406,7 +406,7 @@ pub const ENROL_KEY: &str = "enrol";
 /// whether it listens; how the last add ended, with its reason when the
 /// node refused, and the enrolment file left to delete; "Add a node…".
 pub fn nodes_section(s: &mut SectionBuilder<'_>, t: &dyn Fn(Message) -> String) {
-    use crate::nodes::{DELETE_FILE, NODES};
+    use crate::nodes::{DELETE_FILE, NODES, RESUME_ADD};
     s.description(&t(Message::new(
         "gui-nodes-intro",
         "Other computers running Helios, such as a NAS, that keep or back up the library's photos.",
@@ -448,6 +448,14 @@ pub fn nodes_section(s: &mut SectionBuilder<'_>, t: &dyn Fn(Message) -> String) 
             .column(
                 "listenText",
                 &t(Message::new("gui-nodes-listen", "Listen role")),
+            )
+            // A node enrolled whose join stopped: finished with no new
+            // enrolment file.
+            .row_action(
+                Action::command(RESUME_ADD)
+                    .title(&t(Message::new("gui-nodes-resume-add", "Finish adding")))
+                    .args(json!({ "id": "${row.id}" }))
+                    .when("row.resumable"),
             )
             .tone("tone")
             .empty(
