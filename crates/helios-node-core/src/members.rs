@@ -239,7 +239,7 @@ pub fn settle<S: Store>(vault: &Vault<S>) -> Result<Value, String> {
         let fingerprint = doc["fingerprint"].as_str().unwrap_or_default();
         let Some(reach) = doc["addresses"]
             .as_array()
-            .and_then(|a| a.iter().filter_map(Value::as_str).next())
+            .and_then(|a| a.iter().find_map(Value::as_str))
         else {
             // A member that listens nowhere: reached through a listening
             // node, or reaching out itself, once it pairs (to come).
