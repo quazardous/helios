@@ -11,6 +11,7 @@ use std::sync::atomic::{AtomicU32, Ordering};
 
 use helios_inspect::reach::Reach;
 use helios_node_core::{enrol, link, members, nodes, objects, shared, signed, tls};
+use helios_vault::vfolders::ROOT;
 use helios_vault::{MemoryStore, Vault};
 use serde_json::{Value, json};
 
@@ -214,7 +215,11 @@ fn a_removed_members_writes_are_refused_wherever_they_come_from() {
     members::record(&three, &three_id, "three again", "", &[], &three_id).unwrap();
     shared::sync_with(&two, &one).unwrap();
     assert!(members::removed(&two, &three_id));
-    shared::sync_with(&two, &three).unwrap();
+    // Two took three out of its exchange as the removal reached it: an
+    // exchange is refused both ways, so three's later write never lands.
+    assert!(shared::sync_with(&two, &three).is_err());
+    let refused = shared::sync_with(&three, &two).unwrap_err();
+    assert!(refused.starts_with("removed:"), "{refused}");
     assert!(
         members::removed(&two, &three_id),
         "three's later write does not undo its removal"
@@ -438,4 +443,121 @@ fn a_node_joining_another_library_signs_its_writes_again_for_it() {
     let synced = shared::sync_with(&one, &two).unwrap();
     assert_eq!(synced.refused, 0, "{synced:?}");
     assert!(shared_doc(&one, shared::NODE, "x").is_some());
+}
+
+/// A virtual folder made and then deleted on `vault`: a deletion, kept
+/// as a tombstone until every member has acknowledged it.
+fn tombstone<S: helios_vault::Store>(vault: &Vault<S>, name: &str, sync: impl Fn()) {
+    let (folder, _) = vault.create_vfolder(ROOT, name).unwrap();
+    sync();
+    vault.delete_vfolder(folder.id, false).unwrap();
+    shared::publish(vault).unwrap();
+}
+
+fn holds_tombstone<S: helios_vault::Store>(vault: &Vault<S>) -> bool {
+    !shared::tombstones(vault).unwrap().is_empty()
+}
+
+#[test]
+fn a_removed_member_is_taken_out_everywhere_its_removal_reaches() {
+    let (pc_a, nas, pc_b) = (Node::new("a"), Node::new("nas"), Node::new("b"));
+    let b_id = pc_b.vault_id();
+    let nas_on_a = pc_a
+        .run(nodes::ADD, json!({ "enrol": nas.enrolment("nas") }))
+        .unwrap()["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let nas_on_b = pc_b
+        .run(nodes::ADD, json!({ "enrol": nas.enrolment("nas") }))
+        .unwrap()["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    pc_b.run(nodes::SYNC, json!({ "id": nas_on_b })).unwrap();
+    pc_a.run(nodes::SYNC, json!({ "id": nas_on_a })).unwrap();
+    let (b_on_a, _) = pc_a.known_as(&b_id).expect("A learned B through the NAS");
+
+    // A deletes a folder the three of them held; B never hears of it, so
+    // A and the NAS keep the deletion while B, a member, lags.
+    tombstone(&pc_a.vault, "Trip", || {
+        pc_a.run(nodes::SYNC, json!({ "id": nas_on_a })).unwrap();
+        pc_b.run(nodes::SYNC, json!({ "id": nas_on_b })).unwrap();
+    });
+    pc_a.run(nodes::SYNC, json!({ "id": nas_on_a })).unwrap();
+    assert!(holds_tombstone(&pc_a.vault), "A waits for B");
+    assert!(holds_tombstone(&nas.vault), "the NAS waits for B");
+
+    // A removes B, then exchanges once with the NAS: both take B out of
+    // their exchange, so the deletion waits for B no more.
+    pc_a.run(nodes::REMOVE, json!({ "id": b_on_a })).unwrap();
+    pc_a.run(nodes::SYNC, json!({ "id": nas_on_a })).unwrap();
+    assert!(members::removed(&nas.vault, &b_id));
+    assert!(!holds_tombstone(&nas.vault), "the NAS collected it");
+    pc_a.run(nodes::SYNC, json!({ "id": nas_on_a })).unwrap();
+    assert!(!holds_tombstone(&pc_a.vault), "A collected it");
+
+    // B's exchange is refused by both, with one code, even with a token.
+    let library = shared::library_id(&nas.vault).unwrap();
+    for there in [&nas, &pc_a] {
+        let token = there.run(nodes::PAIRING, json!({})).unwrap()["token"].clone();
+        let answer = there.object_request(
+            &pc_b,
+            &json!({ "op": shared::EXCHANGE, "library_id": library, "from": b_id,
+                     "token": token, "seen": {}, "changes": [] }),
+        );
+        assert_eq!(answer["ok"], false, "{answer}");
+        assert_eq!(answer["code"], "removed", "{answer}");
+    }
+}
+
+/// Two vaults of one library, in this process: their vault ids.
+fn two_vaults() -> (Vault<MemoryStore>, Vault<MemoryStore>) {
+    let (one, two) = (
+        Vault::new(MemoryStore::default()),
+        Vault::new(MemoryStore::default()),
+    );
+    let library = shared::library_id(&one).unwrap();
+    shared::join(&two, &library).unwrap();
+    for v in [&one, &two] {
+        nodes::run(v, nodes::PAIRING, &json!({})).unwrap();
+    }
+    (one, two)
+}
+
+#[test]
+fn a_tombstone_waits_for_every_current_member_even_one_never_heard_from() {
+    let (one, two) = two_vaults();
+    members::record_self(&one, "one").unwrap();
+    members::record_self(&two, "two").unwrap();
+    // A member enrolled elsewhere, which has written nothing yet.
+    members::record(&one, "ghost", "ghost", "", &[], "ghost").unwrap();
+    tombstone(&one, "Trip", || {
+        shared::sync_with(&one, &two).unwrap();
+    });
+    shared::sync_with(&one, &two).unwrap();
+    shared::sync_with(&one, &two).unwrap();
+    assert!(holds_tombstone(&one), "one waits for the member it lists");
+    assert!(holds_tombstone(&two), "two waits for it too");
+    // Removed, the member is waited for no more.
+    members::remove(&one, "ghost").unwrap();
+    shared::sync_with(&one, &two).unwrap();
+    shared::sync_with(&one, &two).unwrap();
+    assert!(!holds_tombstone(&one));
+    assert!(!holds_tombstone(&two));
+}
+
+#[test]
+fn a_library_of_no_membership_waits_for_the_nodes_it_has_heard_of() {
+    let (one, two) = two_vaults();
+    // Paired, never enrolled: no member documents at all.
+    assert!(members::all(&one).unwrap().is_empty());
+    tombstone(&one, "Trip", || {
+        shared::sync_with(&one, &two).unwrap();
+    });
+    assert!(holds_tombstone(&one));
+    shared::sync_with(&one, &two).unwrap();
+    shared::sync_with(&one, &two).unwrap();
+    assert!(!holds_tombstone(&one), "both nodes acknowledged it");
+    assert!(!holds_tombstone(&two));
 }

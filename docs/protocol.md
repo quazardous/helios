@@ -1378,7 +1378,10 @@ naming the member again is dropped. Each node forgets its known record
 of the removed node (its link closed, its token and its grants gone),
 drops every write the removed node made that reaches it afterwards,
 from it or relayed by another, refuses its exchanges (`code: removed`)
-and its calling in and link requests at a listening node.
+and its calling in and link requests at a listening node. The node that
+removes it, and each node its removal reaches, takes it out of the
+library exchange at once: tombstones wait for its acknowledgement no
+more.
 
 ### Links brokered by a listening node
 
@@ -1632,7 +1635,13 @@ the set's removed adds dropped. A change a node has seen already (its
 `seq` at or below `seen` for its writer) is never applied again. A
 member taken out of the library writes no more: its changes are
 refused, even relayed by another node, and an exchange with it is
-refused (`code: member`). `nodes.library` counts the `tombstones`
+refused (`code: removed`, the same refusal as for a member removed).
+The members a tombstone waits for are the library's current members
+(`nodes/members`, see "Joining the library once"), and this node; a
+library of no membership yet (its nodes paired, none enrolled) waits
+for every writer and every node whose vector it has heard of. A
+relayed change that is refused is not counted in this node's `seen`,
+so it is acknowledged by no one: it comes again once it can be taken. `nodes.library` counts the `tombstones`
 held. `nodes.sync` (`id`) runs one exchange now; the
 link watch runs one with each node it finds online. The watch is gentle:
 it publishes every period, but exchanges with a node whose exchanges

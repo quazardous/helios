@@ -1262,6 +1262,9 @@ fn apply<S: Store>(
         let mut won = 0;
         let mut trust = Trust::new(tx, &state, changes, certificates)?;
         let members = current_members(tx, changes)?;
+        // Writers one of whose writes was refused in this batch: their
+        // later writes wait too, so `seen` never skips the refused one.
+        let mut held_back: BTreeSet<String> = BTreeSet::new();
         for change in changes {
             let (Some(kind), Some(key), Some(writer), Some(seq)) = (
                 change["kind"].as_str(),
@@ -1283,13 +1286,20 @@ fn apply<S: Store>(
             }
             // A write names its writer: the node exchanging, or a member
             // whose write it relays and holds (`crate::members`).
+            if held_back.contains(writer) {
+                continue;
+            }
             if let Some(why) =
                 crate::members::relay_refused(&members, writer, seq, from.vault_id, &from.seen)
             {
-                // Not marked seen: a write refused for a member not heard
-                // of yet comes again once its document has.
+                // Not marked seen, and so not acknowledged (`seen` is this
+                // node's acknowledgement): a write refused for a member
+                // not heard of yet comes again once its document has. A
+                // vector holds a prefix of each writer's writes, so the
+                // writer's later writes in this batch wait with it.
                 log::info!(target: "helios::node", "a write refused from {via}: {why}");
                 refused.push(refusal(change, "relay", why));
+                held_back.insert(writer.to_string());
                 continue;
             }
             // A write is its writer's own: signed with the key of the
@@ -1298,8 +1308,11 @@ fn apply<S: Store>(
                 Err(why) => {
                     // Not marked seen either: the writer's true write of
                     // that seq may still come.
+                    // Nor its writer's later writes in this batch: a
+                    // vector holds a prefix of each writer's writes.
                     log::warn!(target: "helios::node", "a write refused from {via}: {why}");
                     refused.push(refusal(change, signed::CODE, why));
+                    held_back.insert(writer.to_string());
                     continue;
                 }
                 Ok(Some(cert)) => {
@@ -1789,16 +1802,14 @@ pub(crate) fn answer<S: Store>(
         ));
     }
     let from = header["from"].as_str().unwrap_or_default();
-    if crate::members::removed(vault, from) {
+    // A member removed from the library (`crate::members`) or taken out
+    // of its exchange here ([`retire_member`]): one refusal for both.
+    if crate::members::removed(vault, from)
+        || retired_of(&state(vault).map_err(vaulted)?).contains(from)
+    {
         return Err(refused(
             "removed",
-            format!("node {from} was removed from this library"),
-        ));
-    }
-    if retired_of(&state(vault).map_err(vaulted)?).contains(from) {
-        return Err(refused(
-            "member",
-            format!("vault {from} was taken out of library {own}"),
+            format!("node {from} was removed from library {own}"),
         ));
     }
     exchanged(vault).map_err(vaulted)?;
@@ -1885,25 +1896,33 @@ fn acknowledged<S: Store>(
 }
 
 /// The members of this library whose acknowledgement a tombstone waits
-/// for: this node, every writer it has seen and every node whose vector
-/// it has heard of, but the members taken out ([`retire_member`]).
+/// for: this node and the library's current members (`nodes/members`,
+/// `crate::members`), but the members taken out ([`retire_member`]).
 ///
-/// This is the one place the member list is read: the library
-/// membership (who joined, who left) replaces it once it exists, and
-/// until then a member no node has heard of yet is not waited for.
-fn members(state: &Value, own: &str) -> BTreeSet<String> {
+/// A library of no membership yet (its nodes paired, none enrolled)
+/// falls back on this node, every writer it has seen and every node
+/// whose vector it has heard of: there, a member no node has heard of
+/// yet is not waited for.
+fn members<S: Store>(
+    tx: &SharedTx<'_, S>,
+    state: &Value,
+    own: &str,
+) -> Result<BTreeSet<String>, String> {
     let retired = retired_of(state);
-    let mut all: BTreeSet<String> = [own.to_string()].into();
-    for list in [&state["seen"], &state["acks"]] {
-        all.extend(
-            list.as_object()
-                .into_iter()
-                .flatten()
-                .map(|(k, _)| k.clone()),
-        );
+    let mut all = current_members(tx, &[])?;
+    if all.is_empty() {
+        for list in [&state["seen"], &state["acks"]] {
+            all.extend(
+                list.as_object()
+                    .into_iter()
+                    .flatten()
+                    .map(|(k, _)| k.clone()),
+            );
+        }
     }
+    all.insert(own.to_string());
     all.retain(|m| !retired.contains(m));
-    all
+    Ok(all)
 }
 
 /// Whether every member has acknowledged the write `(writer, seq)`.
@@ -1951,7 +1970,7 @@ pub fn collect<S: Store>(vault: &Vault<S>) -> Result<usize, String> {
     let own = own_vault(vault)?;
     vault.shared_transaction(|tx| {
         let state = state_of(tx)?;
-        let members = members(&state, &own);
+        let members = members(tx, &state, &own)?;
         let mut acks: BTreeMap<String, Seen> = state["acks"]
             .as_object()
             .into_iter()
@@ -1990,7 +2009,9 @@ pub fn collect<S: Store>(vault: &Vault<S>) -> Result<usize, String> {
 /// Takes the member `vault_id` out of this node's library: its writes
 /// are refused from now on, an exchange with it too, and the tombstones
 /// no longer wait for its acknowledgement. The hook the library
-/// membership calls when a member leaves.
+/// membership calls when a member is removed (`crate::members`), on the
+/// node that removes it and on each node the removal reaches. Taking a
+/// member out again changes nothing.
 ///
 /// # Errors
 /// This node's own id, or the vault's.
@@ -2001,6 +2022,9 @@ pub fn retire_member<S: Store>(vault: &Vault<S>, vault_id: &str) -> Result<(), S
     }
     vault.shared_transaction(|tx| {
         let mut state = state_of(tx)?;
+        if retired_of(&state).contains(vault_id) {
+            return Ok(());
+        }
         if !state["retired"].is_object() {
             state["retired"] = json!({});
         }
@@ -2738,5 +2762,60 @@ pub fn fetch_original<S: Store>(
                 }
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use helios_vault::MemoryStore;
+
+    fn vault_in(library: Option<&str>) -> (Vault<MemoryStore>, String) {
+        let vault = Vault::new(MemoryStore::default());
+        let id = crate::nodes::run(&vault, crate::nodes::PAIRING, &json!({})).unwrap()["vault_id"]
+            .as_str()
+            .unwrap()
+            .to_string();
+        if let Some(library) = library {
+            join(&vault, library).unwrap();
+        }
+        (vault, id)
+    }
+
+    /// A write of `third` to its placement document.
+    fn write(seq: u64, value: Value) -> Value {
+        json!({ "kind": NODE, "key": "third", "writer": "third", "seq": seq,
+                "at": seq, "lc": 0, "base": null, "value": value })
+    }
+
+    #[test]
+    fn a_refused_relayed_write_is_neither_seen_nor_acknowledged() {
+        let (one, one_id) = vault_in(None);
+        let library = library_id(&one).unwrap();
+        let (two, two_id) = vault_in(Some(&library));
+        // Two relays writes 1 to 3 of a third node, its vector saying it
+        // holds only the first: the first is taken, the others refused.
+        let header = |changes: Vec<Value>| {
+            json!({ "op": EXCHANGE, "library_id": library, "from": two_id,
+                    "seen": { "third": 1 }, "acks": {}, "changes": changes })
+        };
+        let answer = answer(
+            &one,
+            &header(vec![
+                write(1, json!({ "placement": "preferred" })),
+                write(2, Value::Null),
+                write(3, json!({ "placement": "avoid" })),
+            ]),
+        )
+        .unwrap();
+        assert_eq!(answer["seen"]["third"], 1, "{answer}");
+        assert!(
+            tombstones(&one).unwrap().is_empty(),
+            "the deletion is refused"
+        );
+        // Two hears one's vector as its acknowledgement: no refused write.
+        sync_with(&two, &one).unwrap();
+        let acks = acks_of(&state(&two).unwrap());
+        assert_eq!(acks[&one_id]["third"], 1, "{acks}");
     }
 }

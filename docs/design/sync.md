@@ -88,12 +88,17 @@ and 2.
   (`set::prune`) is collected once every member's vector holds its
   write, never while one may not have seen it. A write a node has seen
   already is never applied again, so a collected deletion stays one.
-  The members are, for now, this node, every writer it has seen and
-  every node whose vector it has heard of; the library membership will
-  supply the list (`shared::members` is the one place it is read). A
-  member taken out (`shared::retire_member`, the hook the membership
-  calls) is waited for no more, its writes are refused, even relayed,
-  and an exchange with it is refused (`code: member`).
+  The members are the library's current members (`nodes/members`,
+  `crate::members`), and this node; a library of no membership yet
+  falls back on this node, every writer it has seen and every node whose
+  vector it has heard of (`shared::members` is the one place the list
+  is read). A member removed is taken out (`shared::retire_member`) by
+  the node that removes it and by each node the removal reaches: it is
+  waited for no more, its writes are refused, even relayed, and an
+  exchange with it is refused (`code: removed`). A relayed write that
+  is refused (`members::relay_refused`) is not raised in `seen`, nor
+  are its writer's later writes in that batch, so no vector, and no
+  acknowledgement, claims it.
 
 **Signed writes (2026-12-01).** Every write is signed when it is made,
 with its writer's TLS key (ECDSA P-256), over the library id, the stamp
@@ -110,8 +115,8 @@ writer is known to sign (its member document says `signs`, or a signed
 write of it was checked here); after that its unsigned writes are
 refused.
 
-Left: a member no node has heard of yet is not waited for (the
-membership closes this); supports, rules, albums and folders are
+Left: in a library of no membership, a node no node has heard of yet
+is not waited for; supports, rules, albums and folders are
 stamped at publish, not at edit; the conflicts and the journal still
 grow. Next slices: versions and stacks, then the conflicts in the
 Decisions panel.
