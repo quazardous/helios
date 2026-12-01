@@ -23,7 +23,7 @@
 //!   is booked there: an import waits, paused, rather than fill the disk
 //!   ([`Refused::Floor`]).
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
@@ -525,6 +525,12 @@ pub fn counted(locations: &[Location], spool: &Spool) -> Vec<Location> {
 /// them missing. Safe by construction: no decision is asked. The photos
 /// whose temp copies were freed.
 ///
+/// **Whole folders** (`strategy.keep_folders_together`, the default): a
+/// virtual folder's temp copies are freed together, once every photo of
+/// the folder waiting on temp is safe, so a folder is never left half on
+/// temp; a photo's files (a RAW+JPEG pair) go together too. Off: each
+/// file as soon as it is safe.
+///
 /// # Errors
 /// The vault's.
 pub fn release<S: Store>(
@@ -538,8 +544,15 @@ pub fn release<S: Store>(
     }
     let rules = strategy.rules();
     let verified = strategy::verified(vault)?;
-    let mut freed = 0;
-    let mut updates = Vec::new();
+    let together = strategy.keep_folders_together;
+    let folders = if together {
+        crate::backup::folder_names(vault)?
+    } else {
+        BTreeMap::new()
+    };
+    // By unit (a folder, else a photo; each file alone when off): its
+    // files' temp copies, and whether every one is safe.
+    let mut units: BTreeMap<String, (bool, Vec<(ImageId, Location)>)> = BTreeMap::new();
     for (id, p) in strategy::photo_levels(vault, volumes, strategy)? {
         let temp: Vec<&Location> = p
             .locations
@@ -551,10 +564,23 @@ pub fn release<S: Store>(
         }
         let kept = counted(&p.locations, spool);
         let copies = strategy::level_copies(&kept, volumes, verified.get(&id));
-        if !levels::meets(&rules[p.rule].minimum, &copies) {
+        let safe = levels::meets(&rules[p.rule].minimum, &copies);
+        let key = match folders.get(&p.photo).or_else(|| folders.get(&id)) {
+            Some(names) => format!("folder\t{}", names.join("/")),
+            None if together => format!("photo\t{}", p.photo.hex()),
+            None => format!("file\t{}", id.hex()),
+        };
+        let unit = units.entry(key).or_insert((true, Vec::new()));
+        unit.0 &= safe;
+        unit.1.extend(temp.into_iter().map(|l| (id, l.clone())));
+    }
+    let mut freed = BTreeSet::new();
+    let mut updates = Vec::new();
+    for (safe, files) in units.into_values() {
+        if !safe {
             continue;
         }
-        for l in temp {
+        for (id, l) in files {
             remove_with_sidecars(&l.path);
             if let Some(folder) = spool.folder_of(&l.path) {
                 prune(&l.path, &folder.path);
@@ -564,14 +590,14 @@ pub fn release<S: Store>(
                 l.path.clone(),
                 Location {
                     presence: Presence::Missing,
-                    ..l.clone()
+                    ..l
                 },
             ));
+            freed.insert(id);
         }
-        freed += 1;
     }
     vault.update_locations(&updates)?;
-    Ok(freed)
+    Ok(freed.len() as u64)
 }
 
 /// Removes `file` and its darktable sidecars (`NAME.EXT.xmp`,

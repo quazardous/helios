@@ -931,8 +931,9 @@ fn a_pair_s_jpeg_is_measured_by_its_photo_s_rule_and_the_lowest_file_wins() {
 
 /// Placement puts a photo's files on one support: disk A, preferred, has
 /// room for one file only, so the pair goes whole to disk B, never its
-/// raw to A and its JPEG to B. The lone JPEG, a photo of one file, takes
-/// A.
+/// raw to A and its JPEG to B. Photo by photo (`keep_folders_together`
+/// off), the lone JPEG, a photo of one file, takes A; with folders kept
+/// whole (the default), it follows the pair to B, their folder's support.
 #[test]
 fn backup_placement_puts_a_pair_s_files_on_one_support() {
     let p = Place::new("pairs-place-b");
@@ -950,7 +951,22 @@ fn backup_placement_puts_a_pair_s_files_on_one_support() {
     w.plugged.pull("uuid:a");
     w.plugged.plug(small_a);
     let known = registry::merged(&w.vault, &w.plugged.volumes()).unwrap();
-    let s = strategy::load(&w.vault, &Scope::Library).unwrap().unwrap();
+    let together = strategy::load(&w.vault, &Scope::Library).unwrap().unwrap();
+    let whole = backup::plan(&w.vault, &known, &together).unwrap();
+    for id in [&raw, &jpeg, &lone] {
+        let on: Vec<&str> = whole
+            .minimum
+            .iter()
+            .filter(|(_, ids)| ids.contains(id))
+            .map(|(v, _)| v.as_str())
+            .collect();
+        assert_eq!(on, ["uuid:b"], "one folder, one support: {whole:?}");
+    }
+    assert!(whole.splits.is_empty(), "{whole:?}");
+    let s = Strategy {
+        keep_folders_together: false,
+        ..together
+    };
     let plan = backup::plan(&w.vault, &known, &s).unwrap();
     let on = |id: &ImageId| -> Vec<&str> {
         plan.minimum
@@ -970,7 +986,9 @@ fn backup_placement_puts_a_pair_s_files_on_one_support() {
 /// EXIF says (written here: the stand-in files carry none). "Pair
 /// RAW+JPEG Files" makes them one photo, and backup placement then puts
 /// both files on one support: disk A, preferred, has room for one file
-/// only, so the pair goes whole to disk B; the lone JPEG takes A.
+/// only, so the pair goes whole to disk B. Photo by photo
+/// (`keep_folders_together` off), the lone JPEG takes A; with folders kept
+/// whole (the default), it follows the pair to B, their folder's support.
 #[test]
 fn backup_placement_puts_a_renamed_pair_s_files_on_one_support() {
     use helios_storage::SupportClass::Normal;
@@ -1060,7 +1078,24 @@ fn backup_placement_puts_a_renamed_pair_s_files_on_one_support() {
     w.plugged.pull("uuid:a");
     w.plugged.plug(small_a);
     let known = registry::merged(&w.vault, &w.plugged.volumes()).unwrap();
-    let s = strategy::load(&w.vault, &Scope::Library).unwrap().unwrap();
+    let together = strategy::load(&w.vault, &Scope::Library).unwrap().unwrap();
+    assert!(together.keep_folders_together, "on by default");
+    let whole = backup::plan(&w.vault, &known, &together).unwrap();
+    for id in [&raw, &jpeg, &lone] {
+        let on: Vec<&str> = whole
+            .minimum
+            .iter()
+            .filter(|(_, ids)| ids.contains(id))
+            .map(|(v, _)| v.as_str())
+            .collect();
+        assert_eq!(on, ["uuid:b"], "one folder, one support: {whole:?}");
+    }
+    assert!(whole.splits.is_empty(), "{whole:?}");
+    assert_eq!(whole.shortfall, backup::Shortfall::default());
+    let s = Strategy {
+        keep_folders_together: false,
+        ..together
+    };
     let plan = backup::plan(&w.vault, &known, &s).unwrap();
     let on = |id: &ImageId| -> Vec<&str> {
         plan.minimum

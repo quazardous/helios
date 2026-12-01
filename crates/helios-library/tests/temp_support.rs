@@ -478,3 +478,69 @@ fn an_overflow_import_without_whole_folders_keeps_each_pair_whole() {
         ]
     );
 }
+
+/// Temp empties by whole folders (`keep_folders_together`): the two
+/// photos on temp share a virtual folder; once only one of them is safe
+/// on the NAS, neither is freed, so the folder is never left half on
+/// temp. With the setting off, the safe one goes at once.
+#[test]
+fn temp_empties_by_whole_folders_unless_the_setting_is_off() {
+    let l = laptop("whole-folders", ROOM_FOR_TWO, 0);
+    let report = l.import();
+    assert_eq!(report.temp, 2, "{report:?}");
+    let nas = disk(
+        "uuid:nas",
+        &l.p.join("NAS"),
+        &[Role::Backup],
+        Some(SupportTerms {
+            quota: None,
+            class: SupportClass::Protected,
+            preferred: false,
+        }),
+    );
+    let plugged = Plugged(vec![l.lib.clone(), nas.clone()]);
+    registry::record(&l.vault, &plugged.0, "laptop", 20, None).unwrap();
+    helios_storage::scan::scan(&l.vault, &plugged.0, "laptop", 20, None).unwrap();
+    for v in &plugged.0 {
+        registry::save(&l.vault, v).unwrap();
+    }
+    let spool = Spool::load(&l.vault).unwrap();
+    let mut waiting = temp::waiting(&l.vault, &spool).unwrap();
+    waiting.sort();
+    assert_eq!(waiting.len(), 2);
+    // Both in one virtual folder.
+    let folders = backup::folder_names(&l.vault).unwrap();
+    assert_eq!(folders.get(&waiting[0]), folders.get(&waiting[1]));
+    assert!(folders.contains_key(&waiting[0]), "{folders:?}");
+    // One of the two copied to the NAS by hand.
+    let one = backup::backup(
+        &l.vault,
+        &l.jobs,
+        &plugged,
+        &nas.id,
+        &waiting[..1],
+        30,
+        None,
+    )
+    .unwrap();
+    assert_eq!(one.copied, 1, "{one:?}");
+    let known = registry::merged(&l.vault, &plugged.0).unwrap();
+    let together = Strategy {
+        triggers: [Trigger::ByHand].into(),
+        rules: vec![default_rule()],
+        ..Strategy::default()
+    };
+    assert!(together.keep_folders_together, "on by default");
+    assert_eq!(
+        temp::release(&l.vault, &spool, &known, &together).unwrap(),
+        0,
+        "half the folder safe: nothing freed"
+    );
+    assert_eq!(files_under(&l.spool).len(), 2);
+    let apart = Strategy {
+        keep_folders_together: false,
+        ..together
+    };
+    assert_eq!(temp::release(&l.vault, &spool, &known, &apart).unwrap(), 1);
+    assert_eq!(files_under(&l.spool).len(), 1);
+}

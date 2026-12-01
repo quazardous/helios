@@ -195,6 +195,36 @@ places with the supports of other nodes beside the local disks:
 - **Not yet.** `distinct_nodes` (S1b) is not in the levels yet: two disks
   of one PC still meet `2 × normal`.
 
+**Folder affinity (S3b, as built).** Physical placement never fragments
+a virtual folder when it can help it (owner, 2026-11-29). The strategy's
+`keep_folders_together` (on by default) holds for imports (S7, section
+5) and for backup copies and frees:
+
+- **Copies.** `helios_library::backup::place_with` places each virtual
+  folder under the root whole: each pass, the first support in the
+  order above that takes a copy of every photo of the folder still
+  needing one takes them all. A photo is grouped by its photo's first
+  virtual folder (the smallest folder id it is linked to); the root's
+  own photos, and photos in no folder, go one by one.
+- **Splits.** A folder no single eligible support can take splits along
+  its sub-folders first (its own photos form one more part), each part
+  placed whole on its own; only a folder with no sub-folder parts its
+  photos, the last resort. The plan and every backup report list each
+  split folder with how it was split (`splits`: `sub_folders` or
+  `photos`), so the health check or the Activity can say why a folder
+  sits on two supports.
+- **Frees.** The temporary support empties by whole folders: a folder's
+  temp copies are freed together, once every photo of the folder
+  waiting on temp meets its minimum elsewhere (`temp::release`).
+  `backup::frees` picks the copies to drop to free a number of bytes by
+  whole folders, the least recently touched folder first (a folder is
+  as recent as its latest photo), ties by path, a started folder never
+  cut short; S4's surplus deletion calls it.
+- **Pairs.** A RAW+JPEG pair is one photo either way: never parted
+  between supports (6b), never freed apart.
+- **Off.** With `keep_folders_together` off, copies are placed and freed
+  photo by photo, as before S3b (temp: each file as soon as it is safe).
+
 ## 5. Space pressure
 
 When a support runs short, Helios frees space in this order. Each step
@@ -622,5 +652,8 @@ socket pair.
 - **B8, brokered links.** Copies between two nodes that do not listen,
   through a listening one: a brokered direct link, else a live relay
   (section 11).
+- **S3b, folder affinity.** Backup copies and frees by whole virtual
+  folders (`keep_folders_together`), splits along sub-folders first and
+  reported (section 4).
 - **S7, temporary supports.** An import's overflow on a temp support,
   pushed first, freed once it meets its minimum elsewhere (section 5).
