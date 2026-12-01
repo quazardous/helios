@@ -694,7 +694,7 @@ fn rated_apart(a: &Node, b: &Node, ids: &[ImageId]) {
 }
 
 #[test]
-fn a_conflict_is_a_decision_on_both_nodes_and_keeping_the_other_side_replicates() {
+fn a_conflict_is_a_decision_where_both_sides_met_and_keeping_the_other_side_replicates() {
     let a = Node::new(None);
     let b = Node::new(Some(&a.library()));
     let id = a.imports(&[("one.jpg", b"a photo")])[0];
@@ -707,20 +707,18 @@ fn a_conflict_is_a_decision_on_both_nodes_and_keeping_the_other_side_replicates(
     for node in [&a, &b] {
         assert_eq!(node.field(id, "rating"), json!(5));
     }
-    for node in [&a] {
-        let waiting = conflicts::decisions(&node.vault).unwrap();
-        assert_eq!(waiting.len(), 1, "{waiting:#?}");
-        let d = &waiting[0];
-        assert_eq!(d["field"], "rating");
-        assert_eq!(d["photo"], id.hex());
-        assert_eq!(d["group"], "field:rating");
-        assert_eq!(d["winner"]["value"], json!(5));
-        assert_eq!(d["winner"]["node"], b.vault_id());
-        assert_eq!(d["other"]["value"], json!(2));
-        assert_eq!(d["other"]["node"], a.vault_id());
-        assert_eq!(d["default"], "winner");
-        assert!(d["winner"]["at"].as_u64().unwrap() >= d["other"]["at"].as_u64().unwrap());
-    }
+    let waiting = conflicts::decisions(&a.vault).unwrap();
+    assert_eq!(waiting.len(), 1, "{waiting:#?}");
+    let d = &waiting[0];
+    assert_eq!(d["field"], "rating");
+    assert_eq!(d["photo"], id.hex());
+    assert_eq!(d["group"], "field:rating");
+    assert_eq!(d["winner"]["value"], json!(5));
+    assert_eq!(d["winner"]["node"], b.vault_id());
+    assert_eq!(d["other"]["value"], json!(2));
+    assert_eq!(d["other"]["node"], a.vault_id());
+    assert_eq!(d["default"], "winner");
+    assert!(d["winner"]["at"].as_u64().unwrap() >= d["other"]["at"].as_u64().unwrap());
     // On A, the person keeps the other side: 2 is written again.
     let decision = conflicts::decisions(&a.vault).unwrap()[0]["id"]
         .as_str()
