@@ -341,3 +341,25 @@ opt-level = 2
 
 [profile.dev.package.read-fonts]
 opt-level = 2
+
+[patch.crates-io]
+egui-pop = { git = "https://github.com/quazardous/egui-pop", rev = "63880112" }
+egui-pop-agent = { git = "https://github.com/quazardous/egui-pop", rev = "63880112" }
+egui-pop-api = { git = "https://github.com/quazardous/egui-pop", rev = "63880112" }
+egui-pop-core = { git = "https://github.com/quazardous/egui-pop", rev = "63880112" }
+egui-pop-editors = { git = "https://github.com/quazardous/egui-pop", rev = "63880112" }
+egui-pop-fit = { git = "https://github.com/quazardous/egui-pop", rev = "63880112" }
+egui-pop-hooks = { git = "https://github.com/quazardous/egui-pop", rev = "63880112" }
+egui-pop-i18n = { git = "https://github.com/quazardous/egui-pop", rev = "63880112" }
+egui-pop-imaging = { git = "https://github.com/quazardous/egui-pop", rev = "63880112" }
+egui-pop-model = { git = "https://github.com/quazardous/egui-pop", rev = "63880112" }
+egui-pop-platform = { git = "https://github.com/quazardous/egui-pop", rev = "63880112" }
+egui-pop-test = { git = "https://github.com/quazardous/egui-pop", rev = "63880112" }
+egui-pop-test-macros = { git = "https://github.com/quazardous/egui-pop", rev = "63880112" }
+egui-pop-tokens = { git = "https://github.com/quazardous/egui-pop", rev = "63880112" }
+egui-pop-viewport = { git = "https://github.com/quazardous/egui-pop", rev = "63880112" }
+egui-pop-views = { git = "https://github.com/quazardous/egui-pop", rev = "63880112" }
+egui-pop-wayland = { git = "https://github.com/quazardous/egui-pop", rev = "63880112" }
+egui-pop-win32 = { git = "https://github.com/quazardous/egui-pop", rev = "63880112" }
+egui-pop-winit = { git = "https://github.com/quazardous/egui-pop", rev = "63880112" }
+egui_hud = { git = "https://github.com/quazardous/egui_hud", rev = "8da5e6d4" }
