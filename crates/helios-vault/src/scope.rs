@@ -316,6 +316,12 @@ pub const SCOPES: &[Entry] = &[
         "the nodes of the library and their options, kept across a node's loss",
     ),
     ns(
+        "nodes/admissions",
+        Library,
+        VAULT,
+        "the library's admission and removal records of member nodes, signed and append-only",
+    ),
+    ns(
         "nodes/members",
         Library,
         VAULT,
@@ -665,6 +671,7 @@ mod tests {
             // Written through the library exchange's transaction (`tx.set`).
             "storage/node_placement",
             "nodes/members",
+            "nodes/admissions",
         ];
         let found = namespaces_in_code();
         // The guard reads something: a scan that finds nothing proves nothing.

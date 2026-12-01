@@ -2,7 +2,7 @@
 //!
 //! Each node signs the library writes it makes with its TLS key (ECDSA
 //! P-256, `crate::tls`), and every node checks a write's signature
-//! against the certificate the membership pins for its writer
+//! against the certificate the admissions pin for its writer
 //! (`crate::members`), whoever relays it. A member relaying writes can
 //! then pass them on, but not make one up in another member's name.
 //!
@@ -19,7 +19,7 @@
 //! signature (ASN.1 DER), as lowercase hex. The certificates travel beside
 //! the changes, once per writer in each exchange message
 //! (`certificates`, by vault id, the DER as hex); a receiver takes one
-//! only when its fingerprint is the one the membership pins.
+//! only when its fingerprint is the one the admissions pin.
 
 use std::sync::Arc;
 

@@ -92,9 +92,9 @@ use crate::signed::{self, Signer};
 /// The object socket's verb for an exchange.
 pub const EXCHANGE: &str = "library.exchange";
 
-use helios_vault::nodes::MEMBERS;
+use helios_vault::nodes::{ADMISSIONS, MEMBERS};
 pub use helios_vault::shared::{
-    ALBUM, COPY, FIELD, MEMBER, NODE, PHOTO, RULE, SUPPORT, VFOLDER, VLINK,
+    ADMISSION, ALBUM, COPY, FIELD, MEMBER, NODE, PHOTO, RULE, SUPPORT, VFOLDER, VLINK,
 };
 
 /// The global key of the virtual root, the same on every node.
@@ -205,7 +205,16 @@ pub fn join<S: Store>(vault: &Vault<S>, library_id: &str) -> Result<Value, Strin
         }
         state["library_id"] = json!(library_id);
         state["joined"] = json!(true);
+        // The root of the library it minted is not the one it joins
+        // (`crate::members::root`), nor are its admissions.
+        if let Some(o) = state.as_object_mut() {
+            o.remove("root");
+        }
         tx.set(STATE, STATE_KEY, Some(&state))?;
+        for (key, _) in tx.documents(ADMISSIONS)? {
+            tx.set(ADMISSIONS, &key, None)?;
+            tx.set(DOCS, &doc_key(ADMISSION, &key), None)?;
+        }
         // This node's writes so far were signed for the library it
         // minted: signed again for the one it joins.
         for (doc, mut body) in tx.documents(DOCS)? {
@@ -215,6 +224,49 @@ pub fn join<S: Store>(vault: &Vault<S>, library_id: &str) -> Result<Value, Strin
             }
         }
         Ok(json!({ "library_id": library_id, "joined": true }))
+    })
+}
+
+/// Whether this vault joined the library it holds (`nodes.join`, or an
+/// enrolment into another node's library) rather than minting it.
+///
+/// # Errors
+/// The vault's.
+pub fn joined<S: Store>(vault: &Vault<S>) -> Result<bool, String> {
+    Ok(state(vault)?["joined"] == json!(true))
+}
+
+/// Writes admission record `key` (`crate::members`) as this node's,
+/// signed: kept as written, never written over. Nothing when it is held
+/// already.
+///
+/// # Errors
+/// The vault's, or the key refused to sign.
+pub(crate) fn write_record<S: Store>(
+    vault: &Vault<S>,
+    key: &str,
+    value: &Value,
+) -> Result<(), String> {
+    let own = own_vault(vault)?;
+    let signer = Signer::of(vault)?;
+    vault.shared_transaction(|tx| {
+        let doc = doc_key(ADMISSION, key);
+        if tx.document(DOCS, &doc)?.is_some() {
+            return Ok(());
+        }
+        let mut state = state_of(tx)?;
+        let seq = state["seq"].as_u64().unwrap_or(0) + 1;
+        let library = state["library_id"].as_str().unwrap_or_default().to_string();
+        let mut body = json!({
+            "kind": ADMISSION, "key": key, "value": value,
+            "writer": own, "seq": seq, "at": now_ms(), "base": null,
+        });
+        signer.sign(&library, &mut body)?;
+        tx.set(DOCS, &doc, Some(&body))?;
+        tx.set(ADMISSIONS, key, Some(value))?;
+        state["seq"] = json!(seq);
+        raise(&mut state["seen"], &own, seq);
+        tx.set(STATE, STATE_KEY, Some(&state))
     })
 }
 
@@ -1085,44 +1137,26 @@ struct Sender<'a> {
     seen: BTreeMap<String, u64>,
 }
 
-/// The library's current members, with those `changes` add: a write
-/// relayed with its member's own document in the same batch is taken
-/// whatever their order.
-fn current_members<S: Store>(
-    tx: &SharedTx<'_, S>,
-    changes: &[Value],
-) -> Result<BTreeSet<String>, String> {
-    let held = tx.documents(MEMBERS)?;
-    let removed: BTreeSet<&String> = held
-        .iter()
-        .filter(|(_, d)| crate::members::is_removal(d))
-        .map(|(id, _)| id)
-        .collect();
-    let mut members: BTreeSet<String> = held
-        .iter()
-        .filter(|(_, d)| !crate::members::is_removal(d))
-        .map(|(id, _)| id.clone())
-        .collect();
-    for change in changes {
-        if change["kind"] == MEMBER
-            && let Some(key) = change["key"].as_str()
-            && !crate::members::is_removal(&change["value"])
-            && !change["value"].is_null()
-            && !removed.contains(&key.to_string())
-        {
-            members.insert(key.to_string());
-        }
-    }
-    Ok(members)
-}
-
 /// What decides whether a write's signature is taken
-/// (`crate::signed`): the certificate pinned for each member, the
-/// writers known to sign, and the certificates at hand.
+/// (`crate::signed`): the certificate the admissions pin for each member
+/// (`crate::members::Roll`), the writers known to sign, and the
+/// certificates at hand.
 struct Trust {
     library: String,
-    /// The fingerprint the membership pins, by vault id.
-    pins: BTreeMap<String, String>,
+    /// The root this node pins, or the one this message brings when it
+    /// pins none yet.
+    root: Option<(String, String)>,
+    /// Whether [`Self::root`] was learned from this message.
+    new_root: bool,
+    /// The admission records held, with those of this message taken.
+    records: Vec<(String, Value)>,
+    /// The membership those records make.
+    roll: crate::members::Roll,
+    /// The document keys of this message's admission records taken.
+    taken: BTreeSet<String>,
+    /// Why each of this message's admission records left out was, by
+    /// document key.
+    left: BTreeMap<String, String>,
     /// The writers known to sign their writes: their member document
     /// says so (`signs`), or this node checked a signed write of theirs.
     signers: BTreeSet<String>,
@@ -1140,9 +1174,16 @@ impl Trust {
         changes: &[Value],
         given: &Value,
     ) -> Result<Self, String> {
+        let root = crate::members::root_of_state(state);
+        let records = tx.documents(ADMISSIONS)?;
         let mut trust = Self {
             library: state["library_id"].as_str().unwrap_or_default().to_string(),
-            pins: BTreeMap::new(),
+            roll: crate::members::Roll::default(),
+            root,
+            new_root: false,
+            records,
+            taken: BTreeSet::new(),
+            left: BTreeMap::new(),
             signers: state["signers"]
                 .as_object()
                 .map(|o| o.keys().cloned().collect())
@@ -1150,25 +1191,43 @@ impl Trust {
             given: given.clone(),
             held: state["certs"].clone(),
         };
+        trust.reroll();
         for (id, doc) in tx.documents(MEMBERS)? {
-            trust.learn(&id, &doc);
+            if doc["signs"] == true {
+                trust.signers.insert(id);
+            }
         }
-        // A member first heard of in this message is pinned once its
-        // document's write checks out (written by a member pinned
-        // already, or by the member itself), so a write of its in the
-        // same message is checked too.
+        // An admission record of this message is taken once it checks
+        // out: written by a member (one the records held or taken so far
+        // admit), signed by it; a self-admission only as the root. Taken
+        // ones may admit the writers of others, whatever their order.
         loop {
             let mut grew = false;
             for change in changes {
-                if change["kind"] == MEMBER
-                    && let Some(key) = change["key"].as_str()
-                    && !trust.pins.contains_key(key)
-                    && change["writer"]
-                        .as_str()
-                        .is_some_and(|w| w == key || trust.pins.contains_key(w))
-                    && trust.check(change).is_ok()
-                {
-                    grew |= trust.learn(key, &change["value"]);
+                let (Some(key), Some(writer)) = (change["key"].as_str(), change["writer"].as_str())
+                else {
+                    continue;
+                };
+                if change["kind"] != ADMISSION {
+                    continue;
+                }
+                let doc = doc_key(ADMISSION, key);
+                if trust.taken.contains(&doc) || tx.document(DOCS, &doc)?.is_some() {
+                    continue;
+                }
+                match trust.admission(change, key, writer) {
+                    Ok(()) => {
+                        trust.left.remove(&doc);
+                        trust.taken.insert(doc);
+                        trust
+                            .records
+                            .push((key.to_string(), change["value"].clone()));
+                        trust.reroll();
+                        grew = true;
+                    }
+                    Err(why) => {
+                        trust.left.insert(doc, why);
+                    }
                 }
             }
             if !grew {
@@ -1177,30 +1236,76 @@ impl Trust {
         }
     }
 
-    /// Takes in member `id`'s document: its pin, and whether it signs.
-    fn learn(&mut self, id: &str, doc: &Value) -> bool {
-        let fingerprint = doc["fingerprint"].as_str().unwrap_or_default();
-        if crate::members::is_removal(doc) || fingerprint.len() != 64 {
-            return false;
+    fn reroll(&mut self) {
+        let root = self.root.as_ref().map(|(i, f)| (i.as_str(), f.as_str()));
+        self.roll = crate::members::Roll::of(root, &self.records);
+    }
+
+    /// Whether admission record `change` (`key`, written by `writer`) is
+    /// taken: the reason when it is not.
+    fn admission(&mut self, change: &Value, key: &str, writer: &str) -> Result<(), String> {
+        let value = &change["value"];
+        if let Some(why) = crate::members::malformed(key, writer, value) {
+            return Err(why);
         }
-        if doc["signs"] == true {
-            self.signers.insert(id.to_string());
+        let member = value["member"].as_str().unwrap_or_default();
+        if member == writer {
+            // A self-admission: the root's own, and no other.
+            let fingerprint = value["fingerprint"].as_str().unwrap_or_default();
+            let claim = (member.to_string(), fingerprint.to_string());
+            match &self.root {
+                Some(root) if *root != claim => {
+                    return Err(format!(
+                        "node {member} admits itself, and the root of this library is {}",
+                        root.0
+                    ));
+                }
+                Some(_) => {}
+                None => {
+                    // No root pinned yet (a node that joined by
+                    // `nodes.join`): the first one checked is the root.
+                    let mut pinned = self.roll.clone();
+                    pinned.admitted.insert(claim.0.clone(), claim.1.clone());
+                    self.check_with(change, &pinned)?;
+                    self.root = Some(claim);
+                    self.new_root = true;
+                    return Ok(());
+                }
+            }
+            return self.check(change).map(drop);
         }
-        self.pins
-            .insert(id.to_string(), fingerprint.to_string())
-            .is_none()
+        if !self.roll.is_member(writer) {
+            return Err(format!(
+                "node {writer} admits or removes {member}, and is no member of the library \
+                 itself"
+            ));
+        }
+        self.check(change).map(drop)
+    }
+
+    /// The current members' vault ids.
+    fn members(&self) -> BTreeSet<String> {
+        self.roll.members().into_keys().collect()
     }
 
     /// Whether `change`'s signature is taken: the certificate it was
-    /// checked against, when the membership pins one. The reason when
-    /// it is not, for a refusal with `code: signature`.
+    /// checked against, when the admissions pin one. The reason when it
+    /// is not, for a refusal with `code: signature`.
     fn check(&self, change: &Value) -> Result<Option<String>, String> {
+        self.check_with(change, &self.roll)
+    }
+
+    fn check_with(
+        &self,
+        change: &Value,
+        roll: &crate::members::Roll,
+    ) -> Result<Option<String>, String> {
         let writer = change["writer"].as_str().unwrap_or_default();
         let seq = change["seq"].as_u64().unwrap_or(0);
         if !change["sig"].is_string() {
             // A node that predates signed writes: taken until its writer
-            // is known to sign.
-            if self.signers.contains(writer) {
+            // is known to sign. An admission is always signed.
+            if self.signers.contains(writer) || change["kind"] == ADMISSION {
                 return Err(format!(
                     "write {seq} of {writer} is not signed, and {writer} signs its writes"
                 ));
@@ -1208,8 +1313,8 @@ impl Trust {
             return Ok(None);
         }
         let certs = [&self.given[writer], &self.held[writer]];
-        let Some(pin) = self.pins.get(writer) else {
-            // No membership pins it (a library of pairings only): the
+        let Some(pin) = roll.admitted.get(writer) else {
+            // No admission pins it (a library of pairings only): the
             // certificate given still shows a write changed on its way.
             if let Some(der) = certs
                 .iter()
@@ -1226,7 +1331,7 @@ impl Trust {
         }) else {
             return Err(format!(
                 "write {seq} of {writer} came with no certificate of {writer} matching the one \
-                 the membership pins ({pin})"
+                 its admission pins ({pin})"
             ));
         };
         signed::verify(&self.library, change, &der)?;
@@ -1261,7 +1366,12 @@ fn apply<S: Store>(
         let retired = retired_of(&state);
         let mut won = 0;
         let mut trust = Trust::new(tx, &state, changes, certificates)?;
-        let members = current_members(tx, changes)?;
+        if trust.new_root
+            && let Some((id, fp)) = &trust.root
+        {
+            state["root"] = json!({ "vault_id": id, "fingerprint": fp });
+        }
+        let members = trust.members();
         // Writers one of whose writes was refused in this batch: their
         // later writes wait too, so `seen` never skips the refused one.
         let mut held_back: BTreeSet<String> = BTreeSet::new();
@@ -1284,17 +1394,32 @@ fn apply<S: Store>(
                 raise(&mut state["seen"], writer, seq);
                 continue;
             }
-            // A write names its writer: the node exchanging, or a member
-            // whose write it relays and holds (`crate::members`).
-            if held_back.contains(writer) {
+            // An admission record is taken only as `Trust` checked it
+            // (`crate::members`), and never written over.
+            let doc = doc_key(kind, key);
+            if kind == ADMISSION && !trust.taken.contains(&doc) {
+                if tx.document(DOCS, &doc)?.is_some() {
+                    // Held already, seen with it: kept as first taken.
+                    continue;
+                }
+                let why = trust
+                    .left
+                    .get(&doc)
+                    .cloned()
+                    .unwrap_or_else(|| format!("admission record `{key}` is not taken"));
+                log::warn!(target: "helios::node", "a write refused from {via}: {why}");
+                refused.push(refusal(change, crate::members::CODE, why));
+                held_back.insert(writer.to_string());
                 continue;
             }
+            // A write names its writer: the node exchanging, or a member
+            // whose write it relays and holds (`crate::members`).
             if let Some(why) =
                 crate::members::relay_refused(&members, writer, seq, from.vault_id, &from.seen)
             {
                 // Not marked seen, and so not acknowledged (`seen` is this
                 // node's acknowledgement): a write refused for a member
-                // not heard of yet comes again once its document has. A
+                // not heard of yet comes again once its admission has. A
                 // vector holds a prefix of each writer's writes, so the
                 // writer's later writes in this batch wait with it.
                 log::info!(target: "helios::node", "a write refused from {via}: {why}");
@@ -1303,7 +1428,7 @@ fn apply<S: Store>(
                 continue;
             }
             // A write is its writer's own: signed with the key of the
-            // certificate the membership pins (`crate::signed`).
+            // certificate its admission pins (`crate::signed`).
             match trust.check(change) {
                 Err(why) => {
                     // Not marked seen either: the writer's true write of
@@ -1327,13 +1452,17 @@ fn apply<S: Store>(
                 }
                 Ok(None) => {}
             }
+            // A write that passes every check still waits when an earlier
+            // write of its writer in this batch was refused: `seen` never
+            // skips the refused one. Each refused write is listed with its
+            // own reason above; one only held back is not refused.
+            if held_back.contains(writer) {
+                continue;
+            }
             raise(&mut state["seen"], writer, seq);
             // A node removed from the library writes nothing in it any
             // more (`crate::members`), whoever relays its writes.
-            if tx
-                .document(MEMBERS, writer)?
-                .is_some_and(|d| crate::members::is_removal(&d))
-            {
+            if trust.roll.removed.contains_key(writer) {
                 continue;
             }
             let at = change["at"].as_u64().unwrap_or(0);
@@ -1678,6 +1807,10 @@ fn mirror<S: Store>(
             tx.set(STRATEGIES, key, Some(&doc))
         }
         NODE => tx.set(NODE_PLACEMENT, key, (!value.is_null()).then_some(value)),
+        ADMISSION => {
+            after.push(After::Member);
+            tx.set(ADMISSIONS, key, (!value.is_null()).then_some(value))
+        }
         MEMBER => {
             after.push(After::Member);
             tx.set(MEMBERS, key, (!value.is_null()).then_some(value))
@@ -1896,8 +2029,9 @@ fn acknowledged<S: Store>(
 }
 
 /// The members of this library whose acknowledgement a tombstone waits
-/// for: this node and the library's current members (`nodes/members`,
-/// `crate::members`), but the members taken out ([`retire_member`]).
+/// for: this node and the library's current members (the admission
+/// chain, `crate::members::Roll`), but the members taken out
+/// ([`retire_member`]).
 ///
 /// A library of no membership yet (its nodes paired, none enrolled)
 /// falls back on this node, every writer it has seen and every node
@@ -1909,7 +2043,15 @@ fn members<S: Store>(
     own: &str,
 ) -> Result<BTreeSet<String>, String> {
     let retired = retired_of(state);
-    let mut all = current_members(tx, &[])?;
+    let root = crate::members::root_of_state(state);
+    let records = tx.documents(ADMISSIONS)?;
+    let mut all: BTreeSet<String> = crate::members::Roll::of(
+        root.as_ref().map(|(i, f)| (i.as_str(), f.as_str())),
+        &records,
+    )
+    .members()
+    .into_keys()
+    .collect();
     if all.is_empty() {
         for list in [&state["seen"], &state["acks"]] {
             all.extend(

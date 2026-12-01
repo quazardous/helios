@@ -48,6 +48,13 @@ pub const LISTEN_KEY: &str = "listen";
 /// mirrored from the library exchange (`member` documents).
 pub const MEMBERS: &str = "nodes/members";
 
+/// The library's admission records, one per key `<member>\t<by>\t<act>`
+/// (`act`: `admit` or `remove`): append-only, each written and signed by
+/// the member that admits or removes. What makes a node a member; the
+/// member documents ([`MEMBERS`]) only describe it. Library-wide,
+/// mirrored from the library exchange (`admission` documents).
+pub const ADMISSIONS: &str = "nodes/admissions";
+
 impl<S: Store> Vault<S> {
     /// Every known node's document, by id.
     pub fn known_nodes(&self) -> Result<Vec<(String, Value)>, String> {

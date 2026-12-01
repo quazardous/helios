@@ -530,7 +530,9 @@ fn a_tombstone_waits_for_every_current_member_even_one_never_heard_from() {
     let (one, two) = two_vaults();
     members::record_self(&one, "one").unwrap();
     members::record_self(&two, "two").unwrap();
-    // A member enrolled elsewhere, which has written nothing yet.
+    // A member enrolled elsewhere, which has written nothing yet: one,
+    // the library's root, admits it.
+    assert!(members::admit(&one, "ghost", &"0".repeat(64)).unwrap());
     members::record(&one, "ghost", "ghost", "", &[], "ghost").unwrap();
     tombstone(&one, "Trip", || {
         shared::sync_with(&one, &two).unwrap();
@@ -560,4 +562,202 @@ fn a_library_of_no_membership_waits_for_the_nodes_it_has_heard_of() {
     shared::sync_with(&one, &two).unwrap();
     assert!(!holds_tombstone(&one), "both nodes acknowledged it");
     assert!(!holds_tombstone(&two));
+}
+
+/// Every member of `nodes` exchanges with the NAS, the others' records
+/// coming back through it.
+fn sync_through(nas: &Node, nodes: &[&Node]) {
+    let nas_id = nas.vault_id();
+    for node in nodes.iter().chain(nodes.iter()) {
+        let on = node.known_as(&nas_id).expect("knows the NAS").0;
+        node.run(nodes::SYNC, json!({ "id": on })).unwrap();
+    }
+}
+
+#[test]
+fn a_node_no_admission_reaches_is_refused_with_its_writes_and_its_link() {
+    let (pc_a, nas, pc_c, _a_id, c_id) = three_members();
+    sync_through(&nas, &[&pc_a, &pc_c]);
+    let library = shared::library_id(&nas.vault).unwrap();
+
+    // X, a node no member enrolled, joins the library on its own: it
+    // records itself, writes, and admits itself.
+    let x = Node::new("x");
+    let x_id = x.vault_id();
+    let x_fp = tls::certificate(&x.vault).unwrap().fingerprint;
+    shared::join(&x.vault, &library).unwrap();
+    members::record_self(&x.vault, "x").unwrap();
+    assert!(
+        !members::admit(&x.vault, &x_id, &x_fp).unwrap(),
+        "a node of no membership admits nobody"
+    );
+    x.vault
+        .shared_transaction(|tx| {
+            tx.set(
+                helios_vault::storage::NODE_PLACEMENT,
+                &x_id,
+                Some(&json!({ "placement": "preferred" })),
+            )
+        })
+        .unwrap();
+    shared::publish(&x.vault).unwrap();
+    let x_member = shared_doc(&x.vault, shared::MEMBER, &x_id).expect("x's member document");
+    let x_write = shared_doc(&x.vault, shared::NODE, &x_id).expect("x's write");
+    let x_signer = signed::Signer::of(&x.vault).unwrap();
+    let key = members::record_key(&x_id, &x_id, members::ADMIT);
+    let mut self_admission = json!({
+        "kind": shared::ADMISSION, "key": key, "writer": x_id, "seq": 1_000, "at": 1_000,
+        "value": { "act": members::ADMIT, "member": x_id, "by": x_id, "at": 1_000,
+                   "fingerprint": x_fp },
+    });
+    x_signer.sign(&library, &mut self_admission).unwrap();
+    // C relays all of it to the NAS, with X's certificate, and writes a
+    // member document of X in its own name, the gap of last-writer
+    // member documents.
+    let mut by_c = x_member.clone();
+    by_c["writer"] = json!(c_id);
+    by_c["seq"] = json!(1_000);
+    signed::Signer::of(&pc_c.vault)
+        .unwrap()
+        .sign(&library, &mut by_c)
+        .unwrap();
+    let x_cert = signed::hex(&tls::certificate(&x.vault).unwrap().der);
+    let c_cert = signed::hex(&tls::certificate(&pc_c.vault).unwrap().der);
+    let answer = nas.object_request(
+        &pc_c,
+        &json!({ "op": shared::EXCHANGE, "library_id": library, "from": c_id,
+                 "token": "", "seen": { x_id.clone(): 1_000, c_id.clone(): 1_000 },
+                 "changes": [self_admission, x_member, x_write, by_c],
+                 "certificates": { x_id.clone(): x_cert, c_id.clone(): c_cert } }),
+    );
+    assert_eq!(answer["ok"], true, "{answer}");
+    let refused = answer["refused"].as_array().expect("refused listed");
+    let codes: Vec<(&str, &str)> = refused
+        .iter()
+        .map(|r| (r["kind"].as_str().unwrap(), r["code"].as_str().unwrap()))
+        .collect();
+    assert!(
+        codes.contains(&(shared::ADMISSION, members::CODE)),
+        "{answer}"
+    );
+    assert!(codes.contains(&(shared::NODE, "relay")), "{answer}");
+    assert!(codes.contains(&(shared::MEMBER, "relay")), "{answer}");
+    // C's own member document of X is taken as a document, and makes no
+    // member: X is pinned nowhere, learned by no one, its writes not
+    // applied.
+    assert!(
+        members::all(&nas.vault)
+            .unwrap()
+            .iter()
+            .any(|(id, _)| *id == x_id)
+    );
+    assert_eq!(members::pinned(&nas.vault, &x_id), None);
+    assert_eq!(members::by_fingerprint(&nas.vault, &x_fp), None);
+    assert!(nas.known_as(&x_id).is_none(), "the NAS learned X");
+    assert!(shared_doc(&nas.vault, shared::NODE, &x_id).is_none());
+    // Nor anywhere it spreads.
+    sync_through(&nas, &[&pc_a]);
+    assert!(pc_a.known_as(&x_id).is_none(), "A learned X");
+    assert_eq!(members::pinned(&pc_a.vault, &x_id), None);
+    // X's own link, on its certificate and no token, is refused.
+    let answer = nas.object_request(
+        &x,
+        &json!({ "op": shared::EXCHANGE, "library_id": library, "from": x_id,
+                 "token": "", "seen": {}, "changes": [] }),
+    );
+    assert_eq!(answer["ok"], false, "{answer}");
+}
+
+#[test]
+fn a_member_the_nas_admits_reaches_every_node_through_relays_and_a_tampered_admission_does_not() {
+    let (pc_a, nas, pc_c, a_id, c_id) = three_members();
+    sync_through(&nas, &[&pc_a, &pc_c]);
+    assert!(pc_a.known_as(&c_id).is_some(), "A learned C");
+    // D enrols the NAS: the NAS admits it. C hears of it from the NAS;
+    // A only from C.
+    let pc_d = Node::new("d");
+    pc_d.run(nodes::ADD, json!({ "enrol": nas.enrolment("nas") }))
+        .unwrap();
+    let (d_id, nas_id) = (pc_d.vault_id(), nas.vault_id());
+    let d_fp = tls::certificate(&pc_d.vault).unwrap().fingerprint;
+    let admission = shared_doc(
+        &nas.vault,
+        shared::ADMISSION,
+        &members::record_key(&d_id, &nas_id, members::ADMIT),
+    )
+    .expect("the NAS admitted D");
+    assert_eq!(admission["writer"], nas_id.as_str());
+    sync_through(&nas, &[&pc_c, &pc_d]);
+
+    // Tampered on its way, the admission is refused, whoever relays it:
+    // another certificate, another admitter in the value, unsigned.
+    let library = shared::library_id(&nas.vault).unwrap();
+    let nas_cert = signed::hex(&tls::certificate(&nas.vault).unwrap().der);
+    let mut other_cert = admission.clone();
+    other_cert["value"]["fingerprint"] = json!(tls::certificate(&pc_c.vault).unwrap().fingerprint);
+    let mut other_by = admission.clone();
+    other_by["value"]["by"] = json!(c_id);
+    let mut unsigned = admission.clone();
+    unsigned.as_object_mut().unwrap().remove("sig");
+    let seq = admission["seq"].as_u64().unwrap();
+    for (what, tampered) in [
+        ("another certificate", &other_cert),
+        ("another admitter", &other_by),
+        ("no signature", &unsigned),
+    ] {
+        let answer = pc_a.object_request(
+            &pc_c,
+            &json!({ "op": shared::EXCHANGE, "library_id": library, "from": c_id,
+                     "token": "", "seen": { nas_id.clone(): seq },
+                     "changes": [tampered], "certificates": { nas_id.clone(): nas_cert } }),
+        );
+        assert_eq!(answer["ok"], true, "{what}: {answer}");
+        let refused = answer["refused"].as_array().expect("refused listed");
+        assert_eq!(refused.len(), 1, "{what}: {answer}");
+        assert_eq!(refused[0]["code"], members::CODE, "{what}: {answer}");
+        assert_eq!(members::pinned(&pc_a.vault, &d_id), None, "{what}");
+    }
+
+    // The true one, relayed by C, is taken: D is a member on A too.
+    let c_on_a = pc_a.known_as(&c_id).unwrap().0;
+    pc_a.run(nodes::SYNC, json!({ "id": c_on_a })).unwrap();
+    assert_eq!(members::pinned(&pc_a.vault, &d_id), Some(d_fp));
+    let (_, doc) = pc_a.known_as(&d_id).expect("A learned D through C");
+    assert_eq!(doc["member"], true);
+    // And D's writes reach A through C too.
+    pc_d.vault
+        .shared_transaction(|tx| {
+            tx.set(
+                helios_vault::storage::NODE_PLACEMENT,
+                &d_id,
+                Some(&json!({ "placement": "avoid" })),
+            )
+        })
+        .unwrap();
+    sync_through(&nas, &[&pc_d, &pc_c]);
+    pc_a.run(nodes::SYNC, json!({ "id": c_on_a })).unwrap();
+    let on_a = shared_doc(&pc_a.vault, shared::NODE, &d_id).expect("D's write on A");
+    assert_eq!(on_a["writer"], d_id.as_str());
+    // A sees no admission of its own but the root's: it is the root.
+    assert_eq!(members::root(&pc_a.vault).unwrap().0, a_id);
+    assert_eq!(members::root(&pc_d.vault).unwrap().0, a_id);
+}
+
+#[test]
+fn a_removal_record_wins_over_the_admission_everywhere() {
+    let (pc_a, nas, pc_c, _a_id, c_id) = three_members();
+    sync_through(&nas, &[&pc_a, &pc_c]);
+    // The NAS admitted C; A, the root, removes it.
+    assert!(members::pinned(&pc_a.vault, &c_id).is_some());
+    assert!(members::remove(&pc_a.vault, &c_id).unwrap());
+    assert!(members::removed(&pc_a.vault, &c_id));
+    assert_eq!(members::pinned(&pc_a.vault, &c_id), None);
+    sync_through(&nas, &[&pc_a]);
+    assert!(members::removed(&nas.vault, &c_id));
+    assert_eq!(members::pinned(&nas.vault, &c_id), None);
+    assert!(nas.known_as(&c_id).is_none(), "the NAS forgot C");
+    // The NAS admitting C again changes nothing: the removal wins.
+    let c_fp = tls::certificate(&pc_c.vault).unwrap().fingerprint;
+    assert!(members::admit(&nas.vault, &c_id, &c_fp).is_err());
+    assert!(members::removed(&nas.vault, &c_id));
 }

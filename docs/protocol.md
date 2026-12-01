@@ -1255,11 +1255,61 @@ the listener as the option changes is to come.
 ### The library's members: joining once
 
 A node joins the library once (`helios_node_core::members`;
-`docs/design/federated-bus.md`, slice F2). The library keeps its
-**members**, one document per vault id (`nodes/members`, library-wide):
-`name`, the `fingerprint` of its certificate, the `addresses` it listens
-on, `added_by` and `added_at`. `nodes.members` lists them (`self` marks
-this node's own).
+`docs/design/federated-bus.md`, slice F2). The library keeps two things
+about its member nodes:
+
+- **admission records** (`nodes/admissions`, library-wide), which make a
+  node a member: signed, append-only, described under "Admission" below;
+- **member documents**, one per vault id (`nodes/members`,
+  library-wide), which only describe a member: `name`, the `fingerprint`
+  of its certificate, the `addresses` it listens on, `signs`, `added_by`
+  and `added_at`. They merge by last writer and grant nothing.
+
+`nodes.members` lists the member documents (`self` marks this node's
+own, `admitted` whether an admission chain reaches it).
+
+**Admission.** A node is a member only when a chain of admission records
+reaches it from the library's root. An admission record is a library
+document of kind `admission`, keyed `<member>\t<by>\t<act>`, whose value
+is:
+
+```json
+{"act": "admit", "member": "<admitted vault id>",
+ "fingerprint": "<SHA-256 of its certificate, hex>",
+ "by": "<admitting member's vault id>", "at": 1764590000000}
+```
+
+It is written by the admitting member (`writer` is `by`) and carries
+that member's signature like every write ("Signed writes" below). A
+removal is a record of its own: `act: "remove"`, no fingerprint, written
+by the member that removes. Records are append-only: a node never
+writes over a record it holds, whatever a later message brings; a record
+whose key and value disagree, or whose writer is not its `by`, is
+malformed and refused.
+
+- **The root** is the library's founder: the node that minted the
+  library, whose own admission (`member` = `by`) is the only
+  self-admission taken. Each node pins the root once, in its library
+  state (`root`: vault id and fingerprint). The founder pins itself at
+  its first enrolment. A node that enrols into another node's library
+  pins the root that node names (`root` in the enrolment's request and
+  answer). A node that joined with `nodes.join` pins the first root its
+  exchange brings whose self-admission checks out. A node joining
+  another library drops its root and its records.
+- **A member counts** when it is the root, or when an admission record
+  names it, written by a member counting itself; when two admit it, the
+  earliest names its certificate. That certificate is the one the
+  member is held to everywhere (links, identity, signatures); the
+  fingerprint of its member document pins nothing.
+- **A removal wins** over every admission of the node it names, when a
+  member wrote it. A removed member's records count only when dated
+  before its removal.
+
+An enrolment's admitting side is the one whose library the other joins:
+the listening node admits the node enrolling into its library, and the
+enrolling node admits the listening node that joins its own, then
+exchanges with it at once so the new member holds its admission and can
+admit others in turn.
 
 **Joining.** An enrolment records both nodes as members on both sides:
 the enrolling node sends its `name`, `fingerprint` and `addresses` with
@@ -1270,12 +1320,14 @@ being refused: a second PC enrols with the NAS and is in the library the
 first PC made. Two nodes that both belong to a library are still
 refused.
 
-**Learning the others.** The members travel with the library exchange
-as `member` documents, the last writer winning per member. A member
-this node does not know becomes a known node (`member: true`, its
-certificate pinned, its first `tls://` address as its reach, no pairing
-token; `learned_from` names who added it). A member that listens
-nowhere is not recorded yet.
+**Learning the others.** The admission records and the member documents
+travel with the library exchange (`admission` and `member` documents).
+A member this node does not know becomes a known node (`member: true`,
+the certificate its admission pins, the first `tls://` address its
+member document gives as its reach, no pairing token; `learned_from`
+names who added it). A member that listens nowhere is not recorded
+yet. A node known as a learned member that no admission chain reaches
+any more is forgotten.
 
 **Linking without a token.** Toward a member learned that way, a node
 presents its own certificate over TLS in place of the pairing token:
@@ -1309,13 +1361,13 @@ node exchanging, or another node whose write it relays. A relayed write
 keeps its original writer, and is taken only when:
 
 - that writer is a current member of the library (in a library that
-  has members at all; a member document arriving in the same exchange
-  counts), and
+  has a root at all; an admission record arriving in the same exchange
+  counts once it checks out, whatever the order), and
 - the relaying node's version vector (`seen`, sent with the exchange)
   says it holds that write (the writer's counter at least the write's).
 
 A write refused is not marked seen, so it comes again once its writer's
-member document has. The exchange's answer lists the writes it refused
+admission has. The exchange's answer lists the writes it refused
 (`refused`: `writer`, `seq`, `kind`, `key`, `code`, `reason`), with
 `code: relay` for these two rules.
 
@@ -1347,9 +1399,12 @@ to relay it in turn.
 Every write received, from the node exchanging or relayed, is checked:
 
 - a signed write of a member is taken only when its signature checks
-  against the certificate the membership pins for its writer (a member
-  document arriving in the same message pins once its own write checks
-  out);
+  against the certificate its admission pins for its writer;
+- an admission record is taken only when its writer is a member (the
+  records held, and those of the same message taken so far, admit it)
+  and its signature checks, or, for a self-admission, when it is the
+  root's; it is always signed. One left out is refused with `code:
+  admission` and a plain reason, and not marked seen;
 - a signed write of a node no membership pins (a library of pairings
   only) is checked against the certificate given with it, if any;
 - **an unsigned write** comes from a node that predates signed writes.
@@ -1365,15 +1420,18 @@ writer's true write of that counter can still come. A live member can
 relay other members' writes but no longer make one up in their name.
 
 **Trust** is transitive through the library only: a member learned from
-another is trusted because the membership says so, and the membership
-comes only through the authenticated exchange (a paired node's token
+another is trusted because an admission chain says so, and the records
+come only through the authenticated exchange (a paired node's token
 and pinned certificate, or a member's pinned certificate), bound as
-above, its documents signed by the members that wrote them. The privacy grant (`nodes.grant.set`) stays per
+above, each signed by the member that admitted. A member relaying the
+exchange cannot introduce a node no member admitted: its own member
+document of that node is kept as a description and makes no member. The privacy grant (`nodes.grant.set`) stays per
 node: a member learned is granted nothing.
 
-**Removal.** `nodes.remove` of a member writes a removal in place of its
-document (`removed: true`, `removed_by`, `removed_at`), which the
-exchange carries to every node. A removal is final: a later write
+**Removal.** `nodes.remove` of a member writes a removal record (above)
+and a removal in place of its document (`removed: true`, `removed_by`,
+`removed_at`), which the exchange carries to every node. The record is
+what counts. A removal is final: a later write
 naming the member again is dropped. Each node forgets its known record
 of the removed node (its link closed, its token and its grants gone),
 drops every write the removed node made that reaches it afterwards,

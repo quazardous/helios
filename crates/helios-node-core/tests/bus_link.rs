@@ -728,14 +728,20 @@ fn two_learned_members_link_their_buses_on_their_certificates() {
     let (pc, laptop) = (Node::new("pc"), Node::new("laptop"));
     let library = helios_node_core::shared::library_id(&pc.vault).unwrap();
     helios_node_core::shared::join(&laptop.vault, &library).unwrap();
-    // Each learns the other as a member, as the library exchange brings
-    // it: its certificate pinned, its TLS address, no token.
-    for (here, there) in [(&pc, &laptop), (&laptop, &pc)] {
+    // The PC founds the library and admits the laptop; the laptop gets
+    // the admissions by the exchange. Each then learns the other as a
+    // member: its certificate pinned, its TLS address, no token.
+    let pc_fp = tls::certificate(&pc.vault).unwrap().fingerprint;
+    let laptop_fp = tls::certificate(&laptop.vault).unwrap().fingerprint;
+    helios_node_core::members::record_self(&pc.vault, "pc").unwrap();
+    assert!(helios_node_core::members::admit(&pc.vault, &laptop.vault_id(), &laptop_fp).unwrap());
+    helios_node_core::shared::sync_with(&laptop.vault, &pc.vault).unwrap();
+    for (here, there, fp) in [(&pc, &laptop, &laptop_fp), (&laptop, &pc, &pc_fp)] {
         helios_node_core::members::record(
             &here.vault,
             &there.vault_id(),
             "other",
-            &tls::certificate(&there.vault).unwrap().fingerprint,
+            fp,
             &[there.reach(true)],
             &there.vault_id(),
         )
@@ -774,15 +780,17 @@ fn two_learned_members_link_their_buses_on_their_certificates() {
 fn a_member_claiming_another_vault_id_on_the_bus_is_refused() {
     let (pc, laptop, other) = (Node::new("pc"), Node::new("laptop"), Node::new("other"));
     for there in [&laptop, &other] {
+        let fingerprint = tls::certificate(&there.vault).unwrap().fingerprint;
         helios_node_core::members::record(
             &pc.vault,
             &there.vault_id(),
             "member",
-            &tls::certificate(&there.vault).unwrap().fingerprint,
+            &fingerprint,
             &[there.reach(true)],
             &pc.vault_id(),
         )
         .unwrap();
+        helios_node_core::members::admit(&pc.vault, &there.vault_id(), &fingerprint).unwrap();
     }
     helios_node_core::members::settle(&pc.vault).unwrap();
     // The laptop dials the PC with its own certificate, and says it is
