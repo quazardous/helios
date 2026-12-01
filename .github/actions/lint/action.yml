@@ -42,11 +42,18 @@ runs:
           cargo xtask lint --require-all
         fi
     # The NAS setup helper against a fake root and stubbed systemctl,
-    # runuser, ss and helios-node: no root, no systemd, a few seconds.
+    # runuser, ss, helios-node and the firewall tools: no root, no
+    # systemd, a few seconds.
     - name: helios-node-setup test
       if: ${{ !cancelled() }}
       shell: bash
       run: packaging/node/test-setup.sh
+    # The package's post-install with a stubbed systemctl: a running node
+    # is restarted on an upgrade, never started on a first install.
+    - name: helios-node scriptlets test
+      if: ${{ !cancelled() }}
+      shell: bash
+      run: packaging/node/test-scriptlets.sh
     - name: documentation without a warning
       if: ${{ !cancelled() }}
       shell: bash

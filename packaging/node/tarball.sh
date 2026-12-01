@@ -46,6 +46,8 @@ for p in $programs; do
     exit 1
   fi
 done
+sed -e "s|@VERSION@|$version|g" "$here/helios-node-setup.sh" >"$tree/bin/helios-node-setup"
+chmod 755 "$tree/bin/helios-node-setup"
 cp "$root/LICENSE" "$tree/COPYING"
 {
   echo "Helios $version is free software under the GNU General Public License,"

@@ -19,7 +19,9 @@
 # - the example config, its library root moved to a scratch folder, passes
 #   `helios-node --print-config`; with every commented example key turned
 #   on (paths moved to scratch folders) it passes too, and its
-#   `listen = "tls://…"` line is read as the node's TLS port.
+#   `listen = "tls://…"` line is read as the node's TLS port;
+# - the post-install restarts a running node on an upgrade only
+#   (packaging/node/test-scriptlets.sh).
 set -euo pipefail
 
 node="$(realpath "$1")"
@@ -89,7 +91,11 @@ installs() {
 installs helios-node.service /usr/lib/systemd/system/helios-node.service
 installs helios-node.sysusers /usr/lib/sysusers.d/helios-node.conf
 installs node.toml /etc/helios/node.toml
-installs helios-node-setup.sh /usr/bin/helios-node-setup
+expect "grep -A1 -F 'src: \"@WORK@/helios-node-setup.sh\"' \"\$nfpm\" | grep -qF 'dst: /usr/bin/helios-node-setup'" \
+  "helios-node-setup.sh, stamped, installed as /usr/bin/helios-node-setup" \
+  "helios-node-setup.sh is not installed as /usr/bin/helios-node-setup"
+expect "grep -qF 'readonly SETUP_VERSION=\"@VERSION@\"' \"\$here/helios-node-setup.sh\"" \
+  "the setup carries a version stamp" "the setup has no SETUP_VERSION stamp"
 floor="$(sed -n 's/^floor=//p' "$here/packages.sh")"
 expect '[ "$floor" = 2.35 ]' "packages.sh's glibc floor is 2.35" "packages.sh's floor is '$floor'"
 requires() { grep -qF -- "- \"$1\"" "$nfpm"; }
@@ -158,6 +164,13 @@ if "$node" --config "$work/tls.toml" --print-config >"$work/tls.txt" 2>&1 &&
 else
   cat "$work/tls.txt"
   fail "$tls not read as the TLS port (want: $want)"
+fi
+
+echo "== the scriptlets"
+if "$here/test-scriptlets.sh"; then
+  ok "post-install: try-restart on an upgrade only"
+else
+  fail "post-install: the upgrade restart (test-scriptlets.sh above)"
 fi
 
 [ "$failed" = 0 ] && echo "node files: all checks passed" || echo "node files: FAILED"

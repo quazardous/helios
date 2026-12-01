@@ -42,7 +42,10 @@ mkdir -p "$out"
 out="$(cd "$out" && pwd)"
 work="$(mktemp -d)"
 trap 'rm -rf "$work"' EXIT
-sed -e "s|@VERSION@|$version|g" -e "s|@BIN@|$bin|g" -e "s|@HERE@|$here|g" -e "s|@ROOT@|$root|g" \
+# The setup helper, stamped with this release (its --version).
+sed -e "s|@VERSION@|$version|g" "$here/helios-node-setup.sh" >"$work/helios-node-setup.sh"
+chmod 755 "$work/helios-node-setup.sh"
+sed -e "s|@VERSION@|$version|g" -e "s|@WORK@|$work|g" -e "s|@BIN@|$bin|g" -e "s|@HERE@|$here|g" -e "s|@ROOT@|$root|g" \
   -e "s|@GLIBC@|$floor|g" -e "s|@PKGVERSION@|$pkgversion|g" "$here/nfpm.yaml" >"$work/nfpm.yaml"
 
 deb="helios-node_${version}_amd64.deb"
