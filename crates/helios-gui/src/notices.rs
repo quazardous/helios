@@ -6,7 +6,8 @@
 //!
 //! What Helios adds to egui-pop's table ([`route`]):
 //! - a user's plain information has no toast: it stays in the status bar
-//!   and the history, as Helios always showed it;
+//!   and the history, as Helios always showed it; information offering
+//!   an action ("Import photos…", "Show in Library") keeps its toast;
 //! - a notice raised while a window draws its own toasts (the import
 //!   window) is shown there by the shell, not again in the main window.
 
@@ -90,12 +91,45 @@ pub fn command_hint() -> Message {
     )
 }
 
-/// A command's failure as egui-pop's [`CommandError`]: its text is
-/// technical, shown under "*Command* did not work", with `hint` and the
-/// text (redacted) as its details.
-pub fn command_error(error: &str, hint: String) -> CommandError {
+/// A command's failure as egui-pop's [`CommandError`]. `told` is the
+/// failure its handler told (`AppHandle::take_failure`): in the user's
+/// words, it keeps its headline, reason, hint and details (redacted).
+/// Otherwise the text `error` is technical, shown under "*Command* did
+/// not work" with its details (redacted) and `hint` unless the handler
+/// gave one.
+pub fn command_error(told: Option<CommandError>, error: &str, hint: String) -> CommandError {
     let system = crate::report::System::current();
-    CommandError::technical(crate::report::redact(error, &system)).hint(hint)
+    let redact = |t: &str| crate::report::redact(t, &system);
+    match told {
+        Some(mut told) if told.user => {
+            told.details = told.details.as_deref().map(redact);
+            told
+        }
+        told => {
+            let told = told.unwrap_or_default();
+            let mut e = CommandError::technical(redact(error)).hint(told.hint.unwrap_or(hint));
+            if let Some(r) = told.reason {
+                e = e.reason(r);
+            }
+            if let Some(d) = told.details {
+                e = e.details(redact(&d));
+            }
+            e
+        }
+    }
+}
+
+/// A new failure's id: what its "Bug report" action names
+/// (`notice.details` with `{"failure": id}`), so an older notice opens
+/// its own report, not the last one's.
+pub fn next_failure() -> u64 {
+    static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+    NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+}
+
+/// The arguments of a failure's "Bug report" action.
+pub fn failure_args(failure: u64) -> serde_json::Value {
+    serde_json::json!({ "failure": failure })
 }
 
 /// The notice a command's failure raises, from the user: `generic`
@@ -120,12 +154,14 @@ pub fn command_failed_headline(app: &AppHandle, id: &str) -> String {
 }
 
 /// Helios's routing: egui-pop's table ([`default_route`]), but a user's
-/// plain information and a notice a window shows itself ([`IN_WINDOW`])
-/// get no toast in the main window.
+/// plain information (offering no action) and a notice a window shows
+/// itself ([`IN_WINDOW`]) get no toast in the main window.
 pub fn route(notice: &Notice, cx: &RouteCx) -> Route {
     let mut route = default_route(notice, cx);
-    let quiet = (notice.origin == Origin::User && notice.severity == Severity::Info)
-        || notice.place.as_deref() == Some(IN_WINDOW);
+    let plain = notice.origin == Origin::User
+        && notice.severity == Severity::Info
+        && notice.actions.is_empty();
+    let quiet = plain || notice.place.as_deref() == Some(IN_WINDOW);
     if quiet {
         route.surfaces.retain(|s| *s != Surface::Toast);
     }
@@ -172,9 +208,36 @@ mod tests {
         );
         let info = from(Notice::info("x"), &Source::User);
         assert!(!route(&info, &cx).has(&Surface::Toast));
+        let offer = info.action_with("library.show", "Show", serde_json::json!({ "ids": [] }));
+        assert!(route(&offer, &cx).has(&Surface::Toast), "an offer toasts");
+        let done = from(Notice::success("x"), &Source::Background);
+        assert!(
+            !route(&done, &cx).has(&Surface::Toast),
+            "background is quiet"
+        );
         let failed = from(Notice::error("x"), &Source::User);
         assert!(route(&failed, &cx).has(&Surface::Toast));
         let windowed = failed.place(IN_WINDOW);
         assert!(!route(&windowed, &cx).has(&Surface::Toast));
+    }
+
+    #[test]
+    fn a_told_failure_keeps_its_words_and_a_text_gets_the_generic_hint() {
+        let told = CommandError::new("cloudy was not added")
+            .reason("No route to it.")
+            .hint("Check that cloudy is on.");
+        let e = command_error(Some(told.clone()), "ignored", "generic".into());
+        assert_eq!(e, told);
+        let e = command_error(None, "boom", "generic".into());
+        assert!(!e.user);
+        assert_eq!(e.headline, "boom");
+        assert_eq!(e.hint.as_deref(), Some("generic"));
+        let e = command_error(
+            Some(CommandError::technical("boom")),
+            "boom",
+            "generic".into(),
+        );
+        assert_eq!(e.hint.as_deref(), Some("generic"));
+        assert_ne!(next_failure(), next_failure());
     }
 }

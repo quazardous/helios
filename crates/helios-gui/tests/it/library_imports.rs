@@ -397,3 +397,50 @@ fn the_sources_column_folds_pins_and_holds_the_history_through_the_places_panel(
         "its pin pressed wherever it shows"
     );
 }
+
+/// A user's import ending while they edit a photo: a toast offers "Show
+/// in Library", naming that import's session; clicked, the Library shows
+/// exactly its photos.
+#[test]
+fn show_in_library_after_an_import_shows_that_import_s_photos() {
+    use egui::accesskit::Role;
+    use egui_kittest::kittest::Queryable as _;
+    let mut s = setup("offer");
+    let earlier = s.import("earlier", 2, "user");
+    // Editing a photo: the darkroom.
+    let photo = s.dir.join("photo.png");
+    picture(&photo, 7);
+    helios_gui::contexts::open(
+        s.h.state().app().handle(),
+        &helios_gui::contexts::Opened::File(photo),
+        &egui_pop::model::commands::Origin::User,
+    );
+    s.h.run_steps(3);
+    assert!(helios_gui::contexts::darkroom(s.h.state().app().handle()).is_some());
+    let brought = s.import("roll", 3, "user");
+    s.h.run_steps(3);
+    let records = helios_library::import_history::list(&s.vault, None).unwrap();
+    let notice =
+        s.h.state()
+            .app()
+            .handle()
+            .notices()
+            .into_iter()
+            .find(|k| k.notice.headline == "The import ended: its photos are in the Library")
+            .expect("the import's end said")
+            .notice;
+    assert_eq!(
+        notice.actions[0].args,
+        json!({ "id": records[0].id, "select": true }),
+        "Show in Library names this import"
+    );
+    s.h.get_by_role_and_label(Role::Button, "Show in Library")
+        .click_accesskit();
+    s.h.run_steps(3);
+    assert_eq!(
+        s.h.state().library().import_session().as_deref(),
+        Some(records[0].id.as_str())
+    );
+    assert_eq!(s.filtered(), brought);
+    assert_ne!(s.filtered(), earlier);
+}

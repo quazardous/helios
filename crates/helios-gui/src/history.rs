@@ -928,7 +928,7 @@ impl History for HeliosHistory {
         if let Answer::Done(Ok(w)) = &answer
             && !w.dry_run
         {
-            edit_snapshots::lock(&self.snapshots).restored(&taken.name);
+            edit_snapshots::lock(&self.snapshots).restored(&taken.name, w.rev);
         }
         answer
     }

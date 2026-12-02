@@ -782,7 +782,7 @@ command-node-reset =
     .title = Reset a module's parameters to their defaults, its bypass kept (`node`: the selected one by default); one undo step
 
 command-notice-details =
-    .title = Show a failure's details (`notice`: its index; the last failure by default)
+    .title = Show a failure's details (`failure`: its id, or `notice`: its index; the last failure by default)
 
 command-param-copyPath =
     .title = Copy a value's path (`path`)

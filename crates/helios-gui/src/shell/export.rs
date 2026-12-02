@@ -19,7 +19,6 @@
 use std::path::PathBuf;
 use std::sync::mpsc::Sender;
 
-use egui_pop::api::toasts::{TOASTS, Toast};
 use helios_core::Message;
 use helios_export::batch::{Clash, Line, Settings, Summary};
 use helios_export::{Format, Output, OutputSpace};
@@ -29,7 +28,7 @@ use helios_values::Descriptor;
 use serde_json::{Value, json};
 
 use super::{Shell, lock};
-use crate::dialogs::{Field, Form, Level, Notice};
+use crate::dialogs::{Field, Form, Level};
 
 /// The command that shows a folder in the file manager (`path`).
 pub const OPEN_FOLDER: &str = "library.openFolder";
@@ -547,27 +546,23 @@ impl Shell {
         self.core.log.borrow_mut().push(level, message.clone());
         let text = self.text(message.clone());
         let open = self.text(Message::new("gui-export-open-folder", "Open folder"));
-        if let Some(toasts) = self.core.app.handle().service(&TOASTS) {
-            let toast = match level {
-                Level::Warning => Toast::warning(&text),
-                Level::Error => Toast::error(&text),
-                Level::Info => Toast::success(&text),
-            };
-            toasts.notify(toast.action(
-                &open,
-                egui_pop::model::ids::CommandId::from_static(OPEN_FOLDER),
-                json!({ "path": s.folder }),
-            ));
-        }
-        self.notes.push(text.clone());
-        self.core.notices.push(Notice {
+        // The user's own export: its end shows at once, its folder a
+        // click away.
+        let severity = match level {
+            Level::Info => egui_pop::model::notice::Severity::Success,
+            other => crate::notices::severity(other),
+        };
+        let notice = crate::notices::from(
+            egui_pop::model::notice::Notice::new(severity, text.clone()),
+            &crate::notices::Source::User,
+        )
+        .action_with(OPEN_FOLDER, open.clone(), json!({ "path": s.folder }));
+        self.report_notice(
             level,
-            text,
-            key: message.key,
-            action: Some((open, OPEN_FOLDER.to_string())),
-            at: self.core.now,
-            report: None,
-        });
+            (text, message.key),
+            notice,
+            Some((open, OPEN_FOLDER.to_string())),
+        );
     }
 
     /// The Queue panel follows the node an export renders: selected when

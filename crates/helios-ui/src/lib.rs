@@ -30,7 +30,6 @@
 mod action;
 mod choice;
 mod details;
-mod notify;
 mod progress;
 mod restriction;
 mod scroll;
@@ -42,7 +41,6 @@ mod value;
 pub use action::{Action, action, row_action};
 pub use choice::choice;
 pub use details::details;
-pub use notify::{Notice, notify};
 pub use progress::{Progress, progress};
 pub use restriction::restriction;
 pub use scroll::{Scroll, scroll};

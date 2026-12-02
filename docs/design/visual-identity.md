@@ -544,7 +544,7 @@ disallowed-methods = [
   { path = "egui::Ui::set_min_width", reason = "use a layout track with .min()" },
   { path = "egui::Ui::set_max_width", reason = "use a layout track with .max()" },
   { path = "egui::Color32::from_rgb", reason = "use a theme token or a tone" },
-  { path = "egui_pop::api::toasts::Toasts::notify", reason = "use helios_ui::notify, which writes the record first" },
+  { path = "egui_pop::api::toasts::Toasts::notify", reason = "report a notice (AppHandle::report): the routing table picks the toast" },
 ]
 disallowed-types = [
   { path = "egui::TextEdit", reason = "use helios_ui::text or helios_ui::search" },

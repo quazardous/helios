@@ -8,9 +8,7 @@ use egui_pop::core::ui::Tone;
 use egui_pop::egui::accesskit::Role;
 use egui_pop::egui::{self, Ui};
 use egui_pop::theme::{self, ThemeSpec};
-use helios_ui::{
-    Action, Empty, Kind, Late, Loading, Notice, Progress, Scroll, Search, Section, Value,
-};
+use helios_ui::{Action, Empty, Kind, Late, Loading, Progress, Scroll, Search, Section, Value};
 
 /// A harness drawing `draw` in egui-pop's dark theme, its motion clock
 /// frozen at 0 s (no animation asks for frames).
@@ -189,16 +187,6 @@ fn loading_is_a_busy_region() {
             "{shape:?}"
         );
     }
-}
-
-#[test]
-fn notices_map_to_toast_levels() {
-    use egui_pop::api::toasts::Level;
-    let levels: Vec<Level> = Notice::ALL.iter().map(|n| n.toast("x").level).collect();
-    assert_eq!(
-        levels,
-        [Level::Info, Level::Success, Level::Warning, Level::Error]
-    );
 }
 
 #[test]

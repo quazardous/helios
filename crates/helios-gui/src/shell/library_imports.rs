@@ -30,8 +30,6 @@ use std::rc::Rc;
 use std::sync::PoisonError;
 
 use egui_pop::api::app::AppHandle;
-use egui_pop::api::toasts::Toast;
-use egui_pop::model::ids::CommandId;
 use helios_core::Message;
 use helios_library::import_history::Record;
 use helios_shell::commands::Origin;
@@ -317,15 +315,24 @@ impl SessionEnded {
         let label = self
             .teller
             .text(Message::new("gui-import-session-show", "Show in Library"));
-        let text = self.teller.text(message);
-        if let Ok(id) = CommandId::new(IMPORT_SESSION_COMMAND) {
-            self.teller.toast(Toast::info(&text).action(
-                &label,
-                id,
-                json!({ "id": history, "select": true }),
-            ));
-        }
-        self.teller.note(text);
+        let text = self.teller.text(message.clone());
+        // The user's own import: its photos, this session's, a toast away.
+        let notice = crate::notices::from(
+            egui_pop::model::notice::Notice::success(text.clone()),
+            &crate::notices::Source::User,
+        )
+        .subject(format!("import:{history}"))
+        .action_with(
+            IMPORT_SESSION_COMMAND,
+            label.clone(),
+            json!({ "id": history, "select": true }),
+        );
+        self.teller.report(
+            crate::dialogs::Level::Info,
+            (text, message.key),
+            notice,
+            Some((label, IMPORT_SESSION_COMMAND.to_string())),
+        );
     }
 }
 
