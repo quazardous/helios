@@ -2048,6 +2048,16 @@ gui-library-column-iso = ISO
 gui-library-column-labels = Étiquettes
 
 gui-library-column-modified = Modifiée
+
+gui-library-column-path = Chemin
+
+gui-library-column-thumb = Vignette
+
+gui-library-column-thumb-of = Vignette de { $name }
+
+gui-library-column-type = Type
+
+gui-library-pane-second = Second volet
 gui-library-facet-rating = Note
 gui-library-facet-label = Étiquette
 gui-library-facet-flag = Marque

@@ -83,6 +83,15 @@ pub const SELECTION_COMMAND: &str = "library.view.selection";
 /// its own. Kept with the view. Answers `{ "view", "linked" }`.
 pub const LINK_COMMAND: &str = "library.view.link";
 
+/// Sets how a Library view shows its photos (`view`: its id,
+/// `helios.vault#<n>`, or `main`; none: the view the user works in):
+/// `mode` (`thumbnails`, `list` or `details`, the view menu's choice,
+/// kept with the view) and `sort` (`name`, `-name` for descending, or
+/// `{ "by", "descending" }`: the library's sort, `library.sort`, shared
+/// by the views as the vault reads the photos in one order). Answers
+/// `{ "view", "mode", "sort": { "by", "descending" } }`.
+pub const SET_COMMAND: &str = "library.view.set";
+
 /// What a linked view follows: the main view.
 const LINKED_TO: &str = "main";
 
@@ -113,6 +122,11 @@ pub struct ViewState {
     /// Laid out in one row: the culling strip.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub strip: bool,
+    /// A commander's pane (the Compare panes template's second grid):
+    /// its photos alone, the Explore, Filters and Photo details panels
+    /// driving it while it is the pane in use.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub pane: bool,
     /// What its left panel shows, when not the virtual folders.
     #[serde(skip_serializing_if = "crate::library::explorer::Explorer::is_default")]
     pub explorer: crate::library::explorer::Explorer,
@@ -154,6 +168,46 @@ pub fn open(app: &AppHandle, place: OpenPlace, owner: &str) -> Result<Option<Str
     let before = open_views(app);
     app.open_panel(PanelOpenAsk::new(RESULTS_PANEL, place, owner).instance("new"))?;
     Ok(open_views(app).into_iter().find(|v| !before.contains(v)))
+}
+
+/// The gallery a command's `view` names: `main` (or the main Results'
+/// id) for the main view, a Library view's id, none: `focused`.
+pub fn gallery_arg(app: &AppHandle, args: &Value, focused: &str) -> Result<String, String> {
+    let view = match args.get("view") {
+        None | Some(Value::Null) => return Ok(focused.to_string()),
+        Some(Value::String(v)) => v.as_str(),
+        Some(v) => return Err(format!("`view`: {v} is not a Library view's id")),
+    };
+    if view == LINKED_TO || view == RESULTS_PANEL {
+        return Ok(crate::library::MAIN_GALLERY.to_string());
+    }
+    if !open_views(app).iter().any(|v| v == view) {
+        return Err(format!(
+            "`view`: no Library view `{view}` is open (`main` or `{RESULTS_PANEL}#<n>`)"
+        ));
+    }
+    Ok(view.to_string())
+}
+
+/// The sort a command's `sort` names, as `library.sort`'s arguments:
+/// `name`, `-name` (descending) or `{ "by", "descending" }`.
+pub fn sort_arg(sort: &Value) -> Result<Value, String> {
+    match sort {
+        Value::String(s) => {
+            let (by, descending) = match s.strip_prefix('-') {
+                Some(by) => (by, true),
+                None => (s.as_str(), false),
+            };
+            Ok(json!({ "by": by, "descending": descending }))
+        }
+        Value::Object(o) if o.get("by").is_some_and(Value::is_string) => Ok(json!({
+            "by": o["by"],
+            "descending": o.get("descending").cloned().unwrap_or(Value::Bool(false)),
+        })),
+        other => Err(format!(
+            "`sort`: {other} is not a sort (`name`, `-name` or {{ \"by\", \"descending\" }})"
+        )),
+    }
 }
 
 /// The place a command's `place` names (`fallback` when none).
@@ -214,6 +268,25 @@ pub fn strip_state() -> Value {
         ..ViewState::default()
     };
     serde_json::to_value(state).unwrap_or(Value::Null)
+}
+
+/// The Compare panes template's second grid
+/// (`workbench::panes`): the Results panel's second instance.
+pub const SECOND_PANE: &str = "helios.vault#2";
+
+/// What the Compare panes template's second grid keeps when it opens:
+/// a commander's pane ([`ViewState::pane`]).
+pub fn pane_state() -> Value {
+    let state = ViewState {
+        pane: true,
+        ..ViewState::default()
+    };
+    serde_json::to_value(state).unwrap_or(Value::Null)
+}
+
+/// The Compare panes template's second pane's tab title.
+pub fn pane_title() -> helios_core::Message {
+    helios_core::Message::new("gui-library-pane-second", "Second pane")
 }
 
 /// The culling strip's tab title, the words of its View menu entry
@@ -308,6 +381,8 @@ pub struct Views {
     quick: HashMap<String, String>,
     /// The views laid out in one row (culling strips).
     strips: std::collections::HashSet<String>,
+    /// The commander's panes ([`ViewState::pane`]).
+    panes: std::collections::HashSet<String>,
     /// The tab title last given to each quick-collection panel: its
     /// collection's name, given again only when it changes.
     titled: HashMap<String, String>,
@@ -356,6 +431,7 @@ impl Views {
             self.pending.remove(&k);
             self.quick.remove(&k);
             self.strips.remove(&k);
+            self.panes.remove(&k);
             self.titled.remove(&k);
             self.followed.remove(&k);
             library.forget_gallery(&k);
@@ -421,6 +497,7 @@ impl Views {
                     space_to_compare(ui, cursor, compared);
                 }
             }
+            None if self.panes.contains(key) => library.show_as(ui, &GalleryOptions::PANE, key),
             None => library.show_as(ui, &GalleryOptions::VIEW, key),
         }
         let mut now = self.state_of(key, library);
@@ -497,6 +574,7 @@ impl Views {
         self.pending.remove(key);
         self.quick.remove(key);
         self.strips.remove(key);
+        self.panes.remove(key);
         let state: ViewState = serde_json::from_value(payload.clone()).unwrap_or_else(|e| {
             if !payload.is_null() {
                 log::warn!(target: "helios", "library view {key}: its kept state is not read: {e}");
@@ -527,6 +605,9 @@ impl Views {
         if state.strip {
             self.strips.insert(key.to_string());
         }
+        if state.pane {
+            self.panes.insert(key.to_string());
+        }
     }
 
     /// What the view `key` keeps now.
@@ -534,6 +615,7 @@ impl Views {
         let pending = self.pending.get(key).cloned();
         let quick = self.quick.get(key).cloned();
         let strip = self.strips.contains(key);
+        let pane = self.panes.contains(key);
         library.with_gallery(key, |lib| {
             let results = lib.results();
             let kept = pending.unwrap_or_else(|| Kept::of(lib));
@@ -545,6 +627,7 @@ impl Views {
                 quick,
                 link: None,
                 strip,
+                pane,
                 explorer: lib.explorer(),
             }
         })
@@ -788,6 +871,7 @@ mod tests {
             quick: None,
             link: Some(LINKED_TO.into()),
             strip: true,
+            pane: false,
             explorer: crate::library::explorer::Explorer::Dates,
         };
         let back: ViewState =

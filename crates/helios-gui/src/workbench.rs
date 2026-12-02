@@ -40,6 +40,16 @@ pub const IMAGE_FIRST: &str = "Image";
 /// Details and the Stacks on the end side, every other panel closed.
 pub const LIBRARY: &str = helios_template::contexts::LIBRARY_ARRANGEMENT;
 
+/// The Library's browsing arrangement: the grid in the centre, the
+/// current photo's details beside it, every other panel closed.
+pub const BROWSE: &str = "Browse";
+
+/// The Library as a two-pane commander: two grids side by side, each
+/// with its own scope, Explore and the Filters driving the pane in use,
+/// the Photo details on the end side. Not `Compare` (the photos side by
+/// side): that name is the comparison's.
+pub const PANES: &str = "Compare panes";
+
 /// The comparison's arrangement: the photos side by side in the centre,
 /// the filmstrip under them, every other panel closed.
 pub const COMPARISON: &str = helios_template::contexts::COMPARISON_ARRANGEMENT;
@@ -105,6 +115,8 @@ impl Plugin for Panels {
         }
         ctx.arrangement(IMAGE_FIRST, image_first(&self.specs));
         ctx.arrangement(LIBRARY, library(&self.specs));
+        ctx.arrangement(BROWSE, browse(&self.specs));
+        ctx.arrangement(PANES, panes(&self.specs));
         ctx.arrangement(COMPARISON, comparison(&self.specs));
         ctx.arrangement(NETWORK, network(&self.specs));
         ctx.arrangement(SUBWORKSPACE, network(&self.specs));
@@ -334,6 +346,49 @@ pub fn library(specs: &[PanelSpec]) -> Layout {
 /// opens with, above the Filters.
 const EXPLORE_SHARE: f32 = 0.6;
 
+/// The **Browse** layout of these panels (see [`BROWSE`]): the grid the
+/// whole centre, the current photo's details on the end side, every
+/// other panel closed.
+pub fn browse(specs: &[PanelSpec]) -> Layout {
+    only(
+        specs,
+        &[
+            (Area::Center, crate::library::RESULTS_PANEL),
+            (Area::EndSide, crate::library::DETAILS_PANEL),
+        ],
+    )
+}
+
+/// The **Compare panes** layout of these panels (see [`PANES`]): the
+/// Commander with two grids side by side in the centre, the main one
+/// and a second Library view made a pane (`helios.vault#2`, its own
+/// scope: [`crate::library_views::pane_state`]). Explore and the
+/// Filters drive the pane the user works in; photos dragged from one
+/// pane onto an album, a virtual folder or a keyword of Explore (or of
+/// the other pane's sources) are added there, as from the grid.
+pub fn panes(specs: &[PanelSpec]) -> Layout {
+    let mut layout = library(specs);
+    let second = PanelId::from_static(crate::library_views::SECOND_PANE);
+    let main = PanelId::from_static(crate::library::RESULTS_PANEL);
+    for (area, node) in &mut layout.areas {
+        if *area == Area::Center {
+            *node = Node::Split {
+                vertical: false,
+                ratio: 0.5,
+                a: Box::new(Node::tab(main.clone())),
+                b: Box::new(Node::tab(second.clone())),
+            };
+        }
+    }
+    // Titled from the start (its first draw puts it in the user's
+    // language), not "Library 2".
+    let mut instance = egui_pop::model::layout::PanelInstance::new(second)
+        .payload(crate::library_views::pane_state());
+    instance.title = Some(crate::library_views::pane_title().english);
+    layout.instances.push(instance);
+    layout
+}
+
 /// The comparison's layout of these panels (see [`COMPARISON`]): Compare
 /// in the centre, the culling strip under it (a Library view in one row,
 /// linked to the main view: `library_views::open_command` with `strip`),
@@ -507,6 +562,44 @@ mod tests {
             let placed = layout.area_of(&spec.id).is_some();
             assert_ne!(placed, layout.hidden.contains(&spec.id), "{}", spec.id);
         }
+    }
+
+    /// Browse: the grid and the Photo details alone; Compare panes: the
+    /// Commander with two grids side by side, the second a pane of its
+    /// own (its own scope).
+    #[test]
+    fn the_browse_and_compare_panes_templates() {
+        let specs = crate::helios_panels();
+        let layout = browse(&specs);
+        assert_eq!(
+            layout.area_of(&id(crate::library::RESULTS_PANEL)),
+            Some(Area::Center)
+        );
+        assert_eq!(
+            layout.area_of(&id(crate::library::DETAILS_PANEL)),
+            Some(Area::EndSide)
+        );
+        assert_eq!(layout.area_of(&id(crate::library::EXPLORE_PANEL)), None);
+        assert_eq!(layout.area_of(&id(crate::library::FILTERS_PANEL)), None);
+
+        let layout = panes(&specs);
+        let second = id(crate::library_views::SECOND_PANE);
+        assert_eq!(layout.area_of(&second), Some(Area::Center));
+        assert_eq!(
+            layout.area_of(&id(crate::library::RESULTS_PANEL)),
+            Some(Area::Center)
+        );
+        assert_eq!(
+            layout.area_of(&id(crate::library::EXPLORE_PANEL)),
+            Some(Area::StartSide)
+        );
+        let instance = layout
+            .instances
+            .iter()
+            .find(|i| i.id == second)
+            .expect("the second pane's instance");
+        assert_eq!(instance.payload["pane"], true);
+        assert_ne!(PANES, COMPARISON, "the photos' Compare keeps its name");
     }
 
     /// The two panels go on any side, never in the centre, closed until

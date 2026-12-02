@@ -444,6 +444,8 @@ enum Action {
     /// Sorts the library (`by`, `descending`), as whom; without `by`,
     /// says how it is sorted.
     Sort(Value, Origin),
+    /// `library.view.set`: a Library view's mode and the library's sort.
+    ViewSet(Value, Origin),
     /// Scopes the library to a folder (`path`; null: none), as whom;
     /// without `path`, says the folder.
     Folder(Value, Origin),
@@ -1866,7 +1868,10 @@ impl Shell {
                                 crate::workbench::is_open(app, crate::library::EXPLORE_PANEL),
                                 crate::workbench::is_open(app, crate::library::DETAILS_PANEL),
                             );
-                            library.show(ui, &options);
+                            // The pane in use's: the main gallery's, or a
+                            // commander pane's once the user works there.
+                            let pane = library.pane().to_string();
+                            library.show_as(ui, &options, &pane);
                         }
                         4 => library.explore(
                             ui,
@@ -3815,6 +3820,14 @@ impl Shell {
                 "Library",
             ),
             Box::new(|a, origin| Ok(Action::Sort(a.clone(), origin.clone()))),
+        );
+        add(
+            CommandSpec::new(
+                crate::library_views::SET_COMMAND,
+                "Show a Library view as thumbnails, a list or details in columns (`view`: its id or main; none: the one in use; `mode`: thumbnails, list or details), kept with the view; and sort the library (`sort`: name, -name for descending, or by and descending)",
+                "Library",
+            ),
+            Box::new(|a, origin| Ok(Action::ViewSet(a.clone(), origin.clone()))),
         );
         add(
             CommandSpec::new(
@@ -5976,6 +5989,44 @@ impl Shell {
             self.edit_workspace(&json!({ "library": library }), &Origin::User)?;
         }
         Ok(())
+    }
+
+    /// `library.view.set`: how a Library view shows its photos (its
+    /// `mode`, kept with the view as the view menu's choice) and the
+    /// library's sort (`sort`, as [`Shell::sort_library`]).
+    fn view_set(&mut self, args: &Value, origin: &Origin) -> Result<Value, String> {
+        let focused = self.focus.library.borrow().focused_gallery().to_string();
+        let gallery = crate::library_views::gallery_arg(self.core.app.handle(), args, &focused)?;
+        let mode = match args.get("mode") {
+            None | Some(Value::Null) => None,
+            Some(Value::String(m)) => Some(
+                helios_template::ResultsMode::parse(m)
+                    .ok_or_else(|| format!("`mode`: `{m}` is not thumbnails, list or details"))?,
+            ),
+            Some(v) => return Err(format!("`mode`: {v} is not a mode's name")),
+        };
+        // Both checked before either is applied.
+        let sort = match args.get("sort") {
+            None | Some(Value::Null) => None,
+            Some(s) => Some(crate::library_views::sort_arg(s)?),
+        };
+        let sorted = match sort {
+            Some(sort) => self.sort_library(&sort, origin)?,
+            None => self.sort_library(&json!({}), origin)?,
+        };
+        let mut library = self.focus.library.borrow_mut();
+        let mode = library.with_gallery(&gallery, |lib| {
+            if let Some(mode) = mode {
+                lib.set_results_mode(mode);
+            }
+            lib.results().mode
+        });
+        let view = if gallery == crate::library::MAIN_GALLERY {
+            "main"
+        } else {
+            gallery.as_str()
+        };
+        Ok(json!({ "view": view, "mode": mode.name(), "sort": sorted }))
     }
 
     /// `library.sort`: sorts this window's library, and keeps the sort
@@ -8300,6 +8351,7 @@ impl Shell {
             Action::ComparePhotos(args) => return self.compare_photos(&args),
             Action::CompareLeave => return self.leave_comparison(),
             Action::Sort(args, origin) => return self.sort_library(&args, &origin),
+            Action::ViewSet(args, origin) => return self.view_set(&args, &origin),
             Action::Folder(args, origin) => return self.folder_library(&args, &origin),
             Action::LibraryView(command, args) => {
                 let app = self.core.app.handle();

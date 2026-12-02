@@ -1589,6 +1589,14 @@ gui-library-column-labels = Labels
 
 gui-library-column-modified = Modified
 
+gui-library-column-path = Path
+
+gui-library-column-thumb = Thumbnail
+
+gui-library-column-thumb-of = Thumbnail of { $name }
+
+gui-library-column-type = Type
+
 gui-library-compare = Compare
 
 gui-library-compare-add = Add to comparison
@@ -1828,6 +1836,8 @@ gui-library-pair-conflicts = { $pairs } pairs made one photo; { $count } marks s
 gui-library-pair-files = Pair RAW+JPEG Files
 
 gui-library-pair-not-changed = The files were not paired or unpaired: { $error }
+
+gui-library-pane-second = Second pane
 
 gui-library-plug-in = Plug in { $volume } to open this photo (last seen { $date } on { $node })
 

@@ -42,8 +42,17 @@ struct Spec {
     shown: bool,
 }
 
-/// Every column, in the order first shown.
-const COLUMNS: [Spec; 11] = [
+/// Every column, in the order first shown: the commander's list (a
+/// small thumbnail, the name, the date taken, the rating, the labels,
+/// the file type, the size, the camera and the path), then the columns
+/// a header's menu adds.
+const COLUMNS: [Spec; 14] = [
+    Spec {
+        id: THUMB,
+        width: THUMB_WIDTH,
+        sort: None,
+        shown: true,
+    },
     Spec {
         id: "name",
         width: 200.0,
@@ -63,14 +72,14 @@ const COLUMNS: [Spec; 11] = [
         shown: true,
     },
     Spec {
-        id: "flag",
-        width: 56.0,
+        id: "labels",
+        width: 110.0,
         sort: None,
         shown: true,
     },
     Spec {
-        id: "labels",
-        width: 110.0,
+        id: "type",
+        width: 64.0,
         sort: None,
         shown: true,
     },
@@ -85,6 +94,18 @@ const COLUMNS: [Spec; 11] = [
         width: 150.0,
         sort: None,
         shown: true,
+    },
+    Spec {
+        id: "path",
+        width: 260.0,
+        sort: None,
+        shown: true,
+    },
+    Spec {
+        id: "flag",
+        width: 56.0,
+        sort: None,
+        shown: false,
     },
     Spec {
         id: "lens",
@@ -112,6 +133,18 @@ const COLUMNS: [Spec; 11] = [
     },
 ];
 
+/// The small thumbnail's column.
+const THUMB: &str = "thumb";
+
+/// The thumbnail column's width at first, in points.
+const THUMB_WIDTH: f32 = 48.0;
+
+/// A row's height while the thumbnail column shows, in points.
+const THUMB_ROW: f32 = 36.0;
+
+/// The size the list's thumbnails are asked at, in pixels.
+const THUMB_ASKED: u32 = 64;
+
 fn spec(id: &str) -> Option<&'static Spec> {
     COLUMNS.iter().find(|c| c.id == id)
 }
@@ -119,6 +152,7 @@ fn spec(id: &str) -> Option<&'static Spec> {
 /// A column's title.
 fn title(id: &str) -> Message {
     match id {
+        THUMB => Message::new("gui-library-column-thumb", "Thumbnail"),
         "name" => Message::new("gui-library-sort-name", "File name"),
         "captured" => Message::new("gui-library-sort-captured", "Capture time"),
         "rating" => Message::new("gui-library-sort-rating", "Rating"),
@@ -129,6 +163,8 @@ fn title(id: &str) -> Message {
         "lens" => Message::new("gui-library-meta-lens", "Lens"),
         "exposure" => Message::new("gui-library-meta-exposure", "Exposure"),
         "iso" => Message::new("gui-library-column-iso", "ISO"),
+        "type" => Message::new("gui-library-column-type", "Type"),
+        "path" => Message::new("gui-library-column-path", "Path"),
         _ => Message::new("gui-library-column-modified", "Modified"),
     }
 }
@@ -163,6 +199,11 @@ pub(super) fn shown(chosen: &[ResultsColumn]) -> Vec<ResultsColumn> {
                 width: None,
             }),
     );
+    // The thumbnail, when shown, leads the row, before the name.
+    if let Some(at) = out.iter().position(|c| c.id == THUMB) {
+        let thumb = out.remove(at);
+        out.insert(0, thumb);
+    }
     out
 }
 
@@ -230,6 +271,12 @@ struct Rows<'a> {
     order: &'a [usize],
     columns: &'a [ResultsColumn],
     drawn: Vec<(Rect, String)>,
+    /// Where each photo's file is, by id: the path column.
+    files: &'a std::collections::HashMap<String, std::path::PathBuf>,
+    /// The thumbnails received so far: the thumbnail column.
+    thumbs: super::Thumbs<'a>,
+    /// The words the thumbnail's accessible name is made of.
+    thumb_name: &'a dyn Fn(&str) -> String,
 }
 
 impl Rows<'_> {
@@ -249,6 +296,12 @@ impl Rows<'_> {
                 super::Flag::None => String::new(),
             },
             "labels" => e.labels.join(", "),
+            "type" => file_type(&e.name),
+            "path" => self
+                .files
+                .get(&e.id)
+                .map(|p| p.display().to_string())
+                .unwrap_or_default(),
             "size" => e.bytes.map(file_size).unwrap_or_default(),
             "camera" => [e.camera_make.as_deref(), e.camera_model.as_deref()]
                 .into_iter()
@@ -293,6 +346,31 @@ impl Rows<'_> {
     }
 }
 
+/// A file's type, as a file browser's Type column says it: its
+/// extension in capitals (`NEF`, `JPG`).
+fn file_type(name: &str) -> String {
+    std::path::Path::new(name)
+        .extension()
+        .map(|e| e.to_string_lossy().to_uppercase())
+        .unwrap_or_default()
+}
+
+/// `text` shortened in the middle to at most `max` characters, as a
+/// file commander shows a long path: its start and its end kept, "…"
+/// between them.
+fn shorten_middle(text: &str, max: usize) -> String {
+    let n = text.chars().count();
+    if n <= max || max < 3 {
+        return text.to_string();
+    }
+    let keep = max - 1;
+    let head = keep / 2;
+    let tail = keep - head;
+    let start: String = text.chars().take(head).collect();
+    let end: String = text.chars().skip(n - tail).collect();
+    format!("{start}…{end}")
+}
+
 /// A file's size, as a file browser says it.
 fn file_size(bytes: u64) -> String {
     const UNITS: [&str; 4] = ["KB", "MB", "GB", "TB"];
@@ -321,15 +399,49 @@ impl TableRows<String> for Rows<'_> {
         self.entries[self.order[row]].name.clone()
     }
 
-    fn cell(&mut self, ui: &mut Ui, row: usize, column: usize, _selected: bool) {
+    fn cell(&mut self, ui: &mut Ui, row: usize, column: usize, selected: bool) {
+        use egui_pop::core::tooltip::TooltipExt as _;
+        use egui_pop::views::library::{Thumb, ThumbSource as _};
         self.drawn_at(row, ui.max_rect());
         let Some(c) = self.columns.get(column) else {
             return;
         };
-        let text = self.text(row, &c.id);
-        if !text.is_empty() {
-            ui.text_role(TextRole::Body, text);
+        if c.id == THUMB {
+            let e = &self.entries[self.order[row]];
+            let side = ui.max_rect().height() - 4.0;
+            let mut thumb = egui_pop::core::thumbnail::Thumbnail::new((self.thumb_name)(&e.name))
+                .size(egui::vec2(side * 1.5, side))
+                .selected(selected);
+            thumb = match self.thumbs.thumb(&e.id, THUMB_ASKED) {
+                Thumb::Ready { texture, size } => thumb.image(texture, size),
+                _ => thumb,
+            };
+            // upstream: egui-pop's thumbnail senses clicks and would take
+            // the row's; drawn in a disabled scope (at full opacity) it
+            // shows and leaves the click, the drag and the double click
+            // to the row.
+            ui.scope(|ui| {
+                ui.visuals_mut().disabled_alpha = 1.0;
+                ui.disable();
+                ui.add(thumb);
+            });
+            return;
         }
+        let text = self.text(row, &c.id);
+        if text.is_empty() {
+            return;
+        }
+        if c.id == "path" {
+            // Shortened in the middle to the column's width, the whole
+            // path in its tip.
+            let room = ui.available_width().max(0.0);
+            let glyph = ui.text_style_height(&egui::TextStyle::Body) * 0.55;
+            let fits = (room / glyph.max(1.0)) as usize;
+            ui.text_role(TextRole::Body, shorten_middle(&text, fits))
+                .tip(text);
+            return;
+        }
+        ui.text_role(TextRole::Body, text);
     }
 }
 
@@ -467,11 +579,24 @@ impl Library {
         let selection = self.view.state.selection();
         let (keys, cursor) = (selection.keys().to_vec(), selection.cursor().cloned());
         self.view.table.set_selection(keys, cursor);
+        let thumb_words = Message::new("gui-library-column-thumb-of", "Thumbnail of { $name }");
+        let thumb_name = |name: &str| {
+            crate::i18n::text(&ctx, thumb_words.clone().with("name", name.to_string()))
+        };
+        let with_thumbs = shown.iter().any(|c| c.id == THUMB);
         let mut rows = Rows {
             entries: &self.entries,
             order: &self.view.order,
             columns: &shown,
             drawn: Vec::new(),
+            files: &self.files,
+            thumbs: super::Thumbs {
+                textures: &self.textures,
+                pass: ctx.cumulative_pass_nr(),
+                in_view: Some(&self.in_view),
+                changed: Some(&self.view_changed),
+            },
+            thumb_name: &thumb_name,
         };
         // A header's menu: the columns shown (the name always is).
         let titles: Vec<(&str, String)> = COLUMNS
@@ -493,11 +618,20 @@ impl Library {
                     }
                 }
             });
+        if with_thumbs {
+            table = table.row_height(THUMB_ROW);
+        }
         if let Some(app) = &self.app {
             table = table.app(app);
         }
         let out = table.show(ui, &mut self.view.table, &mut rows);
         let drawn = std::mem::take(&mut rows.drawn);
+        if with_thumbs {
+            // The rows in view want their thumbnails, as the grid's cells.
+            use egui_pop::views::library::ThumbSource as _;
+            let keys: Vec<String> = out.visible_rows.clone().map(|r| rows.key(r)).collect();
+            rows.thumbs.wanted(&keys, THUMB_ASKED);
+        }
         let mut signals = Vec::new();
         for s in out.signals {
             match s {
@@ -578,12 +712,12 @@ mod tests {
     use super::*;
 
     #[test]
-    fn the_default_columns_start_with_the_name() {
+    fn the_default_columns_start_with_the_thumbnail_and_the_name() {
         let ids: Vec<String> = shown(&[]).into_iter().map(|c| c.id).collect();
         assert_eq!(
             ids,
             [
-                "name", "captured", "rating", "flag", "labels", "size", "camera"
+                "thumb", "name", "captured", "rating", "labels", "type", "size", "camera", "path"
             ]
         );
         // The user's, unknown ones dropped, the name put first.
@@ -629,5 +763,31 @@ mod tests {
         assert_eq!(gallery_sort(None, "flag"), None);
         assert_eq!(file_size(1_234_567), "1.2 MB");
         assert_eq!(file_size(999), "999 B");
+    }
+
+    #[test]
+    fn a_long_path_is_shortened_in_the_middle_and_the_type_is_the_extension() {
+        let path = "/home/user/Pictures/2024/holidays/DSC_0001.NEF";
+        let short = shorten_middle(path, 20);
+        assert_eq!(short.chars().count(), 20);
+        assert!(short.starts_with("/home/use"), "{short}");
+        assert!(short.ends_with("_0001.NEF"), "{short}");
+        assert!(short.contains('…'));
+        assert_eq!(shorten_middle("/a/b.jpg", 20), "/a/b.jpg");
+        assert_eq!(file_type("DSC_0001.nef"), "NEF");
+        assert_eq!(file_type("noext"), "");
+        // The thumbnail, when chosen, leads, before the name.
+        let chosen = [
+            ResultsColumn {
+                id: "size".into(),
+                width: None,
+            },
+            ResultsColumn {
+                id: THUMB.into(),
+                width: None,
+            },
+        ];
+        let ids: Vec<String> = shown(&chosen).into_iter().map(|c| c.id).collect();
+        assert_eq!(ids, ["thumb", "name", "size"]);
     }
 }

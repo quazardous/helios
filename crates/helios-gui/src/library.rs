@@ -2109,6 +2109,11 @@ pub struct Library {
     /// The gallery commands act on: the last one drawn in a pass with
     /// input (the window the user works in).
     focused: String,
+    /// The pane in use: the last of the main Results and the commander's
+    /// panes ([`GalleryOptions::PANE`]) the pointer pressed in. The
+    /// Explore, Filters and Photo details panels drive it (the Compare
+    /// panes template: Explore drives the pane the user works in).
+    pane: String,
     /// The filter keys, built-in and declared by modules
     /// ([`Library::search_keys_mut`]).
     search_keys: SearchKeys,
@@ -2342,6 +2347,7 @@ impl Default for Library {
             view_id: GalleryOptions::MAIN_PANEL.id.to_string(),
             parked: Vec::new(),
             focused: GalleryOptions::MAIN_PANEL.id.to_string(),
+            pane: MAIN_GALLERY.to_string(),
             search_keys: SearchKeys::builtin(),
             compare_active: None,
             surfaces: crate::display_surfaces::Seen::default(),
@@ -2891,6 +2897,17 @@ impl Library {
     pub fn set_results(&mut self, results: &helios_template::ResultsDesc) {
         self.view.set_results(results);
         self.view.results_changed = false;
+    }
+
+    /// How the gallery in force shows its results: thumbnails, a list or
+    /// details in columns, as its view menu sets it (`library.view.set`
+    /// from the bus); kept with the view as the menu's choice is.
+    pub fn set_results_mode(&mut self, mode: helios_template::ResultsMode) {
+        if self.view.mode != mode {
+            self.view.mode = mode;
+            self.view.results_changed = true;
+            self.shown_changed();
+        }
     }
 
     /// The galleries whose results the user showed another way (mode,
@@ -5427,9 +5444,29 @@ impl Library {
         if input {
             self.focused = id.to_string();
         }
+        // The pane in use: the one pressed in (every pane draws in a pass
+        // with input, so the press's place tells them apart).
+        let pressed_here =
+            ui.input(|i| i.pointer.any_pressed()) && ui.rect_contains_pointer(ui.max_rect());
+        if pressed_here
+            && (*options == GalleryOptions::RESULTS_PANEL || *options == GalleryOptions::PANE)
+        {
+            self.pane = id.to_string();
+        }
         self.activate(id);
         self.show_view(ui, options);
         self.activate_focused();
+    }
+
+    /// The pane the Explore, Filters and Photo details panels drive: the
+    /// last pane the user worked in, while it is there, else the main
+    /// gallery.
+    pub fn pane(&self) -> &str {
+        if self.pane != MAIN_GALLERY && self.has_gallery(&self.pane) {
+            &self.pane
+        } else {
+            MAIN_GALLERY
+        }
     }
 
     /// The main window's Explore panel ([`EXPLORE_PANEL`]): the main
@@ -5482,17 +5519,20 @@ impl Library {
         });
     }
 
-    /// Draws one part of the main gallery in a panel of its own, as
-    /// [`Library::show_as`] draws the Filters and the Results: the main
-    /// gallery in force while it draws, the one with the input focused.
+    /// Draws one part of the pane in use ([`Library::pane`], the main
+    /// gallery unless a commander's pane was worked in) in a panel of its
+    /// own, as [`Library::show_as`] draws the Filters and the Results:
+    /// that gallery in force while it draws, the one with the input
+    /// focused.
     fn show_part(&mut self, ui: &mut Ui, part: impl FnOnce(&mut Self, &mut Ui)) {
         let input = ui
             .ctx()
             .input(|i| !i.events.is_empty() || i.pointer.any_down());
+        let pane = self.pane().to_string();
         if input {
-            self.focused = MAIN_GALLERY.to_string();
+            self.focused.clone_from(&pane);
         }
-        self.activate(MAIN_GALLERY);
+        self.activate(&pane);
         self.receive(ui.ctx());
         part(self, ui);
         self.activate_focused();
@@ -5507,6 +5547,9 @@ impl Library {
         }
         if self.focused == id {
             self.focused = MAIN_GALLERY.to_string();
+        }
+        if self.pane == id {
+            self.pane = MAIN_GALLERY.to_string();
         }
         if self.view_id == id {
             self.activate(MAIN_GALLERY);
