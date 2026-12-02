@@ -303,7 +303,10 @@ fn bug_report_on_an_older_notice_opens_that_notice_s_report() {
         .unwrap()
         .to_string();
     assert!(dialog.contains("the first went wrong"), "{dialog}");
-    assert!(dialog.contains("command: testing.first"), "{dialog}");
+    assert!(
+        dialog.contains(r#"["command","testing.first"]"#),
+        "{dialog}"
+    );
     assert!(!dialog.contains("the second went wrong"), "{dialog}");
 }
 

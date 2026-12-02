@@ -403,8 +403,10 @@ fn a_restore_s_undo_runs_from_its_toast_and_from_the_notices_panel() {
     for _ in 0..3 {
         h.run();
     }
+    // The panel lists the newest first: this restore's row, not the
+    // first restore's (its Undo is refused, the edit having moved on).
     h.query_all_by_label(&notice.headline)
-        .last()
+        .next()
         .expect("its row in the panel")
         .click_accesskit();
     h.run();
