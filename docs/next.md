@@ -246,7 +246,7 @@ Every failed box job gets its reason at once:
 | `windows-tests` workflow | the workspace's tests on Windows | nightly on `next` (02:30 UTC) when `next` moved since the last nightly run, and on manual dispatch |
 | `ci-history` workflow | no test: the JUnit reports of `next`'s runs folded into the per-test history, the `ci-history` branch ([ci-broker.md](ci-broker.md)) | nightly (03:45 UTC) when a run of `next` is left to ingest, and on manual dispatch |
 | Bench box, wide | `test-affected`, `test`, GPU, timing, `stability` | daily, before a release, on demand |
-| Bench box, `journey` | the first-user journey: a fresh profile's wizard, a card imported, the Library's count, the import session, the health fixes, Settings › Storage, quit and restart, a photo opened in the darkroom and exported, headless ([bench.md](bench.md)) | every push of `next` (queued by the watcher of `next`), and before a release |
+| Bench box, `journey` | the first-user journey: a fresh profile's "Where is your library?" (a new library, Helios started again on it) and wizard, a card imported, the Library's count, the import session, the health fixes, Settings › Storage, quit and restart, a photo opened in the darkroom and exported, headless ([bench.md](bench.md)) | every push of `next` (queued by the watcher of `next`), and before a release |
 
 CI looks for regressions and backward-compatibility breaks. Load, soak and
 stress runs (`stability`) never go into CI.

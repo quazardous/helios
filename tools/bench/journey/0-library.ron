@@ -1,0 +1,25 @@
+// The first-user journey, step 0: a fresh profile's first start finds no
+// library, so "Where is your library?" opens first, as a focus screen.
+// "Create a new library" (the Library choice's default) is kept, on the
+// folder it suggests (under the profile's own Pictures folder), then
+// Continue: Helios remembers the
+// root and starts again on it. tools/bench/journey.py then checks the
+// exit status, the pointer and the folder, and follows the new process.
+// Run live by tools/bench/journey.py.
+Scenario(
+    name: "library",
+    description: "A fresh profile starts on \"Where is your library?\"; a new library is created where it suggests.",
+    // Continue ends this Helios: the invariants read after the last step
+    // may find it gone. The journey checks its exit status and logs.
+    allow: ["NoPanic"],
+    steps: [
+        Wait(Settled),
+        Shot("where"),
+        Expect(Tree(has: (role: "Label", label: "Where is your library?"))),
+        Expect(Tree(has: (role: "ComboBox", label: "Library"))),
+        Expect(Tree(has: (role: "Button", label: "Continue"))),
+        Expect(Tree(lacks: (role: "Button", label: "Finish"))),
+        Expect(NoError),
+        Ui(Click(role: "Button", label: "Continue")),
+    ],
+)

@@ -461,7 +461,8 @@ timeout = "1h"
 
 # the first-user journey (tools/bench/journey/*.ron): helios-gui in
 # release, in a headless labwc through wbox, on a fresh profile (its own
-# HOME and XDG folders): the init wizard finished on its defaults, a
+# HOME and XDG folders): "Where is your library?" answered with a new
+# library (Helios starts again on it), the init wizard finished on its defaults, a
 # fixture card of raws (the raw corpus's CC0 files), JPEGs and RAW+JPEG
 # pairs imported through the import window, the Library's count, the
 # import session clicked, the health check and its fixes, Settings ›
@@ -483,7 +484,7 @@ timeout = "1h"
 # feature set of their own too (2.7 min cold). The scenarios job builds
 # the same way
 [jobs.journey]
-about = "first-user journey, fresh profile, headless: wizard, import, session, health, Storage, restart, edit, export"
+about = "first-user journey, fresh profile, headless: library page, wizard, import, session, health, Storage, restart, edit, export"
 first = [{ job = "check", pass = ["branch", "src"] }]
 checkouts = ["helios", "vkdt", "egui-pop"]
 cores = 5
