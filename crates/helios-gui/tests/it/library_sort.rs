@@ -1,8 +1,9 @@
-//! The library's sort (`docs/design/library.md`, L3), driven as a user
-//! drives it: the Library toolbar's sort menu and direction button sort
-//! the grid in the vault's query, an agent's `library.sort` too; the sort
-//! is the workspace's, written to its files (one undo step each), undone
-//! with Ctrl+Z, and the window reopened on the workspace sorts the same.
+//! The sorts of the Library (`docs/design/library.md`, L3), driven as a
+//! user drives them: the toolbar's sort menu and direction button sort
+//! the pane they are in (`library.view.set`), kept with that pane in the
+//! layout; an agent's `library.sort` sorts the library (the order the
+//! vault reads the photos in), kept with the workspace. Neither is an
+//! undo step, and the window reopened on the workspace sorts the same.
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -11,6 +12,7 @@ use crate::host::Settle as _;
 use egui::vec2;
 use egui_kittest::Harness;
 use egui_kittest::kittest::Queryable;
+use egui_pop::model::ids::PanelId;
 use helios_core::{Bus, ContentHash};
 use helios_gui::persist::Persist;
 use helios_gui::{Shell, headless, helios_panels, templates};
@@ -119,6 +121,16 @@ fn settle(h: &mut Harness<'static, Shell>, persist: &mut Persist<SqliteStore>, a
     h.settle();
 }
 
+/// The main Library pane's own sort, as its state in the layout keeps it.
+fn pane_kept(h: &Harness<'_, Shell>) -> Value {
+    h.state()
+        .app()
+        .handle()
+        .instance_payload(&PanelId::new("helios.vault").unwrap())["sort"]
+        .clone()
+}
+
+/// The library's sort, as the workspace keeps it.
 fn kept(config: &Path, workspace: &Path) -> Option<SortDesc> {
     Files::new(config, workspace)
         .load()
@@ -130,20 +142,25 @@ fn kept(config: &Path, workspace: &Path) -> Option<SortDesc> {
 }
 
 #[test]
-fn the_sort_orders_the_grid_in_the_vault_and_is_the_workspace_s() {
+fn the_pane_s_sort_is_the_layout_s_and_the_library_s_the_workspace_s() {
     let root = temp("scenario");
     let path = vault_file(&root);
     let (config, ws) = workspace(&root);
     let (mut h, mut persist) = window(&config, &ws, &path);
     // By capture time, oldest first: the default.
     assert_eq!(h.state().library().sort(), Order::asc(Sort::Captured));
+    assert_eq!(
+        h.state().library().gallery_sort(),
+        Order::asc(Sort::Captured)
+    );
     assert_eq!(grid(&h), ["c.jpg", "b.jpg", "a.jpg"]);
     assert_eq!(kept(&config, &ws), None, "the default is not written");
     let steps =
         |h: &Harness<'static, Shell>| h.state().values().lock().unwrap().all_undo_steps().len();
     let before = steps(&h);
 
-    // The toolbar's menu, as a user picks in it, in the library.
+    // The toolbar's menu, as a user picks in it, in the library: it
+    // sorts the pane, the library's sort left as it is.
     h.state_mut()
         .run("view.library", Value::Null, Origin::User)
         .unwrap();
@@ -153,20 +170,21 @@ fn the_sort_orders_the_grid_in_the_vault_and_is_the_workspace_s() {
     h.settle();
     h.get_by_label("File name").click();
     settle(&mut h, &mut persist, 1.0);
-    assert_eq!(h.state().library().sort(), Order::asc(Sort::Name));
+    assert_eq!(h.state().library().gallery_sort(), Order::asc(Sort::Name));
+    assert_eq!(h.state().library().sort(), Order::asc(Sort::Captured));
     assert_eq!(grid(&h), ["a.jpg", "b.jpg", "c.jpg"]);
     // The direction button turns it around.
     h.get_by_label("Ascending: oldest, smallest or A first")
         .click();
     settle(&mut h, &mut persist, 10.0);
+    assert_eq!(h.state().library().gallery_sort(), Order::desc(Sort::Name));
     assert_eq!(grid(&h), ["c.jpg", "b.jpg", "a.jpg"]);
-    let by_name = SortDesc {
-        by: "name".into(),
-        descending: true,
-    };
-    assert_eq!(kept(&config, &ws), Some(by_name.clone()));
+    // Kept with the pane in the layout, not with the workspace.
+    assert_eq!(pane_kept(&h), json!({ "by": "name", "descending": true }));
+    assert_eq!(kept(&config, &ws), None, "a pane's sort is the layout's");
 
-    // An agent sorts by stars; the direction stays.
+    // An agent sorts the library by stars, in the library's direction
+    // (ascending): the pane it works in shows the library's sort again.
     h.state_mut()
         .run(
             "library.sort",
@@ -175,14 +193,16 @@ fn the_sort_orders_the_grid_in_the_vault_and_is_the_workspace_s() {
         )
         .unwrap();
     settle(&mut h, &mut persist, 20.0);
-    assert_eq!(h.state().library().sort(), Order::desc(Sort::Rating));
-    assert_eq!(grid(&h), ["a.jpg", "b.jpg", "c.jpg"]);
+    assert_eq!(h.state().library().sort(), Order::asc(Sort::Rating));
+    assert_eq!(h.state().library().gallery_sort(), Order::asc(Sort::Rating));
+    assert_eq!(grid(&h), ["c.jpg", "b.jpg", "a.jpg"]);
+    assert_eq!(pane_kept(&h), Value::Null, "the pane's own sort dropped");
     // A sort it does not know changes nothing.
     h.state_mut()
         .run("library.sort", json!({ "by": "colour" }), Origin::User)
         .unwrap();
     settle(&mut h, &mut persist, 25.0);
-    assert_eq!(h.state().library().sort(), Order::desc(Sort::Rating));
+    assert_eq!(h.state().library().sort(), Order::asc(Sort::Rating));
 
     // A sort is view state: kept with the workspace, never an undo step.
     assert_eq!(steps(&h), before, "no sort is an undo step");
@@ -190,15 +210,16 @@ fn the_sort_orders_the_grid_in_the_vault_and_is_the_workspace_s() {
         kept(&config, &ws),
         Some(SortDesc {
             by: "rating".into(),
-            ..by_name
+            descending: false,
         })
     );
     drop((h, persist));
 
     // The window opened again on the workspace sorts as it was left.
     let (h, persist) = window(&config, &ws, &path);
-    assert_eq!(h.state().library().sort(), Order::desc(Sort::Rating));
-    assert_eq!(grid(&h), ["a.jpg", "b.jpg", "c.jpg"]);
+    assert_eq!(h.state().library().sort(), Order::asc(Sort::Rating));
+    assert_eq!(h.state().library().gallery_sort(), Order::asc(Sort::Rating));
+    assert_eq!(grid(&h), ["c.jpg", "b.jpg", "a.jpg"]);
     drop((h, persist));
     let _ = std::fs::remove_dir_all(&root);
 }
