@@ -122,7 +122,10 @@ pub fn schema(command: &str) -> Option<Json> {
             ],
         ),
         // Folders and files (private).
-        "library.folder" | "library.chooseFolder" | "init.libraryFolder" | "workspace.open" => {
+        // `library.folder` also takes another node's folder as
+        // `{node, volume, path}`.
+        "library.folder" => object(&[], &[("path", any())]),
+        "library.chooseFolder" | "init.libraryFolder" | "workspace.open" => {
             object(&[], &[("path", string_or_null())])
         }
         "init.apply" => object(&[], &[("library.folder", string())]),
@@ -322,6 +325,7 @@ pub fn schema(command: &str) -> Option<Json> {
             &[
                 ("gallery", string_or_null()),
                 ("vfolder", string_or_null()),
+                ("folder", any()),
                 ("date", string_or_null()),
             ],
         ),

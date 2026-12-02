@@ -355,8 +355,13 @@ fn check_value(spec: &RuleField, op: &str, value: Value) -> Result<Value, String
         }
         RuleKind::Folder => {
             let path = text(&value)?;
-            if !std::path::Path::new(&path).is_absolute() {
-                return Err(format!("`{name}`: `{path}` is not an absolute path"));
+            // A folder of this node (an absolute path) or of another one
+            // (its key, `crate::Place`), parsed once: a node's key never
+            // meets the check of this machine's paths.
+            if !crate::Place::parse(&path).is_folder() {
+                return Err(format!(
+                    "`{name}`: `{path}` is neither an absolute path nor a folder of another node"
+                ));
             }
             Ok(Value::from(path))
         }
@@ -755,6 +760,11 @@ mod tests {
             json!({"match": "all", "rules": [{"field": "folder", "op": "in", "value": "rel"}]}),
         );
         assert!(e.contains("absolute"), "{e}");
+        // Another node's folder, by its key, is one too.
+        let remote = json!({"match": "all", "rules": [
+            {"field": "folder", "op": "in", "value": "helios-node:nas/uuid:z/M20"}
+        ]});
+        assert!(Rule::parse(&remote).is_ok(), "a node folder key");
         let mut deep = json!({"match": "all", "rules": []});
         for _ in 0..MAX_DEPTH {
             deep = json!({"match": "all", "rules": [deep]});

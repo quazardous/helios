@@ -490,6 +490,8 @@ pub struct Entry {
 pub struct NodeNote {
     pub name: String,
     pub last_seen: Option<u64>,
+    /// Reached the last time it was asked (`nodes.list`'s `state`).
+    pub online: bool,
 }
 
 /// Why a photo's copies are not at hand: on another node not reached,
@@ -590,6 +592,8 @@ pub struct VolumeNote {
     pub online: bool,
     /// Where it is mounted, while it is.
     pub mount: Option<PathBuf>,
+    /// The registry icon of its kind (a card, a USB disk, a share).
+    pub icon: Option<&'static str>,
 }
 
 impl VolumeNote {
@@ -1057,49 +1061,137 @@ enum FolderCounts {
 pub struct VolumeNode {
     /// Its id; `None` for the copies on no known volume.
     pub id: Option<String>,
-    /// Its name (the user's, else its label); the id of one the registry
-    /// does not know; empty for the copies on no known volume.
+    /// Its name (the user's, else its label); empty for one the registry
+    /// does not know and for the copies on no known volume (the tree then
+    /// says so in words, never with the id).
     pub name: String,
     /// The photos with a copy on it.
     pub count: u64,
     /// Mounted here, now: an offline volume's folders still filter the
-    /// grid (their thumbnails are cached), its row greyed.
+    /// grid (their thumbnails are cached), its row greyed. On another
+    /// node: that node is reached.
     pub online: bool,
     /// When it was last seen (seconds since the epoch), offline.
     pub last_seen: Option<u64>,
     /// Where it is mounted, while it is: its row's menu acts there.
     pub mount: Option<PathBuf>,
+    /// The registry icon of its kind, when the registry knows it.
+    pub icon: Option<&'static str>,
     pub folders: Vec<FolderNode>,
 }
 
-/// The volumes of the folders tree, each with its folders
-/// ([`folder_tree`]): online ones first, then offline ones, by name; the
-/// copies on no known volume last.
-fn volume_tree(
+/// A node of the folders tree: this computer, or another node of the
+/// library, its volumes below it (`docs/design/library.md`, "Explore").
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct NodeTree {
+    /// Its vault id; `None` for this computer.
+    pub node: Option<String>,
+    /// Its name, as the known nodes say it; empty for this computer and
+    /// for a node not known (the tree says so in words, never the id).
+    pub name: String,
+    /// Reached the last time it was asked; this computer always is.
+    pub online: bool,
+    /// When it was last reached (milliseconds since the epoch).
+    pub last_seen: Option<u64>,
+    pub volumes: Vec<VolumeNode>,
+}
+
+/// The registry icon of a volume's kind.
+fn volume_icon(kind: helios_storage::VolumeKind) -> Option<&'static str> {
+    use helios_storage::VolumeKind as K;
+    match kind {
+        K::Internal => Some("phosphor:hard-drive"),
+        K::External | K::Removable => Some("phosphor:usb"),
+        K::Share => Some("phosphor:share-network"),
+        K::Remote => None,
+    }
+}
+
+/// The folders tree by node ([`helios_vault::Place`]): this computer
+/// first, then the other nodes (reached first, by name); under each, its
+/// volumes, online ones first, then offline ones, by name, the copies on
+/// no known volume last; under each volume, its folders named from the
+/// volume or the node's disk, never with the node's key.
+fn node_tree(
     counts: &helios_vault::VolumeFolders,
     volumes: &HashMap<String, VolumeNote>,
-) -> Vec<VolumeNode> {
-    let mut out: Vec<VolumeNode> = counts
-        .iter()
-        .map(|(id, folders)| {
-            let id = id.as_ref().map(|v| v.as_str().to_string());
-            let note = id.as_ref().and_then(|id| volumes.get(id));
-            VolumeNode {
-                name: note.map_or_else(|| id.clone().unwrap_or_default(), |n| n.name.clone()),
-                // The volume's root folder counts every photo on it.
-                count: folders.values().copied().max().unwrap_or(0),
-                // Only the registry says a volume is offline: copies on
-                // none, or on one it does not know, are not greyed.
-                online: note.is_none_or(|n| n.online),
-                last_seen: note.and_then(|n| n.last_seen.as_ref().map(|(at, _)| *at)),
-                mount: note.and_then(|n| n.mount.clone()),
-                folders: folder_tree(folders),
-                id,
+    nodes: &HashMap<String, NodeNote>,
+) -> Vec<NodeTree> {
+    use std::collections::BTreeMap;
+    type Folders = BTreeMap<String, u64>;
+    let mut by: BTreeMap<Option<String>, BTreeMap<Option<String>, Folders>> = BTreeMap::new();
+    for (volume, folders) in counts {
+        for (key, n) in folders {
+            let place = helios_vault::Place::parse(key);
+            let volume = if place.is_remote() {
+                // A node's or a support's own level: its row is the node's
+                // or the volume's, not a folder.
+                if place.path.is_empty() {
+                    continue;
+                }
+                place.volume.clone()
+            } else {
+                volume.as_ref().map(|v| v.as_str().to_string())
+            };
+            by.entry(place.node)
+                .or_default()
+                .entry(volume)
+                .or_default()
+                .insert(place.path, *n);
+        }
+    }
+    // This computer is shown even with nothing on it: it heads the tree.
+    by.entry(None).or_default();
+    let mut out: Vec<NodeTree> = by
+        .into_iter()
+        .map(|(node, on)| {
+            let note = node.as_ref().and_then(|n| nodes.get(n));
+            let reached = node.is_none() || note.is_some_and(|n| n.online);
+            let mut vols: Vec<VolumeNode> = on
+                .into_iter()
+                .map(|(id, folders)| {
+                    let vnote = id.as_ref().and_then(|id| volumes.get(id));
+                    let mut tree = folder_tree(&folders);
+                    for f in &mut tree {
+                        f.place_on(node.as_deref(), id.as_deref());
+                    }
+                    VolumeNode {
+                        name: vnote.map(|n| n.name.clone()).unwrap_or_default(),
+                        // The volume's root folder counts every photo on it.
+                        count: folders.values().copied().max().unwrap_or(0),
+                        // Only the registry says a volume of this computer is
+                        // offline: copies on none, or on one it does not
+                        // know, are not greyed. Another node's follow it.
+                        online: if node.is_some() {
+                            reached
+                        } else {
+                            vnote.is_none_or(|n| n.online)
+                        },
+                        last_seen: vnote.and_then(|n| n.last_seen.as_ref().map(|(at, _)| *at)),
+                        // Its menu acts on this computer only.
+                        mount: vnote
+                            .and_then(|n| n.mount.clone())
+                            .filter(|_| node.is_none()),
+                        icon: vnote.and_then(|n| n.icon),
+                        folders: tree,
+                        id,
+                    }
+                })
+                .collect();
+            vols.sort_by(|a, b| {
+                (a.id.is_none(), !a.online, &a.name).cmp(&(b.id.is_none(), !b.online, &b.name))
+            });
+            NodeTree {
+                name: note.map(|n| n.name.clone()).unwrap_or_default(),
+                online: reached,
+                last_seen: note.and_then(|n| n.last_seen),
+                volumes: vols,
+                node,
             }
         })
         .collect();
     out.sort_by(|a, b| {
-        (a.id.is_none(), !a.online, &a.name).cmp(&(b.id.is_none(), !b.online, &b.name))
+        (a.node.is_some(), !a.online, &a.name).cmp(&(b.node.is_some(), !b.online, &b.name))
     });
     out
 }
@@ -1116,6 +1208,21 @@ pub struct FolderNode {
     /// The photos with a copy here or below.
     pub count: u64,
     pub children: Vec<FolderNode>,
+}
+
+impl FolderNode {
+    /// Puts it and the folders below it on node `node` (none: this
+    /// computer) and volume `volume`: their paths become the keys a
+    /// `folder:` scope takes ([`helios_vault::Place::key`]); their names
+    /// stay the paths inside the volume or on the node's disk.
+    fn place_on(&mut self, node: Option<&str>, volume: Option<&str>) {
+        if let Some(node) = node {
+            self.path = helios_vault::Place::remote(node, volume, self.path.as_str()).key();
+        }
+        for child in &mut self.children {
+            child.place_on(node, volume);
+        }
+    }
 }
 
 /// The folders tree of the vault's counts ([`helios_vault::Vault::folders`]):
@@ -2139,6 +2246,9 @@ pub struct Library {
     files: HashMap<String, PathBuf>,
     /// The volumes the vault knows, by id: what an offline photo names.
     volumes: HashMap<String, VolumeNote>,
+    /// The other nodes this one knows, by vault id: what the folders
+    /// tree names them.
+    nodes: HashMap<String, NodeNote>,
     /// Each photo's backups, by id, as last read.
     backups: HashMap<String, BackupMark>,
     /// Whether the grid shows the backup badges: the library has a
@@ -2293,6 +2403,7 @@ impl Default for Library {
             heads: Heads::default(),
             files: HashMap::new(),
             volumes: HashMap::new(),
+            nodes: HashMap::new(),
             backups: HashMap::new(),
             backup_badges: Shown::No,
             map_feed: None,
@@ -2708,6 +2819,7 @@ impl Library {
                         last_seen: v.last_seen.as_ref().map(|s| (s.at, s.node.clone())),
                         online: v.online(),
                         mount: v.mount.clone(),
+                        icon: volume_icon(v.kind),
                     },
                 )
             })
@@ -2886,12 +2998,34 @@ impl Library {
         self.folders = FolderCounts::Read(folders);
     }
 
-    /// The folders tree, once counted: the volumes, each with its top
-    /// folders and theirs below.
+    /// The folders tree of this computer, once counted: its volumes,
+    /// each with its top folders and theirs below.
     pub fn folder_tree(&self) -> Option<Vec<VolumeNode>> {
+        let nodes = self.node_tree()?;
+        Some(
+            nodes
+                .into_iter()
+                .find(|n| n.node.is_none())
+                .map(|n| n.volumes)
+                .unwrap_or_default(),
+        )
+    }
+
+    /// The whole folders tree, once counted: this computer, then each
+    /// other node of the library, each with its volumes and folders.
+    pub fn node_tree(&self) -> Option<Vec<NodeTree>> {
         match &self.folders {
-            FolderCounts::Read(counts) => Some(volume_tree(counts, &self.volumes)),
+            FolderCounts::Read(counts) => Some(node_tree(counts, &self.volumes, &self.nodes)),
             _ => None,
+        }
+    }
+
+    /// The other nodes this one knows, by vault id (`nodes.list`): what
+    /// the folders tree names them and whether each is reached.
+    pub fn set_nodes(&mut self, nodes: HashMap<String, NodeNote>) {
+        if self.nodes != nodes {
+            self.nodes = nodes;
+            self.shown_changed();
         }
     }
 

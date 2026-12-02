@@ -1034,6 +1034,33 @@ itself or a folder it holds), each one undo step. The tree is read
 again after an undo or a redo (with the albums, on `library.changed`).
 `library.explorer` (`mode`) switches the mode, for agents and scenarios.
 
+**Physical across nodes (2026-12-01).** A folder is a place: a node, a
+volume on it and a path. Its stored key stays one
+string, so saved scopes and rows keep working: this computer's absolute
+path, or `helios-node:<vault id>/<support>/<path>` for another node (the
+support a volume id, the path inside it; or `node:<vault id>` for a
+folder on no known volume, the path then absolute on that node, hence the
+`//`). The key is parsed once where it is read and written back from the
+type (`helios_core::place::Place`, re-exported by the vault); a node's key never meets the check of this computer's paths: `library.folder`, the search grammar's `folder:` rule and the workspace's saved scopes take both. With
+other nodes in the library, Physical shows one row per node above their
+volumes: **This computer** first (`phosphor:desktop`), then each node by
+its name from the known nodes (`nodes.list`) with the node glyph
+(`phosphor:hard-drives`), struck (`phosphor:cloud-slash`) and dimmed while
+it is not reached, its tip saying since when. Under a node: its volumes by
+name, with their kind's glyph when the registry knows it, then its
+folders on no volume; folders are named from the volume or the node's
+disk, never with the node's key, and keep their counts. A folder of
+another node is still listed and still scopes the grid when the node is
+offline (its thumbnails are cached); its menu (show, scan, import here)
+acts on this computer only, so it is off there. `library.browse` takes
+`folder` (a key, or `{node, volume, path}`; null drops it) as
+`library.folder` does, and answers the folder as `{node, volume, path}`;
+a key that names only a node or a volume is refused in one message. A
+photo a node first published on no volume, then bound to its volume by
+that node's volume scan (which follows the import by up to five
+minutes), keeps one place here, the volume's: the place on no volume
+goes, so its folder is not counted twice.
+
 ## 8. The Library as a file commander
 
 Decided by the owner (2026-12-01). The Library works like a file

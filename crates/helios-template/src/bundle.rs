@@ -504,11 +504,13 @@ impl Bundle {
         if let Some(export) = t.library.as_ref().and_then(|l| l.export.as_ref()) {
             check_export(export, p);
         }
+        // A folder of this computer (absolute) or of another node (its
+        // key, `helios_core::place::Place`).
         if let Some(folder) = t.library.as_ref().and_then(|l| l.folder.as_ref())
-            && !std::path::Path::new(folder).is_absolute()
+            && !helios_core::place::Place::parse(folder).is_folder()
         {
             p.push(format!(
-                "library.folder: `{folder}` is not an absolute path"
+                "library.folder: `{folder}` is neither an absolute path nor a folder of another node"
             ));
         }
         for (id, view) in t.library.iter().flat_map(|l| &l.views) {
@@ -516,10 +518,10 @@ impl Bundle {
                 check_query(query, p);
             }
             if let Some(folder) = &view.folder
-                && !std::path::Path::new(folder).is_absolute()
+                && !helios_core::place::Place::parse(folder).is_folder()
             {
                 p.push(format!(
-                    "library.views.{id}.folder: `{folder}` is not an absolute path"
+                    "library.views.{id}.folder: `{folder}` is neither an absolute path nor a folder of another node"
                 ));
             }
         }

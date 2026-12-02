@@ -96,7 +96,8 @@ pub fn explorer_command(
 }
 
 /// The command scoping a gallery to a virtual folder (`vfolder`: its
-/// path from the root, null: the root, every photo) or a capture date
+/// path from the root, null: the root, every photo), a folder on a disk
+/// of any node (`folder`, [`folder_of`]; null: none) or a capture date
 /// (`date`: a year, a month or a day, `2024-05`; null: every date), as a
 /// click in the Explore panel does: the explorer's clicks go through it,
 /// on the bus. `gallery` names the gallery (the one in force without).
@@ -104,25 +105,29 @@ pub fn explorer_command(
 pub const BROWSE_COMMAND: &str = "library.browse";
 
 /// Runs [`BROWSE_COMMAND`] on `library`: answers the gallery's virtual
-/// folder and date after the change.
+/// folder, folder and date after the change.
 ///
 /// # Errors
-/// `vfolder`, `date` or `gallery` is neither a string nor null, or
-/// `gallery` names a gallery not made.
+/// `vfolder`, `date` or `gallery` is neither a string nor null, `folder`
+/// names no folder, or `gallery` names a gallery not made.
 pub fn browse_command(
     library: &mut super::Library,
     args: &serde_json::Value,
 ) -> Result<serde_json::Value, String> {
     let (vfolder, date) = browse_args(args)?;
+    let folder = browse_folder(args)?;
     let gallery = match args.get("gallery").filter(|v| !v.is_null()) {
         Some(serde_json::Value::String(g)) if library.has_gallery(g) => g.clone(),
         Some(other) => return Err(format!("`gallery`: {other} is no gallery shown")),
         None => library.gallery_id().to_string(),
     };
     library.with_gallery(&gallery, |l| {
-        let changed = vfolder.is_some() || date.is_some();
+        let changed = vfolder.is_some() || date.is_some() || folder.is_some();
         if let Some(path) = vfolder {
             l.set_vfolder(path.as_deref());
+        }
+        if let Some(place) = &folder {
+            l.set_folder(place.as_ref().map(helios_vault::Place::key).as_deref());
         }
         if let Some(key) = date {
             l.set_date(key.as_deref());
@@ -133,6 +138,7 @@ pub fn browse_command(
         Ok(serde_json::json!({
             "gallery": gallery,
             "vfolder": l.vfolder(),
+            "folder": l.folder().map(|k| place_json(&helios_vault::Place::parse(&k))),
             "date": l.date(),
         }))
     })
@@ -156,6 +162,63 @@ pub fn browse_args(args: &serde_json::Value) -> Result<BrowseArgs, String> {
         }
     };
     Ok((one("vfolder")?, one("date")?))
+}
+
+/// What [`BROWSE_COMMAND`]'s `folder` asks: none when not given,
+/// `Some(None)` for null (the scope goes).
+///
+/// # Errors
+/// It names no folder ([`folder_of`]).
+pub fn browse_folder(
+    args: &serde_json::Value,
+) -> Result<Option<Option<helios_vault::Place>>, String> {
+    args.get("folder")
+        .map(|f| folder_of(f).map_err(|e| format!("`folder`: {e}")))
+        .transpose()
+}
+
+/// The folder a scope's argument names, parsed once
+/// ([`helios_vault::Place`]): null for none; a text, this computer's
+/// absolute folder or another node's folder key
+/// (`helios-node:<vault id>/<volume>/<path>`, as saved scopes hold it);
+/// or an object `{node, volume, path}` (`node` null or absent: this
+/// computer). A node's key never meets the check of this computer's
+/// paths.
+///
+/// # Errors
+/// Neither, or a folder that is no absolute path on this computer.
+pub fn folder_of(value: &serde_json::Value) -> Result<Option<helios_vault::Place>, String> {
+    use serde_json::Value;
+    let text = |v: &Value| v.as_str().map(str::to_string);
+    let place = match value {
+        Value::Null => return Ok(None),
+        Value::String(key) => helios_vault::Place::parse(key),
+        Value::Object(o) => {
+            let path = o.get("path").and_then(text).unwrap_or_default();
+            match o.get("node").and_then(text) {
+                Some(node) => {
+                    helios_vault::Place::remote(node, o.get("volume").and_then(Value::as_str), path)
+                }
+                None => helios_vault::Place::local(path),
+            }
+        }
+        other => return Err(format!("{other} is not a folder")),
+    };
+    if place.is_folder() {
+        Ok(Some(place))
+    } else if place.is_remote() {
+        Err(format!(
+            "{} names a node, not a folder on it",
+            place_json(&place)
+        ))
+    } else {
+        Err(format!("{:?} is not an absolute folder", place.path))
+    }
+}
+
+/// A folder as [`BROWSE_COMMAND`] answers it: `{node, volume, path}`.
+pub fn place_json(place: &helios_vault::Place) -> serde_json::Value {
+    serde_json::json!({ "node": place.node, "volume": place.volume, "path": place.path })
 }
 
 /// [`browse_args`]'s answer: the `vfolder` and `date` asked, each none

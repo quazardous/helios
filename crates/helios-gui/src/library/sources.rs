@@ -34,8 +34,8 @@ use super::keywords::{
 };
 use super::{
     AlbumTree, COLLECTION_COMMAND, COLLECTION_CREATE_COMMAND, DropOn, FOLDER_COMMAND, FolderCounts,
-    FolderNode, IMPORT_SESSION_COMMAND, Library, QUICK_CREATE_COMMAND, VolumeNode, album_menu,
-    day_text, drop_refusal, drop_target, folder_menu, quick_label, quick_menu,
+    FolderNode, IMPORT_SESSION_COMMAND, Library, NodeTree, QUICK_CREATE_COMMAND, VolumeNode,
+    album_menu, day_text, drop_refusal, drop_target, folder_menu, quick_label, quick_menu,
 };
 
 /// The sections' ids.
@@ -68,7 +68,12 @@ enum Row {
     Folder {
         path: String,
         online: bool,
+        /// On another node: no menu acts on this computer's disk there.
+        remote: bool,
     },
+    /// A node of the folders tree: no scope of its own, its volumes and
+    /// folders are.
+    Node,
     Quick {
         quick: QuickCollection,
         target: bool,
@@ -98,7 +103,7 @@ impl Row {
             Row::Album { album, .. } => Some((COLLECTION_COMMAND, "id", album.id.clone())),
             Row::Keyword(path) => Some((KEYWORD_COMMAND, "path", path.clone())),
             Row::Import(id) => Some((IMPORT_SESSION_COMMAND, "id", id.clone())),
-            Row::Volume { .. } | Row::VFolder(_) | Row::VRoot | Row::Date(_) => None,
+            Row::Volume { .. } | Row::Node | Row::VFolder(_) | Row::VRoot | Row::Date(_) => None,
         }
     }
 }
@@ -420,8 +425,19 @@ impl Library {
     fn folder_section(&self, ctx: &egui::Context, out: &mut Sources) {
         // Untitled: the mode switch names it.
         let mut section = PlaceSection::new(FOLDERS, String::new()).keep();
-        for volume in self.folder_tree().unwrap_or_default() {
-            section = section.item(volume_item(ctx, &volume, &mut out.rows));
+        let nodes = self.node_tree().unwrap_or_default();
+        // This computer alone: its volumes at the top, as before any
+        // other node joined; with others, one row per node above them.
+        if let [only] = &nodes[..]
+            && only.node.is_none()
+        {
+            for volume in &only.volumes {
+                section = section.item(volume_item(ctx, None, volume, &mut out.rows));
+            }
+        } else {
+            for node in &nodes {
+                section = section.item(node_item(ctx, node, &mut out.rows));
+            }
         }
         out.sections.push(section);
     }
@@ -555,22 +571,92 @@ impl Library {
     }
 }
 
-/// A volume's item, open at first, its folders below: an offline one dimmed,
-/// with the day it was last seen.
+/// A node's item, open at first: this computer (its glyph and name), or
+/// another node by its name with the node glyph, struck while it is not
+/// reached (its tip says since when), its volumes and folders below,
+/// dimmed then. Never its id.
+fn node_item(ctx: &egui::Context, node: &NodeTree, rows: &mut HashMap<String, Row>) -> PlaceItem {
+    let word = |m: Message| crate::i18n::text(ctx, m);
+    let (name, icon, tip) = if node.node.is_none() {
+        (
+            word(Message::new("gui-library-node-this", "This computer")),
+            "phosphor:desktop",
+            word(Message::new(
+                "gui-library-node-this-tip",
+                "The photos on this computer's disks",
+            )),
+        )
+    } else {
+        let name = if node.name.is_empty() {
+            word(Message::new("gui-library-node-unnamed", "Unnamed node"))
+        } else {
+            node.name.clone()
+        };
+        let tip = match (node.online, node.last_seen) {
+            (true, _) => Message::new("gui-library-node-online", "{ $node }: reached")
+                .with("node", name.clone()),
+            (false, Some(ms)) => Message::new(
+                "gui-library-node-offline-since",
+                "On { $node }, offline since { $time }",
+            )
+            .with("node", name.clone())
+            .with("time", super::seen_text(ms)),
+            (false, None) => Message::new("gui-remote-offline", "On { $node }, offline")
+                .with("node", name.clone()),
+        };
+        let icon = if node.online {
+            crate::host::NODE_JOB_ICON
+        } else {
+            super::Absence::NodeOffline.icon()
+        };
+        (name, icon, word(tip))
+    };
+    let id = format!("node:{}", node.node.as_deref().unwrap_or_default());
+    rows.insert(id.clone(), Row::Node);
+    let mut item = PlaceItem::new(id, name)
+        .icon(icon)
+        .detail(tip)
+        .open_at_first(true)
+        .dimmed(!node.online);
+    for volume in &node.volumes {
+        // Another node's folders on no volume there: right under it.
+        if node.node.is_some() && volume.id.is_none() {
+            item = item.children(
+                volume
+                    .folders
+                    .iter()
+                    .map(|top| folder_item(top, true, node.online, true, rows)),
+            );
+        } else {
+            item = item.children([volume_item(ctx, node.node.as_deref(), volume, rows)]);
+        }
+    }
+    item
+}
+
+/// A volume's item, open at first, its folders below: an
+/// offline one dimmed, with the day it was last seen; on `node` (none:
+/// this computer).
 fn volume_item(
     ctx: &egui::Context,
+    node: Option<&str>,
     volume: &VolumeNode,
     rows: &mut HashMap<String, Row>,
 ) -> PlaceItem {
-    let name = if volume.id.is_some() {
-        volume.name.clone()
-    } else {
-        crate::i18n::text(
-            ctx,
-            Message::new("gui-library-folders-elsewhere", "Other folders"),
-        )
+    let word = |m: Message| crate::i18n::text(ctx, m);
+    let name = match (&volume.id, volume.name.is_empty()) {
+        (None, _) => word(Message::new(
+            "gui-library-folders-elsewhere",
+            "Other folders",
+        )),
+        (Some(_), true) => word(Message::new("gui-library-volume-unnamed", "Unnamed disk")),
+        (Some(_), false) => volume.name.clone(),
     };
-    let id = format!("volume:{}", volume.id.as_deref().unwrap_or_default());
+    let remote = node.is_some();
+    let id = match node {
+        None => format!("volume:{}", volume.id.as_deref().unwrap_or_default()),
+        Some(node) => format!("volume:{node}/{}", volume.id.as_deref().unwrap_or_default()),
+    };
     let mut item = PlaceItem::new(id.clone(), name)
         .badge(count(volume.count))
         .open_at_first(true)
@@ -579,9 +665,13 @@ fn volume_item(
             volume
                 .folders
                 .iter()
-                .map(|top| folder_item(top, true, volume.online, rows)),
+                .map(|top| folder_item(top, true, volume.online, remote, rows)),
         );
-    if !volume.online {
+    if let Some(icon) = volume.icon {
+        item = item.icon(icon);
+    }
+    // Another node's offline volume: its node's row says why.
+    if !volume.online && !remote {
         let day = volume
             .last_seen
             .and_then(|at| i64::try_from(at).ok())
@@ -601,18 +691,19 @@ fn volume_item(
         Row::Volume {
             mount: volume.mount.as_ref().map(|m| m.display().to_string()),
             online: volume.online,
-            known: volume.id.is_some(),
+            known: volume.id.is_some() && !remote,
         },
     );
     item
 }
 
 /// A folder's item and the folders below it (a top folder open at first);
-/// dimmed on an offline volume.
+/// dimmed on an offline volume or node; `remote`: on another node.
 fn folder_item(
     node: &FolderNode,
     top: bool,
     online: bool,
+    remote: bool,
     rows: &mut HashMap<String, Row>,
 ) -> PlaceItem {
     let id = format!("folder:{}", node.path);
@@ -623,13 +714,14 @@ fn folder_item(
         .children(
             node.children
                 .iter()
-                .map(|child| folder_item(child, false, online, rows)),
+                .map(|child| folder_item(child, false, online, remote, rows)),
         );
     rows.insert(
         id,
         Row::Folder {
             path: node.path.clone(),
             online,
+            remote,
         },
     );
     item
@@ -885,7 +977,11 @@ fn row_hook(
                 folder_menu(r, mount.as_deref(), *online && mount.is_some());
             }
         }
-        Row::Folder { path, online } => folder_menu(r, Some(path), *online),
+        Row::Folder {
+            path,
+            online,
+            remote,
+        } => folder_menu(r, Some(path), *online && !*remote),
         Row::Quick {
             quick,
             target,
@@ -905,7 +1001,7 @@ fn row_hook(
         }
         Row::Keyword(path) => keyword_row(r, path, selection, hover, runs),
         Row::VFolder(path) => vfolder_row(r, path, hover, runs),
-        Row::Import(_) | Row::Date(_) | Row::VRoot => {}
+        Row::Import(_) | Row::Date(_) | Row::VRoot | Row::Node => {}
     }
 }
 

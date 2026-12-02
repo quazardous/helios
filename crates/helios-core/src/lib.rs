@@ -38,6 +38,7 @@ pub mod message;
 pub mod module;
 pub mod network;
 pub mod params;
+pub mod place;
 pub mod scheduler;
 pub mod schema;
 pub mod status;
