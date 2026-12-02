@@ -42,6 +42,10 @@ pub struct ExportAsk {
     /// "Open folder", in the interface's language: what the finished
     /// batch offers in the jobs centre.
     pub open_label: String,
+    /// Who asked (`user`: a person, from this desktop; `agent`, `cli`):
+    /// its batch job says it, so a person's failed export tells them at
+    /// once while one nobody waits on stays in the bell.
+    pub origin: Option<String>,
 }
 
 /// A folder as the settings write it: `~` the home folder.
@@ -265,6 +269,7 @@ impl Shell {
                 images,
                 settings,
                 open_label: self.text(Message::new("gui-export-open-folder", "Open folder")),
+                origin: Some(crate::notices::job_origin(origin).to_string()),
             },
             bundle: self
                 .workspace_bundle()
@@ -552,11 +557,20 @@ impl Shell {
             Level::Info => egui_pop::model::notice::Severity::Success,
             other => crate::notices::severity(other),
         };
-        let notice = crate::notices::from(
+        let mut notice = crate::notices::from(
             egui_pop::model::notice::Notice::new(severity, text.clone()),
             &crate::notices::Source::User,
         )
         .action_with(OPEN_FOLDER, open.clone(), json!({ "path": s.folder }));
+        // Not done whole: the notice carries its batch job, a click from
+        // its detail in the Activity focus (which shows it back).
+        if s.failed > 0 && !s.job.is_empty() {
+            let show = self.text(Message::new("gui-notice-job-show", "Show in Activity"));
+            notice = notice
+                .subject(crate::notices::job_subject(&s.job))
+                .details(format!("job: {}", s.job))
+                .action_with(crate::activity::COMMAND, show, json!({ "job": s.job }));
+        }
         self.report_notice(
             level,
             (text, message.key),

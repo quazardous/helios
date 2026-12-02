@@ -139,6 +139,10 @@ pub struct BatchRequest {
     pub node: Option<String>,
     pub settings: Settings,
     pub items: Vec<Item>,
+    /// Who asked for it (`user`, `agent`, `cli`): its batch job says it
+    /// (`helios_core::jobs::Start::origin`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub origin: Option<String>,
 }
 
 impl BatchRequest {
@@ -149,6 +153,7 @@ impl BatchRequest {
             node,
             settings,
             items,
+            origin: None,
         }
     }
 
@@ -275,6 +280,9 @@ pub fn run(
         .images(request.items.iter().map(|i| i.image.clone()));
     if let Some(node) = &request.node {
         start = start.node(node);
+    }
+    if let Some(origin) = &request.origin {
+        start = start.origin(origin);
     }
     let report = Arc::new(jobs.start(start));
     let said: Arc<dyn Fn(Line) + Send + Sync> = Arc::new(said);

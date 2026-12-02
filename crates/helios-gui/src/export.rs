@@ -180,7 +180,8 @@ impl Exporter {
 
     /// Plans and runs an export: its batch job's id.
     pub fn run(&self, bundle: &Bundle, ask: &ExportAsk) -> Result<String, String> {
-        let request = self.plan(bundle, ask)?;
+        let mut request = self.plan(bundle, ask)?;
+        request.origin.clone_from(&ask.origin);
         self.run_request(bundle, &request, &ask.open_label)
     }
 

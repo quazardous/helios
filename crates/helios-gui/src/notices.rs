@@ -9,7 +9,21 @@
 //!   and the history, as Helios always showed it; information offering
 //!   an action ("Import photos…", "Show in Library") keeps its toast;
 //! - a notice raised while a window draws its own toasts (the import
-//!   window) is shown there by the shell, not again in the main window.
+//!   window) is shown there by the shell, not again in the main window;
+//! - a graphics device lost and not recovered ([`GPU_LOST`]) shows a
+//!   toast: it changes what the user sees now.
+//!
+//! By origin:
+//! - a job that failed ([`job_failed`]) is the user's when a person
+//!   started it from this desktop (an export they asked for: a toast at
+//!   once), its node's for a job a node's relay brought over, else
+//!   background work (automatic, scheduled, an agent's): those two wait
+//!   in the bell. Its notice carries the job ([`job_subject`]) and a
+//!   button to it in the Activity focus, whose detail shows the job's
+//!   notice back;
+//! - a crash at the last start is the system's: a notice offering the
+//!   report ([`crash_subject`]), no toast;
+//! - a question (`Kind::Ask`) waits in the Decisions panel ([`asks`]).
 
 use egui_pop::api::app::AppHandle;
 use egui_pop::api::notices::{CommandError, NoticeRouting, Route, RouteCx, Surface, default_route};
@@ -164,13 +178,119 @@ pub fn route(notice: &Notice, cx: &RouteCx) -> Route {
     let quiet = plain || notice.place.as_deref() == Some(IN_WINDOW);
     if quiet {
         route.surfaces.retain(|s| *s != Surface::Toast);
+    } else if notice.origin == Origin::System
+        && notice.severity == Severity::Error
+        && notice.subject.as_deref() == Some(GPU_LOST)
+    {
+        route = route.toast();
     }
     route
 }
 
-/// [`route`] as a policy.
+/// What a job's notice is about: `job:<id>`, the id its journal gives it
+/// (a node's `node:<name>/<id>`). The Activity focus finds a job's notice
+/// by it.
+pub fn job_subject(id: &str) -> String {
+    format!("job:{id}")
+}
+
+/// A job's `origin` when a person started it from this desktop
+/// (`helios_core::jobs::Start::origin`).
+pub const BY_USER: &str = "user";
+
+/// A job's `origin` for a command's: `user` for a person's, else the
+/// caller's kind (`agent`, `script`, `midi`, `remote`).
+pub fn job_origin(origin: &helios_shell::commands::Origin) -> &'static str {
+    use helios_shell::commands::Origin;
+    match origin {
+        Origin::User => BY_USER,
+        Origin::Agent(_) => "agent",
+        Origin::Script(_) => "script",
+        Origin::Midi => "midi",
+        Origin::Remote(_) => "remote",
+    }
+}
+
+/// Where a failed job comes from: a node's (`node:<name>/<id>`, the jobs
+/// its relay brought over) is that node's; one a person started from this
+/// desktop (`by_user`) is the user's, who waits on it; any other is
+/// background work, which nobody waits on.
+pub fn job_source(id: &str, by_user: bool) -> Source {
+    match crate::relay::split_node_job(id) {
+        Some((node, _)) if !node.is_empty() => Source::Node(node.to_string()),
+        _ if by_user => Source::User,
+        _ => Source::Background,
+    }
+}
+
+/// A job that failed, as the journal said it (`helios.job.failed`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct JobFailure {
+    /// Its id (a node's `node:<name>/<id>`).
+    pub id: String,
+    /// Its title, as its start gave it (else its id).
+    pub title: String,
+    /// Why, as the job said it.
+    pub error: Option<String>,
+    /// A person started it from this desktop (its start's `origin`).
+    pub by_user: bool,
+}
+
+/// The notice of a failed job: `headline` ("Export of 3 photos failed"),
+/// why as its reason, the job's id in its details (redacted), its subject
+/// the job ([`job_subject`]), from [`job_source`] (the user's shows a
+/// toast, background work's and a node's wait in the bell), and a button
+/// showing it in the Activity focus (`show`, its label).
+pub fn job_failed(failure: &JobFailure, headline: String, show: String) -> Notice {
+    let system = crate::report::System::current();
+    let mut details = format!("job: {}", failure.id);
+    if let Some(e) = &failure.error {
+        details.push('\n');
+        details.push_str(e);
+    }
+    let notice = from(
+        Notice::error(headline),
+        &job_source(&failure.id, failure.by_user),
+    )
+    .details(crate::report::redact(&details, &system))
+    .subject(job_subject(&failure.id))
+    .action_with(
+        crate::activity::COMMAND,
+        show,
+        serde_json::json!({ "job": failure.id }),
+    );
+    match &failure.error {
+        Some(e) => notice.reason(crate::report::redact(e, &system)),
+        None => notice,
+    }
+}
+
+/// The subject of the notice of a graphics device lost and not
+/// recovered: the one system failure that shows a toast, as it changes
+/// what the user sees now.
+pub const GPU_LOST: &str = "engine:gpu-lost";
+
+/// The subject of the notice offering a crash report of the last
+/// session (`crash:<report's path>`).
+pub fn crash_subject(path: &str) -> String {
+    format!("crash:{path}")
+}
+
+/// [`route`] as a policy. Questions (`Kind::Ask`) go to the Decisions
+/// surface by egui-pop's table; the Decisions panel lists those not
+/// answered from the notices kept ([`asks`]).
 #[derive(Clone, Copy, Debug, Default)]
 pub struct Routing;
+
+/// The questions waiting for the user's answer: the notices of kind
+/// `Ask` kept and not resolved, oldest first. The Decisions panel shows
+/// them, and its badge counts them.
+pub fn asks(app: &AppHandle) -> Vec<egui_pop::model::notice::Kept> {
+    app.notices()
+        .into_iter()
+        .filter(|k| k.notice.kind == egui_pop::model::notice::Kind::Ask && !k.resolved)
+        .collect()
+}
 
 impl NoticeRouting for Routing {
     fn route(&self, notice: &Notice, cx: &RouteCx) -> Route {
@@ -219,6 +339,67 @@ mod tests {
         assert!(route(&failed, &cx).has(&Surface::Toast));
         let windowed = failed.place(IN_WINDOW);
         assert!(!route(&windowed, &cx).has(&Surface::Toast));
+    }
+
+    #[test]
+    fn a_failed_job_is_background_or_its_nodes_and_carries_the_job() {
+        let local = JobFailure {
+            id: "export-3".into(),
+            title: "Export".into(),
+            error: Some("the disk is full".into()),
+            by_user: false,
+        };
+        let n = job_failed(&local, "Export failed".into(), "Show".into());
+        assert_eq!(n.origin, Origin::Background);
+        assert_eq!(n.subject.as_deref(), Some("job:export-3"));
+        assert_eq!(n.reason.as_deref(), Some("the disk is full"));
+        assert!(
+            n.details
+                .as_deref()
+                .is_some_and(|d| d.contains("job: export-3"))
+        );
+        assert_eq!(n.actions[0].id, crate::activity::COMMAND);
+        assert_eq!(n.actions[0].args["job"], "export-3");
+        assert!(!route(&n, &RouteCx::default()).has(&Surface::Toast));
+        let mine = JobFailure {
+            by_user: true,
+            ..local.clone()
+        };
+        let n = job_failed(&mine, "Export failed".into(), "Show".into());
+        assert_eq!(n.origin, Origin::User);
+        assert!(
+            route(&n, &RouteCx::default()).has(&Surface::Toast),
+            "the user waits on it"
+        );
+        let remote = JobFailure {
+            id: "node:cloudy/backup-1".into(),
+            by_user: true,
+            ..local
+        };
+        let n = job_failed(&remote, "Backup failed".into(), "Show".into());
+        assert_eq!(n.origin, Origin::Node);
+        assert_eq!(n.node.as_deref(), Some("cloudy"));
+        let r = route(&n, &RouteCx::default());
+        assert!(
+            r.has(&Surface::StatusBadge) && !r.has(&Surface::Toast),
+            "{r:?}"
+        );
+    }
+
+    #[test]
+    fn a_lost_gpu_toasts_and_other_system_failures_do_not() {
+        let cx = RouteCx::default();
+        let lost = from(Notice::error("GPU lost"), &Source::System).subject(GPU_LOST);
+        assert!(route(&lost, &cx).has(&Surface::Toast));
+        let crash = from(Notice::error("Helios closed"), &Source::System)
+            .subject(crash_subject("/x/report-1.json"));
+        let r = route(&crash, &cx);
+        assert!(
+            r.has(&Surface::StatusBadge) && !r.has(&Surface::Toast),
+            "{r:?}"
+        );
+        let ask = from(Notice::warning("Keep both?"), &Source::Background).ask();
+        assert!(route(&ask, &cx).has(&Surface::Decisions));
     }
 
     #[test]

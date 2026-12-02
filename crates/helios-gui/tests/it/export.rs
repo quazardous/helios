@@ -267,6 +267,53 @@ fn file_export_is_in_the_file_menu_on_ctrl_shift_e_and_in_the_library_s_menu() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// An export a person asked for that does not succeed whole tells them
+/// at once: a toast, from the user, whose notice carries the batch job
+/// (`job:<id>`, "Show in Activity"); no second notice for its failed job.
+#[test]
+fn a_users_failed_export_shows_a_toast_and_its_notice_carries_the_job() {
+    let dir = temp("user-failed");
+    let mut d = desk(&dir, &["a.png", "broken.png"], 1);
+    let out = dir.join("out");
+    std::fs::create_dir_all(&out).unwrap();
+    run(
+        &mut d.h,
+        "library.export",
+        json!({ "scope": "shown", "format": "png", "folder": out }),
+    );
+    let ids = d.run_exports();
+    assert_eq!(ids.len(), 1);
+    d.finish();
+    let app = d.h.state().app().handle().clone();
+    let subject = format!("job:{}", ids[0]);
+    let about: Vec<_> = app
+        .notices()
+        .into_iter()
+        .filter(|k| k.notice.subject.as_deref() == Some(subject.as_str()))
+        .map(|k| k.notice)
+        .collect();
+    assert_eq!(about.len(), 1, "one notice for the batch: {about:?}");
+    let notice = &about[0];
+    assert_eq!(notice.origin, egui_pop::model::notice::Origin::User);
+    assert!(
+        notice
+            .actions
+            .iter()
+            .any(|a| a.id == "activity.show" && a.args["job"] == ids[0].as_str()),
+        "{notice:?}"
+    );
+    let toasts = app.service(&egui_pop::api::toasts::TOASTS).unwrap();
+    assert!(
+        toasts
+            .shown()
+            .iter()
+            .any(|t| t.toast.text == notice.headline),
+        "the user waits on it: a toast"
+    );
+    drop(d);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 #[test]
 fn an_export_is_a_batch_with_an_export_per_image_and_a_failure_in_the_log() {
     let dir = temp("batch");
@@ -618,6 +665,7 @@ fn a_vault_held_locked_does_not_delay_the_frame_that_starts_an_export() {
             clash: helios_export::batch::Clash::default(),
         },
         open_label: "Open folder".into(),
+        origin: None,
     };
 
     // Another writer holds the vault's file.

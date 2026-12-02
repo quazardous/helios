@@ -845,6 +845,38 @@ impl Platform {
     }
 }
 
+/// Offers a crash report of the last session (`crash.report`'s `args`:
+/// `path`, `report`) as a system notice: "Helios closed unexpectedly last
+/// time…", what the report says in its details, and "Show the report"
+/// (`crash.reveal`). Raised once per report ([`crate::notices::crash_subject`]).
+pub fn crash_offered(app: &AppHandle, args: &Json) {
+    use egui_pop::platform::crash::{CMD_REVEAL, Report};
+    use egui_pop::platform::strings::{CRASH_OFFER, CRASH_SHOW};
+    let path = args["path"].as_str().unwrap_or_default();
+    let report = serde_json::from_value::<Report>(args["report"].clone()).ok();
+    let name = report.as_ref().map_or("Helios", |r| r.app.as_str());
+    let ctx = app.egui();
+    let headline = egui_pop::core::strings::tr_args(&ctx, &CRASH_OFFER, &[("app", name)]);
+    let mut notice = crate::notices::from(
+        egui_pop::model::notice::Notice::error(headline),
+        &crate::notices::Source::System,
+    )
+    .subject(crate::notices::crash_subject(path))
+    .action_with(
+        CMD_REVEAL.as_str(),
+        egui_pop::core::strings::tr(&ctx, &CRASH_SHOW),
+        json!({ "path": path }),
+    );
+    if let Some(r) = &report {
+        let system = crate::report::System::current();
+        notice = notice.details(crate::report::redact(
+            &format!("{}\n{}", r.summary(), path),
+            &system,
+        ));
+    }
+    app.report(notice);
+}
+
 impl Plugin for Platform {
     fn id(&self) -> PluginId {
         PLUGIN
@@ -855,6 +887,12 @@ impl Plugin for Platform {
     }
 
     fn connect(&mut self, ctx: &mut Ctx<'_>) -> Result<(), PluginError> {
+        // A crash at the last start is the system's news: a notice in the
+        // bell and the Notices panel offering the report, not a toast.
+        ctx.replace(egui_pop::platform::crash::STEP_REPORT, |app, args| {
+            crash_offered(app, args);
+            Ok(json!({ "offered": true, "path": args["path"] }))
+        });
         ctx.setting(
             SETTING_JOBS,
             Descriptor::bool("Notify when a long job ends", true).description(
