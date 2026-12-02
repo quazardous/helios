@@ -18,14 +18,19 @@
 //! 4. **Green:** `next` fast-forwards to the tested commit, which holds one
 //!    `Merge pull request #N` commit per pull request, in order: the
 //!    combination the box proved, with no re-run.
-//! 5. **Red:** [`Bisect`]: the train splits in halves, each gated in turn
+//! 5. **Red, next first:** the round is red on a job: what did `next`
+//!    itself give on that job ([`Rig::baseline`])? Red on `next` too: the
+//!    train stops, "next is red on `<job>`: fix next first", with no pull
+//!    request blamed and nothing of the round landed. Green on `next`, or
+//!    no result of `next` to compare with (noted): it bisects.
+//! 6. **Red:** [`Bisect`]: the train splits in halves, each gated in turn
 //!    on the advancing `next`, recursively, until the failing pull requests
 //!    are isolated. A green half merges as soon as it is proven. A single
 //!    pull request red is gated again with the same commits (at most
 //!    `--reruns` times, 1 by default): green on a rerun is a flaky failure,
 //!    noted and not blamed; red every time is the culprit, reported with
 //!    its failing job and tests.
-//! 6. The report ([`summary`]) gives each pull request's fate: merged,
+//! 7. The report ([`summary`]) gives each pull request's fate: merged,
 //!    dropped with why, culprit with its failing job, or left pending.
 //!
 //! The planner and the driver are pure: the git, gh and box work is behind
@@ -323,6 +328,9 @@ impl Bisect {
 pub struct RedRun {
     /// The job as it ran, with its box id.
     pub job: String,
+    /// The job and its parameters, without `branch=` and the box id: what
+    /// `next`'s own result on that job is looked up by.
+    pub request: Vec<String>,
     /// The failing tests and who they point at, or why every pull request
     /// of the run is a suspect (`gate::culprits`).
     pub why: String,
@@ -345,6 +353,17 @@ pub struct Round {
     pub error: Option<String>,
 }
 
+/// What `next` itself gave on a job a round was red on.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Baseline {
+    /// Red on `next` too: which run says so.
+    Red(String),
+    /// Green on `next`: which run says so.
+    Green(String),
+    /// No result of `next` on that job: why.
+    Unknown(String),
+}
+
 /// The git, gh and box work of a train, so the driver is testable.
 pub trait Rig {
     /// Builds the train branch from the current `next` with `prs` merged in
@@ -355,6 +374,8 @@ pub trait Rig {
     /// Fast-forwards `next` to the round's tested commit; the new head, or
     /// why not (`next` moved meanwhile).
     fn land(&mut self, round: &Round) -> Result<String, String>;
+    /// `next`'s own last result on the job of `run` (a red run of a round).
+    fn baseline(&mut self, run: &RedRun) -> Baseline;
     /// Removes the train branch and its box storage.
     fn clean(&mut self);
 }
@@ -380,6 +401,45 @@ pub struct Outcome {
     pub log: Vec<String>,
     /// The tested commit of the last green round (for its desktop build).
     pub last_green: Option<String>,
+    /// The train stopped because `next` itself is red: why.
+    pub next_red: Option<String>,
+}
+
+/// The first red run of `red` that is red on `next` too, with where it
+/// says so; `None` when none is, and then a note for each red run with no
+/// result of `next` to compare with. Each job is looked up once per train
+/// (`seen`).
+fn red_on_next(
+    rig: &mut impl Rig,
+    red: &[RedRun],
+    seen: &mut BTreeMap<Vec<String>, Baseline>,
+    log: &mut Vec<String>,
+) -> Option<(String, String)> {
+    for run in red {
+        let fresh = !seen.contains_key(&run.request);
+        let baseline = seen
+            .entry(run.request.clone())
+            .or_insert_with(|| rig.baseline(run))
+            .clone();
+        let job = if run.request.is_empty() {
+            run.job.clone()
+        } else {
+            run.request.join(" ")
+        };
+        match baseline {
+            Baseline::Red(at) => return Some((job, at)),
+            Baseline::Green(at) if fresh => {
+                log.push(format!("    {job} is green on next ({at}): bisecting"));
+            }
+            Baseline::Unknown(why) if fresh => {
+                log.push(format!(
+                    "    no result of next on {job} to compare with ({why}): bisecting"
+                ));
+            }
+            Baseline::Green(_) | Baseline::Unknown(_) => {}
+        }
+    }
+    None
 }
 
 /// Runs the train `train` (preflight done) on `rig`, bisecting on red.
@@ -390,6 +450,7 @@ pub fn drive(rig: &mut impl Rig, train: &[u64], max_reruns: u32) -> Outcome {
     // the multi-PR rounds that were red, to tell a red that did not
     // reproduce in any of its parts
     let mut reds: Vec<Vec<u64>> = Vec::new();
+    let mut baselines = BTreeMap::new();
     let mut k = 0;
     while let Some(step) = bisect.next_step() {
         k += 1;
@@ -431,6 +492,23 @@ pub fn drive(rig: &mut impl Rig, train: &[u64], max_reruns: u32) -> Outcome {
         ));
         for line in round.report.lines() {
             out.log.push(format!("    {line}"));
+        }
+        if !green
+            && let Some((job, at)) = red_on_next(rig, &round.red, &mut baselines, &mut out.log)
+        {
+            // Not the train's fault: blaming one of its pull requests, or
+            // merging none, would hide that next itself is broken.
+            bisect.skip();
+            let why = format!("next is red on {job}: fix next first");
+            out.log
+                .push(format!("    {why} ({at}); no pull request blamed"));
+            out.next_red = Some(why.clone());
+            for n in bisect.remaining().into_iter().chain(round.merged.clone()) {
+                out.fates
+                    .entry(n)
+                    .or_insert_with(|| Fate::Pending(why.clone()));
+            }
+            break;
         }
         let mut head = None;
         if green {
@@ -488,6 +566,9 @@ pub fn drive(rig: &mut impl Rig, train: &[u64], max_reruns: u32) -> Outcome {
 /// request in train order (with the preflight's drops), then the rounds.
 pub fn summary(train: &[u64], dropped: &[(u64, String)], out: &Outcome) -> String {
     let mut s = String::from("merge train:\n");
+    if let Some(why) = &out.next_red {
+        let _ = writeln!(s, "  STOPPED: {why}");
+    }
     let mut order: Vec<u64> = train.to_vec();
     for (n, _) in dropped {
         if !order.contains(n) {
@@ -826,6 +907,9 @@ mod tests {
         landed: Vec<Vec<u64>>,
         refuse_land: bool,
         cleaned: bool,
+        /// What `baseline` answers; `None`: green on next.
+        next_baseline: Option<Baseline>,
+        baselines_asked: usize,
     }
 
     impl Rig for MockRig {
@@ -853,6 +937,7 @@ mod tests {
                     }
                     red.push(RedRun {
                         job: format!("test-crate crate=gui ({label})"),
+                        request: vec!["test-crate".into(), "crate=gui".into()],
                         why: format!("helios-gui t::broken → #{n}"),
                     });
                 }
@@ -874,6 +959,13 @@ mod tests {
             self.next.extend(&round.merged);
             self.landed.push(round.merged.clone());
             Ok(round.tested.clone())
+        }
+
+        fn baseline(&mut self, _run: &RedRun) -> Baseline {
+            self.baselines_asked += 1;
+            self.next_baseline
+                .clone()
+                .unwrap_or_else(|| Baseline::Green("job n1".into()))
         }
 
         fn clean(&mut self) {
@@ -963,5 +1055,75 @@ mod tests {
             out.fates
         );
         assert!(rig.cleaned);
+    }
+
+    #[test]
+    fn a_red_job_also_red_on_next_stops_the_train_with_no_culprit() {
+        let mut rig = MockRig {
+            bad: vec![3],
+            next_baseline: Some(Baseline::Red("job n7 on next 1234abcd".into())),
+            ..MockRig::default()
+        };
+        let out = drive(&mut rig, &[1, 2, 3, 4], 1);
+        // one round, nothing landed, nobody blamed, the branch cleaned
+        assert_eq!(rig.rounds, [vec![1, 2, 3, 4]]);
+        assert!(rig.landed.is_empty());
+        assert!(rig.cleaned);
+        assert!(
+            out.fates.values().all(|f| matches!(
+                f,
+                Fate::Pending(w) if w == "next is red on test-crate crate=gui: fix next first"
+            )),
+            "{:?}",
+            out.fates
+        );
+        assert_eq!(out.fates.len(), 4);
+        let s = summary(&[1, 2, 3, 4], &[], &out);
+        assert!(
+            s.contains("STOPPED: next is red on test-crate crate=gui: fix next first"),
+            "{s}"
+        );
+        assert!(s.contains("job n7 on next 1234abcd"), "{s}");
+        assert!(!s.contains("CULPRIT"), "{s}");
+    }
+
+    #[test]
+    fn a_red_job_green_on_next_bisects_as_before() {
+        let mut rig = MockRig {
+            bad: vec![3],
+            ..MockRig::default()
+        };
+        let out = drive(&mut rig, &[1, 2, 3, 4], 1);
+        assert_eq!(rig.landed, [vec![1, 2], vec![4]]);
+        assert!(matches!(out.fates[&3], Fate::Culprit(_)));
+        // the same job is looked up once for the whole train
+        assert_eq!(rig.baselines_asked, 1);
+        assert!(
+            out.log
+                .iter()
+                .any(|l| l.contains("green on next (job n1): bisecting")),
+            "{:?}",
+            out.log
+        );
+        assert_eq!(out.next_red, None);
+    }
+
+    #[test]
+    fn no_result_of_next_bisects_and_says_so() {
+        let mut rig = MockRig {
+            bad: vec![2],
+            next_baseline: Some(Baseline::Unknown("no run of next on the box".into())),
+            ..MockRig::default()
+        };
+        let out = drive(&mut rig, &[1, 2], 1);
+        assert_eq!(rig.landed, [vec![1]]);
+        assert!(matches!(out.fates[&2], Fate::Culprit(_)));
+        assert!(
+            out.log.iter().any(|l| l.contains(
+                "no result of next on test-crate crate=gui to compare with (no run of next on the box): bisecting"
+            )),
+            "{:?}",
+            out.log
+        );
     }
 }

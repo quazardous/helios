@@ -886,6 +886,26 @@ fn push(b: &Bench, root: &Path, name: &str, empty: bool) -> Result<(), String> {
     }
 }
 
+/// The box's name for a branch's sub-directory of a storage keyed on
+/// `${branch}`, as `storage list` shows it and `storage rm` takes it: each
+/// `/` of the branch becomes `_` (`target/gate_train-1` for `gate/train-1`).
+pub fn storage_key(storage: &str, branch: &str) -> String {
+    format!("{storage}/{}", branch.replace('/', "_"))
+}
+
+/// Removes `branch`'s Helios target directory on the box (`target/<sub>`),
+/// so a deleted gate branch frees its 15 GB now rather than at the box's
+/// next housekeeping. Best effort: a failure leaves it to the housekeeping.
+pub fn drop_branch_target(root: &Path, branch: &str) {
+    if let Ok(bench) = Bench::configure(root) {
+        let _ = bench
+            .ssh(30, &["storage", "rm", &storage_key("target", branch)])
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .status();
+    }
+}
+
 /// Where a job's results go: `target/bench-remote/<id>/` of the checkout
 /// the command runs in (the git toplevel of the current directory, else
 /// `root`), whatever `CARGO_TARGET_DIR` says: a folder shared by several
@@ -2188,7 +2208,8 @@ fn read_failures_in(path: &Path) -> Vec<Value> {
         .collect()
 }
 
-fn read_failures() -> Vec<Value> {
+/// Every failed box job recorded on this machine (`failures.jsonl`).
+pub fn read_failures() -> Vec<Value> {
     read_failures_in(&failures_file())
 }
 

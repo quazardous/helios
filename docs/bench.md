@@ -285,6 +285,16 @@ keeps the default Benchfile:
 ssh -o IdentitiesOnly=yes -i ~/.ssh/bench-helios bench-helios@<host> config benchfile <branch> < tools/bench/Benchfile
 ```
 
+The box refuses the whole upload when a `[jobs.*]` has no `about`, or one
+longer than **120 characters** (one line; storage `about`s are not limited).
+The refusal only shows when a Benchfile is uploaded, that is when a gate or
+a train tests a Benchfile that differs from `main`'s, so a long `about`
+used to pass review and fail the gate. `cargo xtask manifest check` and
+`cargo xtask check` (part of pr-lint) now refuse it first, naming the job
+and the length (`manifest::benchfile_problems`). Other limits the box
+documents are not checked locally: parameter values (`[A-Za-z0-9._/@+-]`,
+at most 4000 characters) and an unclosed `${`.
+
 The default Benchfile is the one on `main`. Upload it, with no branch name,
 only from `main`, once the change is merged:
 
