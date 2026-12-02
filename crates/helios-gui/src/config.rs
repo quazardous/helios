@@ -503,6 +503,10 @@ pub const PLACES: &[(&str, &[&str])] = &[
     ("library/decisions", &["project.decisions.mode"]),
     ("library/history", &["system.workflow.keep_days"]),
     (
+        "library/trash",
+        &[helios_library::photo_trash::QUOTA_SETTING],
+    ),
+    (
         "storage/caches",
         &[
             "system.cache.budget",
@@ -563,6 +567,7 @@ pub fn title(path: &str) -> Message {
         "library/imports" => Message::new("gui-settings-imports", "Imports"),
         "library/decisions" => Message::new("gui-settings-decisions", "Decisions"),
         "library/history" => Message::new("gui-settings-history", "History"),
+        "library/trash" => Message::new("gui-settings-library-trash", "Trash"),
         "library/automatic-imports" => {
             Message::new("gui-settings-automatic-imports", "Automatic imports")
         }

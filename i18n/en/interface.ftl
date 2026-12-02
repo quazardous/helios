@@ -244,6 +244,10 @@ setting-library-remote-cache-max =
     .description = Disk space the originals fetched from other nodes (.helios/originals beside the catalogue) may use before evicting the ones opened least recently.
     .label = Originals from other nodes
 
+setting-library-trash-quota-gb =
+    .description = How much the Library trash keeps of deleted photos, every copy included; past it, the photos trashed longest ago are purged first. Helios also purges the trash, oldest first, before it frees any copy of a photo still in the Library.
+    .label = Trash size
+
 setting-nodes-private-without-grant =
     .description = Off by default: this node's bus facts that carry private data (an import's files, an export's path, who answered a decision) reach only the linked nodes granted it (nodes.grant.set). On: every node paired both ways receives them. Read at each such fact, no restart.
     .label = Other nodes may receive private data (people, places, paths) without a grant

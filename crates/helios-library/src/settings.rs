@@ -79,6 +79,19 @@ pub const SETTINGS: &[Setting] = &[
             integer: false,
         },
     },
+    Setting {
+        key: "library.trash.quota_gb",
+        concern: Concern::Project,
+        label: "Trash size",
+        about: "How much the Library trash keeps of deleted photos, every copy included; past it, the photos trashed longest ago are purged first. Helios also purges the trash, oldest first, before it frees any copy of a photo still in the Library.",
+        kind: Kind::Number {
+            min: 0.0,
+            max: 100_000.0,
+            default: 20.0,
+            unit: "GB",
+            integer: false,
+        },
+    },
 ];
 
 /// Settings the library keeps rather than the layers: declared so a form

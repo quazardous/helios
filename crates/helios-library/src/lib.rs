@@ -56,6 +56,8 @@ pub mod init;
 pub mod map;
 pub mod map_job;
 pub mod pairs;
+pub mod photo_trash;
+pub mod quorum;
 pub mod rename;
 pub mod settings;
 pub mod signals;

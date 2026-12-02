@@ -456,21 +456,39 @@ twice, one off the Library, a file paired already) writes nothing:
  "versions": 0}], "changes": {…}}}
 ```
 
-`library.images.trash` (`images`, `plan`, `job`) moves photos' files to
-the system trash (Lightroom's "Delete from Disk", darktable's "delete
-(trash)") as a journaled job (`helios_library::trash`). The job is kept
-as the library document `trash/<job>` before any file moves: each file
-with its outcome (`pending`, `trashed`, `refused`, `failed`, `missing`,
-with the `reason`), written as it goes. Files on a memory card, on a
-backup or archive volume, in a `Helios Backup/` or `Helios Archive/`
-folder, or on a volume not plugged in are refused, with the reason. The
-trashed files' locations are marked missing, and a photo with a file
-trashed and none left to do leaves the Library (`helios.vault.library_changed`;
-not a library step: the system trash is the undo). It answers `job`,
-`trashed`, `missing`, `refused` and `failed` (the files, with their
-`reason`) and `removed`. With `plan`, it only says what it would do:
-`images`, `files` (how many would go), `folders` and `refused`. With
-`job`, it resumes a job kept: its pending and failed files.
+`library.images.trash` (`images`, `plan`, `quota_gb`) deletes photos
+into the Library trash (`helios_library::photo_trash`): they leave the
+Library, no file is touched, every copy stays. It answers `trashed`,
+`removed`, `changes` and `quota` (`purged`, `bytes`, `job`: what the
+trash's quota, `quota_gb` or 20 GB, purged, the oldest first). With
+`plan`, it only says `images` and `bytes`.
+`library.images.restore` (`images`) puts trashed photos back
+(`restored`, `changes`). `library.trash.list` lists the trash, the
+oldest first (`photos`: `image`, `at`, `by`, `size`).
+`library.trash.empty` purges it all (`purged`, `bytes`, `job`). A purge
+deletes this node's files of each photo (to the system trash, else for
+good) as a journaled trash job, and records the photo in
+`library/purged`, replicated as the shared document kind `purged`: each
+node receiving it deletes its own copies.
+
+`library.copies.trash` (`images`, `plan`, `job`, `anyway`) removes
+copies of photos that stay in the Library, as a journaled job
+(`helios_library::trash`). The job is kept as the library document
+`trash/<job>` before any file moves: each file with its outcome
+(`pending`, `trashed`, `refused`, `asked`, `failed`, `missing`, with the
+`reason`), written as it goes. Files on a memory card or on a volume not
+plugged in are refused, with the reason. Any other file is checked
+against its photo's copy quorum (`helios_library::quorum`,
+docs/design/network-backup.md, section 5): the last verified copy, or a
+removal that breaks the rule's minimum, is `refused`; one that relies on
+an offline node's copy is `asked`; both are marked `overridable`. The
+trashed files' locations are marked missing; a photo leaves the Library
+only once no copy of it is left. It answers `job`, `trashed`, `missing`,
+`refused`, `asked` and `failed` (the files, with their `reason`),
+`held_back`, `anyway` and `removed`. With `plan`, it only says what it
+would do: `images`, `files`, `folders`, `refused`, `asked` and
+`held_back`. With `job`, it resumes a job kept; with `anyway` too, the
+files the quorum held back go as well, each marked `anyway`.
 `library.trash.jobs` (`job`) reads the jobs kept, newest first (`jobs`),
 or one (`job`).
 

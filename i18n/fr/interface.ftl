@@ -301,6 +301,10 @@ setting-interface-panels-queue-when-empty =
     .description = Ce que fait le panneau File d’attente quand le nœud sélectionné n’a pas de file.
     .label = Panneau File d’attente sans file
 
+setting-library-trash-quota-gb =
+    .description = Ce que la corbeille de la bibliothèque garde des photos supprimées, toutes copies comprises ; au-delà, les photos mises à la corbeille depuis le plus longtemps sont purgées les premières. Helios purge aussi la corbeille, les plus anciennes d’abord, avant de libérer une copie d’une photo encore dans la bibliothèque.
+    .label = Taille de la corbeille
+
 setting-library-double-click =
     .description = Où un double clic ou Entrée dans une galerie montre la photo : la surface principale (l’Image), la surface utilisée en dernier, celle de la même fenêtre que la galerie, un nouveau Comparer à chaque fois, ou demander à chaque fois. Avec deux surfaces ouvertes, celle qu’il atteint porte une marque de cible.
     .label = Le double clic montre la photo dans

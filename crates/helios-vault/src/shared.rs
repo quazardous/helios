@@ -103,6 +103,12 @@ pub const VFOLDER: &str = "vfolder";
 /// A photo linked to a virtual folder (`<folder key>\t<image>`; the
 /// `vfolder_photos` table).
 pub const VLINK: &str = "vlink";
+/// A photo purged from the Library trash, by hex id (`library/purged`):
+/// each node deletes its own copies on it.
+pub const PURGED: &str = "purged";
+/// The namespace a purge is recorded in, the Library trash's
+/// (`helios_library::photo_trash::PURGED`, a library document).
+pub const PURGED_NS: &str = "library/purged";
 /// A member node of the library, by vault id (`nodes/members`).
 pub const MEMBER: &str = "member";
 /// An admission or removal record of a member node, by
@@ -175,6 +181,10 @@ pub const REPLICATED: &[Replicated] = &[
     Replicated {
         kind: VLINK,
         mirrors: "vfolder_photos",
+    },
+    Replicated {
+        kind: PURGED,
+        mirrors: PURGED_NS,
     },
     Replicated {
         kind: MEMBER,
@@ -574,9 +584,11 @@ pub fn raise(seen: &mut Value, writer: &str, seq: u64) {
 }
 
 /// Namespaces a library transaction may touch: its own, the storage
-/// documents, the collections, the stacks and the members it mirrors.
+/// documents, the collections, the stacks, the members and the purges it
+/// mirrors.
 fn allowed(namespace: &str) -> Result<(), String> {
     if namespace.starts_with("shared/")
+        || namespace == PURGED_NS
         || namespace.starts_with("storage/")
         || namespace == COLLECTIONS
         || namespace == crate::stacks::STACKS

@@ -593,21 +593,48 @@ hash. It is one step of the library's history: Ctrl+Z puts them back.
 Nothing is asked first, since nothing is lost. The desktop writes it
 through the node's `library.images.remove` (docs/protocol.md).
 
-**Move to Trash… and Delete Rejected…** (2026-11-14): the grid's
-context menu, Ctrl+Alt+Shift+Delete (`library.trash`, the selection or
-`images`) and Ctrl+Backspace (`library.deleteRejected`, the rejected
-photos shown), as Lightroom's "Remove and Delete from Disk" and "Delete
-Rejected Photos". Both ask first, since files move: the question names
-how many photos, their files and the folder (or how many folders), and
-the files that stay with why. The files go to the system trash
-(freedesktop.org's on Linux, the Recycle Bin, the Finder's Trash), which
-restores them; the library's Undo does not, and says so. The node runs
-it as a journaled job (`library.images.trash`, docs/protocol.md): each
-file's outcome is kept as it goes, so a job stopped half way can be read
-(`library.trash.jobs`) and resumed. Never on a memory card, a backup or
-an archive volume, nor in a `Helios Backup/` folder: those files stay,
-with the reason. The photos whose files went leave the Library; their
-backup copies stay.
+**Move to Trash… and Delete Rejected…** (2026-11-14, reworked
+2026-12-02): the grid's context menu, Ctrl+Alt+Shift+Delete
+(`library.trash`, the selection or `images`) and Ctrl+Backspace
+(`library.deleteRejected`, the rejected photos shown), as Lightroom's
+"Remove and Delete from Disk" and "Delete Rejected Photos". Both ask
+first, naming how many photos.
+
+**Trash** (2026-12-02). Deleting a photo is not removing a copy: it
+removes the photo from the whole system, every copy on every node. But
+the delete is logical. The photo goes to the Library trash
+(`library.images.trash`): it leaves the Library and its queries, no
+file is touched, every copy stays, and no copy quorum is asked. It can
+be put back (`library.images.restore`); `library.trash.list` lists the
+trash, the oldest first.
+
+- **A quota.** The trash keeps what it holds while there is room:
+  `library.trash.quota_gb`, 20 GB by default (a size that holds a few
+  hundred raw files, kept whatever the disks). Past it, the photos
+  trashed longest ago are purged first.
+- **A purge** deletes every copy on every node: this node's files go to
+  the system trash where there is one (freedesktop.org's on Linux, the
+  Recycle Bin, the Finder's Trash), else for good, journaled as a trash
+  job (`library.trash.jobs`); the photo is recorded purged, and each
+  other node deletes its own copies when it receives that record, at
+  once when reached, else when it next connects.
+- **Empty Trash** (`library.trash.empty`) purges everything in it.
+- **When Helios needs space** (a backup run short of room), it purges
+  the trash, oldest first, before it gives up any copy of a photo still
+  in the Library.
+
+**Removing copies** of a photo that stays in the Library
+(`library.copies.trash`, and the strategy's own freeing) is another
+matter: each copy is checked against the photo's copy quorum, the
+minimum of its backup rule (one verified copy when the library has no
+strategy). Only verified copies count, an offline node's copy only if
+verified within the last 30 days. A copy whose removal leaves the
+quorum met goes; the last verified copy, or one whose removal breaks the
+minimum, stays with the reason and the counts ("This is the last
+verified copy.", "The rule needs 2 normal or 1 protected copy; 1 normal
+would remain."); one whose removal relies on an offline node's copy
+waits for an answer. "Delete anyway" (`anyway`) sends those, journaled.
+Never on a memory card, nor on a volume not plugged in.
 
 **Rotate** (2026-11-14): Ctrl+[ and Ctrl+] (as Lightroom and
 darktable), or the grid's context menu, turn the selected photos a
