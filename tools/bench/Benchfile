@@ -484,7 +484,7 @@ timeout = "1h"
 # feature set of their own too (2.7 min cold). The scenarios job builds
 # the same way
 [jobs.journey]
-about = "first-user journey, fresh profile, headless: library page, wizard, import, session, health, Storage, restart, edit, export"
+about = "first-user journey, fresh profile, headless: library, wizard, import, session, health, Storage, restart, edit, export"
 first = [{ job = "check", pass = ["branch", "src"] }]
 checkouts = ["helios", "vkdt", "egui-pop"]
 cores = 5
