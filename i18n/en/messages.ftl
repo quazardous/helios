@@ -3995,17 +3995,55 @@ report-anomaly-unbound = counted under no volume and under { $volumes }
 
 report-anomaly-unbound-scanning = not yet bound to a volume ({ $volumes }): a scan runs
 
+report-backup-destination = * a destination of the strategy
+
+report-backup-none = No backup strategy is set: each photo has its library copy only, and a dead disk loses it.
+
+report-backup-none-hint = Hint: set one in the Settings app (Backup › Strategy), or with the `storage.strategy.set` command.
+
+report-backup-off-site = { $copies }, one off site
+
+report-backup-or = or
+
+report-backup-strategy = Strategy { $name }: { $copies } verified copies per photo besides the library copy
+
+report-backup-totals = { $photos } photos: { $below } short of their minimum, { $minimum } at their minimum, { $target } at their target
+
+report-class-normal = normal
+
+report-class-protected = protected
+
+report-class-temporary = temporary
+
+report-class-unsafe = unsafe
+
 report-col-anomaly = Anomaly
+
+report-col-backups = Backups
+
+report-col-card = Card
+
+report-col-class = Class
+
+report-col-copies = Copies
 
 report-col-counter = Counter
 
 report-col-culling = Culling
 
+report-col-default = Kept by default
+
+report-col-error = Error
+
 report-col-example = Example
+
+report-col-field = Field
 
 report-col-file-type = File type
 
 report-col-folder = Folder
+
+report-col-group = Group
 
 report-col-kind = Kind
 
@@ -4013,11 +4051,17 @@ report-col-known-node = Known node
 
 report-col-last = Last
 
+report-col-last-seen = Last seen
+
 report-col-master = Master
 
 report-col-meaning = Meaning
 
+report-col-minimum = Minimum
+
 report-col-node = Node
+
+report-col-other = Other side
 
 report-col-path = Path
 
@@ -4025,17 +4069,35 @@ report-col-photos = Photos
 
 report-col-reason = Reason
 
+report-col-rule = Rule
+
 report-col-running = Running
+
+report-col-safe = Safe to format
+
+report-col-short = Short
 
 report-col-size = Size
 
 report-col-state = State
 
+report-col-support = Support
+
+report-col-target = Target
+
+report-col-verified = Verified
+
 report-col-volume = Volume
+
+report-col-when = When
 
 report-col-where = Where
 
 report-col-why = Why
+
+report-conflicts-none = No conflict waiting.
+
+report-conflicts-waiting = { $n } conflicts waiting: each keeps the latest write unless the other side is chosen
 
 report-counter-candidates = new or changed, to read
 
@@ -4075,6 +4137,10 @@ report-duplicates-renamed = { $n } renamed: the same content under another name
 
 report-folders-place = { $node } / { $volume }: { $photos } photos
 
+report-line-backup = the backup strategy in force, the photos short of its copies by node and volume, the copies on each disk and when it was last seen, the cards safe to format
+
+report-line-conflicts = the replication conflicts waiting: both values with their node and time, and the one kept by default
+
 report-line-duplicates = the exact duplicates within this node (--local) and across nodes (--cross), the bytes to reclaim, the renamed pairs
 
 report-line-folders = the folder tree per node and volume with counts, and its anomalies
@@ -4085,9 +4151,13 @@ report-line-scan = the folder scan's state and counters, and the files that fail
 
 report-line-summary = photos per node, volume and file type; present or offline; the last scan; the culling state
 
+report-line-unreadable = the files that could not be read or decoded: path, node, error and when
+
 report-master = master
 
 report-more = … and { $n } more
+
+report-no = no
 
 report-no-volume = no volume
 
@@ -4128,6 +4198,14 @@ report-this-node = this node
 report-unknown = unknown report `{ $name }`: the reports are { $known }
 
 report-unread = not read: { $command }: { $error }
+
+report-unreadable-count = { $n } files or folders could not be read or decoded
+
+report-unreadable-none = Every file the scans met could be read.
+
+report-unreadable-running = this scan
+
+report-yes = yes
 
 resolve-failed = { $node }: { $reason }
 

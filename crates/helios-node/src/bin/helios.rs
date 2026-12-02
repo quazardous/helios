@@ -69,7 +69,8 @@
 //! `report` checks a library from a shell, read-only
 //! (`helios_node::report`): `summary`, `scan`, `folders`, `duplicates`
 //! (`--local`, `--cross`: within this node, across nodes; both by
-//! default) and `offline`, read from
+//! default), `offline`, `backup` (against the backup strategy),
+//! `conflicts` and `unreadable`, read from
 //! the node holding the library (found as for `import`, the default
 //! library without `--vault`) through its read commands. Aligned tables
 //! in the user's language (`helios_node::words`), or JSON with `--json`;

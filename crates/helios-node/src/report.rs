@@ -29,6 +29,8 @@ pub const VOLUMES: &str = helios_node_core::library::STORAGE_VOLUMES;
 pub const NODES: &str = helios_node_core::nodes::LIST;
 pub const DUPLICATES: &str = helios_node_core::library_copies::DUPLICATES;
 pub const OFFLINE: &str = helios_node_core::library_copies::OFFLINE;
+pub const COVERAGE: &str = helios_node_core::backup_coverage::COVERAGE;
+pub const CONFLICTS: &str = helios_node_core::conflicts::LIST;
 
 pub use helios_node_core::library_copies::Scope;
 
@@ -54,7 +56,7 @@ pub fn params_of(command: &str, options: &Options) -> Value {
     match command {
         FACETS | FOLDERS => json!({ "query": {} }),
         DUPLICATES => json!({ "scope": options.scope.as_str(), "limit": options.limit }),
-        OFFLINE => json!({ "limit": options.limit }),
+        OFFLINE | COVERAGE => json!({ "limit": options.limit }),
         _ => json!({}),
     }
 }
@@ -124,6 +126,39 @@ pub const REPORTS: &[Spec] = &[
         },
         needs: &[OFFLINE, VOLUMES, NODES],
         build: offline,
+    },
+    Spec {
+        name: "backup",
+        line: || {
+            Message::new(
+                "report-line-backup",
+                "the backup strategy in force, the photos short of its copies by node and volume, the copies on each disk and when it was last seen, the cards safe to format",
+            )
+        },
+        needs: &[COVERAGE, NODES],
+        build: backup,
+    },
+    Spec {
+        name: "conflicts",
+        line: || {
+            Message::new(
+                "report-line-conflicts",
+                "the replication conflicts waiting: both values with their node and time, and the one kept by default",
+            )
+        },
+        needs: &[CONFLICTS],
+        build: conflicts,
+    },
+    Spec {
+        name: "unreadable",
+        line: || {
+            Message::new(
+                "report-line-unreadable",
+                "the files that could not be read or decoded: path, node, error and when",
+            )
+        },
+        needs: &[SCAN],
+        build: unreadable,
     },
 ];
 
@@ -1180,6 +1215,9 @@ fn offline(facts: &Facts, words: &Words, limit: usize) -> Built {
         text,
     }
 }
+
+mod safety;
+use safety::{backup, conflicts, unreadable};
 
 #[cfg(test)]
 mod tests;

@@ -1687,17 +1687,55 @@ report-anomaly-unbound = compté sous aucun volume et sous { $volumes }
 
 report-anomaly-unbound-scanning = pas encore lié à un volume ({ $volumes }) : une analyse est en cours
 
+report-backup-destination = * une destination de la stratégie
+
+report-backup-none = Aucune stratégie de sauvegarde n’est définie : chaque photo n’a que sa copie dans la photothèque, et un disque mort la perd.
+
+report-backup-none-hint = Astuce : définissez-en une dans l’application Réglages (Sauvegarde › Stratégie), ou avec la commande `storage.strategy.set`.
+
+report-backup-off-site = { $copies }, dont une hors site
+
+report-backup-or = ou
+
+report-backup-strategy = Stratégie { $name } : { $copies } copies vérifiées par photo en plus de celle de la photothèque
+
+report-backup-totals = { $photos } photos : { $below } sous leur minimum, { $minimum } à leur minimum, { $target } à leur objectif
+
+report-class-normal = normal
+
+report-class-protected = protégé
+
+report-class-temporary = temporaire
+
+report-class-unsafe = non sûr
+
 report-col-anomaly = Anomalie
+
+report-col-backups = Sauvegardes
+
+report-col-card = Carte
+
+report-col-class = Classe
+
+report-col-copies = Copies
 
 report-col-counter = Compteur
 
 report-col-culling = Tri
 
+report-col-default = Gardée par défaut
+
+report-col-error = Erreur
+
 report-col-example = Exemple
+
+report-col-field = Champ
 
 report-col-file-type = Type de fichier
 
 report-col-folder = Dossier
+
+report-col-group = Groupe
 
 report-col-kind = Type
 
@@ -1705,11 +1743,17 @@ report-col-known-node = Nœud connu
 
 report-col-last = Dernière
 
+report-col-last-seen = Vu pour la dernière fois
+
 report-col-master = Maître
 
 report-col-meaning = Sens
 
+report-col-minimum = Minimum
+
 report-col-node = Nœud
+
+report-col-other = Autre côté
 
 report-col-path = Chemin
 
@@ -1717,17 +1761,35 @@ report-col-photos = Photos
 
 report-col-reason = Raison
 
+report-col-rule = Règle
+
 report-col-running = En cours
+
+report-col-safe = Formatable sans risque
+
+report-col-short = Manquantes
 
 report-col-size = Taille
 
 report-col-state = État
 
+report-col-support = Support
+
+report-col-target = Objectif
+
+report-col-verified = Vérifiées
+
 report-col-volume = Volume
+
+report-col-when = Quand
 
 report-col-where = Où
 
 report-col-why = Raison
+
+report-conflicts-none = Aucun conflit en attente.
+
+report-conflicts-waiting = { $n } conflits en attente : chacun garde la dernière écriture, sauf si l’autre côté est choisi
 
 report-counter-candidates = nouveaux ou modifiés, à lire
 
@@ -1782,6 +1844,10 @@ report-duplicates-renamed = { $n } { $n ->
 
 report-folders-place = { $node } / { $volume } : { $photos } photos
 
+report-line-backup = la stratégie de sauvegarde en vigueur, les photos à qui il manque des copies par nœud et par volume, les copies sur chaque disque et quand il a été vu, les cartes formatables sans risque
+
+report-line-conflicts = les conflits de réplication en attente : les deux valeurs avec leur nœud et leur date, et celle gardée par défaut
+
 report-line-duplicates = les doublons exacts dans ce nœud (--local) et entre nœuds (--cross), les octets à récupérer, les paires renommées
 
 report-line-folders = l’arborescence des dossiers par nœud et volume avec leurs nombres, et ses anomalies
@@ -1792,9 +1858,13 @@ report-line-scan = l’état et les compteurs de l’analyse des dossiers, et le
 
 report-line-summary = photos par nœud, volume et type de fichier ; présentes ou hors ligne ; la dernière analyse ; l’état du tri
 
+report-line-unreadable = les fichiers qui n’ont pas pu être lus ou décodés : chemin, nœud, erreur et date
+
 report-master = maître
 
 report-more = … et { $n } de plus
+
+report-no = non
 
 report-no-volume = aucun volume
 
@@ -1847,6 +1917,14 @@ report-this-node = ce nœud
 report-unknown = rapport inconnu « { $name } » : les rapports sont { $known }
 
 report-unread = non lu : { $command } : { $error }
+
+report-unreadable-count = { $n } fichiers ou dossiers n’ont pas pu être lus ou décodés
+
+report-unreadable-none = Chaque fichier rencontré par les scans a pu être lu.
+
+report-unreadable-running = ce scan
+
+report-yes = oui
 
 resolve-failed = { $node } : { $reason }
 

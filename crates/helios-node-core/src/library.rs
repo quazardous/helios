@@ -19,7 +19,8 @@
 //! folders counted (`library.folders`) and their anomalies
 //! (`library.folders.anomalies`, [`crate::folder_anomalies`]), where
 //! the photos' copies are (`library.duplicates`, `library.offline`,
-//! [`crate::library_copies`]), the workshop sessions' records
+//! [`crate::library_copies`]), how well they are backed up
+//! (`library.backup.coverage`, [`crate::backup_coverage`]), the workshop sessions' records
 //! (`library.workshop.sessions.list`, `.set`), the albums and the quick
 //! collection read (`library.albums.list`) and changed
 //! (`library.albums.edit`, answering what changed for an undo history),
@@ -88,6 +89,7 @@ pub const IDS: &[&str] = &[
     crate::folder_anomalies::ANOMALIES,
     crate::library_copies::DUPLICATES,
     crate::library_copies::OFFLINE,
+    crate::backup_coverage::COVERAGE,
     "library.workshop.sessions.list",
     "library.workshop.sessions.set",
     "library.albums.list",
@@ -742,6 +744,17 @@ pub fn specs() -> Vec<CommandSpec> {
                 false,
             ),
         ]))
+        .read_only(),
+        library(
+            crate::backup_coverage::COVERAGE,
+            "Measure the photos' backups against the backup strategy: the photos short of their minimum, the copies on each support, the cards safe to format",
+        )
+        .params(object(&[(
+            "limit",
+            json!({ "type": "integer", "minimum": 1,
+                    "description": "at most this many groups of photos short, and examples each (1000 by default)" }),
+            false,
+        )]))
         .read_only(),
         library(
             "library.workshop.sessions.list",
@@ -1934,6 +1947,16 @@ pub fn run<S: Store>(
                 limit,
             ))
         }
+        crate::backup_coverage::COVERAGE => {
+            use crate::backup_coverage::{LIMIT, coverage};
+            let limit = params["limit"]
+                .as_u64()
+                .map_or(LIMIT, |n| usize::try_from(n).unwrap_or(LIMIT));
+            let strategy =
+                helios_storage::strategy::load(vault, &helios_storage::strategy::Scope::Library)?;
+            let volumes = helios_storage::registry::known(vault)?;
+            coverage(vault, &volumes, strategy.as_ref(), limit)
+        }
         "library.workshop.sessions.list" => vault.workshop_sessions().map(|sessions| {
             json!({
                 "sessions": sessions
@@ -2131,6 +2154,7 @@ mod tests {
             json!({ "disk": false, "limit": 50 }),
             json!({ "scope": "local", "limit": 50 }),
             json!({ "disk": false, "limit": 50 }),
+            json!({ "limit": 50 }),
             json!({}),
             json!({ "id": "w1", "record": null }),
             json!({}),

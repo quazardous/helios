@@ -533,6 +533,9 @@ with one line.
 | `folders` | the folder tree per node and volume with its photo counts, from the deepest folder holding every photo down, then its anomalies (`library.folders.anomalies`) | a folder counted under two volumes, gone from disk or empty while the library counts photos there; one counted under no volume and a volume, unless a scan runs |
 | `duplicates` | the exact duplicates (the same content hash) in groups: within this node (`--local`) and across nodes (`--cross`, e.g. a photo on the PC and on the NAS), both by default; each file with its node, volume, path and size, the copy the library reads (its master) marked; the totals: groups, extra copies, the bytes the local extra copies take; the renamed pairs (the same content under another name) (`library.duplicates`) | two copies or more on this node. Copies on other nodes are backups: reported, never a problem by themselves |
 | `offline` | the photos this node cannot read, grouped by why: a volume unplugged (named), a node offline (named, with when it was last seen), a file missing on disk, a photo only on another node (never a copy here); counts and the first examples of each (`library.offline`) | a file is missing on a volume at hand. Unplugged volumes and offline nodes only say where photos are |
+| `backup` | the backup strategy in force (its rules, each with its minimum and target copies per support class, and how many photos each takes and leaves short); the photos short of their minimum, grouped by node and volume, with counts and examples; each support (disk) with its node, class, copies held, backup copies, verified ones and when it was last seen, the strategy's destinations marked `*`; each card with its photos and whether it is safe to format (`library.backup.coverage`) | no strategy is set (with a hint to set one), or photos are short of their minimum |
+| `conflicts` | the replication conflicts waiting (`nodes.conflicts`): each with its group, its field (or document), the side kept by default (the latest write) and the other side, each with its value, the node that wrote it and when | any conflict waits |
+| `unreadable` | the files and folders that could not be read or decoded: path, node, error and when, from the folder scan's kept failures (the running scan's, then the last one's) | any exists |
 
 A folder counted under no volume and under a volume is "not yet bound
 to a volume" while a scan runs: a scan links each copy to its volume
@@ -552,6 +555,15 @@ hours while photos were arriving.
 A photo is its content, so exact duplicates are one photo's copies.
 The master is the copy every reader opens: the library folder's first,
 then a library volume's, any other, a card's, another node's last.
+Copies count for `backup` as the strategy's levels count them:
+verified copies on supports of a class that counts (not a card, not a
+temporary or unsafe support), one per physical drive, the library copy
+and other nodes' supports included. A card is safe to format once
+every photo on it meets its minimum; without a strategy, none is.
+The library keeps no record of decode failures besides the folder
+scan's, so `unreadable` lists the scan's failures (the first 100 each
+scan keeps), with the scan's end as their time.
+
 `offline` gives each photo one reason, the first that holds in the
 order above (a missing file first): a photo with a copy on an
 unplugged volume and another gone from disk is counted as missing.
@@ -560,7 +572,7 @@ present, so a file deleted since the last scan counts as missing.
 
 Tables are aligned, long paths shortened in their middle, numbers right;
 `--limit N` (50 by default) bounds each table's rows (and the groups
-the duplicates and offline reports read). The text is in the
+the duplicates, offline and backup reports read). The text is in the
 user's language: `HELIOS_LANG`, else `LC_ALL`, `LC_MESSAGES` or `LANG`
 (English and French). `--json` prints one document for scripts:
 `{"reports": {NAME: {…, "problem": bool}}, "problem": bool}`.
@@ -574,6 +586,7 @@ helios report summary,scan --vault library.db
 helios report folders --vault library.db --json | jq '.reports.folders.anomalies'
 helios report duplicates --local --vault library.db
 helios report offline --json | jq '.reports.offline.totals'
+helios report backup,conflicts,unreadable --vault library.db
 ```
 
 ## Running a headless node from a config file

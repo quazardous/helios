@@ -512,6 +512,24 @@ machine gone from its disk, looked at when `disk`), `volume_unplugged`
 `groups` (`reason`, `place`, `photos`, `examples`: `id`, `path`),
 `totals` (`photos` and one count per reason) and `disk_checked`.
 Both read-only.
+`library.backup.coverage` (`limit`, 1000 groups and examples each)
+measures the photos' backups against the library's backup strategy,
+counting copies as the strategy's levels do (verified copies on
+supports of a class that counts, one per physical drive, other nodes'
+supports included): `strategy` (null when none is set; else `name`,
+`copies`, `off_site_required`, `destinations`, `rules` with their
+`minimum` and `target` alternatives, and `counts` per rule: `photos`,
+`below_minimum`, `at_minimum`, `at_target`); `totals` (`photos`, and
+the three states, null without a strategy); `short`, the photos below
+their minimum grouped by where they live (`node`, null for this one,
+else the other node's vault id; `volume`; `photos`; `examples`: `id`,
+`path`, `rule`, `copies`), most photos first, and `more`; `supports`,
+each known volume that is not a card (`volume`, `name`, `node`,
+`class`, `roles`, `off_site`, `destination` of the strategy,
+`last_seen` in seconds, `copies` held, `backup_copies` under
+`Helios Backup/` or `Helios Archive/`, `verified`); `cards` (`volume`,
+`name`, `last_seen`, `photos`, `short`, `safe`: every photo on it meets
+its minimum; without a strategy no photo does). Read-only.
 `library.workshop.sessions.list` lists the workshop sessions' records
 (`sessions`: `id`, `record`), and `library.workshop.sessions.set` (`id`,
 `record`) keeps one, a null `record` dropping it.
