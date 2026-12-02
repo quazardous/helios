@@ -107,7 +107,8 @@ fn file_dates_are_in_the_time_zone() {
     );
 }
 
-/// French on: a step whose GPU version failed is told in a French toast,
+/// French on: a step whose GPU version failed is told in French, in the
+/// bell (a system warning, no toast),
 /// once per module, its failure translated too.
 #[test]
 fn a_gpu_fallback_is_told_in_french() {
@@ -147,8 +148,15 @@ fn a_gpu_fallback_is_told_in_french() {
         .collect();
     assert_eq!(told.len(), 1, "once per module");
     assert_eq!(told[0].text, french);
+    // The system's warning waits in the bell, in French, not as a toast.
     let toasts = app.service(&TOASTS).expect("egui-pop's toasts").shown();
-    assert!(toasts.iter().any(|t| t.toast.text == french), "{toasts:?}");
+    assert!(!toasts.iter().any(|t| t.toast.text == french), "{toasts:?}");
+    assert!(
+        app.notice_badge()
+            .unseen
+            .iter()
+            .any(|k| k.notice.headline == french)
+    );
 }
 
 /// French on: Helios's commands in the menu bar show their French titles,

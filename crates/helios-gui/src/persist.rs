@@ -1777,7 +1777,7 @@ impl<S: Store + 'static> Persist<S> {
             *held(&self.reads.stacking) = None;
             match read {
                 Ok(stacked) => show_stacked(shell, stacked),
-                Err(e) => shell.notify(Level::Error, e),
+                Err(e) => shell.notify_from(crate::notices::Source::Background, Level::Error, e),
             }
             if self.reads.stack_again.swap(false, Ordering::Relaxed) {
                 self.ask_stacks();

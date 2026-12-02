@@ -299,6 +299,7 @@ impl SessionEnded {
             &json!({ "id": history, "select": true }),
         ) {
             self.teller.notify(
+                crate::notices::Source::User,
                 crate::dialogs::Level::Warning,
                 Message::from(format!("{IMPORT_SESSION_COMMAND}: {e}")),
             );
