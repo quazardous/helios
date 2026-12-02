@@ -8,8 +8,14 @@ that has the wbox library:
 A new user's first steps, on a fresh profile (a HOME and XDG folders of
 its own, nothing answered beforehand) and fixtures only:
 
-1. `first-run`: helios-gui starts with no argument; the init wizard is
-   finished with its defaults.
+0. `library`: helios-gui starts with no argument and finds no library,
+   so "Where is your library?" opens first; a new library is created in
+   the folder it suggests (inside the fresh profile), then Continue.
+   Helios remembers the root and starts again on it: the first process
+   must exit with status 0, the pointer must name the folder, and the
+   journey follows the process started in its place (see `follow`).
+1. `first-run`: on that new process, the init wizard is finished with
+   its defaults.
 2. `import`: a fixture card (two RAW+JPEG pairs, a raw alone and a JPEG
    alone: CC0 raws of the raw corpus, `--corpus`, and the plugin tests'
    JPEG fixtures) is imported through the import window; the Library
@@ -62,6 +68,7 @@ budget (`over_budget`). A budget only reports: it fails no step.
 from __future__ import annotations
 
 import argparse
+import ctypes
 import importlib.util
 import json
 import os
@@ -247,6 +254,63 @@ def profile(work: Path) -> dict[str, str]:
     }
 
 
+# prctl(PR_SET_CHILD_SUBREAPER): Helios's restart (a new library chosen)
+# spawns the next helios-gui and exits; as a subreaper the journey gets it
+# as its own child, so it can wait for it and read its exit status.
+PR_SET_CHILD_SUBREAPER = 36
+
+
+def become_subreaper() -> None:
+    libc = ctypes.CDLL(None, use_errno=True)
+    if libc.prctl(PR_SET_CHILD_SUBREAPER, 1, 0, 0, 0) != 0:
+        raise OSError(ctypes.get_errno(), "prctl(PR_SET_CHILD_SUBREAPER)")
+
+
+class Adopted:
+    """A helios-gui the journey did not start (Helios started it again)
+    but reaps as a subreaper: what `subprocess.Popen` offers the journey
+    and wbox (`pid`, `poll`, `wait`, `returncode`)."""
+
+    def __init__(self, pid: int):
+        self.pid = pid
+        self.returncode: int | None = None
+
+    def poll(self) -> int | None:
+        if self.returncode is None:
+            try:
+                done, status = os.waitpid(self.pid, os.WNOHANG)
+            except ChildProcessError:
+                return self.returncode
+            if done == self.pid:
+                self.returncode = os.waitstatus_to_exitcode(status)
+        return self.returncode
+
+    def wait(self, timeout: float | None = None) -> int:
+        end = None if timeout is None else time.monotonic() + timeout
+        while self.poll() is None:
+            if end is not None and time.monotonic() > end:
+                raise subprocess.TimeoutExpired(f"pid {self.pid}", timeout)
+            time.sleep(0.1)
+        return self.returncode
+
+
+def children_named(name: str) -> list[int]:
+    """This process's children called `name` (as /proc's comm cuts it)."""
+    me, found = os.getpid(), []
+    for entry in Path("/proc").iterdir():
+        if not entry.name.isdigit():
+            continue
+        try:
+            stat = (entry / "stat").read_text()
+        except OSError:
+            continue
+        comm = stat[stat.index("(") + 1 : stat.rindex(")")]
+        ppid = int(stat[stat.rindex(")") + 2 :].split()[1])
+        if ppid == me and comm == name[:15]:
+            found.append(int(entry.name))
+    return found
+
+
 def bad_lines(files: list[Path], seen: dict[Path, int]) -> list[str]:
     """Error-level and panic lines written to `files` since `seen`."""
     found = []
@@ -330,6 +394,42 @@ class Journey:
             "HELIOS_JOURNEY_STDERR": str(self.stderr / f"stderr-{self.launches}.txt"),
         }
         return self.comp.launch(cmd, env)
+
+    def follow(self, entry: dict) -> None:
+        """After `library`: the first helios-gui exits by itself with
+        status 0, the pointer names the new library's folder, which
+        exists, and the helios-gui started in its place becomes the one
+        the next steps drive."""
+        proc = self.comp.state.app_proc
+        try:
+            code = proc.wait(timeout=60)
+        except subprocess.TimeoutExpired:
+            entry["why"] = "helios-gui did not restart within 60 s of Continue"
+            return
+        entry["exit"] = code
+        if code != 0:
+            entry["why"] = f"helios-gui exited with status {code} on Continue"
+            return
+        config = Path(self.env["XDG_CONFIG_HOME"])
+        pointers = sorted(config.rglob("library-root"))
+        root = Path(self.env["XDG_PICTURES_DIR"]) / "Helios Library"
+        entry["pointer"] = [p.read_text().strip() for p in pointers]
+        if entry["pointer"] != [str(root)]:
+            entry["why"] = f"one pointer to {root} expected, found {entry['pointer']}"
+            return
+        if not root.is_dir():
+            entry["why"] = f"the new library's folder {root} was not made"
+            return
+        name = Path(self.args.gui).name
+        end = time.monotonic() + 10
+        while not (pids := children_named(name)) and time.monotonic() < end:
+            time.sleep(0.2)
+        if len(pids) != 1:
+            entry["why"] = f"one helios-gui started again expected, found {pids}"
+            return
+        self.comp.state.app_proc = Adopted(pids[0])
+        self.comp.state.app_pid = pids[0]
+        entry["restarted"] = pids[0]
 
     def stop(self) -> None:
         if self.comp is not None:
@@ -761,6 +861,7 @@ class Journey:
     def run(self) -> bool:
         plan = [
             ("launch", None),
+            ("library", "0-library.ron"),
             ("first-run", "1-first-run.ron"),
             ("import", "2-import.ron"),
             ("imports-list", "3-imports-list.ron"),
@@ -812,6 +913,12 @@ class Journey:
                 )
                 if "why" not in entry:
                     entry = {**entry, **self.scenario(step, file, extra)}
+                if step == "library" and entry.get("rc") == 0:
+                    # Continue ends this helios-gui: its restart is read
+                    # by `follow`, not taken for a crash.
+                    entry.pop("why", None)
+                    entry.pop("exit", None)
+                    self.follow(entry)
                 if "why" not in entry and step == "health-close":
                     # Past the paint guard's delay (2 s).
                     time.sleep(3)
@@ -855,6 +962,7 @@ def main() -> int:
     args = parser.parse_args()
     args.out.mkdir(parents=True, exist_ok=True)
     os.environ.setdefault("XDG_RUNTIME_DIR", "/tmp/xdg")
+    become_subreaper()
     started = time.monotonic()
     journey = Journey(args)
     try:

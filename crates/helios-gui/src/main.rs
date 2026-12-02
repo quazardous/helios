@@ -309,6 +309,14 @@ fn seconds() -> u64 {
 /// never restarts.
 static RESTART: AtomicBool = AtomicBool::new(false);
 
+/// Set on the Helios a restart starts ([`RESTART`]): the one quitting
+/// still holds the single-instance socket for a moment, and a launch that
+/// found it would hand over to it and exit, leaving no Helios at all.
+const RESTARTED: &str = "HELIOS_RESTARTED";
+
+/// How long a restarted Helios waits for the one before it to quit.
+const RESTART_WAIT: std::time::Duration = std::time::Duration::from_secs(30);
+
 /// A reset the person confirmed (Settings > Danger zone): run once the
 /// window has closed and the library is released, before Helios starts
 /// again on its first-run setup (`helios_gui::reset`). Dropped when the
@@ -2108,15 +2116,31 @@ fn main() -> Result<(), String> {
     let instance = if args.iter().any(|a| a == platform::NEW_INSTANCE) {
         Instance::detached(Launch::current())
     } else {
-        match instance::single(platform::APP_ID) {
-            Ok(Single::Handed) => {
-                eprintln!("helios-gui: handed over to the running Helios");
-                return Ok(());
-            }
-            Ok(Single::First(first)) => first,
-            Err(e) => {
-                eprintln!("helios-gui: no single instance ({e}), running on its own");
-                Instance::detached(Launch::current())
+        // Started by a restart: the Helios quitting may still hold the
+        // instance socket, so wait for it to go rather than hand over to it.
+        let restarted = std::env::var_os(RESTARTED).is_some();
+        let deadline = std::time::Instant::now() + RESTART_WAIT;
+        loop {
+            match instance::single(platform::APP_ID) {
+                Ok(Single::Handed) if restarted && std::time::Instant::now() < deadline => {
+                    std::thread::sleep(std::time::Duration::from_millis(200));
+                }
+                Ok(Single::Handed) if restarted => {
+                    eprintln!(
+                        "helios-gui: the Helios before the restart still runs after {} s, running on its own",
+                        RESTART_WAIT.as_secs()
+                    );
+                    break Instance::detached(Launch::current());
+                }
+                Ok(Single::Handed) => {
+                    eprintln!("helios-gui: handed over to the running Helios");
+                    return Ok(());
+                }
+                Ok(Single::First(first)) => break first,
+                Err(e) => {
+                    eprintln!("helios-gui: no single instance ({e}), running on its own");
+                    break Instance::detached(Launch::current());
+                }
             }
         }
     };
@@ -2348,13 +2372,18 @@ fn main() -> Result<(), String> {
                     warn(&format!("reset: the accounts: {e}"));
                 }
             }
-            // A catalogue restore was asked: the next Helios applies it as
-            // it opens the library.
+            // A restart was asked (a catalogue restore, a reset, a library
+            // chosen): the next Helios, told so, waits for this one to let
+            // go of the instance socket.
             if RESTART.load(Ordering::Relaxed) {
-                let started = std::env::current_exe()
-                    .and_then(|exe| std::process::Command::new(exe).args(&args).spawn());
+                let started = std::env::current_exe().and_then(|exe| {
+                    std::process::Command::new(exe)
+                        .args(&args)
+                        .env(RESTARTED, "1")
+                        .spawn()
+                });
                 if let Err(e) = started {
-                    warn(&format!("restart after the catalogue restore: {e}"));
+                    warn(&format!("restart: {e}"));
                 }
             }
         })
