@@ -411,20 +411,15 @@ impl TableRows<String> for Rows<'_> {
             let side = ui.max_rect().height() - 4.0;
             let mut thumb = egui_pop::core::thumbnail::Thumbnail::new((self.thumb_name)(&e.name))
                 .size(egui::vec2(side * 1.5, side))
-                .selected(selected);
+                .selected(selected)
+                // A picture only: the click, the drag and the double
+                // click stay the row's.
+                .passive();
             thumb = match self.thumbs.thumb(&e.id, THUMB_ASKED) {
                 Thumb::Ready { texture, size } => thumb.image(texture, size),
                 _ => thumb,
             };
-            // upstream: egui-pop's thumbnail senses clicks and would take
-            // the row's; drawn in a disabled scope (at full opacity) it
-            // shows and leaves the click, the drag and the double click
-            // to the row.
-            ui.scope(|ui| {
-                ui.visuals_mut().disabled_alpha = 1.0;
-                ui.disable();
-                ui.add(thumb);
-            });
+            ui.add(thumb);
             return;
         }
         let text = self.text(row, &c.id);

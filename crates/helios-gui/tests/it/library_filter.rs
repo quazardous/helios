@@ -4173,6 +4173,50 @@ fn the_search_suggests_keys_and_shows_its_rules_as_chips() {
     let _ = std::fs::remove_dir_all(&root);
 }
 
+/// A tag holding a space, typed quoted in the search field
+/// (`tag:"New York"`), is one tag: the grid shows its photo only, not
+/// the one tagged `York`; the filter in force is written back with its
+/// quotes (`Filter::to_text`, as the recent filters keep it) and reads
+/// back as the same filter (`Filter::parse`).
+#[test]
+fn a_quoted_tag_typed_in_the_search_is_one_tag_and_reads_back_whole() {
+    let root = temp("quoted-tag");
+    let path = vault_file(&root);
+    {
+        let mut store = SqliteStore::open(&path).unwrap();
+        store
+            .set_field(&id(1), "tags", Some(&json!(["New York"])))
+            .unwrap();
+        store
+            .set_field(&id(2), "tags", Some(&json!(["York"])))
+            .unwrap();
+    }
+    let (mut h, mut persist) = window(&root, &path);
+    h.get_by_label("Search images").click();
+    h.run();
+    h.input_mut()
+        .events
+        .push(egui::Event::Text("tag:\"New York\" ".into()));
+    h.run();
+    h.run();
+    settle(&mut h, &mut persist, 2.0);
+    assert_eq!(grid(&h), ["a.jpg"]);
+
+    let in_force = answer(&mut h, "library.filter.recent", json!({}))["in_force"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    assert_eq!(in_force, "tag:\"New York\"");
+    let in_the_field = h.state().library().filter().clone();
+    assert_eq!(Filter::parse(&in_force).to_text(), in_the_field.to_text());
+
+    // Applied again from its text, the same photo.
+    filter(&mut h, &mut persist, &in_force);
+    assert_eq!(grid(&h), ["a.jpg"]);
+    drop((h, persist));
+    let _ = std::fs::remove_dir_all(&root);
+}
+
 /// The search's Advanced rows (`docs/design/library-search.md`, G5): open,
 /// a chip's rule shows as a row; a row's value changed rewrites the
 /// search's text, its chip and the results; a row added is a rule more;

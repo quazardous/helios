@@ -660,9 +660,9 @@ impl Library {
 }
 
 /// A node's item, open at first: this computer (its glyph and name), or
-/// another node by its name with the node glyph, struck while it is not
-/// reached (its tip says since when), its volumes and folders below,
-/// dimmed then. Never its id.
+/// another node by its name with the node glyph, a struck cloud on it
+/// while it is not reached (its tip says since when), its volumes and
+/// folders below, dimmed then. Never its id.
 fn node_item(ctx: &egui::Context, node: &NodeTree, rows: &mut HashMap<String, Row>) -> PlaceItem {
     let word = |m: Message| crate::i18n::text(ctx, m);
     let (name, icon, tip) = if node.node.is_none() {
@@ -692,12 +692,7 @@ fn node_item(ctx: &egui::Context, node: &NodeTree, rows: &mut HashMap<String, Ro
             (false, None) => Message::new("gui-remote-offline", "On { $node }, offline")
                 .with("node", name.clone()),
         };
-        let icon = if node.online {
-            crate::host::NODE_JOB_ICON
-        } else {
-            super::Absence::NodeOffline.icon()
-        };
-        (name, icon, word(tip))
+        (name, crate::host::NODE_JOB_ICON, word(tip))
     };
     let id = format!("node:{}", node.node.as_deref().unwrap_or_default());
     rows.insert(id.clone(), Row::Node);
@@ -706,6 +701,13 @@ fn node_item(ctx: &egui::Context, node: &NodeTree, rows: &mut HashMap<String, Ro
         .detail(tip)
         .open_at_first(true)
         .dimmed(!node.online);
+    // Its state on its glyph: what it is stays drawn, how it is on top.
+    if node.node.is_some() && !node.online {
+        item = item.badge_icon(
+            super::Absence::NodeOffline.icon(),
+            word(Message::new("gui-library-node-offline-badge", "Offline")),
+        );
+    }
     for volume in &node.volumes {
         // Another node's folders on no volume there: right under it.
         if node.node.is_some() && volume.id.is_none() {
