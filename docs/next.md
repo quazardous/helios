@@ -47,6 +47,11 @@ A pull request is merged only when its tests passed on the box and its
      without `branch=` (add it when you run them).
    - `filter=` names one test, or several joined with `+`
      (`filter=a+b`); a comma or a space between names is refused.
+   - A `test=` target that builds only with a feature (a `[[test]]` with
+     `required-features`, such as helios-node's `stability`) is refused
+     unless the job turns the feature on: `test-crate` takes no
+     `features=`, so run such a target in its own job (`stability`); a job
+     that takes `features=` (`egui-pop-test`) lists them, `features=a+b`.
    - Never `test`, `test-affected` or `--affected`: the whole suite is
      `next`'s CI.
    - The suites that draw what you touched are part of it, not only the
@@ -147,7 +152,11 @@ brief ([tester.md](tester.md)), takes them into `next` in order (first
 in, first out):
 
 1. Picks a batch of one to three that do not touch the same files.
-2. Runs `cargo xtask gate <n>…`. First a pull request whose `pr-lint`
+2. Runs `cargo xtask gate <n>…`. The gate merges in a worktree of its
+   own, `target/gate`; one a killed gate left stale (its folder gone
+   while git still lists it, or a folder that is no worktree) is removed
+   and pruned at start, so no `git worktree prune` is needed by hand.
+   First a pull request whose `pr-lint`
    jobs are not all green on GitHub (one failed or still runs) is left out,
    its jobs named (`catalogue`, `linters`). Then each pull request's own `check`
    (clippy, every lint at once) runs on its own branch, side by side; one

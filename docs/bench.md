@@ -762,7 +762,11 @@ Every agent follows them.
   one). Cargo names a workspace crate's artifacts after its path inside the
   workspace, so worktrees of one repository sharing a folder overwrite each
   other's builds, and cargo then reads another branch's build as fresh:
-  false "not found" errors until a source file is touched. `bench-remote`
+  false "not found" errors until a source file is touched. Every `cargo
+  xtask` command works on the checkout of the current directory, not the
+  one its binary was built in, and warns when they differ: a shared folder
+  once made a gate merge and land in another worktree's `target/gate`,
+  deleted under it mid-run. `bench-remote`
   warns when a linked worktree builds outside itself; its job results go
   to the worktree's own `target/bench-remote/` either way.
 - Local work is check-only (see "The work cycle"), so a worktree's

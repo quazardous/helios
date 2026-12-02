@@ -33,7 +33,14 @@
 //!   default) to `--head` (`HEAD` by default) and fails on a guard the jobs
 //!   do not run, printing the line to add. A wider job (the whole crate,
 //!   the whole target, a shorter filter) counts.
+//! - A `test=` naming a test target that builds only with a feature (a
+//!   `[[test]]` with `required-features`, as `cargo metadata` lists it) is
+//!   refused unless the job turns that feature on: cargo would skip or
+//!   refuse the target, so the job would prove nothing. A job whose
+//!   Benchfile command reads `${features…}` (`egui-pop-test`) takes
+//!   `features=a+b`; one that does not (`test-crate`) cannot run it.
 
+use std::collections::BTreeMap;
 use std::io::Read as _;
 use std::path::Path;
 use std::process::ExitCode;
@@ -211,6 +218,132 @@ pub fn guard_problems(manifest: &Manifest, diff: &str) -> Vec<String> {
         .collect()
 }
 
+/// The features each test target needs to build, by crate then target:
+/// the `[[test]]` entries with `required-features`.
+pub type RequiredFeatures = BTreeMap<String, BTreeMap<String, Vec<String>>>;
+
+/// [`RequiredFeatures`] from `cargo metadata --no-deps --format-version 1`.
+pub fn required_features_from_metadata(json: &str) -> Result<RequiredFeatures, String> {
+    let v: serde_json::Value =
+        serde_json::from_str(json).map_err(|e| format!("cargo metadata: {e}"))?;
+    let mut out = RequiredFeatures::new();
+    for p in v["packages"]
+        .as_array()
+        .ok_or("cargo metadata: no packages")?
+    {
+        let Some(name) = p["name"].as_str() else {
+            continue;
+        };
+        for t in p["targets"].as_array().into_iter().flatten() {
+            let is_test = t["kind"]
+                .as_array()
+                .is_some_and(|k| k.iter().any(|k| k == "test"));
+            let features: Vec<String> = t["required-features"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(|f| f.as_str().map(str::to_string))
+                .collect();
+            if let (true, false, Some(target)) = (is_test, features.is_empty(), t["name"].as_str())
+            {
+                out.entry(name.to_string())
+                    .or_default()
+                    .insert(target.to_string(), features);
+            }
+        }
+    }
+    Ok(out)
+}
+
+/// [`RequiredFeatures`] of the workspace at `root`.
+pub fn required_features(root: &Path) -> Result<RequiredFeatures, String> {
+    let cargo = std::env::var_os("CARGO").unwrap_or_else(|| "cargo".into());
+    let out = std::process::Command::new(cargo)
+        .args(["metadata", "--no-deps", "--format-version", "1"])
+        .current_dir(root)
+        .output()
+        .map_err(|e| format!("cannot run cargo metadata: {e}"))?;
+    if !out.status.success() {
+        return Err(format!(
+            "cargo metadata: {}",
+            String::from_utf8_lossy(&out.stderr).trim()
+        ));
+    }
+    required_features_from_metadata(&String::from_utf8_lossy(&out.stdout))
+}
+
+/// Whether `job`'s Benchfile command reads a `features` parameter.
+fn takes_features(benchfile: &str, job: &str) -> bool {
+    let head = format!("[jobs.{job}]");
+    benchfile.find(&head).is_some_and(|start| {
+        let rest = &benchfile[start + head.len()..];
+        rest[..rest.find("\n[").unwrap_or(rest.len())].contains("${features")
+    })
+}
+
+/// The problems of a valid manifest's jobs against the test targets that
+/// need a feature: one per `test=` target whose features the job does not
+/// turn on, naming them and saying how to turn them on, if the job can.
+pub fn feature_problems(
+    manifest: &Manifest,
+    required: &RequiredFeatures,
+    benchfile: &str,
+) -> Vec<String> {
+    let Manifest::Jobs { jobs, .. } = manifest else {
+        return Vec::new();
+    };
+    let mut problems = Vec::new();
+    for job in jobs {
+        let param = |key: &str| {
+            job.params
+                .iter()
+                .find(|(k, _)| k == key)
+                .map(|(_, v)| v.as_str())
+        };
+        let (Some(krate), Some(tests)) = (param("crate"), param("test")) else {
+            continue;
+        };
+        let Some(targets) = required.get(krate) else {
+            continue;
+        };
+        let given: Vec<&str> = param("features").unwrap_or("").split(['+', ',']).collect();
+        let line = std::iter::once(job.name.clone())
+            .chain(job.params.iter().map(|(k, v)| format!("{k}={v}")))
+            .collect::<Vec<_>>()
+            .join(" ");
+        for test in tests.split('+') {
+            let Some(needs) = targets.get(test) else {
+                continue;
+            };
+            let missing: Vec<&str> = needs
+                .iter()
+                .map(String::as_str)
+                .filter(|f| !given.contains(f))
+                .collect();
+            if missing.is_empty() {
+                continue;
+            }
+            let named = missing
+                .iter()
+                .map(|f| format!("`{f}`"))
+                .collect::<Vec<_>>()
+                .join(", ");
+            problems.push(if takes_features(benchfile, &job.name) {
+                format!(
+                    "`{line}`: the test target `{test}` of {krate} builds only with the feature {named}: add `features={}`",
+                    needs.join("+")
+                )
+            } else {
+                format!(
+                    "`{line}`: the test target `{test}` of {krate} builds only with the feature {named}, and `{}` takes no `features=`: run it in a job that turns the feature on, or drop it",
+                    job.name
+                )
+            });
+        }
+    }
+    problems
+}
+
 /// The longest `about` the box takes for a job: one line of at most 120
 /// characters (the box's `docs benchfile`). Over it, the box refuses the
 /// whole Benchfile, but only when one is uploaded: a gate or a train whose
@@ -323,13 +456,17 @@ pub fn run(root: &Path, args: &[&str]) -> Option<ExitCode> {
             return Some(ExitCode::from(1));
         }
     };
-    let guards = match diff(root, base, head) {
+    let mut guards = match diff(root, base, head) {
         Ok(d) => guard_problems(&manifest, &d),
         Err(e) => {
             eprintln!("registry guards not checked: no diff {base}...{head}: {e}");
             Vec::new()
         }
     };
+    match required_features(root) {
+        Ok(required) => guards.extend(feature_problems(&manifest, &required, &benchfile)),
+        Err(e) => eprintln!("test target features not checked: {e}"),
+    }
     if !guards.is_empty() {
         for p in guards {
             eprintln!("{p}");
@@ -451,6 +588,49 @@ mod tests {
             panic!()
         };
         assert_eq!(jobs.len(), 1);
+    }
+
+    #[test]
+    fn a_test_target_that_needs_a_feature_is_refused_unless_the_job_turns_it_on() {
+        let metadata = r#"{"packages":[{"name":"helios-node","targets":[
+            {"name":"helios_node","kind":["lib"],"required-features":[]},
+            {"name":"jobs","kind":["test"]},
+            {"name":"stability","kind":["test"],"required-features":["stability"]}]}]}"#;
+        let required = required_features_from_metadata(metadata).unwrap();
+        assert_eq!(required["helios-node"].len(), 1);
+        let bf = format!(
+            "{BF}[jobs.featured]\ncommand = \"\"\"cargo test -p ${{crate}} --features ${{features:-}} ${{test:+--test $test}}\"\"\"\n"
+        );
+        let check = |line: &str| {
+            let m = parse(&format!("Tests:\n- {line}\nCoverage: y\n"), &bf).unwrap();
+            feature_problems(&m, &required, &bf)
+        };
+        let p = check("test-crate crate=helios-node test=lib+stability");
+        assert_eq!(p.len(), 1, "{p:?}");
+        assert!(
+            p[0].contains("`stability` of helios-node builds only with the feature `stability`"),
+            "{}",
+            p[0]
+        );
+        assert!(
+            p[0].contains("`test-crate` takes no `features=`"),
+            "{}",
+            p[0]
+        );
+        let p = check("featured crate=helios-node test=stability");
+        assert!(p[0].ends_with("add `features=stability`"), "{}", p[0]);
+        assert!(
+            check("featured crate=helios-node test=stability features=svg+stability").is_empty()
+        );
+        assert!(check("test-crate crate=helios-node test=lib+jobs").is_empty());
+        assert!(check("test-crate crate=helios-node").is_empty());
+        assert!(check("test-crate crate=other test=stability").is_empty());
+    }
+
+    #[test]
+    fn the_workspace_test_targets_needing_a_feature_are_read() {
+        let required = required_features(Path::new(env!("CARGO_MANIFEST_DIR"))).unwrap();
+        assert_eq!(required["helios-node"]["stability"], ["stability"]);
     }
 
     #[test]

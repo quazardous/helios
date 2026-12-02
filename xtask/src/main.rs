@@ -327,11 +327,47 @@ fn hygiene(text: &str) -> Vec<String> {
     problems
 }
 
+/// The workspace xtask works on: the checkout of the current directory
+/// (see [`pick_root`]).
 fn root() -> PathBuf {
+    let cwd = std::env::current_dir().unwrap_or_default();
+    pick_root(&built_root(), &cwd).0
+}
+
+/// The workspace this xtask binary was compiled in.
+fn built_root() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR"))
         .parent()
         .expect("xtask lives in the workspace")
         .to_path_buf()
+}
+
+/// The workspace to work on from `cwd`, and a warning when it is not
+/// `built`, the one the binary was compiled in. With a `CARGO_TARGET_DIR`
+/// shared by worktrees, `cargo xtask` can run a binary another worktree
+/// built: its compile-time root would make it gate, merge and land in that
+/// other worktree (whose owner may delete its `target/` mid-run). So the
+/// nearest folder above `cwd` holding `xtask/Cargo.toml` wins; outside any
+/// workspace, `built` stays.
+fn pick_root(built: &Path, cwd: &Path) -> (PathBuf, Option<String>) {
+    let Some(here) = cwd
+        .ancestors()
+        .find(|d| d.join("xtask/Cargo.toml").is_file() && d.join("Cargo.toml").is_file())
+    else {
+        return (built.to_path_buf(), None);
+    };
+    let same = |a: &Path, b: &Path| match (std::fs::canonicalize(a), std::fs::canonicalize(b)) {
+        (Ok(a), Ok(b)) => a == b,
+        _ => a == b,
+    };
+    let warning = (!same(built, here)).then(|| {
+        format!(
+            "xtask: built in {}, working on this checkout {} (a shared CARGO_TARGET_DIR runs another worktree's build; `env -u CARGO_TARGET_DIR` avoids it)",
+            built.display(),
+            here.display()
+        )
+    });
+    (here.to_path_buf(), warning)
 }
 
 fn read_fragments(dir: &Path) -> Result<Vec<Fragment>, Vec<String>> {
@@ -790,7 +826,11 @@ const USAGE: &str = "usage: cargo xtask changelog | release [--date YYYY-MM-DD] 
 
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
-    let root = root();
+    let cwd = std::env::current_dir().unwrap_or_default();
+    let (root, warning) = pick_root(&built_root(), &cwd);
+    if let Some(w) = warning {
+        eprintln!("{w}");
+    }
     let words: Vec<&str> = args.iter().map(String::as_str).collect();
     match words.as_slice() {
         ["changelog"] => match plan(&root, &today(), Gate::Always) {
@@ -973,6 +1013,25 @@ fn main() -> ExitCode {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn the_root_is_the_checkout_of_the_current_directory_not_the_build_one() {
+        let top = std::env::temp_dir().join(format!("xtask-root-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&top);
+        for ws in ["built", "here"] {
+            std::fs::create_dir_all(top.join(ws).join("xtask/src")).unwrap();
+            std::fs::write(top.join(ws).join("Cargo.toml"), "").unwrap();
+            std::fs::write(top.join(ws).join("xtask/Cargo.toml"), "").unwrap();
+        }
+        let (built, here) = (top.join("built"), top.join("here"));
+        let (root, warning) = super::pick_root(&built, &here.join("xtask/src"));
+        assert_eq!(root, here);
+        assert!(warning.is_some_and(|w| w.contains("CARGO_TARGET_DIR")));
+        assert_eq!(super::pick_root(&here, &here), (here.clone(), None));
+        // outside any workspace the build's root stays
+        assert_eq!(super::pick_root(&built, &top), (built.clone(), None));
+        let _ = std::fs::remove_dir_all(&top);
+    }
+
     use super::*;
 
     #[test]
