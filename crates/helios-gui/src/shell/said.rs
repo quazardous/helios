@@ -3,17 +3,16 @@
 //!
 //! A local listener (`listen_local`, run on the interface's thread inside
 //! the emit) holds `Rc` handles, not `&mut Shell`. A [`Teller`] gives it
-//! the shell's words (its language), its toasts, and the record of what
+//! the shell's words (its language), its notices, and the record of what
 //! was said: the notes and notices it leaves in [`Said`], which the shell
 //! takes into its own ([`super::Shell::absorb_said`]) once the emit
-//! returns. What the person sees (the toast) is shown by the listener
-//! itself.
+//! returns. What the person sees (the notice, raised on the bus) is
+//! reported by the listener itself.
 
 use std::cell::RefCell;
 use std::rc::Rc;
 
 use egui_pop::api::app::AppHandle;
-use egui_pop::api::toasts::{TOASTS, Toast};
 use helios_core::Message;
 
 use crate::dialogs::{Level, Notice};
@@ -27,7 +26,7 @@ pub(super) struct Said {
     pub(super) notices: Vec<Notice>,
 }
 
-/// The shell's words, toasts and record, for a local listener.
+/// The shell's words, notices and record, for a local listener.
 #[derive(Clone)]
 pub(super) struct Teller {
     pub(super) i18n: egui_pop::i18n::I18n,
@@ -41,16 +40,26 @@ impl Teller {
         helios_i18n::message(&self.i18n, &m.into())
     }
 
-    /// Shows `toast` where the shell's toasts go.
-    pub(super) fn toast(&self, toast: Toast) {
-        if let Some(toasts) = self.app.service(&TOASTS) {
-            toasts.notify(toast);
-        }
-    }
-
-    /// `text` kept in the shell's notes.
-    pub(super) fn note(&self, text: String) {
-        self.said.borrow_mut().notes.push(text);
+    /// Reports `notice` (said as `text`, its catalogue key `key`) and
+    /// keeps it, with the command it offers (`action`: label, command).
+    /// The routing table picks where it shows.
+    pub(super) fn report(
+        &self,
+        level: Level,
+        (text, key): (String, String),
+        notice: egui_pop::model::notice::Notice,
+        action: Option<(String, String)>,
+    ) {
+        self.app.report(notice);
+        self.notice(Notice {
+            level,
+            text,
+            key,
+            action,
+            at: 0.0,
+            report: None,
+            failure: None,
+        });
     }
 
     /// `notice` kept (and its text in the notes).
@@ -63,7 +72,7 @@ impl Teller {
     /// As [`super::Shell::notify_from`], unlogged: a notice of `level`
     /// from `source`, raised once (`AppHandle::report`) and shown where
     /// the routing table puts it; a failure offers its details and its
-    /// bug report (the last failure's).
+    /// bug report (this failure's).
     pub(super) fn notify_unlogged(
         &self,
         source: crate::notices::Source,
@@ -73,6 +82,7 @@ impl Teller {
         let report = (level == Level::Error)
             .then(|| crate::report::Context::default().cause(message.english.clone()));
         let text = self.text(message.clone());
+        let failure = report.as_ref().map(|_| crate::notices::next_failure());
         let label = report
             .as_ref()
             .map(|_| self.text(Message::new("gui-notice-report", "Bug report")));
@@ -83,8 +93,12 @@ impl Teller {
         if let Some(r) = &report {
             raised = raised.details(crate::notices::details(r));
         }
-        if let Some(l) = &label {
-            raised = raised.action(super::NOTICE_DETAILS, l.clone());
+        if let (Some(l), Some(f)) = (&label, failure) {
+            raised = raised.action_with(
+                super::NOTICE_DETAILS,
+                l.clone(),
+                crate::notices::failure_args(f),
+            );
         }
         self.app.report(raised);
         self.notice(Notice {
@@ -94,6 +108,7 @@ impl Teller {
             action: label.map(|label| (label, super::NOTICE_DETAILS.to_string())),
             at: 0.0,
             report,
+            failure,
         });
     }
 

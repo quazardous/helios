@@ -166,6 +166,15 @@ pub const IMPORT_COMMAND: &str = "library.import";
 /// Opens a failure's details as an error dialog, from its toast.
 pub const NOTICE_DETAILS: &str = "notice.details";
 
+/// Which notice `notice.details` opens.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum NoticeOf {
+    /// By its index in the shell's notices.
+    Index(usize),
+    /// By its failure's id ([`crate::notices::next_failure`]).
+    Failure(u64),
+}
+
 /// The `when` of a command of the main window (the library's selection,
 /// the image shown): greyed in another window's menus, which say where
 /// it runs (docs/design/windows.md, section 7).
@@ -414,7 +423,7 @@ enum Action {
     /// The question about an edit not saved answered: retry or discard.
     QuitUnsaved(String),
     /// A notice's details as an error dialog (`notice.details`).
-    NoticeDetails(Option<usize>),
+    NoticeDetails(Option<NoticeOf>),
     /// Bring the main window forward, or back.
     MainWindow,
     Detach(String),
@@ -755,6 +764,15 @@ impl ShellBuilder {
     #[must_use]
     pub fn bus(mut self, bus: Arc<dyn egui_pop::api::bus::bus_contract::Bus>) -> Self {
         self.app = self.app.bus(bus);
+        self
+    }
+
+    /// An egui-pop plugin of the caller's beside Helios's: commands whose
+    /// handlers see their `Call` (a failure told in full with
+    /// `Call::fail`), as a test or a tool brings them.
+    #[must_use]
+    pub fn plugin(mut self, plugin: impl egui_pop::api::Plugin) -> Self {
+        self.app = self.app.plugin(plugin);
         self
     }
 
@@ -3357,12 +3375,16 @@ impl Shell {
         add(
             CommandSpec::new(
                 NOTICE_DETAILS,
-                "Show a failure's details (`notice`: its index; the last failure by default)",
+                "Show a failure's details (`failure`: its id, or `notice`: its index; the last failure by default)",
                 "Window",
             ),
             Box::new(|a, _| {
                 Ok(Action::NoticeDetails(
-                    a.get("notice").and_then(Value::as_u64).map(|i| i as usize),
+                    match (a.get("failure").and_then(Value::as_u64), a.get("notice")) {
+                        (Some(f), _) => Some(NoticeOf::Failure(f)),
+                        (None, Some(i)) => i.as_u64().map(|i| NoticeOf::Index(i as usize)),
+                        (None, None) => None,
+                    },
                 ))
             }),
         );
@@ -5375,7 +5397,7 @@ impl Shell {
         use egui_pop::model::notice::Notice as Raised;
         let text = self.text(message.clone());
         self.notes.push(text.clone());
-        let index = self.core.notices.len();
+        let failure = report.as_ref().map(|_| crate::notices::next_failure());
         let label = report
             .as_ref()
             .map(|_| self.text(Message::new("gui-notice-report", "Bug report")));
@@ -5389,8 +5411,8 @@ impl Shell {
                 None => n,
             }
         });
-        if let Some(l) = &label {
-            raised = raised.action(NOTICE_DETAILS, l.clone());
+        if let (Some(l), Some(f)) = (&label, failure) {
+            raised = raised.action_with(NOTICE_DETAILS, l.clone(), crate::notices::failure_args(f));
         }
         if let Some(group) = self.toasts_in {
             raised = raised.place(crate::notices::IN_WINDOW);
@@ -5399,13 +5421,13 @@ impl Shell {
                 Level::Warning => Some(Toast::warning(&text)),
                 Level::Error => Some(Toast::error(&text)),
             };
-            let toast = match (toast, &label) {
-                (Some(t), Some(label)) => Some(t.action(
+            let toast = match (toast, &label, failure) {
+                (Some(t), Some(label), Some(f)) => Some(t.action(
                     label,
                     CommandId::from_static(NOTICE_DETAILS),
-                    json!({ "notice": index }),
+                    crate::notices::failure_args(f),
                 )),
-                (t, _) => t,
+                (t, ..) => t,
             };
             if let (Some(t), Some(toasts)) = (toast, self.core.app.handle().service(&TOASTS)) {
                 toasts.notify_in(group, t);
@@ -5419,17 +5441,47 @@ impl Shell {
             action: label.map(|label| (label, NOTICE_DETAILS.to_string())),
             at: self.core.now,
             report,
+            failure,
         });
     }
 
-    /// A command's failure, told by its text: egui-pop's
+    /// Reports `notice` (said in the shell's words as `text`, its
+    /// catalogue key `key`) and keeps it in the shell's notes and
+    /// notices, with the command it offers (`action`: label, command).
+    /// The routing table picks where it shows.
+    pub(crate) fn report_notice(
+        &mut self,
+        level: Level,
+        (text, key): (String, String),
+        notice: egui_pop::model::notice::Notice,
+        action: Option<(String, String)>,
+    ) {
+        self.core.app.handle().report(notice);
+        self.notes.push(text.clone());
+        self.core.notices.push(Notice {
+            level,
+            text,
+            key,
+            action,
+            at: self.core.now,
+            report: None,
+            failure: None,
+        });
+    }
+
+    /// A command's failure: egui-pop's
     /// [`CommandError`](egui_pop::api::notices::CommandError) notice from
-    /// the user ("*Command* did not work", a hint, the text as its
-    /// details), with its bug report.
+    /// the user, as its handler told it (`AppHandle::take_failure`: its
+    /// headline, reason, hint and details), else told by its text
+    /// ("*Command* did not work", a hint, the text as its details), with
+    /// its bug report.
     fn command_failed(&mut self, id: &str, error: &str) {
         let report = crate::report::Context::command(id).cause(error.to_string());
         let hint = self.text(crate::notices::command_hint());
-        let err = crate::notices::command_error(error, hint);
+        let told = CommandId::new(id)
+            .ok()
+            .and_then(|c| self.core.app.handle().take_failure(&c));
+        let err = crate::notices::command_error(told, error, hint);
         let headline = crate::notices::command_failed_headline(self.core.app.handle(), id);
         let notice = crate::notices::command_failed(id, &err, headline);
         let message = Message::from(error.to_string());
@@ -5445,9 +5497,10 @@ impl Shell {
 
     /// Opens a notice's details (the last failure's by default) as an
     /// error dialog: its text, and the report its Copy button adds.
-    fn notice_details(&mut self, index: Option<usize>) {
-        let notice = match index {
-            Some(i) => self.core.notices.get(i),
+    fn notice_details(&mut self, of: Option<NoticeOf>) {
+        let notice = match of {
+            Some(NoticeOf::Index(i)) => self.core.notices.get(i),
+            Some(NoticeOf::Failure(f)) => self.core.notices.iter().find(|n| n.failure == Some(f)),
             None => self.core.notices.iter().rev().find(|n| n.report.is_some()),
         };
         let Some((text, Some(report))) = notice.map(|n| (n.text.clone(), n.report.clone())) else {
@@ -5475,26 +5528,26 @@ impl Shell {
             return;
         }
         let undo = self.text(Message::new("gui-history-undo", "Undo"));
-        for name in restored {
+        let command = egui_pop::api::history_view::CMD_UNDO;
+        for (name, rev) in restored {
             let message = Message::new("gui-history-snapshot-restored", "Restored “{ $name }”")
                 .with("name", name);
             let text = self.text(message.clone());
-            if let Some(toasts) = self.core.app.handle().service(&TOASTS) {
-                toasts.notify(Toast::success(&text).action(
-                    &undo,
-                    egui_pop::api::app::CMD_UNDO,
-                    Value::Null,
-                ));
-            }
-            self.notes.push(text.clone());
-            self.core.notices.push(Notice {
-                level: Level::Info,
-                text,
-                key: message.key,
-                action: Some((undo.clone(), egui_pop::api::app::CMD_UNDO.to_string())),
-                at: self.core.now,
-                report: None,
-            });
+            // Its Undo undoes this restore: the edit's history, refused
+            // once another step came after it.
+            let args = json!({ "scope": crate::history::EDIT, "if_rev": rev });
+            let notice = crate::notices::from(
+                egui_pop::model::notice::Notice::success(text.clone()),
+                &crate::notices::Source::User,
+            )
+            .subject(format!("history:{}", crate::history::EDIT))
+            .action_with(command.as_str(), undo.clone(), args);
+            self.report_notice(
+                Level::Info,
+                (text, message.key),
+                notice,
+                Some((undo.clone(), command.to_string())),
+            );
         }
     }
 

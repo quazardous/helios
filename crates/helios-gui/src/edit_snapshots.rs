@@ -83,8 +83,9 @@ pub struct Book {
     /// store's head step and committed count, and where it is kept. A
     /// snapshot taken there is pinned at once.
     settled: Option<(u64, u64, Pin)>,
-    /// The snapshots restored since last asked, by name (the toast).
-    restored: Vec<String>,
+    /// The snapshots restored since last asked, by name, with the edit
+    /// history's revision after each restore (the toast, its Undo).
+    restored: Vec<(String, u64)>,
 }
 
 impl Book {
@@ -206,9 +207,10 @@ impl Book {
         self.dirty = true;
     }
 
-    /// A restore was made: the toast's to say.
-    pub fn restored(&mut self, name: &str) {
-        self.restored.push(name.to_string());
+    /// A restore was made, leaving the edit history at `rev`: the
+    /// toast's to say.
+    pub fn restored(&mut self, name: &str, rev: u64) {
+        self.restored.push((name.to_string(), rev));
     }
 
     /// Whether no snapshot was restored since last asked.
@@ -216,8 +218,9 @@ impl Book {
         self.restored.is_empty()
     }
 
-    /// The snapshots restored since last asked, by name.
-    pub fn take_restored(&mut self) -> Vec<String> {
+    /// The snapshots restored since last asked, by name, with the edit
+    /// history's revision after each.
+    pub fn take_restored(&mut self) -> Vec<(String, u64)> {
         std::mem::take(&mut self.restored)
     }
 

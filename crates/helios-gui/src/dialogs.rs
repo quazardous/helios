@@ -48,6 +48,10 @@ pub struct Notice {
     /// error dialog whose Copy button gives a bug report.
     #[serde(skip)]
     pub report: Option<crate::report::Context>,
+    /// A failure's id ([`crate::notices::next_failure`]): what its "Bug
+    /// report" action names.
+    #[serde(skip)]
+    pub failure: Option<u64>,
 }
 
 /// A question before an action: the action is named by its verb, never

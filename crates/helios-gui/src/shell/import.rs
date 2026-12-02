@@ -31,7 +31,6 @@ use std::sync::mpsc::Sender;
 use egui::Context as Egui;
 use egui_pop::api::bus::FilesDrop;
 use egui_pop::api::bus::bus_contract::{HookError, ListenOpts};
-use egui_pop::api::toasts::Toast;
 use egui_pop::model::ids::CommandId;
 use helios_core::Message;
 use helios_shell::commands::Origin;
@@ -40,7 +39,7 @@ use helios_values::Descriptor;
 use serde_json::{Value, json};
 
 use super::Shell;
-use crate::dialogs::{Field, Form, Level, Notice};
+use crate::dialogs::{Field, Form, Level};
 use crate::import_end::{self, CameraLooks, ImportEnd, Publisher, Reactions};
 
 /// The paths of an import's arguments: `path`, or `paths`.
@@ -901,34 +900,29 @@ pub(super) struct Imports {
     pub(super) started: Vec<Value>,
 }
 
-/// `import.toast`: an import's outcome (its end line) in a short toast
-/// (a notice of its level when it failed, was cancelled or reports edits
-/// not kept whole).
+/// `import.toast`: an import's outcome (its end line) as a notice: a
+/// success when it went well, a notice of its level when it failed, was
+/// cancelled or reports edits not kept whole.
 fn toast_import_end(teller: &super::said::Teller, end: &ImportEnd) {
     let (_, level, message, plain) = import_end_said(&end.line());
+    // An import is background work: one the user asked for here tells
+    // them at once (a short toast), any other (automatic, an agent's)
+    // waits in the bell and the Notices panel.
+    let source = if end.origin == crate::persist::WHO {
+        crate::notices::Source::User
+    } else {
+        crate::notices::Source::Background
+    };
     if !plain {
-        // An import is background work: one the user asked for here
-        // tells them at once, any other (automatic, an agent's) waits in
-        // the bell.
-        let source = if end.origin == crate::persist::WHO {
-            crate::notices::Source::User
-        } else {
-            crate::notices::Source::Background
-        };
         teller.notify_unlogged(source, level, message);
         return;
     }
-    // Information alone has no toast: an import's end has a short one.
     let text = teller.text(message.clone());
-    teller.toast(Toast::success(&text));
-    teller.notice(Notice {
-        level: Level::Info,
-        text,
-        key: message.key,
-        action: None,
-        at: 0.0,
-        report: None,
-    });
+    let notice = crate::notices::from(
+        egui_pop::model::notice::Notice::success(text.clone()),
+        &source,
+    );
+    teller.report(Level::Info, (text, message.key), notice, None);
 }
 
 /// Helios's listener of egui-pop's `files.drop`: files dropped on any

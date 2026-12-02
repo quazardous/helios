@@ -308,7 +308,7 @@ read.
 | Agent control | egui-pop-agent (the bridge), commands | forms: commands and labels; rack: `controls.*` commands and named controls, the same bridge |
 | Undo and history | egui-pop's history contract | helios-ui actions run commands (one step each); rack gestures are store gestures, one step per drag (as `helios-rack/src/tools.rs` does) |
 | i18n | egui-pop-i18n; Helios's catalogues in helios-i18n | declarations carry message ids; frameworks resolve them |
-| Notifications | the log sink (log-alerts.md) | `helios_ui::notify`; the rack reports a module's state to the same sink |
+| Notifications | the log sink (log-alerts.md) | a notice reported on the bus (`AppHandle::report`, `crates/helios-gui/src/notices.rs`); the rack reports a module's state to the same sink |
 | Tokens and theme | egui-pop | read by egui-pop's widgets only; neither helios-ui, helios-rack nor egui_hud reads a colour |
 
 ## 6. Plugins

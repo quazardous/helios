@@ -69,10 +69,8 @@ use egui_pop::api::bus::Reason;
 use egui_pop::api::bus::bus_contract::Bus;
 use egui_pop::api::files::{self, FILES, FileRequest};
 use egui_pop::api::host::Pending;
-use egui_pop::api::toasts::{TOASTS, Toast};
 use egui_pop::api::windows::{WindowId, WindowSpec};
 use egui_pop::core::overlay::DialogLayout;
-use egui_pop::model::ids::CommandId;
 use helios_core::Message;
 use helios_shell::commands::Origin;
 use serde::{Deserialize, Serialize};
@@ -1550,21 +1548,25 @@ impl Shell {
         }
     }
 
-    /// "`EOS_DIGITAL` inserted": its action opens the window on the card.
+    /// "`EOS_DIGITAL` inserted": the user's own act, an offer in a toast
+    /// whose action opens the window on this card.
     fn card_toast(&mut self, card: &Card) {
-        let text = self.text(
-            Message::new("gui-import-window-card-inserted", "{ $card } inserted")
-                .with("card", card.label.clone()),
-        );
+        let message = Message::new("gui-import-window-card-inserted", "{ $card } inserted")
+            .with("card", card.label.clone());
+        let text = self.text(message.clone());
         let action = self.text(Message::new("gui-import-window-open", "Import photos…"));
-        if let Some(toasts) = self.core.app.handle().service(&TOASTS) {
-            toasts.notify(Toast::info(&text).action(
-                &action,
-                CommandId::from_static(COMMAND),
-                json!({ "source": card.root }),
-            ));
-        }
-        self.notes.push(text);
+        let notice = crate::notices::from(
+            egui_pop::model::notice::Notice::info(text.clone()),
+            &crate::notices::Source::User,
+        )
+        .subject(format!("card:{}", card.label))
+        .action_with(COMMAND, action.clone(), json!({ "source": card.root }));
+        self.report_notice(
+            crate::dialogs::Level::Info,
+            (text, message.key),
+            notice,
+            Some((action, COMMAND.to_string())),
+        );
     }
 
     /// The folder the chooser gave: a recent source, ticked.

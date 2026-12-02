@@ -398,7 +398,7 @@ command-node-reset =
     .title = Réinitialiser les paramètres d’un module à leurs valeurs par défaut, son contournement gardé (`node` : le module sélectionné par défaut) ; une seule étape d’annulation
 
 command-notice-details =
-    .title = Montrer les détails d’un échec (`notice` : son indice ; le dernier échec par défaut)
+    .title = Montrer les détails d’un échec (`failure` : son identifiant, ou `notice` : son indice ; le dernier échec par défaut)
 
 command-param-copyPath =
     .title = Copier le chemin d’une valeur (`path`)

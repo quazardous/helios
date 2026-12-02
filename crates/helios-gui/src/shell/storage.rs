@@ -19,7 +19,6 @@ use std::sync::{Arc, PoisonError};
 
 use egui_pop::api::bus::FilesDrop;
 use egui_pop::api::bus::bus_contract::{HookError, ListenOpts};
-use egui_pop::api::toasts::Toast;
 use egui_pop::model::ids::CommandId;
 use helios_core::Message;
 use helios_shell::commands::Origin;
@@ -62,8 +61,8 @@ impl SourceBook for Sources {
     }
 }
 
-/// How the desktop says a card safe to format: a success toast, the Log,
-/// the notes.
+/// How the desktop says a card safe to format: a success notice (a
+/// toast: the user waits on the card they inserted), the Log, the notes.
 struct Told {
     teller: super::said::Teller,
     log: Rc<std::cell::RefCell<crate::log_panel::Log>>,
@@ -72,11 +71,19 @@ struct Told {
 impl Tell for Told {
     fn success(&self, message: Message) {
         let text = self.teller.text(message.clone());
-        self.teller.toast(Toast::success(&text));
         self.log
             .borrow_mut()
-            .push(crate::dialogs::Level::Info, message);
-        self.teller.note(text);
+            .push(crate::dialogs::Level::Info, message.clone());
+        let notice = crate::notices::from(
+            egui_pop::model::notice::Notice::success(text.clone()),
+            &crate::notices::Source::User,
+        );
+        self.teller.report(
+            crate::dialogs::Level::Info,
+            (text, message.key),
+            notice,
+            None,
+        );
     }
 }
 

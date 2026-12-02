@@ -37,8 +37,6 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
 use egui::Context as Egui;
-use egui_pop::api::toasts::{TOASTS, Toast};
-use egui_pop::model::ids::CommandId;
 use helios_core::Message;
 use helios_library::auto_import::{self as guard, Batch, Limits, Settling, Timing, Verdict};
 use helios_storage::Card;
@@ -51,7 +49,7 @@ use super::import_sources::{DOCUMENT, SavedSource, SourceKey};
 /// The application bus's listener that reads the import sources again
 /// when the desktop's node says they changed.
 pub const IMPORT_SOURCES_LISTENER: &str = "helios.import-sources";
-use crate::dialogs::{Level, Notice};
+use crate::dialogs::Level;
 
 /// `library.importAutomatic.pause`: pauses the automatic imports (`on`:
 /// true pauses, false resumes; without it, toggles), the
@@ -350,10 +348,9 @@ impl Shell {
         )
         .with("source", name);
         let resume = self.text(Message::new("gui-import-auto-resume", "Resume"));
-        self.toast_with(
+        self.report_with(
             Level::Info,
             message,
-            Toast::info,
             (resume, PAUSE, json!({ "on": false })),
         );
     }
@@ -372,10 +369,9 @@ impl Shell {
         )
         .with("source", name);
         let open = self.text(Message::new("gui-import-auto-open", "Open"));
-        self.toast_with(
+        self.report_with(
             Level::Info,
             message,
-            Toast::info,
             (
                 open,
                 super::import_window::COMMAND,
@@ -398,10 +394,9 @@ impl Shell {
         )
         .with("source", name);
         let open = self.text(Message::new("gui-import-auto-open", "Open"));
-        self.toast_with(
+        self.report_with(
             Level::Warning,
             message,
-            |t| Toast::warning(t).sticky(),
             (
                 open,
                 super::import_window::COMMAND,
@@ -410,32 +405,28 @@ impl Shell {
         );
     }
 
-    /// A notice with one command: in the Log panel, the notices and a
-    /// toast made by `toast`.
-    fn toast_with(
+    /// A notice with one command, from background work: in the Log
+    /// panel and the notices, never a toast (a warning waits in the bell,
+    /// its command a click away in the Notices panel).
+    fn report_with(
         &mut self,
         level: Level,
         message: Message,
-        toast: impl Fn(&str) -> Toast,
         (label, command, args): (String, &str, serde_json::Value),
     ) {
         self.core.log.borrow_mut().push(level, message.clone());
         let text = self.text(message.clone());
-        if let (Ok(id), Some(toasts)) = (
-            CommandId::new(command),
-            self.core.app.handle().service(&TOASTS),
-        ) {
-            toasts.notify(toast(&text).action(&label, id, args));
-        }
-        self.notes.push(text.clone());
-        self.core.notices.push(Notice {
+        let notice = crate::notices::from(
+            egui_pop::model::notice::Notice::new(crate::notices::severity(level), text.clone()),
+            &crate::notices::Source::Background,
+        )
+        .action_with(command, label.clone(), args);
+        self.report_notice(
             level,
-            text,
-            key: message.key,
-            action: Some((label, command.to_string())),
-            at: self.core.now,
-            report: None,
-        });
+            (text, message.key),
+            notice,
+            Some((label, command.to_string())),
+        );
     }
 
     /// Queues the import of `files` from `saved`, with its own choices
@@ -483,15 +474,11 @@ impl Shell {
             .borrow_mut()
             .push(Level::Info, message.clone());
         let text = self.text(message.clone());
-        self.notes.push(text.clone());
-        self.core.notices.push(Notice {
-            level: Level::Info,
-            text,
-            key: message.key,
-            action: None,
-            at: self.core.now,
-            report: None,
-        });
+        let notice = crate::notices::from(
+            egui_pop::model::notice::Notice::info(text.clone()),
+            &crate::notices::Source::Background,
+        );
+        self.report_notice(Level::Info, (text, message.key), notice, None);
     }
 
     /// Reads the import sources again each time the desktop's node says

@@ -335,3 +335,94 @@ fn a_restore_waits_for_a_drag_and_a_dry_run_changes_nothing() {
     assert!((shown(&shell) - 1.5).abs() < 1e-9);
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// A restore's notice offers Undo with its arguments (the edit's
+/// history, its revision once restored): run from the toast, then from
+/// the Notices panel's note, it takes that restore back.
+#[test]
+fn a_restore_s_undo_runs_from_its_toast_and_from_the_notices_panel() {
+    use egui::accesskit::Role;
+    use egui_kittest::kittest::Queryable as _;
+    use egui_pop::api::notices::PANEL_NOTICES;
+    let dir = scratch("undo-notice");
+    let (mut shell, mut persist, _) = open(&dir);
+    let start = take(&shell, "Original");
+    persist.frame_settled(&mut shell, 1.0);
+    set(&shell, 1.0);
+    persist.frame_settled(&mut shell, 2.0);
+    let mut h = helios_gui::headless::harness(shell, egui::vec2(1280.0, 800.0));
+    h.run();
+    let app = h.state().app().handle().clone();
+    let restore = |h: &mut egui_kittest::Harness<'_, Shell>| {
+        let outcome = history::restore(&app, &EDIT, start.id, &PopOrigin::User);
+        assert!(outcome.ok(), "{outcome:?}");
+        assert!(shown(h.state()).abs() < 1e-9, "{}", shown(h.state()));
+        for _ in 0..3 {
+            h.run();
+        }
+        let line = history::line(&app, &EDIT).expect("the edit's history");
+        let notice = app
+            .notices()
+            .into_iter()
+            .rev()
+            .find(|k| k.notice.headline == "Restored “Original”")
+            .expect("the restore said")
+            .notice;
+        let undo = &notice.actions[0];
+        assert_eq!(undo.label, "Undo");
+        assert_eq!(undo.id, "history.undo");
+        assert_eq!(
+            undo.args,
+            serde_json::json!({ "scope": "edit", "if_rev": line.rev }),
+            "Undo names this restore"
+        );
+        notice
+    };
+    // From the toast.
+    let _ = restore(&mut h);
+    h.get_by_role_and_label(Role::Button, "Undo")
+        .click_accesskit();
+    for _ in 0..3 {
+        h.run();
+    }
+    assert!(
+        (shown(h.state()) - 1.0).abs() < 1e-9,
+        "{}",
+        shown(h.state())
+    );
+    // From the Notices panel, its toast gone.
+    let notice = restore(&mut h);
+    let toasts = app.service(&egui_pop::api::toasts::TOASTS).unwrap();
+    for t in toasts.shown() {
+        toasts.dismiss(t.id);
+    }
+    app.run(
+        egui_pop::api::workbench::panel_menu::CMD_PANEL_OPEN.clone(),
+        serde_json::json!({ "panel": PANEL_NOTICES.as_str() }),
+    );
+    for _ in 0..3 {
+        h.run();
+    }
+    // The panel lists the newest first, so its last two rows are this
+    // restore's then the first restore's (whose Undo is refused, the
+    // edit having moved on): this restore's row.
+    let rows: Vec<_> = h.query_all_by_label(&notice.headline).collect();
+    assert!(rows.len() >= 2, "both restores listed");
+    rows[rows.len() - 2].click_accesskit();
+    h.run();
+    h.run();
+    h.query_all_by_role_and_label(Role::Button, "Undo")
+        .last()
+        .expect("the note's Undo")
+        .click_accesskit();
+    for _ in 0..3 {
+        h.run();
+    }
+    assert!(
+        (shown(h.state()) - 1.0).abs() < 1e-9,
+        "{}",
+        shown(h.state())
+    );
+    drop(h);
+    let _ = std::fs::remove_dir_all(&dir);
+}
