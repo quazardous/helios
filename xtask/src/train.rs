@@ -20,7 +20,7 @@
 //!    combination the box proved, with no re-run.
 //! 5. **Red, next first:** the round is red on a job: what did `next`
 //!    itself give on that job ([`Rig::baseline`])? Red on `next` too: the
-//!    train stops, "next is red on <job>: fix next first", with no pull
+//!    train stops, "next is red on `<job>`: fix next first", with no pull
 //!    request blamed and nothing of the round landed. Green on `next`, or
 //!    no result of `next` to compare with (noted): it bisects.
 //! 6. **Red:** [`Bisect`]: the train splits in halves, each gated in turn
