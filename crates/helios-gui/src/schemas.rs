@@ -343,6 +343,7 @@ pub fn schema(command: &str) -> Option<Json> {
         "library.view.set" => object(
             &[],
             &[
+                ("pane", string_or_null()),
                 ("view", string_or_null()),
                 ("mode", string_or_null()),
                 ("sort", any()),

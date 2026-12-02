@@ -1150,11 +1150,18 @@ slice 3: the list mode, the Browse and Compare panes templates):
   its accessible name ("File name, sorted ascending") saying the order.
   The keyboard moves as in the grid, and the selection is the grid's:
   switching modes keeps it. The mode and the columns are kept with each
-  view (the workspace for the main one, the layout for the others);
-  the sort is the library's (`library.sort`, kept with the workspace),
-  shared by the views because the vault reads the photos in one order.
-  Agents set both with `library.view.set` (`view`, `mode`: thumbnails,
-  list or details; `sort`: `name`, `-name` or `{ by, descending }`).
+  view (the workspace for the main one, the layout for the others).
+  The sort is **per pane**: a header click or the sort menu sorts that
+  pane alone, its photos ordered in memory, and the sort is kept with
+  the pane's state in the layout (the main pane's too), so a remodelled
+  desk gives each pane its sort back after a restart; a pane closed
+  drops it. A pane with no sort of its own shows the library's
+  (`library.sort`, kept with the workspace: the order the vault reads
+  the photos in). Import and edit times are read by the vault, so a
+  pane sorted by them sorts the library. Agents set both with
+  `library.view.set` (`pane`, its older name `view`, none for the pane
+  the user works in; `mode`: thumbnails, list or details; `sort`:
+  `name`, `-name` or `{ by, descending }`).
 - **Templates** (Window › Studio): the **Commander** (`Library`),
   **Browse** (the grid and the Photo details alone) and **Compare
   panes**: the Commander with two grids side by side in the centre, the

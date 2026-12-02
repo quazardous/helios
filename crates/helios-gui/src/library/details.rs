@@ -1,7 +1,7 @@
 //! The Results as details: a row per photo, its details in columns
 //! (egui-pop's data table), as a file browser's Details view. The
-//! columns' sort is the gallery's (`library.sort`): a header click sorts
-//! the gallery; the columns shown, their order and widths are kept with
+//! columns' sort is the gallery's: a header click sorts that pane alone
+//! (`library.view.set` with its `pane`); the columns shown, their order and widths are kept with
 //! the view in the workspace (`results.columns`).
 //!
 //! The List and Details modes open a photo on Enter or a double click and
@@ -575,7 +575,7 @@ impl Library {
             self.view.table = egui_pop::views::table::TableState::new();
         }
         let store = self.view.table_store.as_ref().expect("made above");
-        store.set_sort(table_sort(self.view.sort).as_ref());
+        store.set_sort(table_sort(self.gallery_sort()).as_ref());
         let selection = self.view.state.selection();
         let (keys, cursor) = (selection.keys().to_vec(), selection.cursor().cloned());
         self.view.table.set_selection(keys, cursor);
@@ -653,16 +653,10 @@ impl Library {
                 self.view.table.sort().map(|s| s.column.as_str()),
             )
             && let Some(order) = gallery_sort(self.view.table.sort(), clicked)
-            && order != self.view.sort
+            && order != self.gallery_sort()
         {
-            crate::dialogs::request(
-                &ctx,
-                crate::dialogs::Request::Run(
-                    super::SORT_COMMAND.into(),
-                    serde_json::json!({ "by": order.by.name(), "descending": order.descending }),
-                    helios_shell::commands::Origin::User,
-                ),
-            );
+            // This pane alone.
+            self.ask_sort(&ctx, order);
         }
         let mut changed = None;
         if out.resized {

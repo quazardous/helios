@@ -409,8 +409,9 @@ pub struct Gallery {
     /// A filter typed in the search field and when (the input's time):
     /// it counts as used once it rests ([`crate::recent_filters::TYPED_REST`]).
     pub(super) typed: Option<(Filter, f64)>,
-    /// The order the vault reads the photos in: this gallery's sort.
-    pub(super) sort: helios_vault::Order,
+    /// Its own sort, when it is sorted apart from the library (a pane's
+    /// sort, `library.view.set`): its photos ordered in memory.
+    pub(super) own_sort: Option<helios_vault::Order>,
     /// The sort the entries must be read again in, once it changed
     /// (`Library::take_resort`).
     pub(super) resort: Option<helios_vault::Order>,
@@ -462,7 +463,7 @@ impl Gallery {
             passing_query: None,
             facets: None,
             typed: None,
-            sort: super::DEFAULT_SORT,
+            own_sort: None,
             resort: None,
             meta: super::metadata::MetaDrafts::default(),
             auto_advance: false,
