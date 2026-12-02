@@ -137,6 +137,31 @@ starts again on it: the library is opened before the window, so it is
 not swapped in place. "Switch library…" (Library menu) offers the same
 two choices. The import window's choices are kept per library file.
 
+A library root that has gone is never replaced by a new, empty library.
+Helios records each root whose library it opened (`library-roots` in its
+config folder, one path per line). A root from steps 2 to 4 that holds
+no `library.db` is **not reachable** when:
+
+- it is the root remembered (step 4) and its folder is missing (a disk
+  unplugged, a share offline);
+- or it is recorded: a library was opened there, so an empty folder is
+  a mount point with nothing mounted, not a new place.
+
+Helios then opens "Your library is not reachable" first, with the folder
+and the reason. **Try again** checks it again (Helios also checks on its
+own every few seconds) and starts on it once it is back. **Locate the
+library…** opens it from its new place (a folder holding `library.db`),
+remembered from then on. **Create a new library…** says the new library
+starts empty, then makes it. A root that is neither remembered nor
+recorded (a new `--library-root` folder, missing or empty) is made into a
+new library, as before. A `--library-root` or `HELIOS_LIBRARY_ROOT`
+folder that holds other files and no library gets none made inside it
+(as the node refuses it): "Where is your library?" opens on that folder,
+saying it holds other files, so the person picks an empty folder or an
+existing library. After Locate or Create, Helios starts again on
+the root remembered, without the `--library-root` or
+`HELIOS_LIBRARY_ROOT` it was launched with.
+
 When the library cannot be opened (an error reading it, a read-only
 disk), a toast says why and Helios runs without one: the import window
 shows "No library is open" with the reason, its Import button is off,

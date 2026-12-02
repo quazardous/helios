@@ -3723,3 +3723,25 @@ gui-library-where-choose = Choisir le dossier de la bibliothèque
 gui-library-where-verb = Continuer
 
 gui-library-where-room = { $room } libres sur ce disque
+
+gui-library-where-foreign = Ce dossier contient d’autres fichiers, pas une bibliothèque Helios : choisissez un dossier vide ou une bibliothèque existante.
+
+gui-library-unreachable = Votre bibliothèque est introuvable
+
+gui-library-unreachable-about = Helios ne crée pas de bibliothèque vide à sa place : branchez son disque, ou indiquez où elle se trouve maintenant.
+
+gui-library-unreachable-why = Pourquoi
+
+gui-library-unreachable-retry = Réessayer
+
+gui-library-unreachable-or = Ou
+
+gui-library-unreachable-locate = Retrouver la bibliothèque…
+
+gui-library-unreachable-new = Créer une nouvelle bibliothèque…
+
+gui-library-unreachable-new-empty = Une nouvelle bibliothèque est vide : les photos, albums et retouches de celle qui manque n’y sont pas.
+
+gui-library-unreachable-missing = Le dossier est introuvable ; un disque a-t-il été débranché ?
+
+gui-library-unreachable-empty = Le dossier est là, mais pas sa bibliothèque ; son disque est-il monté ?

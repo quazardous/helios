@@ -719,7 +719,8 @@ pub fn manifest(
     .wizard(crate::reset::wizard(t))
     .wizard(crate::forget::wizard(t))
     .wizard(init_wizard(&helios_node_core::init::registry(), t))
-    .wizard(crate::shell::library_root::wizard(t));
+    .wizard(crate::shell::library_root::wizard(t))
+    .wizard(crate::shell::library_root::unreachable_wizard(t));
     // Storage › Nodes, right after Volumes.
     plugins::sections(m, plugins, t).section("storage/nodes", &t(title("storage/nodes")), |s| {
         helios_storage_ui::settings::nodes_section(s, t);

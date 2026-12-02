@@ -1957,6 +1957,26 @@ gui-library-trash = Move to Trash…
 
 gui-library-unpair-files = Unpair Files
 
+gui-library-unreachable = Your library is not reachable
+
+gui-library-unreachable-about = Helios does not start an empty library in its place: plug its disk in, or say where it is now.
+
+gui-library-unreachable-empty = The folder is there but its library is not; is its disk mounted?
+
+gui-library-unreachable-locate = Locate the library…
+
+gui-library-unreachable-missing = The folder is missing; was a disk unplugged?
+
+gui-library-unreachable-new = Create a new library…
+
+gui-library-unreachable-new-empty = A new library starts empty: the photos, albums and edits of the missing one are not in it.
+
+gui-library-unreachable-or = Or
+
+gui-library-unreachable-retry = Try again
+
+gui-library-unreachable-why = Why
+
 gui-library-version-copy = Copy
 
 gui-library-version-not-changed = The photo's versions were not changed: { $error }
@@ -1998,6 +2018,8 @@ gui-library-where-about = The library folder holds Helios's catalogue, previews 
 gui-library-where-choose = Choose the library's folder
 
 gui-library-where-folder = Folder
+
+gui-library-where-foreign = This folder holds other files, not a Helios library: choose an empty folder or an existing library.
 
 gui-library-where-mode = Library
 

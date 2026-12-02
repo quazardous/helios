@@ -102,7 +102,7 @@ mod import_chosen;
 mod import_pick_listing;
 pub use import_accounts::LibraryFolder;
 pub use import_accounts::{KnownRemote, RemoteImport};
-pub use library_root::LibraryRootHost;
+pub use library_root::{LibraryRootHost, RestartOn};
 mod import_auto;
 mod import_choices;
 mod import_detail;
@@ -398,6 +398,9 @@ enum Action {
     /// "Switch library…" and the page's finish (`library_root`).
     LibraryRootSwitch,
     LibraryRootChoose(Value),
+    /// "Your library is not reachable": Try again, and what it shows.
+    LibraryRetry,
+    LibraryUnreachableState,
     /// `helios.app.reimport`: the photos a reset kept, added back in place.
     Reimport,
     /// `helios.app.reimport.folders`: the folders it adds.
@@ -4527,6 +4530,23 @@ impl Shell {
         );
         add(
             CommandSpec::new(
+                library_root::RETRY,
+                "Try the library that cannot be reached again: back, Helios starts again on it",
+                "Library",
+            ),
+            Box::new(|_, _| Ok(Action::LibraryRetry)),
+        );
+        add(
+            CommandSpec::new(
+                library_root::STATE,
+                "The library that cannot be reached: its folder and why",
+                "Library",
+            )
+            .read_only(),
+            Box::new(|_, _| Ok(Action::LibraryUnreachableState)),
+        );
+        add(
+            CommandSpec::new(
                 init_wizard::REIMPORT,
                 "Add the photos of the folders a reset kept back to the library, where they are (nothing copied or moved)",
                 "Library",
@@ -8363,6 +8383,8 @@ impl Shell {
             Action::InitApply(args) => return self.init_apply(&args),
             Action::LibraryRootSwitch => return self.library_root_open(),
             Action::LibraryRootChoose(args) => return self.library_root_choose(&args),
+            Action::LibraryRetry => return self.library_retry(),
+            Action::LibraryUnreachableState => return self.library_unreachable_state(),
             Action::Reimport => return self.reimport(),
             Action::ReimportFolders => return Ok(self.reimport_folders()),
             Action::PauseAutomaticImports(args) => return self.pause_automatic_imports(&args),

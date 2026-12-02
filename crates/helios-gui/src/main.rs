@@ -317,6 +317,11 @@ const RESTARTED: &str = "HELIOS_RESTARTED";
 /// How long a restarted Helios waits for the one before it to quit.
 const RESTART_WAIT: std::time::Duration = std::time::Duration::from_secs(30);
 
+/// Set with [`RESTART`] when the person chose a library root: Helios
+/// starts again on the root remembered, without the `--library-root`,
+/// `--vault` or `HELIOS_LIBRARY_ROOT` it was launched with.
+static RESTART_ON_REMEMBERED: AtomicBool = AtomicBool::new(false);
+
 /// A reset the person confirmed (Settings > Danger zone): run once the
 /// window has closed and the library is released, before Helios starts
 /// again on its first-run setup (`helios_gui::reset`). Dropped when the
@@ -2187,18 +2192,51 @@ fn main() -> Result<(), String> {
     // `--vault FILE`, `--library-root DIR`, `HELIOS_LIBRARY_ROOT`, the
     // root remembered, else a library already in the data directory.
     // None found: Helios starts with no library and asks "Where is your
-    // library?" first (`shell::library_root`).
-    let found_library = helios_gui::platform::resolve_library(&args)?;
-    match &found_library {
-        Some(found) => log::info!(
-            target: "helios",
-            "library: {} ({:?})",
-            found.file.display(),
-            found.origin
-        ),
-        None => log::info!(target: "helios", "library: none found, the person chooses"),
-    }
-    let ask_library = found_library.is_none();
+    // library?" first (`shell::library_root`). A root whose library has
+    // gone (a disk unplugged) is never replaced by a new, empty one:
+    // "Your library is not reachable" opens first instead.
+    let resolved = helios_gui::platform::resolve_library(&args)?;
+    let mut foreign_root = None;
+    let (found_library, unreachable_library) = match resolved {
+        helios_gui::platform::Resolved::Found(found) => {
+            log::info!(
+                target: "helios",
+                "library: {} ({:?})",
+                found.file.display(),
+                found.origin
+            );
+            (Some(found), None)
+        }
+        helios_gui::platform::Resolved::Unreachable(u) => {
+            log::warn!(
+                target: "helios",
+                "library not reachable: {} ({:?}, {:?}); nothing is made in its place",
+                u.root.display(),
+                u.origin,
+                u.why
+            );
+            (None, Some(u))
+        }
+        helios_gui::platform::Resolved::None => {
+            log::info!(target: "helios", "library: none found, the person chooses");
+            (None, None)
+        }
+        helios_gui::platform::Resolved::Foreign { root, origin } => {
+            log::warn!(
+                target: "helios",
+                "library: {} ({origin:?}) holds other files, not a library; nothing is made in it, the person chooses",
+                root.display()
+            );
+            foreign_root = Some(root);
+            (None, None)
+        }
+    };
+    let ask_library = found_library.is_none() && unreachable_library.is_none();
+    // The root whose library opens, recorded once it has
+    // (`platform::record_root`).
+    let root_to_record = found_library
+        .as_ref()
+        .and_then(helios_gui::platform::root_to_record);
     let vault_file = found_library.map(|f| f.file);
     // The import window's choices are kept per library: a file named
     // after the vault's path.
@@ -2275,6 +2313,7 @@ fn main() -> Result<(), String> {
             hooks: bus.clone(),
             facts,
             library_file: vault_file.clone(),
+            root_to_record,
             run_settings,
             image_file,
             workspace: workspace.clone(),
@@ -2376,11 +2415,21 @@ fn main() -> Result<(), String> {
             // chosen): the next Helios, told so, waits for this one to let
             // go of the instance socket.
             if RESTART.load(Ordering::Relaxed) {
+                // A library root chosen: started on the root remembered,
+                // not on the one the launch named.
+                let on_remembered = RESTART_ON_REMEMBERED.load(Ordering::Relaxed);
+                let again = if on_remembered {
+                    helios_gui::platform::without_library_source(&args)
+                } else {
+                    args.clone()
+                };
                 let started = std::env::current_exe().and_then(|exe| {
-                    std::process::Command::new(exe)
-                        .args(&args)
-                        .env(RESTARTED, "1")
-                        .spawn()
+                    let mut c = std::process::Command::new(exe);
+                    c.args(&again).env(RESTARTED, "1");
+                    if on_remembered {
+                        c.env_remove(helios_gui::platform::ENV_LIBRARY_ROOT);
+                    }
+                    c.spawn()
                 });
                 if let Err(e) = started {
                     warn(&format!("restart: {e}"));
@@ -2842,7 +2891,11 @@ fn main() -> Result<(), String> {
                 shell.set_library_root(
                     helios_gui::shell::LibraryRootHost {
                         config: helios_gui::shell::config_dir(),
-                        restart: Arc::new(move || {
+                        restart: Arc::new(move |on| {
+                            RESTART_ON_REMEMBERED.store(
+                                on == helios_gui::shell::RestartOn::Remembered,
+                                Ordering::Relaxed,
+                            );
                             RESTART.store(true, Ordering::Relaxed);
                             QUIT_ASKED.store(true, Ordering::SeqCst);
                             egui.request_repaint();
@@ -2850,6 +2903,12 @@ fn main() -> Result<(), String> {
                     },
                     ask_library,
                 );
+                if let Some(u) = unreachable_library.clone() {
+                    shell.set_library_unreachable(u);
+                }
+                if let Some(root) = foreign_root.clone() {
+                    shell.set_library_foreign(root);
+                }
             }
             if let Err(e) = helios_gui::caches::register(&mut shell) {
                 shell.notes.push(format!("cache commands: {e}"));
@@ -3055,6 +3114,9 @@ struct BootFrom {
     facts: Arc<helios_core::Bus>,
     /// `--vault FILE`, else the default library.
     library_file: Option<PathBuf>,
+    /// The library's root, recorded once its library opened
+    /// (`platform::record_root`): a library was there.
+    root_to_record: Option<PathBuf>,
     /// One invocation's settings (`--set KEY=VALUE`).
     run_settings: Vec<(String, String)>,
     /// The image named on the command line.
@@ -3127,6 +3189,7 @@ fn boot(from: BootFrom) -> Booted {
         hooks,
         facts,
         library_file,
+        root_to_record,
         run_settings,
         image_file,
         workspace,
@@ -3150,14 +3213,22 @@ fn boot(from: BootFrom) -> Booted {
         .as_deref()
         .map(helios_gui::platform::open_library)
     {
-        Some(Ok(store)) => (
-            Some(LocalNode::open(
-                store,
-                bus.clone(),
-                helios_gui::node::FLUSH_EVERY,
-            )),
-            None,
-        ),
+        Some(Ok(store)) => {
+            if let Some(root) = &root_to_record
+                && let Err(e) =
+                    helios_gui::platform::record_root(&helios_gui::shell::config_dir(), root)
+            {
+                warn(&format!("the library's root not recorded: {e}"));
+            }
+            (
+                Some(LocalNode::open(
+                    store,
+                    bus.clone(),
+                    helios_gui::node::FLUSH_EVERY,
+                )),
+                None,
+            )
+        }
         Some(Err(e)) => {
             warn(&format!("the library: {e}"));
             (None, Some(e))

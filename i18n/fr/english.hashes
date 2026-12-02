@@ -148,7 +148,9 @@ command-helios-library-explore-detach.title bdf169061fe0f87f
 command-helios-library-explore-dock.title 30f1e6a8ad136290
 command-helios-library-explore-float.title e669c04362f440e6
 command-helios-library-explore-moveTo.title 0825d7e87b6f80e8
+command-helios-library-retry.title bcb01f79a66fd8cd
 command-helios-library-switch.title 8e1dddfcaa24740c
+command-helios-library-unreachable-state.title d7fb23803ccd8971
 command-helios-log-detach.title 5c7afdaeea8cdbe0
 command-helios-log-dock.title 2c67f32e22590285
 command-helios-log-float.title 45dac3ab70392d6b
@@ -1364,6 +1366,16 @@ gui-library-sync 0b5c87b7f38a10af
 gui-library-tags 3a2949d46a7b5995
 gui-library-trash 6cddaea29caba8b5
 gui-library-unpair-files 98598743ea22c609
+gui-library-unreachable 7ab16532c7280c85
+gui-library-unreachable-about b51b855c296617be
+gui-library-unreachable-empty 8ad8fe88483fb810
+gui-library-unreachable-locate c69dda5dd143c719
+gui-library-unreachable-missing f5517bef76231c40
+gui-library-unreachable-new 7e4de73d1c3cc825
+gui-library-unreachable-new-empty aed23c19005cf826
+gui-library-unreachable-or df942c2a9549a9b2
+gui-library-unreachable-retry 929eca5ebad2e7c8
+gui-library-unreachable-why b548901a66fbd4b1
 gui-library-version-copy 424486452ba52062
 gui-library-version-not-changed 5e359e73ab5dd059
 gui-library-versions-strip e2b7a3b085ebe75a
@@ -1385,6 +1397,7 @@ gui-library-where 7975cc669acec011
 gui-library-where-about 48142ea5778dff62
 gui-library-where-choose f08778a9877cc0e8
 gui-library-where-folder 385fe1e894da806d
+gui-library-where-foreign 744a505c55bee034
 gui-library-where-mode 6d7e88ea6aaf5346
 gui-library-where-new e521d19229fa833b
 gui-library-where-open bd9921e0ceeb92a0
