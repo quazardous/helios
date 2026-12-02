@@ -205,6 +205,7 @@ pub const COMMAND_ICONS: &[(&str, &str)] = &[
     ("library.view.link", "phosphor:link"),
     ("library.view.open", "phosphor:plus-square"),
     ("library.view.selection", "phosphor:selection"),
+    ("library.view.set", "phosphor:rows"),
     ("library.window", "phosphor:images-square"),
     ("macro.dissolve", "phosphor:selection-slash"),
     ("macro.fold", "phosphor:package"),

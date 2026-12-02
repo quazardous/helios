@@ -466,15 +466,31 @@ fn library_as(mode: ResultsMode) -> Rc<RefCell<Library>> {
 }
 
 /// The rect of the node named `label`: a row's (its button), when its
-/// text is a node of its own too.
+/// text is a node of its own too; the part in view (a details row is
+/// as wide as its columns, wider than the view).
 fn rect_of(h: &Harness, label: &str) -> egui::Rect {
     let nodes: Vec<_> = h.query_all_by_label(label).collect();
-    nodes
+    let rect = nodes
         .iter()
         .find(|n| n.accesskit_node().role() == egui::accesskit::Role::Button)
         .or(nodes.first())
         .unwrap_or_else(|| panic!("no node named {label}"))
-        .rect()
+        .rect();
+    rect.intersect(h.ctx.content_rect())
+}
+
+/// A click on the node named `label`, where it is in view.
+fn click_on(h: &mut Harness, label: &str) {
+    let at = rect_of(h, label).center();
+    h.event(egui::Event::PointerMoved(at));
+    for pressed in [true, false] {
+        h.event(egui::Event::PointerButton {
+            pos: at,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        });
+    }
 }
 
 #[test]
@@ -577,10 +593,7 @@ fn list_and_details_open_a_photo_on_enter_and_double_click() {
             .with_size(egui::vec2(480.0, 640.0))
             .build_ui(move |ui| shown.borrow_mut().show(ui, &GalleryOptions::RESULTS_PANEL));
         h.run();
-        h.query_all_by_label("b.jpg")
-            .find(|n| n.accesskit_node().role() == egui::accesskit::Role::Button)
-            .expect("b.jpg's row")
-            .click();
+        click_on(&mut h, "b.jpg");
         h.run();
         h.key_press(egui::Key::Enter);
         h.run();

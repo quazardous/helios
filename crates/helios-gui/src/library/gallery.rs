@@ -322,6 +322,22 @@ impl GalleryOptions {
         marks: false,
     };
 
+    /// A commander's pane ([`crate::library_views`], the Compare panes
+    /// template's second grid): its photos and their bar alone, as the
+    /// main Results; the Explore, Filters and Photo details panels drive
+    /// it while it is the pane in use ([`super::Library::pane`]). Drawn
+    /// with the instance's own gallery.
+    pub const PANE: GalleryOptions = GalleryOptions {
+        // Told apart from a quick-collection panel's by its id alone.
+        id: "pane",
+        parts: Parts::Results,
+        search: SearchMode::None,
+        sources: SourcesPlace::None,
+        sort_count: true,
+        view_options: true,
+        marks: false,
+    };
+
     /// A quick-collection panel ([`crate::library_views`]): its photos
     /// and their bar, no search or sources (its source is the
     /// collection). Drawn with the instance's own gallery.

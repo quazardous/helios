@@ -1,0 +1,407 @@
+//! The Library as a file commander, slice 3 (`docs/design/library.md`,
+//! section 8): the grid's list mode with its columns (a small
+//! thumbnail, the name, the date taken, the rating, the labels, the file
+//! type, the size, the camera, the path), sorted from a header that says
+//! its order, set over the bus (`library.view.set`), the selection the
+//! grid's; the Compare panes template, two grids side by side each with
+//! its own scope, Explore driving the pane in use, photos dragged from a
+//! pane onto an album added through the album's command; and the
+//! Browse template.
+
+use egui::vec2;
+use egui_kittest::Harness;
+use egui_kittest::kittest::{NodeT as _, Queryable as _};
+use egui_pop::model::ids::PanelId;
+use helios_gui::library::explorer::Explorer;
+use helios_gui::library::{Entry, MAIN_GALLERY};
+use helios_gui::library_views::{SECOND_PANE, SET_COMMAND, open_views};
+use helios_gui::{Shell, headless, helios_panels};
+use helios_shell::commands::Origin;
+use helios_template::ResultsMode;
+use serde_json::{Value, json};
+
+/// Three photos with what the list's columns show.
+fn entries() -> Vec<Entry> {
+    [("a", 3, 2_000_000), ("b", 5, 1_000), ("c", 1, 30_000_000)]
+        .iter()
+        .map(|&(id, rating, bytes)| Entry {
+            id: id.into(),
+            name: format!("{id}.jpg"),
+            rating,
+            bytes: Some(bytes),
+            camera_make: Some("Fujifilm".into()),
+            camera_model: Some("X-T5".into()),
+            labels: vec!["red".into()],
+            day: Some("2024-05-01".into()),
+            ..Entry::default()
+        })
+        .collect()
+}
+
+fn harness() -> Harness<'static, Shell> {
+    let mut shell = Shell::new(helios_panels(), None);
+    shell.set_library(entries());
+    shell.library_mut().set_files(
+        ["a", "b", "c"]
+            .iter()
+            .map(|id| (id.to_string(), format!("/photos/2024/trip/{id}.jpg").into())),
+    );
+    let mut h = headless::harness(shell, vec2(1800.0, 1000.0));
+    h.run_steps(3);
+    h
+}
+
+fn agent() -> Origin {
+    Origin::Agent("test".into())
+}
+
+/// A command's answer: the shell may queue it for its frame, then its
+/// history has the result.
+fn answer(h: &mut Harness<'static, Shell>, id: &str, args: Value) -> Result<Value, String> {
+    let out = h.state_mut().run(id, args, agent());
+    h.run_steps(4);
+    match out {
+        Ok(v) if v.get("queued") == Some(&Value::Bool(true)) => {
+            h.state()
+                .history()
+                .into_iter()
+                .rev()
+                .find(|r| r.id == id)
+                .unwrap_or_else(|| panic!("{id} never ran"))
+                .result
+        }
+        other => other,
+    }
+}
+
+fn any(h: &Harness<'_, Shell>, label: &str) -> bool {
+    h.query_all_by_label(label).next().is_some()
+}
+
+fn header(h: &Harness<'_, Shell>, label: &str) -> bool {
+    h.query_all_by_label_contains(label)
+        .any(|n| n.accesskit_node().role() == egui::accesskit::Role::Button)
+}
+
+#[test]
+fn the_list_shows_its_columns_sorts_from_a_header_and_keeps_the_grid_s_selection() {
+    let mut h = harness();
+    // The grid the whole centre: room for every column.
+    switch(&mut h, helios_gui::BROWSE);
+    // The grid first: b selected there.
+    h.state().library_mut().select_ids(&["b".to_string()]);
+    h.run_steps(3);
+
+    // The list, set over the bus as the view menu sets it.
+    let out = answer(&mut h, SET_COMMAND, json!({ "mode": "details" })).unwrap();
+    assert_eq!(out["view"], "main");
+    assert_eq!(out["mode"], "details");
+    assert_eq!(h.state().library().results().mode, ResultsMode::Details);
+    for column in [
+        "Thumbnail",
+        "File name",
+        "Capture time",
+        "Rating",
+        "Labels",
+        "Type",
+        "File size",
+        "Camera",
+        "Path",
+    ] {
+        assert!(header(&h, column), "the {column} column's header");
+    }
+    assert!(any(&h, "Thumbnail of a.jpg"), "a small thumbnail per row");
+    assert!(any(&h, "JPG"), "the file type");
+    assert!(any(&h, "2.0 MB"), "the size");
+    assert!(any(&h, "Fujifilm X-T5"), "the camera");
+    assert!(
+        h.query_all_by_label_contains("trip/b.jpg").next().is_some(),
+        "the path"
+    );
+    // The grid's selection, kept in the list.
+    assert_eq!(h.state().library().selection(), ["b".to_string()]);
+
+    // A click on the File name header sorts by name, up; its header says
+    // so (the arrow's words for screen readers).
+    h.query_all_by_label("File name")
+        .find(|n| n.accesskit_node().role() == egui::accesskit::Role::Button)
+        .expect("the File name header")
+        .click();
+    h.run_steps(4);
+    assert_eq!(
+        h.state().library().sort(),
+        helios_vault::Order::asc(helios_vault::Sort::Name)
+    );
+    assert!(any(&h, "File name, sorted ascending"));
+    // Again: down.
+    h.query_all_by_label("File name, sorted ascending")
+        .next()
+        .unwrap()
+        .click();
+    h.run_steps(4);
+    assert!(any(&h, "File name, sorted descending"));
+
+    // Sorted over the bus: the header follows, the answer says it.
+    let out = answer(&mut h, SET_COMMAND, json!({ "sort": "-rating" })).unwrap();
+    assert_eq!(out["sort"], json!({ "by": "rating", "descending": true }));
+    assert!(any(&h, "Rating, sorted descending"));
+    assert!(!any(&h, "File name, sorted descending"));
+
+    // A row clicked in the list, then back to the grid: the selection
+    // followed.
+    h.query_all_by_label("c.jpg")
+        .find(|n| n.accesskit_node().role() == egui::accesskit::Role::Button)
+        .expect("c's row")
+        .click();
+    h.run_steps(3);
+    answer(&mut h, SET_COMMAND, json!({ "mode": "thumbnails" })).unwrap();
+    assert_eq!(h.state().library().results().mode, ResultsMode::Thumbnails);
+    assert_eq!(h.state().library().selection(), ["c".to_string()]);
+
+    // Kept: the mode the user set is the view's, for the workspace.
+    answer(&mut h, SET_COMMAND, json!({ "mode": "list" })).unwrap();
+    let changes = h.state().library_mut().take_results_changes();
+    assert!(
+        changes
+            .iter()
+            .any(|(g, r)| g == MAIN_GALLERY && r.mode == ResultsMode::List),
+        "{changes:?}"
+    );
+    // A wrong mode, view or sort is refused, nothing changed.
+    assert!(answer(&mut h, SET_COMMAND, json!({ "mode": "tiles" })).is_err());
+    assert!(answer(&mut h, SET_COMMAND, json!({ "view": "helios.vault#9" })).is_err());
+    assert!(answer(&mut h, SET_COMMAND, json!({ "sort": 3 })).is_err());
+    assert_eq!(h.state().library().results().mode, ResultsMode::List);
+}
+
+/// The arrangements offered, the templates among them.
+fn templates(h: &Harness<'_, Shell>) -> Vec<String> {
+    egui_pop::api::arrangements::names(h.state().app().handle())
+}
+
+/// Switches to the arrangement `name`, as Window > Studio does.
+fn switch(h: &mut Harness<'static, Shell>, name: &str) {
+    let app = h.state().app().handle().clone();
+    assert!(
+        egui_pop::api::arrangements::switch(&app, name).ok(),
+        "{name}"
+    );
+    h.run_steps(4);
+}
+
+/// Whether the panel `id` is in the layout (docked or floating).
+fn is_open(h: &Harness<'_, Shell>, id: &str) -> bool {
+    let layout = h.state().layout();
+    let p = PanelId::new(id).unwrap();
+    layout.area_of(&p).is_some() || layout.floating_of(&p).is_some()
+}
+
+#[test]
+fn the_commander_browse_and_compare_panes_templates_are_listed() {
+    let h = harness();
+    let names = templates(&h);
+    for name in [
+        helios_gui::COMMANDER,
+        helios_gui::BROWSE,
+        helios_gui::PANES,
+        helios_template::contexts::COMPARISON_ARRANGEMENT,
+    ] {
+        assert!(names.iter().any(|n| n == name), "{name} in {names:?}");
+    }
+}
+
+#[test]
+fn compare_panes_opens_two_grids_each_with_its_scope_explore_driving_the_one_in_use() {
+    let mut h = harness();
+    switch(&mut h, helios_gui::PANES);
+    let app = h.state().app().handle().clone();
+    assert!(is_open(&h, "helios.vault"));
+    assert_eq!(open_views(&app), vec![SECOND_PANE.to_string()]);
+    assert_eq!(
+        app.instance_payload(&PanelId::new(SECOND_PANE).unwrap())["pane"],
+        true
+    );
+    assert!(is_open(&h, helios_gui::library::EXPLORE_PANEL));
+
+    // Two scopes: the second pane's filter leaves the main grid's.
+    h.state()
+        .library_mut()
+        .with_gallery(SECOND_PANE, |l| l.show_ids(&["b".to_string()]));
+    h.run_steps(3);
+    let shown =
+        |h: &Harness<'_, Shell>, g: &str| h.state().library_mut().with_gallery(g, |l| l.shown());
+    assert_eq!(shown(&h, SECOND_PANE), ["b"]);
+    assert_eq!(shown(&h, MAIN_GALLERY).len(), 3);
+
+    // Explore drives the main pane until the second is worked in.
+    assert_eq!(h.state().library().pane(), MAIN_GALLERY);
+    h.query_all_by_label_contains("b.jpg")
+        .filter(|n| n.accesskit_node().role() == egui::accesskit::Role::Button)
+        .max_by(|x, y| x.rect().left().total_cmp(&y.rect().left()))
+        .expect("b in the second pane, on the right")
+        .click();
+    h.run_steps(4);
+    assert_eq!(h.state().library().pane(), SECOND_PANE);
+    // Explore by dates in both panes.
+    for g in [MAIN_GALLERY, SECOND_PANE] {
+        h.state()
+            .library_mut()
+            .with_gallery(g, |l| l.set_explorer(Explorer::Dates));
+    }
+    h.run_steps(3);
+    // A click on Explore's year browses that pane, the main grid
+    // untouched.
+    let explore = h
+        .state()
+        .target_rect(helios_gui::library::EXPLORE_PANEL)
+        .expect("Explore drawn");
+    let year = h
+        .query_all_by_label_contains("2024")
+        .filter(|n| explore.contains(n.rect().center()))
+        .max_by(|x, y| x.rect().width().total_cmp(&y.rect().width()))
+        .map(|n| {
+            (
+                n.rect().center(),
+                format!(
+                    "{:?} {:?}",
+                    n.accesskit_node().role(),
+                    n.accesskit_node().label()
+                ),
+            )
+        })
+        .expect("Explore's year");
+    h.hover_at(year.0);
+    h.run_steps(2);
+    h.event(egui::Event::PointerButton {
+        pos: year.0,
+        button: egui::PointerButton::Primary,
+        pressed: true,
+        modifiers: egui::Modifiers::NONE,
+    });
+    h.event(egui::Event::PointerButton {
+        pos: year.0,
+        button: egui::PointerButton::Primary,
+        pressed: false,
+        modifiers: egui::Modifiers::NONE,
+    });
+    h.run_steps(4);
+    let browsed = h
+        .state()
+        .history()
+        .into_iter()
+        .rev()
+        .find(|r| r.id == helios_gui::library::BROWSE_COMMAND)
+        .unwrap_or_else(|| panic!("Explore's click on {} ran library.browse", year.1));
+    assert_eq!(browsed.args["gallery"], SECOND_PANE, "{:?}", browsed.args);
+    assert_eq!(shown(&h, MAIN_GALLERY).len(), 3);
+    // The main pane worked in again: Explore drives it.
+    let main = h
+        .state()
+        .target_rect("helios.vault")
+        .expect("the main pane");
+    let a = h
+        .query_all_by_label_contains("a.jpg")
+        .filter(|n| {
+            n.accesskit_node().role() == egui::accesskit::Role::Button
+                && main.contains(n.rect().center())
+        })
+        .map(|n| n.rect().center())
+        .next()
+        .expect("a in the main pane");
+    h.hover_at(a);
+    h.run_steps(2);
+    h.event(egui::Event::PointerButton {
+        pos: a,
+        button: egui::PointerButton::Primary,
+        pressed: true,
+        modifiers: egui::Modifiers::NONE,
+    });
+    h.event(egui::Event::PointerButton {
+        pos: a,
+        button: egui::PointerButton::Primary,
+        pressed: false,
+        modifiers: egui::Modifiers::NONE,
+    });
+    h.run_steps(4);
+    assert_eq!(h.state().library().pane(), MAIN_GALLERY);
+
+    // The second pane's list mode is its own, kept with it.
+    answer(
+        &mut h,
+        SET_COMMAND,
+        json!({ "view": SECOND_PANE, "mode": "details" }),
+    )
+    .unwrap();
+    h.run_steps(3);
+    assert_eq!(
+        app.instance_payload(&PanelId::new(SECOND_PANE).unwrap())["results"]["mode"],
+        "details"
+    );
+    assert_eq!(h.state().library().results().mode, ResultsMode::Thumbnails);
+
+    // Browse: the grid and the Photo details alone.
+    switch(&mut h, helios_gui::BROWSE);
+    assert!(is_open(&h, "helios.vault"));
+    assert!(is_open(&h, helios_gui::library::DETAILS_PANEL));
+    assert!(!is_open(&h, helios_gui::library::EXPLORE_PANEL));
+    assert!(!is_open(&h, SECOND_PANE));
+}
+
+#[test]
+fn photos_dragged_from_a_pane_onto_an_album_of_explore_are_added_by_its_command() {
+    let mut h = harness();
+    switch(&mut h, helios_gui::PANES);
+    h.state()
+        .library_mut()
+        .set_albums(vec![helios_vault::collections::Album {
+            kind: helios_vault::collections::ALBUM,
+            id: "trip".into(),
+            name: "Trip".into(),
+            images: Vec::new(),
+            rules: None,
+            set: None,
+            count: None,
+        }]);
+    // Albums in Explore, whichever pane it follows.
+    for g in [MAIN_GALLERY, SECOND_PANE] {
+        h.state()
+            .library_mut()
+            .with_gallery(g, |l| l.set_explorer(Explorer::Albums));
+    }
+    h.run_steps(3);
+    // From the second pane (the rightmost c.jpg) onto the album's row.
+    let from = h
+        .query_all_by_label_contains("c.jpg")
+        .filter(|n| n.accesskit_node().role() == egui::accesskit::Role::Button)
+        .max_by(|x, y| x.rect().left().total_cmp(&y.rect().left()))
+        .expect("c in the second pane")
+        .rect()
+        .center();
+    let to = h
+        .query_all_by_label_contains("Trip")
+        .next()
+        .expect("the album's row in Explore")
+        .rect()
+        .center();
+    h.drag_at(from);
+    h.run_steps(2);
+    for i in 1..=6 {
+        h.hover_at(from + (to - from) * (i as f32 / 6.0));
+        h.run_steps(2);
+    }
+    assert_eq!(
+        h.state().library().drop_hover(),
+        Some((helios_gui::library::DropOn::Album("trip".into()), true)),
+        "over the album, carrying c from {from:?} to {to:?}"
+    );
+    h.drop_at(to);
+    h.run_steps(4);
+    let added = h
+        .state()
+        .history()
+        .into_iter()
+        .rev()
+        .find(|r| r.id == "library.collection.add")
+        .expect("the album's command ran");
+    assert_eq!(added.args, json!({ "id": "trip", "images": ["c"] }));
+}

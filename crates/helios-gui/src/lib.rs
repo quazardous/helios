@@ -130,7 +130,10 @@ pub mod workshops;
 pub mod workspace_applied;
 
 pub use shell::{Shell, headless, name_rect};
-pub use workbench::{IMAGE_FIRST, area_named, beside_the_end_side, gather_palettes, image_first};
+pub use workbench::{
+    BROWSE, IMAGE_FIRST, LIBRARY as COMMANDER, PANES, area_named, beside_the_end_side,
+    gather_palettes, image_first,
+};
 
 use egui_pop::model::ids::PanelId;
 use egui_pop::model::panels::{Area, Instances, PanelKind, PanelSpec};

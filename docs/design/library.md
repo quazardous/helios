@@ -1040,8 +1040,8 @@ Decided by the owner (2026-12-01). The Library works like a file
 commander: the workbench suggests a layout and the user remodels it
 freely. It has three parts: a multi-mode exploration tree, the filters
 (their own panel, linked to the tree), and the current photo's details.
-Slices 1 and 2 of 3 (slice 2: the filters linked to the tree over the bus;
-slice 3: a list mode and the Compare template):
+Slices 1 to 3 (slice 2: the filters linked to the tree over the bus;
+slice 3: the list mode, the Browse and Compare panes templates):
 
 - **Explore** (`helios.library.explore`, start side): the explorer's
   mode switch (egui-pop's selectable buttons, wrapped onto as many
@@ -1112,6 +1112,39 @@ slice 3: a list mode and the Compare template):
 - The Library window and the Library views opened as panel instances
   draw their own gallery, its sources and marks in its column, as
   before.
+- **The list** (slice 3): the Results' view menu ("View as") offers
+  the thumbnails at their sizes, a plain list, and **Details**, the
+  commander's list: egui-pop's data table with a small thumbnail, the
+  name, the date taken, the rating, the labels, the file type, the size,
+  the camera and the path (shortened in the middle, the whole path in
+  its tip); a header's menu adds the flag, lens, exposure, ISO and
+  modification time. Columns resize; a click on a sortable header
+  (name, date taken, rating, size) sorts, up then down, its arrow and
+  its accessible name ("File name, sorted ascending") saying the order.
+  The keyboard moves as in the grid, and the selection is the grid's:
+  switching modes keeps it. The mode and the columns are kept with each
+  view (the workspace for the main one, the layout for the others);
+  the sort is the library's (`library.sort`, kept with the workspace),
+  shared by the views because the vault reads the photos in one order.
+  Agents set both with `library.view.set` (`view`, `mode`: thumbnails,
+  list or details; `sort`: `name`, `-name` or `{ by, descending }`).
+- **Templates** (Window › Studio): the **Commander** (`Library`),
+  **Browse** (the grid and the Photo details alone) and **Compare
+  panes**: the Commander with two grids side by side in the centre, the
+  main one and a second Library view made a *pane* (`helios.vault#2`,
+  its payload `pane: true`: its photos and bar alone, its own scope and
+  mode). Explore, the Filters and the Photo details drive the **pane in
+  use**, the last of the two the user worked in (a click, a key). Photos
+  dragged from one pane onto an album, a quick collection, a virtual
+  folder or a keyword of Explore (or of a view's sources) are added
+  there by that target's command (`library.collection.add`,
+  `library.vfolder.add`...), as from the grid; files never move on disk.
+  Switching templates is egui-pop's `arrangement.switch` step. Not
+  `Compare`: that name is the photos side by side.
+- **egui-pop gaps** met on the way: its thumbnail part senses clicks,
+  so in a table cell it would take the row's (drawn in a disabled
+  scope at full opacity until a passive thumbnail exists); its table's
+  header takes a title only, no symbol for an icon-only column.
 
 ## Sources
 
