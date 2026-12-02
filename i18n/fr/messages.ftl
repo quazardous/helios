@@ -3893,3 +3893,33 @@ gui-library-unreachable-new-empty = Une nouvelle bibliothèque est vide : les ph
 gui-library-unreachable-missing = Le dossier est introuvable ; un disque a-t-il été débranché ?
 
 gui-library-unreachable-empty = Le dossier est là, mais pas sa bibliothèque ; son disque est-il monté ?
+
+gui-library-explorer-trash = Corbeille
+
+gui-library-trash-none = La corbeille est vide
+
+gui-library-trash-item-tip = Mise à la corbeille { $time }, { $size } : chaque copie est gardée jusqu’à ce que la corbeille soit vidée ou manque de place
+
+gui-library-trash-summary = { $count } photos, { $size } sur { $quota }
+
+gui-library-trash-restore = Restaurer
+
+gui-library-trash-restore-tip = Remettre les photos choisies dans la bibliothèque
+
+gui-library-trash-empty = Vider la corbeille…
+
+gui-library-trash-empty-tip = Supprimer pour de bon toutes les photos de la corbeille, chaque copie sur chaque nœud
+
+gui-trash-empty-nothing = La corbeille est vide
+
+gui-trash-empty-title = Vider la corbeille de { $count } photos ({ $size } Mo) ?
+
+gui-trash-empty-detail = Elles sont supprimées pour de bon : chaque copie, sur chaque nœud, aussitôt s’il est joignable, sinon à sa prochaine connexion. Impossible d’annuler.
+
+gui-trash-empty-verb = Vider la corbeille
+
+gui-trash-restored = { $count } photos remises dans la bibliothèque
+
+gui-trash-emptied = La corbeille a été vidée : { $count } photos supprimées, chaque copie
+
+gui-trash-not-changed = La corbeille n’a pas été modifiée : { $error }

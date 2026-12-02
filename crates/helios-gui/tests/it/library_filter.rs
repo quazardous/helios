@@ -2310,6 +2310,97 @@ fn move_to_trash_asks_then_puts_the_photos_in_the_library_trash_every_file_kept(
     let _ = std::fs::remove_dir_all(&root);
 }
 
+/// Explore's Trash view, driven through AccessKit: the photos in the
+/// Library trash, the oldest first, with their size and the total against
+/// the quota; Restore puts the one chosen back; Empty Trash… asks first,
+/// then purges, every file to the (test) system trash. A delete sends the
+/// quota the settings say: at 0 GB, the photo is purged at once.
+#[test]
+fn the_trash_view_lists_restores_and_empties_after_a_question() {
+    use helios_gui::library::trash_view;
+    use helios_library::photo_trash;
+    let root = temp("trash-view");
+    let bin = root.join("bin");
+    let path = vault_with(&root, |_, name| Location::seen(root.join(name), 10, 1, 1));
+    for name in ["a.jpg", "b.jpg", "c.nef"] {
+        std::fs::write(root.join(name), b"photo").unwrap();
+    }
+    helios_library::trash::redirect(Some(bin.clone()));
+    let (mut h, mut persist) = window(&root, &path);
+    let refill = |h: &mut Harness<'static, Shell>, persist: &mut Persist<SqliteStore>, at| {
+        settle(h, persist, at);
+        persist.ask_fill(h.state(), true);
+        settle(h, persist, at + 10.0);
+    };
+
+    // A delete with a quota of 0 GB: in the trash, then purged at once.
+    trash_view::set_quota_gb(Some(0.0));
+    run(
+        &mut h,
+        "library.trash",
+        json!({ "images": [id(2).hex()], "confirmed": true }),
+    );
+    refill(&mut h, &mut persist, 1.0);
+    trash_view::set_quota_gb(None);
+    let vault = persist.vault().clone();
+    assert!(
+        photo_trash::is_purged(&*vault, &id(2)).unwrap(),
+        "quota sent"
+    );
+    assert!(!root.join("b.jpg").exists() && bin.join("b.jpg").exists());
+
+    // Two photos in the trash, c.nef first.
+    photo_trash::trash(&*vault, &[id(3)], "test", 100).unwrap();
+    photo_trash::trash(&*vault, &[id(1)], "test", 200).unwrap();
+    // Every photo gone from the Library: Explore stays for the trash.
+    h.state_mut().library_mut().ask_trash_list();
+    refill(&mut h, &mut persist, 20.0);
+    assert!(grid(&h).is_empty(), "{:?}", grid(&h));
+
+    // The view: Explore's Trash mode, clicked.
+    h.get_by_label("Trash").click();
+    settle(&mut h, &mut persist, 40.0);
+    settle(&mut h, &mut persist, 50.0);
+    let rows: Vec<String> = h
+        .query_all_by_label_contains(", 10 B")
+        .filter_map(|n| n.accesskit_node().label())
+        .collect();
+    assert_eq!(rows, ["c.nef, 10 B", "a.jpg, 10 B"], "oldest first");
+    h.get_by_label_contains("2 photos, 20 B of 18.6 GiB");
+
+    // Restore: a.jpg chosen, then the button.
+    h.get_by_label("a.jpg, 10 B").click();
+    settle(&mut h, &mut persist, 60.0);
+    h.get_by_label("Restore").click();
+    refill(&mut h, &mut persist, 70.0);
+    assert!(vault.in_library(&id(1)).unwrap(), "restored");
+    assert_eq!(grid(&h), ["a.jpg"]);
+    settle(&mut h, &mut persist, 90.0);
+    assert!(h.query_by_label("a.jpg, 10 B").is_none(), "out of the view");
+    h.get_by_label("c.nef, 10 B");
+
+    // Empty Trash…: asked first, naming how many and for good.
+    h.get_by_label("Empty Trash…").click();
+    settle(&mut h, &mut persist, 100.0);
+    assert_eq!(
+        main_dialog(&h).as_deref(),
+        Some("Empty the Trash of 1 photos (1 MB)?")
+    );
+    let detail = answer(&mut h, "dialog.current", json!(null)).to_string();
+    assert!(detail.contains("every copy, on every node"), "{detail}");
+    assert!(root.join("c.nef").exists(), "nothing yet");
+    run(&mut h, "dialog.answer", json!({ "answer": "primary" }));
+    settle(&mut h, &mut persist, 110.0);
+    settle(&mut h, &mut persist, 120.0);
+    assert!(photo_trash::is_purged(&*vault, &id(3)).unwrap());
+    assert!(!root.join("c.nef").exists() && bin.join("c.nef").exists());
+    assert!(photo_trash::list(&*vault).unwrap().is_empty());
+    h.get_by_label("The Trash is empty");
+    helios_library::trash::redirect(None);
+    drop((h, persist));
+    let _ = std::fs::remove_dir_all(&root);
+}
+
 /// A write the Library asks (a turn) is a deferred request
 /// (`library.write`): asked while the Library is borrowed, heard after
 /// the drawing in the same pass, its write waiting for the node by the

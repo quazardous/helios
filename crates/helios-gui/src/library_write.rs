@@ -39,6 +39,10 @@ pub enum WriteAsk {
     Duplicate(Vec<String>, helios_vault::versions::DuplicateFrom),
     /// Photos' files to the trash, confirmed or to ask first.
     Trash(TrashAsk),
+    /// Photos put back from the Library trash (`library.images.restore`).
+    Restore(Vec<String>),
+    /// Empty Trash (`library.trash.empty`): confirmed, else to ask first.
+    EmptyTrash(bool),
     /// Photos grouped, ungrouped, a stack's top set.
     Stack(StackAsk, Batch),
     /// A keyword branch renamed or merged.

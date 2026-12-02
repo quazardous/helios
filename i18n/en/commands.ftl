@@ -457,6 +457,9 @@ command-library-duplicate =
 command-library-duplicateOriginal =
     .title = Duplicate Original: a new version of each photo with no edit, beside the others (`images`: ids, else the selection)
 
+command-library-emptyTrash =
+    .title = Empty Trash…: every photo in the Library trash deleted for good, every copy on every node, asked first unless `confirmed`
+
 command-library-explorer =
     .title = Show a mode in the Library's explorer, the left panel (`mode`: folders, physical, albums, keywords, dates or imports). Without `mode`, says the one shown
 
@@ -606,6 +609,9 @@ command-library-removeVersion =
 
 command-library-resetRotation =
     .title = Reset Rotation: turn the photos back to their file's orientation (`images`: ids, else the selection)
+
+command-library-restore =
+    .title = Restore: photos put back from the Library trash in the Library (`images`: ids, else the photos chosen in Explore's Trash view)
 
 command-library-rotateLeft =
     .title = Rotate Left: turn the photos a quarter counter-clockwise (`images`: ids, else the selection); Ctrl+Z turns them back

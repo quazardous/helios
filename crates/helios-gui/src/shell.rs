@@ -2261,6 +2261,7 @@ impl Shell {
             self.focus.library.clone(),
             self.thumb_cache.clone(),
         );
+        crate::settings_changed::listen_trash_quota(&*bus, self.core.app.handle());
     }
 
     /// The library's thumbnail cache, once opened: its limit follows
@@ -4288,6 +4289,14 @@ impl Shell {
             (
                 crate::library::DELETE_REJECTED_COMMAND,
                 "Delete Rejected…: the rejected photos shown to the system trash (`images`: of them, those named), asked first unless `confirmed`",
+            ),
+            (
+                crate::library::RESTORE_COMMAND,
+                "Restore: photos put back from the Library trash in the Library (`images`: ids, else the photos chosen in Explore's Trash view)",
+            ),
+            (
+                crate::library::EMPTY_TRASH_COMMAND,
+                "Empty Trash…: every photo in the Library trash deleted for good, every copy on every node, asked first unless `confirmed`",
             ),
             (
                 crate::library::MARKS_PASTE_COMMAND,
@@ -6602,6 +6611,11 @@ impl Shell {
             }
             crate::library::UNPAIR_COMMAND => Ok(json!({ "asked": lib.ask_unpair(images()?)? })),
             TRASH_COMMAND => Ok(json!({ "asked": lib.ask_trash(images()?, confirmed)? })),
+            crate::library::RESTORE_COMMAND => Ok(json!({ "asked": lib.ask_restore(images()?)? })),
+            crate::library::EMPTY_TRASH_COMMAND => {
+                lib.ask_empty_trash(confirmed);
+                Ok(json!({ "asked": true, "confirmed": confirmed }))
+            }
             DELETE_REJECTED_COMMAND => Ok(json!({
                 "asked": lib.ask_delete_rejected(images()?, confirmed)?
             })),

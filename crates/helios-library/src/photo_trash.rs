@@ -80,6 +80,17 @@ impl Bin for PurgeBin<'_> {
     }
 }
 
+/// Deletes a file for good, with no system trash: a purge made to free
+/// space, where a system trash on the same disk would free nothing (the
+/// photo went through the Library trash already).
+pub struct ForGood;
+
+impl Bin for ForGood {
+    fn put(&self, path: &Path) -> Result<(), String> {
+        std::fs::remove_file(path).map_err(|e| format!("{}: {e}", path.display()))
+    }
+}
+
 /// Puts `images` in the trash, out of the Library: no file touched.
 /// Photos already there keep their time.
 ///
@@ -247,6 +258,38 @@ pub fn purge_local<S: Store>(
     Ok(out)
 }
 
+/// A scan found files of photos already purged: a volume unplugged while
+/// the purge ran (its file kept, refused) and plugged in again, or a copy
+/// back from elsewhere. Each such photo's files present here are deleted
+/// ([`purge_local`]: through `bin`, else for good, journaled). Called
+/// after each scan of the volumes.
+///
+/// # Errors
+/// The vault's.
+pub fn purge_found<S: Store>(
+    vault: &Vault<S>,
+    bin: &dyn Bin,
+    by: &str,
+    now: u64,
+) -> Result<Purged, String> {
+    let mut found = Vec::new();
+    for (hex, _) in vault.library_documents(PURGED)? {
+        let Ok(id) = ImageId::from_hex(&hex) else {
+            continue;
+        };
+        let present = vault.locations(&id)?.iter().any(|l| {
+            l.presence == Presence::Present && !l.path.to_string_lossy().starts_with("helios-node:")
+        });
+        if present {
+            found.push(id);
+        }
+    }
+    if found.is_empty() {
+        return Ok(Purged::default());
+    }
+    purge_local(vault, &found, bin, by, now)
+}
+
 /// Empty Trash: purges every photo in the trash.
 ///
 /// # Errors
@@ -294,14 +337,15 @@ pub fn enforce_quota<S: Store>(
 
 /// Helios needs `need` bytes: the oldest trashed photos purged first
 /// until that many are freed (or the trash is empty). Called before any
-/// surplus copy of a live photo is freed. The bytes freed.
+/// surplus copy of a live photo is freed. The files are deleted for good
+/// ([`ForGood`]), never to a system trash: one on the same disk would
+/// free nothing. The bytes freed.
 ///
 /// # Errors
 /// The vault's.
 pub fn make_room<S: Store>(
     vault: &Vault<S>,
     need: u64,
-    bin: &dyn Bin,
     by: &str,
     now: u64,
 ) -> Result<Purged, String> {
@@ -317,7 +361,7 @@ pub fn make_room<S: Store>(
     if out.is_empty() {
         return Ok(Purged::default());
     }
-    purge(vault, &out, bin, by, now)
+    purge(vault, &out, &ForGood, by, now)
 }
 
 /// The quota in bytes from the setting's GB (a negative or absent value:
@@ -417,23 +461,81 @@ mod tests {
     }
 
     #[test]
-    fn space_pressure_purges_the_trash_oldest_first_and_never_a_live_photo() {
+    fn space_pressure_purges_the_trash_oldest_first_for_good_and_never_a_live_photo() {
         let dir = temp("room");
-        let bin = dir.join("bin");
         let vault = Vault::new(MemoryStore::default());
         let live = photo(&vault, &dir, "live.jpg", 100);
         let old = photo(&vault, &dir, "old.jpg", 100);
         let new = photo(&vault, &dir, "new.jpg", 100);
         trash(&vault, &[old], "user", 10).unwrap();
         trash(&vault, &[new], "user", 20).unwrap();
-        let purged = make_room(&vault, 50, &FolderBin(bin.clone()), "space", 30).unwrap();
+        // A system trash set for this process: a purge for room skips it.
+        let bin = dir.join("bin");
+        trash::redirect(Some(bin.clone()));
+        let purged = make_room(&vault, 50, "space", 30).unwrap();
+        trash::redirect(None);
         assert_eq!(purged.images, [old]);
         assert_eq!(purged.bytes, 100);
+        assert!(!dir.join("old.jpg").exists(), "the bytes freed");
+        assert!(!bin.exists(), "no system-trash copy left");
+        assert_eq!(purged.job.unwrap().count(Outcome::Trashed), 1, "journaled");
         assert!(dir.join("live.jpg").exists() && vault.in_library(&live).unwrap());
         // More than the trash holds: all of it, still no live photo.
-        let purged = make_room(&vault, 10_000, &FolderBin(bin.clone()), "space", 31).unwrap();
+        let purged = make_room(&vault, 10_000, "space", 31).unwrap();
         assert_eq!(purged.images, [new]);
         assert!(dir.join("live.jpg").exists());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_file_on_a_disk_unplugged_during_the_purge_goes_when_a_scan_finds_it() {
+        use helios_storage::{Identity, VolumeId, VolumeKind, detect, scan::scan};
+        let dir = temp("unplugged");
+        let bin = dir.join("bin");
+        let mount = dir.join("media/Backup");
+        std::fs::create_dir_all(&mount).unwrap();
+        let disk = helios_storage::Volume {
+            id: VolumeId("uuid:backup".into()),
+            identified_by: Identity::Uuid,
+            kind: VolumeKind::External,
+            mount: Some(mount.clone()),
+            ..detect::weak("uuid:backup", Some(1_000))
+        };
+        let root = helios_storage::Volume {
+            id: VolumeId("uuid:root".into()),
+            identified_by: Identity::Uuid,
+            kind: VolumeKind::Internal,
+            mount: Some(dir.clone()),
+            node: Some("studio".into()),
+            ..detect::weak("uuid:root", Some(1_000))
+        };
+        let both = [root.clone(), disk.clone()];
+        let vault = Vault::new(MemoryStore::default());
+        let a = photo(&vault, &mount, "a.jpg", 10);
+        scan(&vault, &both, "studio", 2, None).unwrap();
+        trash(&vault, &[a], "user", 3).unwrap();
+        // Unplugged: the purge keeps its file, refused.
+        scan(&vault, std::slice::from_ref(&root), "studio", 4, None).unwrap();
+        let purged = purge(&vault, &[a], &FolderBin(bin.clone()), "user", 5).unwrap();
+        assert_eq!(purged.job.unwrap().count(Outcome::Refused), 1);
+        assert!(mount.join("a.jpg").exists());
+        // Nothing found while it stays away.
+        let none = purge_found(&vault, &FolderBin(bin.clone()), "scan", 6).unwrap();
+        assert!(none.images.is_empty() && none.job.is_none());
+        // Plugged in again: the scan sees the file, which goes, journaled.
+        scan(&vault, &both, "studio", 7, None).unwrap();
+        let found = purge_found(&vault, &FolderBin(bin.clone()), "scan", 8).unwrap();
+        assert_eq!(found.images, [a]);
+        assert_eq!(found.job.unwrap().count(Outcome::Trashed), 1, "journaled");
+        assert!(!mount.join("a.jpg").exists() && bin.join("a.jpg").exists());
+        // Once gone, the next scan finds nothing.
+        scan(&vault, &both, "studio", 9, None).unwrap();
+        assert!(
+            purge_found(&vault, &FolderBin(bin), "scan", 10)
+                .unwrap()
+                .images
+                .is_empty()
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 

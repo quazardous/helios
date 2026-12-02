@@ -229,6 +229,7 @@ command-library-copyFiles.title deedc555cf326d6b
 command-library-deleteRejected.title 9b733bf20d4e0707
 command-library-duplicate.title e9d68fb1434cdb15
 command-library-duplicateOriginal.title 972872e3c27751da
+command-library-emptyTrash.title 2876700b76d9aa9a
 command-library-explorer.title 1521e4fff3435be5
 command-library-export.title 7ae90c01f14ff10a
 command-library-files-pair.title b5a280352c7e0f89
@@ -279,6 +280,7 @@ command-library-quick-toggle.title c7747fa96e8dd2e9
 command-library-remove.title cf5cd12b2502cc36
 command-library-removeVersion.title f43c144a3b82ca2b
 command-library-resetRotation.title fb146b4741145076
+command-library-restore.title ddee0949a9daa0a2
 command-library-rotateLeft.title c67b09b3051e86a1
 command-library-rotateRight.title f7027caee8e98de5
 command-library-runWorkshop.title 15e12bcf44446cfc
@@ -1212,6 +1214,7 @@ gui-library-explore-empty 5c7029114ff9e571
 gui-library-explore-filtered c9db33e10cc7860f
 gui-library-explorer-dates 4c475312eebd94a4
 gui-library-explorer-physical d13d8e4400480556
+gui-library-explorer-trash 131d45009d931115
 gui-library-facet-backup 20d776af0fba6d57
 gui-library-facet-camera 2084bc593dd90bf4
 gui-library-facet-cull 16eea5882fa67c2b
@@ -1370,6 +1373,13 @@ gui-library-suggest-key f77d94f41e7bc5b4
 gui-library-sync 0b5c87b7f38a10af
 gui-library-tags 3a2949d46a7b5995
 gui-library-trash 6cddaea29caba8b5
+gui-library-trash-empty fea61611318a049a
+gui-library-trash-empty-tip 532fe65fd648da4d
+gui-library-trash-item-tip 7be56b5b88ec5f08
+gui-library-trash-none a9fc1dd9c312cbe7
+gui-library-trash-restore eb78406341b90759
+gui-library-trash-restore-tip 427a08d237a614e0
+gui-library-trash-summary 7147ed1d8f085a6d
 gui-library-unpair-files 98598743ea22c609
 gui-library-unreachable 7ab16532c7280c85
 gui-library-unreachable-about b51b855c296617be
@@ -2072,11 +2082,18 @@ gui-template-keys-error 79b6acf6ef87110a
 gui-theme-exported bd511001e8a42de3
 gui-theme-problem 96dfd71611027a04
 gui-theme-unknown 440ee9790a2a4952
+gui-trash-emptied 40e469f131eafdcc
+gui-trash-empty-detail 036cdb110ca92105
+gui-trash-empty-nothing a9fc1dd9c312cbe7
+gui-trash-empty-title 1925dab59d420084
+gui-trash-empty-verb b381e3db7573c986
 gui-trash-failed c8a458e754dda468
 gui-trash-library-detail a381abe325bce330
 gui-trash-library-done 3d59fe5d62d9d3f2
+gui-trash-not-changed 8793f278ec9d0b84
 gui-trash-quota-purged 6e08ece942f8eb1d
 gui-trash-rejected-title dbb4b4f29ba29857
+gui-trash-restored 8f509330dbf014f6
 gui-trash-title 74afe5f64d3a84d5
 gui-trash-verb e1b29a9a295e346b
 gui-vault-unreadable f60fd7de770903dc

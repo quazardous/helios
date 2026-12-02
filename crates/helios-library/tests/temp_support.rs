@@ -557,3 +557,36 @@ fn temp_empties_by_whole_folders_unless_the_setting_is_off() {
     assert_eq!(temp::release(&l.vault, &spool, &known, &apart).unwrap(), 1);
     assert_eq!(files_under(&l.spool).len(), 1);
 }
+
+#[test]
+fn an_import_short_of_room_purges_the_library_trash_oldest_first() {
+    use helios_library::{photo_trash, trash};
+    // Six photos of ~10.3 kB to import; three trashed ones already in the
+    // library folder take ~31 kB of its 75 kB: ~18 kB short.
+    let l = laptop("trash-room", 75_000, 0);
+    let bin = l.p.join("bin");
+    trash::redirect(Some(bin.clone()));
+    let mut trashed = Vec::new();
+    for (k, at) in [(1u8, 30u64), (2, 10), (3, 20)] {
+        let path = l.library().join(format!("old/o{k}.jpg"));
+        photo(&path, 100 + k, 1);
+        let id = l.vault.import_file(&path, 5).unwrap();
+        photo_trash::trash(&l.vault, &[id], "user", at).unwrap();
+        trashed.push(id);
+    }
+    let report = l.import();
+    trash::redirect(None);
+    assert_eq!((report.added, report.temp), (6, 0), "{report:?}");
+    // The two trashed longest ago went (o2, then o3), deleted for good
+    // (no system-trash copy: it would free nothing), each journaled and
+    // recorded purged; o1 is still in the trash.
+    assert!(!l.library().join("old/o2.jpg").exists());
+    assert!(!l.library().join("old/o3.jpg").exists());
+    assert!(files_under(&bin).is_empty(), "no system-trash copy");
+    assert!(photo_trash::is_purged(&l.vault, &trashed[1]).unwrap());
+    assert!(photo_trash::is_purged(&l.vault, &trashed[2]).unwrap());
+    let left = photo_trash::list(&l.vault).unwrap();
+    assert_eq!(left.len(), 1);
+    assert_eq!(left[0].image, trashed[0].hex());
+    assert!(l.library().join("old/o1.jpg").exists());
+}

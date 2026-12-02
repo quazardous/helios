@@ -619,9 +619,30 @@ trash, the oldest first.
   other node deletes its own copies when it receives that record, at
   once when reached, else when it next connects.
 - **Empty Trash** (`library.trash.empty`) purges everything in it.
-- **When Helios needs space** (a backup run short of room), it purges
-  the trash, oldest first, before it gives up any copy of a photo still
-  in the Library.
+- **When Helios needs space** (a backup run short of room, or an import
+  whose library folder is short of room, before anything goes to the
+  temporary support), it purges the trash, oldest first, before it gives
+  up any copy of a photo still in the Library. The trash's files count
+  against the library folder's quota until purged. A purge made for room
+  deletes for good, never to the system trash: one on the same disk would
+  free nothing, and the photo went through the Library trash already
+  (the quota's purges and Empty Trash still use the system trash).
+- **A volume unplugged during a purge** keeps its file (refused, said in
+  the job). The volumes' scan keeps following the trashed and purged
+  photos' files; when it finds one of a purged photo again, that file is
+  deleted (to the system trash where there is one), journaled.
+
+**The Trash view** (2026-12-02): Explore's **Trash** mode in the Library
+window, as a file manager's Trash place. It lists the photos in the
+trash, the oldest first, each with its size and when it was trashed,
+and the total against the quota. A click chooses a photo; **Restore**
+(`library.restore`) puts the photos chosen back. **Empty Trash…**
+(`library.emptyTrash`) asks first, in the window's question, naming how
+many photos and their size and that every copy on every node goes for
+good. It is an Explore mode, not a query key (`in:trash`): the vault's
+queries answer only photos in the Library, and a trashed photo is out of
+it. Each delete the desktop sends carries the `library.trash.quota_gb`
+the settings say.
 
 **Removing copies** of a photo that stays in the Library
 (`library.copies.trash`, and the strategy's own freeing) is another

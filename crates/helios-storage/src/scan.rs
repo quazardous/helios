@@ -27,7 +27,7 @@ use std::sync::mpsc::{self, RecvTimeoutError, Sender};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
-use helios_vault::{Presence, Store, Vault};
+use helios_vault::{ImageId, Presence, Store, Vault};
 use serde::Serialize;
 
 use crate::{Volume, Volumes, registry};
@@ -93,6 +93,21 @@ pub fn scan<S: Store>(
     // The Library's photos with their other files (a pair's JPEG).
     let mut all = vault.all_locations()?;
     all.extend(crate::strategy::photo_files_locations(vault)?);
+    // The photos out of the Library whose files still matter: those in
+    // its trash (their room), and those purged, whose files a volume
+    // unplugged during the purge kept (`helios_library::photo_trash::
+    // purge_found` deletes them once found again).
+    let mut seen: std::collections::HashSet<ImageId> = all.iter().map(|(id, _)| *id).collect();
+    for ns in ["trashed", "purged"] {
+        for (hex, _) in vault.library_documents(ns)? {
+            let Ok(id) = ImageId::from_hex(&hex) else {
+                continue;
+            };
+            if seen.insert(id) {
+                all.extend(vault.locations(&id)?.into_iter().map(|l| (id, l)));
+            }
+        }
+    }
     for (id, old) in all {
         // A file on another node: its presence follows the node's link
         // (`helios_node_core::shared::follow_link`), not this machine's disks.

@@ -1509,9 +1509,7 @@ pub fn run_across<S: Store>(
         // Short of room: the Library trash is purged first, the oldest
         // first, before any copy of a live photo is given up.
         if plan.shortfall.bytes > 0 {
-            let bin = crate::trash::bin();
-            let purged =
-                crate::photo_trash::make_room(vault, plan.shortfall.bytes, &*bin, "space", now)?;
+            let purged = crate::photo_trash::make_room(vault, plan.shortfall.bytes, "space", now)?;
             if !purged.images.is_empty() {
                 log::info!(
                     "short of room: {} trashed photos purged, {} bytes",
