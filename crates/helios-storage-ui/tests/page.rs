@@ -478,14 +478,14 @@ fn the_storage_scope_reads_the_volumes_and_the_strategy_from_commands() {
     run(
         &mut h,
         VOLUME_ROLE_COMMAND,
-        json!({ "volume": "uuid:studio", "role": "backup" }),
+        json!({ "volume": "uuid:studio", "role": "storage" }),
     )
     .unwrap();
     assert!(world.link.settle(Duration::from_secs(10)));
     assert!(
         known(&world.vault, "uuid:studio")
             .roles
-            .contains(&Role::Backup)
+            .contains(&Role::Storage)
     );
 
     // The strategy: none, then the default one, its disk plugged in.
@@ -547,7 +547,7 @@ fn the_backup_wizard_sets_up_the_strategy() {
     let s = state(
         &mut h,
         "admin.wizard.set",
-        json!({ "values": { "destination": "backup", "copies": 1 } }),
+        json!({ "values": { "destination": "storage", "copies": 1 } }),
     )
     .unwrap();
     assert_eq!(s["count"], 3, "{s}");
@@ -575,7 +575,7 @@ fn the_backup_wizard_sets_up_the_strategy() {
     let s = state(&mut h, "admin.wizard.go", json!({ "step": "summary" })).unwrap();
     assert_eq!(s["canFinish"], true);
     until(&mut h, "the summary", |h| {
-        h.query_by_role_and_label(A11y::Group, "Copy to: Any disk with the backup role")
+        h.query_by_role_and_label(A11y::Group, "Copy to: Any storage place")
             .is_some()
     });
     // Finishing is the button's click, as a user does it: the toast the
@@ -594,7 +594,7 @@ fn the_backup_wizard_sets_up_the_strategy() {
         .unwrap();
     assert_eq!(s.copies, 3);
     assert!(s.off_site_required);
-    assert_eq!(s.destinations, [strategy::Destination::Role(Role::Backup)]);
+    assert_eq!(s.destinations, [strategy::Destination::Role(Role::Storage)]);
     assert!(s.triggers.contains(&Trigger::OnImport));
     assert!(!s.triggers.contains(&Trigger::OnConnect));
     // Opened from the Settings app: back on its page.
@@ -603,7 +603,7 @@ fn the_backup_wizard_sets_up_the_strategy() {
     state(
         &mut h,
         "admin.wizard.open",
-        json!({ "id": "backup.setup", "values": { "copies": 1, "destination": "archive" } }),
+        json!({ "id": "backup.setup", "values": { "copies": 1, "destination": "storage" } }),
     )
     .unwrap();
     let s = state(&mut h, "admin.wizard.go", json!({ "step": "summary" })).unwrap();
@@ -618,7 +618,7 @@ fn the_backup_wizard_sets_up_the_strategy() {
     let s = strategy::load(&world.vault, &Scope::Library)
         .unwrap()
         .unwrap();
-    assert_eq!(s.destinations, [strategy::Destination::Role(Role::Archive)]);
+    assert_eq!(s.destinations, [strategy::Destination::Role(Role::Storage)]);
     assert!(!s.off_site_required);
 }
 
@@ -643,13 +643,13 @@ fn a_vault_held_locked_does_not_delay_the_storage_pages_frames() {
     run(
         &mut h,
         VOLUME_ROLE_COMMAND,
-        json!({ "volume": "uuid:studio", "role": "backup" }),
+        json!({ "volume": "uuid:studio", "role": "storage" }),
     )
     .unwrap();
     run(
         &mut h,
         "library.setUpBackups",
-        json!({ "copies": 1, "destination": "backup" }),
+        json!({ "copies": 1, "destination": "storage" }),
     )
     .unwrap();
     refresh_volumes(&mut h);
@@ -674,7 +674,7 @@ fn a_vault_held_locked_does_not_delay_the_storage_pages_frames() {
     assert!(
         page.volumes()
             .iter()
-            .any(|v| v.id.as_str() == "uuid:studio" && v.roles.contains(&Role::Backup)),
+            .any(|v| v.id.as_str() == "uuid:studio" && v.roles.contains(&Role::Storage)),
         "{:?}",
         page.volumes()
     );
@@ -686,7 +686,7 @@ fn a_vault_held_locked_does_not_delay_the_storage_pages_frames() {
     assert!(
         known(&world.vault, "uuid:studio")
             .roles
-            .contains(&Role::Backup)
+            .contains(&Role::Storage)
     );
     assert!(
         strategy::load(&world.vault, &Scope::Library)

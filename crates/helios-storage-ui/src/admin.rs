@@ -63,7 +63,8 @@ pub const SET_UP_STRATEGY: &str = "library.setUpBackups";
 /// Below this share of free space an online volume is said short of it.
 const LOW_FREE: f64 = 0.1;
 
-/// A role by its stored name (`backup`).
+/// A role by its stored name (`storage`; `backup` and `archive`, from
+/// before storage places, read as `storage`).
 fn role_named(name: &str) -> Option<Role> {
     serde_json::from_value(json!(name)).ok()
 }
@@ -376,21 +377,18 @@ pub fn strategy_answer(
     } else {
         "success"
     };
-    let mut choices = vec![
-        Destination::Role(Role::Backup),
-        Destination::Role(Role::Archive),
-    ];
+    let mut choices = vec![Destination::Role(Role::Storage)];
     choices.extend(
         volumes
             .iter()
-            .filter(|v| strategy::may_back_up_to(v).is_ok())
+            .filter(|v| strategy::may_store_on(v).is_ok())
             .map(|v| Destination::Volume(v.id.clone())),
     );
     let first = s
         .destinations
         .first()
         .cloned()
-        .unwrap_or(Destination::Role(Role::Backup));
+        .unwrap_or(Destination::Role(Role::Storage));
     json!({
         "set": true,
         "on": true,
@@ -418,8 +416,8 @@ pub fn strategy_answer(
     })
 }
 
-/// A destination as a choice's value: `backup`, `archive` (any disk of
-/// the role) or `volume:<id>`.
+/// A destination as a choice's value: `storage` (any storage place) or
+/// `volume:<id>`.
 fn destination_value(d: &Destination) -> String {
     match d {
         Destination::Role(r) => role_name(*r),
@@ -463,7 +461,7 @@ fn with_strategy(current: Option<&Strategy>, args: &Value) -> Result<Option<Stra
             let d = value
                 .as_str()
                 .and_then(destination_named)
-                .ok_or("`destination` is backup, archive or volume:<id>")?;
+                .ok_or("`destination` is storage or volume:<id>")?;
             s.destinations = vec![d];
         }
         "offSite" => s.off_site_required = flag()?,
@@ -496,7 +494,7 @@ fn strategy_of(args: &Value) -> Result<Strategy, String> {
     let destination = args["destination"]
         .as_str()
         .and_then(destination_named)
-        .ok_or("`destination` is backup, archive or volume:<id>")?;
+        .ok_or("`destination` is storage or volume:<id>")?;
     let flag = |key: &str| match &args[key] {
         Value::Null => Ok(false),
         v => v
@@ -587,9 +585,7 @@ fn with_role(volumes: &[Volume], args: &Value) -> Result<Volume, String> {
     let role = args["role"]
         .as_str()
         .ok_or("`role` is missing")
-        .and_then(|r| {
-            role_named(r).ok_or("`role` is library, archive, backup, ingest or scratch")
-        })?;
+        .and_then(|r| role_named(r).ok_or("`role` is library, storage, ingest or scratch"))?;
     let mut v = volume_of(volumes, args)?;
     let on = args["on"].as_bool().unwrap_or(!v.roles.contains(&role));
     if on {
@@ -791,7 +787,7 @@ mod tests {
     fn one_identity_in_two_sources_is_one_storage_row_listing_both() {
         let (accounts, sources) = twice_signed_in();
         let volumes = vec![
-            disk("backup", 500_000_000, true, &[Role::Backup]),
+            disk("backup", 500_000_000, true, &[Role::Storage]),
             remote(&accounts[0], 100),
             remote(&accounts[1], 200),
         ];
@@ -847,8 +843,8 @@ mod tests {
     fn volumes_are_rows_with_their_state_tone_and_backup() {
         let volumes = [
             disk("studio", 400_000_000, true, &[Role::Library]),
-            disk("full", 10_000_000, true, &[Role::Backup]),
-            disk("away", 400_000_000, false, &[Role::Backup]),
+            disk("full", 10_000_000, true, &[Role::Storage]),
+            disk("away", 400_000_000, false, &[Role::Storage]),
         ];
         let photos = HashMap::from([(VolumeId("studio".into()), 3)]);
         let s = Strategy::default();
@@ -876,12 +872,12 @@ mod tests {
         assert_eq!(none["set"], false);
         assert_eq!(none["summary"]["tone"], "warning");
         let s = Strategy::default();
-        let away = [disk("away", 400_000_000, false, &[Role::Backup])];
+        let away = [disk("away", 400_000_000, false, &[Role::Storage])];
         let a = strategy_answer(&english, Some(&s), &away);
         assert_eq!(a["copies"], 1);
         assert_eq!(a["online"], 0);
         assert_eq!(a["summary"]["tone"], "warning");
-        let plugged = [disk("here", 400_000_000, true, &[Role::Backup])];
+        let plugged = [disk("here", 400_000_000, true, &[Role::Storage])];
         let a = strategy_answer(&english, Some(&s), &plugged);
         assert_eq!(a["summary"]["tone"], "success");
         assert_eq!(a["triggers"], json!(["on_import", "on_connect"]));
@@ -889,18 +885,19 @@ mod tests {
 
     #[test]
     fn a_role_is_given_taken_or_toggled() {
-        let volumes = [disk("d", 1, true, &[Role::Archive])];
-        let v = with_role(&volumes, &json!({ "volume": "d", "role": "backup" })).unwrap();
-        assert!(v.roles.contains(&Role::Backup));
-        let v = with_role(&volumes, &json!({ "volume": "d", "role": "archive" })).unwrap();
+        let volumes = [disk("d", 1, true, &[Role::Storage])];
+        let v = with_role(&volumes, &json!({ "volume": "d", "role": "storage" })).unwrap();
         assert!(v.roles.is_empty());
+        let v = with_role(&volumes, &json!({ "volume": "d", "role": "library" })).unwrap();
+        assert!(v.roles.contains(&Role::Library) && v.roles.contains(&Role::Storage));
+        // The old names read as storage.
         let v = with_role(
             &volumes,
             &json!({ "volume": "d", "role": "archive", "on": true }),
         )
         .unwrap();
-        assert!(v.roles.contains(&Role::Archive));
-        assert!(with_role(&volumes, &json!({ "volume": "x", "role": "backup" })).is_err());
+        assert_eq!(v.roles, std::collections::BTreeSet::from([Role::Storage]));
+        assert!(with_role(&volumes, &json!({ "volume": "x", "role": "storage" })).is_err());
         assert!(with_role(&volumes, &json!({ "volume": "d", "role": "nope" })).is_err());
     }
 
@@ -917,7 +914,7 @@ mod tests {
         assert!(with_set(&volumes, &json!({ "volume": "d", "name": " " })).is_err());
         let rows = volume_rows(&english, &volumes, &HashMap::new(), None);
         let row = &rows["volumes"][0];
-        assert_eq!(row["role_backup"], false);
+        assert_eq!(row["role_storage"], false);
         assert_eq!(row["online"], true);
         assert!(row["used"].as_f64().unwrap() > 0.99);
     }
@@ -950,31 +947,31 @@ mod tests {
                 .unwrap()
                 .is_none()
         );
-        let a = strategy_answer(&english, Some(&s), &[disk("d", 1, true, &[Role::Backup])]);
+        let a = strategy_answer(&english, Some(&s), &[disk("d", 1, true, &[Role::Storage])]);
         assert_eq!(a["destination"], "volume:d");
-        assert_eq!(a["destinationChoices"].as_array().unwrap().len(), 3);
+        assert_eq!(a["destinationChoices"].as_array().unwrap().len(), 2);
         assert_eq!(a["onImport"], false);
     }
 
     #[test]
     fn the_whole_strategy_is_set_at_once() {
         let s = strategy_of(&json!({
-            "copies": 2, "destination": "archive", "offSite": true,
+            "copies": 2, "destination": "storage", "offSite": true,
             "onImport": true, "onConnect": null
         }))
         .unwrap();
         assert_eq!(s.copies, 2);
-        assert_eq!(s.destinations, [Destination::Role(Role::Archive)]);
+        assert_eq!(s.destinations, [Destination::Role(Role::Storage)]);
         assert!(s.off_site_required);
         assert!(s.triggers.contains(&Trigger::OnImport));
         assert!(!s.triggers.contains(&Trigger::OnConnect));
         assert!(s.triggers.contains(&Trigger::ByHand));
-        let s = strategy_of(&json!({ "copies": "1", "destination": "backup" })).unwrap();
+        let s = strategy_of(&json!({ "copies": "1", "destination": "storage" })).unwrap();
         assert!(!s.off_site_required);
-        assert!(strategy_of(&json!({ "copies": 0, "destination": "backup" })).is_err());
+        assert!(strategy_of(&json!({ "copies": 0, "destination": "storage" })).is_err());
         assert!(strategy_of(&json!({ "copies": 2 })).is_err());
         assert!(
-            strategy_of(&json!({ "copies": 2, "destination": "backup", "offSite": 3 })).is_err()
+            strategy_of(&json!({ "copies": 2, "destination": "storage", "offSite": 3 })).is_err()
         );
     }
 

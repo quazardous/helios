@@ -357,17 +357,17 @@ fn read_fact(app: &AppHandle, name: &str) {
     }
 }
 
-/// A destination's words: any disk of a role, or one disk by name.
+/// A destination's words: any storage place, or one disk by name.
 pub(crate) fn destination_text(
     t: &dyn Fn(Message) -> String,
     d: &Destination,
     volumes: &[Volume],
 ) -> String {
     match d {
-        Destination::Role(Role::Archive) => {
-            t(Message::new("gui-storage-dest-archive", "Any archive disk"))
-        }
-        Destination::Role(_) => t(Message::new("gui-storage-dest-backup", "Any backup disk")),
+        Destination::Role(_) => t(Message::new(
+            "gui-storage-dest-storage",
+            "Any storage place",
+        )),
         Destination::Volume(id) => volumes
             .iter()
             .find(|v| &v.id == id)
@@ -405,8 +405,7 @@ pub(crate) fn kind_of(kind: VolumeKind) -> (Icon, Message) {
 pub fn role_text(role: Role) -> Message {
     match role {
         Role::Library => Message::new("gui-storage-role-library", "Library"),
-        Role::Archive => Message::new("gui-storage-role-archive", "Archive"),
-        Role::Backup => Message::new("gui-storage-role-backup", "Backup"),
+        Role::Storage => Message::new("gui-storage-role-storage", "Storage"),
         Role::Ingest => Message::new("gui-storage-role-ingest", "Ingest"),
         Role::Scratch => Message::new("gui-storage-role-scratch", "Scratch"),
     }

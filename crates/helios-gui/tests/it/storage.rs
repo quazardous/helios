@@ -221,16 +221,16 @@ fn the_page_lists_online_and_offline_volumes_and_saves_edits() {
         "online first"
     );
 
-    // A role toggled is saved: the first "Backup" checkbox is the
+    // A role toggled is saved: the first "Storage" checkbox is the
     // studio disk's (listed first).
-    h.query_all_by_role_and_label(egui::accesskit::Role::CheckBox, "Backup")
+    h.query_all_by_role_and_label(egui::accesskit::Role::CheckBox, "Storage")
         .next()
-        .expect("the studio disk's Backup role")
+        .expect("the studio disk's Storage role")
         .click();
     until(&mut h, "the role saved", |_| {
         known(&world.vault, "uuid:studio")
             .roles
-            .contains(&Role::Backup)
+            .contains(&Role::Storage)
     });
 
     // Renamed: typed in its name field, saved when it loses the focus.
@@ -257,7 +257,7 @@ fn the_page_lists_online_and_offline_volumes_and_saves_edits() {
     scan::scan(&world.vault, &[studio], "studio-pc", FIRST + 2 * DAY, None).unwrap();
     let saved = known(&world.vault, "uuid:studio");
     assert!(saved.name.contains("-SSD"));
-    assert!(saved.roles.contains(&Role::Backup));
+    assert!(saved.roles.contains(&Role::Storage));
 
     // "Forget…" asks first, naming the disk.
     until(&mut h, "the actions", |h| {
@@ -424,8 +424,8 @@ fn the_import_windows_strategy_line_says_what_backups_the_photos_get() {
     });
 
     // Two copies on any backup disk, both plugged in.
-    give_roles(&world.vault, "uuid:studio", &[Role::Backup]);
-    give_roles(&world.vault, "uuid:backup", &[Role::Backup]);
+    give_roles(&world.vault, "uuid:studio", &[Role::Storage]);
+    give_roles(&world.vault, "uuid:backup", &[Role::Storage]);
     let two = Strategy {
         copies: 2,
         ..Strategy::default()
@@ -480,7 +480,7 @@ fn photos_show_their_backups_and_the_search_filters_on_them() {
         None,
     )
     .unwrap();
-    give_roles(&world.vault, "uuid:backup", &[Role::Backup]);
+    give_roles(&world.vault, "uuid:backup", &[Role::Storage]);
     world.persist.fill_library(&mut shell).unwrap();
     let mut h = headless::harness(shell, vec2(1280.0, 800.0));
     h.settle();
@@ -556,7 +556,7 @@ fn photos_show_their_backups_and_the_search_filters_on_them() {
 fn a_card_short_of_its_backups_is_said_safe_once_a_backup_ends() {
     let (world, shell) = World::new("card-safe");
     give_roles(&world.vault, "uuid:studio", &[Role::Library]);
-    give_roles(&world.vault, "uuid:backup", &[Role::Backup]);
+    give_roles(&world.vault, "uuid:backup", &[Role::Storage]);
     let one = Strategy {
         triggers: [Trigger::ByHand].into(),
         ..Strategy::default()
@@ -638,7 +638,7 @@ fn a_backup_ended_says_a_card_safe_everywhere_from_one_list() {
 
     let (mut world, mut shell) = World::new("one-card-list");
     give_roles(&world.vault, "uuid:studio", &[Role::Library]);
-    give_roles(&world.vault, "uuid:backup", &[Role::Backup]);
+    give_roles(&world.vault, "uuid:backup", &[Role::Storage]);
     let one = Strategy {
         triggers: [Trigger::ByHand].into(),
         ..Strategy::default()

@@ -1,8 +1,9 @@
 # Installing a headless node on a NAS
 
 A NAS or a home server runs Helios's node with no window: `helios-node`
-holds the photo library, imports folders, keeps backup copies on its
-supports and serves the library to the Helios desktops paired with it.
+holds the photo library, imports folders, keeps copies of the photos in
+its storage folders and serves the library to the Helios desktops paired
+with it.
 This page installs it from the `helios-node` package on a Linux NAS (an
 x86_64 machine with systemd), with no Rust toolchain and no GPU.
 
@@ -57,8 +58,7 @@ nothing:
 ```bash
 sudo helios-node-setup --mode system \
     --library-root /tank/helios/library \
-    --scan /tank/photos \
-    --support /backup/helios:protected:2TB \
+    --storage /tank/photos:protected:2TB \
     --listen tls://0.0.0.0:7879 \
     --dry-run
 ```
@@ -71,8 +71,12 @@ When it reads right, run the same line with `--enable` in place of
   [Choosing the library root](#choosing-the-library-root)). Missing or
   empty, `--enable` creates it and gives it to the service's user.
 - `--scan DIR`: a photo folder, only read. Repeat it for each folder.
-- `--support DIR:CLASS[:QUOTA]`, or `--no-support`: the backup supports,
-  or none.
+- `--storage DIR:CLASS[:QUOTA]`, or `--no-storage`: a storage folder,
+  or none. A storage folder is the node's photo tree as the library's
+  storage: scanned like a `--scan` folder, and where the node files the
+  copies other nodes send it, mirroring their folders (see
+  [Storage folders](#storage-folders)). `--support` is its deprecated
+  alias.
 - `--listen tls://0.0.0.0:7879`: the port the PCs and the other nodes
   reach the node on. With `--enable`, setup opens it in firewalld or ufw
   to the local subnet only (`--firewall lan`, the default), to anyone
@@ -176,8 +180,8 @@ The library root is the node's own folder. It holds:
   the catalogue snapshots, and the photos a `copy` import brings in.
 
 It does not hold the photos of the folders imported in place (they stay
-in their declared folder, only read), nor the backup copies (they go to
-the supports).
+in their declared folder), nor the copies other nodes send (they go to
+the storage folders).
 
 **How big.** Per 10,000 photos, about 0.5 GB: some 100–200 MB of
 catalogue, 150–250 MB of thumbnails (256 px JPEGs), and the larger
@@ -231,8 +235,8 @@ Each release publishes the node's image, for linux/amd64 and linux/arm64,
 as `ghcr.io/quazardous/helios-node:X.Y.Z` and `:latest`
 (`packaging/node/Dockerfile`): the static (musl) `helios-node` and
 `helios` on a distroless base, running as a non-root user. The library,
-the node's socket and the supports are volumes (`/library`,
-`/run/helios`, `/supports`); the config is read from
+the node's socket and the storage folders are volumes (`/library`,
+`/run/helios`, `/supports`, for the storage folders); the config is read from
 `/etc/helios/node.toml`, mounted read-only:
 
 The library root is never implied: give it, as `library_root =
@@ -311,26 +315,65 @@ path = "/srv/photos/archive"   # imported in place, never written
 path = "/srv/photos/incoming"
 import = "copy"                # copied into the library root
 
-[[supports]]
-path = "/mnt/backup"
-role = "backup"
-class = "protected"
+[[folders]]
+path = "/red_leader/nas/photo" # the NAS's photo tree: the library's storage
+storage = true                 # scanned, and copies are filed here
+class = "protected"            # a ZFS or RAID pool
+quota = "2TB"                  # what Helios may add here
 ```
 
-- Each folder the node **writes** to (the library root, every support)
+- Each folder the node **writes** to (the library root, every storage
+  folder)
   must be writable by the `helios` user and listed in the service's
   `ReadWritePaths`: the unit runs with `ProtectSystem=strict`, so the
   rest of the system is read only to it.
 
   ```bash
-  sudo chown -R helios:helios /srv/photos/library /mnt/backup
+  sudo chown -R helios:helios /srv/photos/library /red_leader/nas/photo
   sudo systemctl edit helios-node
   # [Service]
-  # ReadWritePaths=/srv/photos/library /mnt/backup
+  # ReadWritePaths=/srv/photos/library /red_leader/nas/photo
   ```
 
-- Declared folders (`[[folders]]`) are only read, even with
+- Declared folders without `storage = true` are only read, even with
   `import = "copy"`: they need to be readable by `helios`.
+
+### Storage folders
+
+There is no backup folder. The library *is* the backup: Helios keeps
+enough copies of each photo across the nodes' storage folders and
+disks, and every copy has the same weight (there is no original, backup
+or archive copy). A storage folder is both:
+
+- **scanned**, like any declared folder: its photos are recorded where
+  they are;
+- **written**: a copy another node sends lands at
+  `<storage folder>/<the photo's folders at the source>/<file name>`.
+  A photo at `2024/Iceland/DSC_0042.NEF` in a PC's library lands at
+  `/red_leader/nas/photo/2024/Iceland/DSC_0042.NEF`; a whole folder goes
+  to one storage place (`keep_folders_together`).
+
+Helios never writes over a file: a name already taken by other content
+gets a number (`DSC_0042 (2).NEF`); a file there with the same content
+is the copy already, nothing is sent. A copy is written to a hidden part
+file on the same storage folder, its BLAKE3 hash checked, then renamed
+into place and recorded; the node's own scan then sees it as a file it
+knows (the same photo, no second import). Helios never modifies or
+deletes a file it did not write without asking (the Decisions panel,
+the trash and its journal); the copies it wrote are freed only when
+surplus to the strategy, and only once another verified copy exists.
+
+The class says how safe the folder is (`temporary`, `unsafe`, `normal`,
+`protected`) and the quota how much Helios may add there; the strategy
+counts copies by class and node.
+
+**From `[[supports]]`.** A config written before storage folders still
+loads: each `[[supports]]` entry (and each `--support` flag) is a
+storage folder with its class, quota and preference, its `role` ignored,
+and the node says so once at start. Copies already in its
+`Helios Backup/` folder stay where they are and still count. To migrate,
+write the entry as `[[folders]]` with `storage = true` (or run
+`helios-node-setup` again, which rewrites it).
 - Check the result before starting it: each value is printed with where
   it came from.
 

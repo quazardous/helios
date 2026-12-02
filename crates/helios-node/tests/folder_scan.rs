@@ -349,6 +349,7 @@ fn a_copy_folder_scanned_twice_copies_nothing_the_second_time() {
         vec![Folder {
             path: folder.clone(),
             import: FolderImport::Copy,
+            storage: None,
         }],
         ScanTerms::default(),
     );
@@ -549,5 +550,102 @@ fn a_file_that_cannot_be_read_is_kept_with_its_reason() {
         folder.join("broken.jpg").display().to_string()
     );
     assert!(status["current"].is_null(), "no scan running");
+    node.stop();
+}
+
+/// A storage folder is the library's storage: a copy another node sends
+/// lands at its folders at the source, verified and recorded, and the
+/// node's own scan of that folder meets it as a file it knows, the same
+/// photo, never a second import; a photo the folder held before is
+/// scanned as any other, and a read-only folder is never written.
+#[cfg(unix)]
+#[test]
+fn a_copy_received_into_a_storage_folder_is_the_same_photo_to_its_scan() {
+    use helios_node::{nodes, objects};
+    use helios_storage::{Identity, Role, VolumeId, VolumeKind, detect};
+
+    let p = Place::new("storage-recv");
+    let folder = p.0.join("photo");
+    tiny(&folder.join("2023/old.png"), 1);
+    let node = node(&p);
+    let vault = node.vault().clone();
+    // The storage folder as the node's config makes it: a storage place.
+    let place = Volume {
+        id: VolumeId("folder:nas:photo".into()),
+        identified_by: Identity::Uuid,
+        kind: VolumeKind::Internal,
+        roles: [Role::Storage].into(),
+        mount: Some(folder.clone()),
+        ..detect::weak("photo", None)
+    };
+    helios_storage::registry::remember(&*vault, &place, 1).unwrap();
+    let server = objects::serve(
+        vault.clone(),
+        objects::Options {
+            volumes: Arc::new(vec![place.clone()]),
+            map_dirs: vec![p.0.join("archive")],
+            catalogue_kept: 5,
+        },
+        &p.0.join("o.sock"),
+    )
+    .unwrap();
+    let token = nodes::run(&*vault, nodes::PAIRING, &serde_json::json!({})).unwrap()["token"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let link = objects::UnixLink(server.path().to_path_buf());
+    let sent = p.0.join("pc/2024/Iceland/DSC_0042.png");
+    tiny(&sent, 2);
+    let id = helios_library::import::hash_file(&sent).unwrap();
+    let put = |path: &str| {
+        objects::put(
+            &link,
+            &objects::Put {
+                token: &token,
+                hash: id,
+                support: place.id.as_str(),
+                path,
+                offset: 0,
+            },
+            &sent,
+        )
+    };
+    let answer = put("2024/Iceland/DSC_0042.png").unwrap();
+    assert_eq!(answer["verified"], true, "{answer}");
+    let copy = folder.join("2024/Iceland/DSC_0042.png");
+    assert_eq!(helios_library::import::hash_file(&copy).unwrap(), id);
+    // No part file left in the storage folder.
+    assert!(
+        tree(&folder)
+            .keys()
+            .all(|f| !f.to_string_lossy().contains(".helios-part-")),
+        "{:?}",
+        tree(&folder)
+    );
+
+    let mut scanner = Scanner::new(
+        node.importer().clone(),
+        vec![Folder::storage(
+            &folder,
+            helios_storage::SupportClass::Protected,
+        )],
+        ScanTerms::default(),
+    );
+    scanner.settle = Duration::ZERO;
+    let first = scanner.scan();
+    // The photo it held before is imported; the copy, at most recorded
+    // in place where it already is (the same content, the same photo).
+    assert!(first.imported >= 1, "the photo it held before: {first:?}");
+    assert_eq!(first.duplicates, 0, "{first:?}");
+    let locations = vault.locations(&id).unwrap();
+    assert_eq!(locations.len(), 1, "one place, the copy: {locations:?}");
+    assert_eq!(locations[0].path, copy);
+    // Sent again: the same content is the copy already, nothing written.
+    let again = put("2024/Iceland/DSC_0042.png").unwrap();
+    assert_eq!(again["already"], true, "{again}");
+    assert!(!folder.join("2024/Iceland/DSC_0042 (2).png").exists());
+    let second = scanner.scan();
+    assert_eq!((second.hashed, second.imported), (0, 0), "{second:?}");
+    drop(server);
     node.stop();
 }

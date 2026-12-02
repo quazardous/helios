@@ -10,17 +10,17 @@
 //! path = "/srv/photos/archive"
 //! # import = "in-place"   (the default; or "copy")
 //!
+//! [[folders]]                 # a storage folder: scanned, and Helios
+//! path = "/srv/photos/main"   # files the copies it receives there
+//! storage = true
+//! class = "protected"         # temporary, unsafe, normal (default), protected
+//! quota = "2TB"
+//! # preferred = true
+//!
 //! [scan]
 //! every = "6h"      # or "off": scanned at start and when asked only
 //! workers = 1
 //! watch = true      # inotify on the folders; false: the schedule only
-//!
-//! [[supports]]
-//! path = "/mnt/backup"
-//! role = "backup"
-//! quota = "2TB"
-//! class = "protected"
-//! preferred = true
 //!
 //! [power]
 //! busy_flag = "/run/helios/busy"
@@ -40,26 +40,32 @@
 //! skips its turn while the file is there (`docs/cli.md`).
 //!
 //! - **Precedence**: a flag wins over the file, the file over the
-//!   defaults; a list given by flags (`--folder`, `--support`…) replaces
-//!   the file's. `--set KEY=VALUE` still wins over every settings layer.
+//!   defaults; a list given by flags (`--folder`…) replaces the file's. `--set KEY=VALUE` still wins over every settings layer.
 //! - **Where each value came from** is kept ([`Origin`]) and printed by
 //!   `--print-config` ([`NodeConfig::print`]).
 //! - **Refused** ([`NodeConfig::validate`]): an unknown key, a folder that
-//!   does not exist, a bad quota, a support path that is not a folder, a
-//!   declared folder overlapping a place Helios writes to (the library
-//!   root, a support): declared folders are read, never written.
+//!   does not exist, a bad quota, storage terms on a folder without
+//!   `storage = true`, a read-only declared folder overlapping a place
+//!   Helios writes to (the library root, a storage folder), a storage
+//!   folder overlapping the library root or another storage folder.
 //! - **Declared folders** (`[[folders]]`) are what the node scans and
 //!   imports on its own ([`crate::folder_scan`]): in place by default (the
 //!   file stays where it is, recorded there), or copied into the library.
+//!   A folder without `storage` is read only: Helios never writes there.
 //!   `map_dirs` and `auto_import_dirs` (and `--map-dir`,
 //!   `--auto-import-dir`) are deprecated aliases: each of their folders is
 //!   a declared folder imported in place, and a note says so.
-//! - **The supports** become volumes with their role ([`Supports`]): a
-//!   detected volume mounted at the support's path takes the support's
-//!   role, another path is added as a folder volume on the volume holding
-//!   it. Their quota, class and preference are recorded on the
-//!   volume ([`helios_storage::SupportTerms`]); placement does not read
-//!   them yet.
+//! - **Storage folders** (`storage = true`) are the node's photo tree as
+//!   the library's storage: scanned like any declared folder, and where
+//!   Helios files the copies the node receives, mirroring the source's
+//!   folders. Every copy has the same weight: there is no backup or
+//!   archive role. Each becomes a storage volume ([`Supports`]): a
+//!   detected volume mounted at its path, else a folder volume on the
+//!   volume holding it, with its class, quota and preference
+//!   ([`helios_storage::SupportTerms`]).
+//! - **`[[supports]]`** (and `--support`), from before storage folders,
+//!   still load: each is a storage folder with its class, quota and
+//!   preference; its `role` is ignored, with a deprecation note.
 //! - **`listen`** (and `--listen`) dispatches on its scheme
 //!   ([`parse_listen`], [`LISTEN_SCHEMES`]): a bare path or `unix:///path`
 //!   is the local socket, `tcp://127.0.0.1:PORT` a loopback port with a
@@ -211,53 +217,10 @@ impl<T> Sourced<T> {
     }
 }
 
-/// What a support is for.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
-#[serde(rename_all = "lowercase")]
-pub enum SupportRole {
-    /// Copies there count.
-    Backup,
-    /// Kept for the long term.
-    Archive,
-    /// Known, but Helios writes no copy there.
-    None,
-}
-
-impl SupportRole {
-    fn parse(text: &str) -> Result<Self, String> {
-        match text {
-            "backup" => Ok(Self::Backup),
-            "archive" => Ok(Self::Archive),
-            "none" => Ok(Self::None),
-            other => Err(format!(
-                "unknown support role `{other}`: backup, archive or none"
-            )),
-        }
-    }
-
-    pub fn name(self) -> &'static str {
-        match self {
-            Self::Backup => "backup",
-            Self::Archive => "archive",
-            Self::None => "none",
-        }
-    }
-
-    /// The volume roles it stands for.
-    pub fn roles(self) -> BTreeSet<Role> {
-        match self {
-            Self::Backup => BTreeSet::from([Role::Backup]),
-            Self::Archive => BTreeSet::from([Role::Archive]),
-            Self::None => BTreeSet::new(),
-        }
-    }
-}
-
-/// A place the node may write copies to.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Support {
-    pub path: PathBuf,
-    pub role: SupportRole,
+/// What makes a declared folder a storage folder: how safe it is, how
+/// much of it Helios may fill, whether it is preferred.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Storage {
     /// Bytes Helios may fill.
     pub quota: Option<u64>,
     /// How safe it is; `normal` unless said.
@@ -265,45 +228,7 @@ pub struct Support {
     pub preferred: bool,
 }
 
-impl Support {
-    /// A `--support` flag's value: `path,role=backup,quota=2TB,class=protected,preferred`.
-    pub fn parse_flag(text: &str) -> Result<Self, String> {
-        let mut parts = text.split(',');
-        let path = parts.next().unwrap_or_default().trim();
-        if path.is_empty() {
-            return Err(format!("--support `{text}`: the path comes first"));
-        }
-        let mut support = Self {
-            path: absolute(Path::new(path), None),
-            role: SupportRole::Backup,
-            quota: None,
-            class: SupportClass::Normal,
-            preferred: false,
-        };
-        for part in parts.map(str::trim).filter(|p| !p.is_empty()) {
-            let (key, value) = part.split_once('=').unwrap_or((part, ""));
-            let bad = |e: String| format!("--support `{text}`: {e}");
-            match key {
-                "role" => support.role = SupportRole::parse(value).map_err(bad)?,
-                "quota" => support.quota = Some(parse_quota(value).map_err(bad)?),
-                "class" => support.class = SupportClass::parse(value).map_err(bad)?,
-                "preferred" => {
-                    support.preferred = match value {
-                        "" | "true" => true,
-                        "false" => false,
-                        v => return Err(bad(format!("preferred takes true or false, got `{v}`"))),
-                    };
-                }
-                other => {
-                    return Err(bad(format!(
-                        "unknown key `{other}`: role, quota, class or preferred"
-                    )));
-                }
-            }
-        }
-        Ok(support)
-    }
-
+impl Storage {
     /// Its terms, as recorded on its volume.
     pub fn terms(&self) -> SupportTerms {
         SupportTerms {
@@ -313,17 +238,68 @@ impl Support {
         }
     }
 
+    /// Reads one `class=`, `quota=` or `preferred` key of a flag; false
+    /// when `key` is none of them.
+    fn read_key(&mut self, key: &str, value: &str) -> Result<bool, String> {
+        match key {
+            "quota" => self.quota = Some(parse_quota(value)?),
+            "class" => self.class = SupportClass::parse(value)?,
+            "preferred" => {
+                self.preferred = match value {
+                    "" | "true" => true,
+                    "false" => false,
+                    v => return Err(format!("preferred takes true or false, got `{v}`")),
+                };
+            }
+            _ => return Ok(false),
+        }
+        Ok(true)
+    }
+
     fn describe(&self) -> String {
-        let mut out = format!("{} role={}", self.path.display(), self.role.name());
+        let mut out = format!(" storage class={}", self.class.name());
         if let Some(q) = self.quota {
             let _ = write!(out, " quota={q}");
         }
-        let _ = write!(out, " class={}", self.class.name());
         if self.preferred {
             out.push_str(" preferred");
         }
         out
     }
+}
+
+/// A `--support` flag's value, deprecated: `path,quota=2TB,class=protected,preferred`
+/// (a `role=` is read and ignored), as the storage folder it now is, and
+/// its deprecation note.
+pub fn support_flag(text: &str) -> Result<(Folder, String), String> {
+    let mut parts = text.split(',');
+    let path = parts.next().unwrap_or_default().trim();
+    if path.is_empty() {
+        return Err(format!("--support `{text}`: the path comes first"));
+    }
+    let mut storage = Storage::default();
+    for part in parts.map(str::trim).filter(|p| !p.is_empty()) {
+        let (key, value) = part.split_once('=').unwrap_or((part, ""));
+        let bad = |e: String| format!("--support `{text}`: {e}");
+        if key == "role" {
+            continue;
+        }
+        if !storage.read_key(key, value).map_err(bad)? {
+            return Err(bad(format!(
+                "unknown key `{key}`: quota, class or preferred"
+            )));
+        }
+    }
+    Ok((
+        Folder {
+            path: absolute(Path::new(path), None),
+            import: FolderImport::InPlace,
+            storage: Some(storage),
+        },
+        format!(
+            "--support is deprecated: write --folder {path},storage[,class=…,quota=…]; it is a storage folder (scanned, copies filed there), any role ignored"
+        ),
+    ))
 }
 
 /// How a declared folder's photos come into the library.
@@ -358,18 +334,34 @@ impl FolderImport {
 pub struct Folder {
     pub path: PathBuf,
     pub import: FolderImport,
+    /// A storage folder: Helios may also file copies there. `None`: read
+    /// only, never written.
+    pub storage: Option<Storage>,
 }
 
 impl Folder {
-    /// A folder imported in place.
+    /// A folder imported in place, read only.
     pub fn in_place(path: impl Into<PathBuf>) -> Self {
         Self {
             path: path.into(),
             import: FolderImport::InPlace,
+            storage: None,
         }
     }
 
-    /// A `--folder` flag's value: `path`, or `path,import=copy`.
+    /// A storage folder of the class `class`, imported in place.
+    pub fn storage(path: impl Into<PathBuf>, class: SupportClass) -> Self {
+        Self {
+            storage: Some(Storage {
+                class,
+                ..Storage::default()
+            }),
+            ..Self::in_place(path)
+        }
+    }
+
+    /// A `--folder` flag's value: `path`, `path,import=copy`, or a
+    /// storage folder `path,storage[,class=protected][,quota=2TB][,preferred]`.
     pub fn parse_flag(text: &str) -> Result<Self, String> {
         let mut parts = text.split(',');
         let path = parts.next().unwrap_or_default().trim();
@@ -377,14 +369,60 @@ impl Folder {
             return Err(format!("--folder `{text}`: the path comes first"));
         }
         let mut folder = Self::in_place(absolute(Path::new(path), None));
+        let mut storage = Storage::default();
+        let (mut stores, mut terms) = (false, false);
         for part in parts.map(str::trim).filter(|p| !p.is_empty()) {
             let bad = |e: String| format!("--folder `{text}`: {e}");
-            match part.split_once('=') {
-                Some(("import", v)) => folder.import = FolderImport::parse(v).map_err(bad)?,
-                _ => return Err(bad(format!("unknown key `{part}`: import"))),
+            let (key, value) = part.split_once('=').unwrap_or((part, ""));
+            match key {
+                "import" => folder.import = FolderImport::parse(value).map_err(bad)?,
+                "storage" => {
+                    stores =
+                        parse_switch(if value.is_empty() { "on" } else { value }).map_err(bad)?;
+                }
+                _ if storage.read_key(key, value).map_err(bad)? => terms = true,
+                _ => {
+                    return Err(bad(format!(
+                        "unknown key `{part}`: import, storage, class, quota or preferred"
+                    )));
+                }
             }
         }
+        folder.storage = checked_storage(stores, terms, storage)
+            .map_err(|e| format!("--folder `{text}`: {e}"))?;
+        folder
+            .check()
+            .map_err(|e| format!("--folder `{text}`: {e}"))?;
         Ok(folder)
+    }
+
+    /// Refuses a storage folder imported by copy: its files are the
+    /// library's storage, recorded where they are.
+    fn check(&self) -> Result<(), String> {
+        if self.storage.is_some() && self.import == FolderImport::Copy {
+            return Err("a storage folder is imported in place, not copied".into());
+        }
+        Ok(())
+    }
+
+    fn describe(&self) -> String {
+        let mut out = format!("{} import={}", self.path.display(), self.import.name());
+        if let Some(s) = &self.storage {
+            out.push_str(&s.describe());
+        }
+        out
+    }
+}
+
+/// The storage a folder declares: its terms when `stores`, refused when
+/// terms are given without it.
+fn checked_storage(stores: bool, terms: bool, storage: Storage) -> Result<Option<Storage>, String> {
+    match (stores, terms) {
+        (true, _) => Ok(Some(storage)),
+        (false, true) => {
+            Err("class, quota and preferred are a storage folder's: add storage = true".into())
+        }
+        (false, false) => Ok(None),
     }
 }
 
@@ -487,7 +525,8 @@ pub struct Flags {
     pub folders: Vec<Folder>,
     /// The deprecated flags given, each a note.
     pub deprecated: Vec<String>,
-    pub supports: Vec<Support>,
+    /// `--support`, deprecated: storage folders ([`support_flag`]).
+    pub supports: Vec<Folder>,
     /// `--listen PATH`, `--listen unix://…`/`tcp://…`, or `--socket`.
     pub listen: Option<String>,
     /// `--listen tls://HOST:PORT`.
@@ -562,6 +601,38 @@ struct FileFolder {
     path: PathBuf,
     #[serde(default)]
     import: Option<String>,
+    #[serde(default)]
+    storage: bool,
+    #[serde(default)]
+    quota: Option<Quota>,
+    #[serde(default)]
+    class: Option<String>,
+    #[serde(default)]
+    preferred: Option<bool>,
+}
+
+/// A storage's terms as the file writes them.
+fn file_storage(
+    quota: Option<&Quota>,
+    class: Option<&String>,
+    preferred: Option<bool>,
+) -> Result<(Storage, bool), String> {
+    let terms = quota.is_some() || class.is_some() || preferred.is_some();
+    Ok((
+        Storage {
+            quota: match quota {
+                None => None,
+                Some(Quota::Bytes(b)) => Some(*b),
+                Some(Quota::Text(t)) => Some(parse_quota(t)?),
+            },
+            class: match class {
+                None => SupportClass::Normal,
+                Some(c) => SupportClass::parse(c)?,
+            },
+            preferred: preferred.unwrap_or(false),
+        },
+        terms,
+    ))
 }
 
 #[derive(Deserialize)]
@@ -586,7 +657,7 @@ struct FileSupport {
     #[serde(default)]
     class: Option<String>,
     #[serde(default)]
-    preferred: bool,
+    preferred: Option<bool>,
 }
 
 #[derive(Deserialize)]
@@ -611,7 +682,6 @@ pub struct NodeConfig {
     pub scan: Sourced<ScanTerms>,
     /// What the setup used that is deprecated, each a note.
     pub deprecated: Vec<String>,
-    pub supports: Sourced<Vec<Support>>,
     /// A socket path or an address (`tcp://…`).
     pub listen: Sourced<Option<String>>,
     /// The node-to-node TLS port (`tls://…`), if served.
@@ -716,15 +786,20 @@ impl NodeConfig {
         {
             let mut out = Vec::new();
             for f in file.folders.iter().flatten() {
+                let at = |e: String| format!("folder {}: {e}", f.path.display());
                 let import = match &f.import {
                     None => FolderImport::InPlace,
-                    Some(i) => FolderImport::parse(i)
-                        .map_err(|e| format!("folder {}: {e}", f.path.display()))?,
+                    Some(i) => FolderImport::parse(i).map_err(at)?,
                 };
-                out.push(Folder {
+                let (storage, terms) =
+                    file_storage(f.quota.as_ref(), f.class.as_ref(), f.preferred).map_err(at)?;
+                let folder = Folder {
                     path: in_file(&f.path),
                     import,
-                });
+                    storage: checked_storage(f.storage, terms, storage).map_err(at)?,
+                };
+                folder.check().map_err(at)?;
+                out.push(folder);
             }
             for (key, list) in [
                 ("map_dirs", &file.map_dirs),
@@ -780,34 +855,42 @@ impl NodeConfig {
             (None, Some(root)) => Sourced::new(Some(root.join(VAULT_FILE)), Origin::Default),
             (None, None) => Sourced::new(None, Origin::Default),
         };
+        // `[[supports]]` and `--support`, from before storage folders:
+        // each a storage folder, its role ignored.
         let supports = if !flags.supports.is_empty() {
             Sourced::new(flags.supports.clone(), Origin::Flag)
         } else if let Some(listed) = &file.supports {
             let mut out = Vec::new();
             for s in listed {
-                let path = in_file(&s.path);
                 let at = |e: String| format!("support {}: {e}", s.path.display());
-                out.push(Support {
-                    role: match &s.role {
-                        None => SupportRole::Backup,
-                        Some(r) => SupportRole::parse(r).map_err(at)?,
-                    },
-                    quota: match &s.quota {
-                        None => None,
-                        Some(Quota::Bytes(b)) => Some(*b),
-                        Some(Quota::Text(t)) => Some(parse_quota(t).map_err(at)?),
-                    },
-                    class: match &s.class {
-                        None => SupportClass::Normal,
-                        Some(c) => SupportClass::parse(c).map_err(at)?,
-                    },
-                    preferred: s.preferred,
-                    path,
+                let (storage, _) =
+                    file_storage(s.quota.as_ref(), s.class.as_ref(), s.preferred).map_err(at)?;
+                out.push(Folder {
+                    path: in_file(&s.path),
+                    import: FolderImport::InPlace,
+                    storage: Some(storage),
                 });
             }
+            let roles = listed.iter().any(|s| s.role.is_some());
+            deprecated.push(format!(
+                "[[supports]] is deprecated: write [[folders]] with storage = true (and class, quota); each support is a storage folder, scanned and filed into{}",
+                if roles { ", its role ignored" } else { "" }
+            ));
             Sourced::new(out, Origin::File)
         } else {
             Sourced::new(Vec::new(), Origin::Default)
+        };
+        let folders = if supports.value.is_empty() {
+            folders
+        } else {
+            let mut all = folders.value;
+            all.extend(supports.value);
+            let origin = if folders.origin == Origin::Default {
+                supports.origin
+            } else {
+                folders.origin
+            };
+            Sourced::new(all, origin)
         };
         let (mut file_socket, mut file_tls) = (None, None);
         let values = match &file.listen {
@@ -899,7 +982,6 @@ impl NodeConfig {
             folders,
             scan,
             deprecated,
-            supports,
             listen,
             tls,
             busy_flag,
@@ -908,8 +990,9 @@ impl NodeConfig {
         })
     }
 
-    /// Refuses a setup the node cannot run: a folder missing, a support
-    /// that is not a folder, a declared folder where Helios writes.
+    /// Refuses a setup the node cannot run: a folder missing, a
+    /// read-only declared folder where Helios writes, a storage folder
+    /// overlapping the library root or another storage folder.
     pub fn validate(&self) -> Result<(), String> {
         let folder = |what: &str, p: &Path| -> Result<(), String> {
             match std::fs::metadata(p) {
@@ -930,32 +1013,64 @@ impl NodeConfig {
         for d in &self.folders.value {
             folder("folder", &d.path)?;
         }
-        for s in &self.supports.value {
-            folder("support", &s.path)?;
-        }
-        // Declared folders are read only: no place Helios writes to may lie
-        // in one, nor hold one.
+        let overlap = |a: &Path, b: &Path| a.starts_with(b) || b.starts_with(a);
+        // Where Helios writes: the library root and the storage folders.
         let mut writes: Vec<(&str, &Path)> = self
-            .supports
-            .value
-            .iter()
-            .map(|s| ("support", s.path.as_path()))
+            .storage_folders()
+            .map(|f| ("storage folder", f.path.as_path()))
             .collect();
         if let Some(root) = &self.library_root.value {
             writes.push(("library_root", root));
         }
-        for map in self.folders.value.iter().map(|f| &f.path) {
+        // A read-only folder is never written: no place Helios writes to
+        // may lie in one, nor hold one.
+        for map in self.read_only_folders() {
             for (what, place) in &writes {
-                if place.starts_with(map) || map.starts_with(place) {
+                if overlap(place, map) {
                     return Err(format!(
-                        "folder {} overlaps the {what} {}: a declared folder is read only, Helios never writes there",
+                        "folder {} overlaps the {what} {}: a declared folder without storage = true is read only, Helios never writes there",
                         map.display(),
                         place.display()
                     ));
                 }
             }
         }
+        // A storage folder is the library's storage, apart from the
+        // node's own root and from the other storage folders.
+        let storage: Vec<&Path> = self.storage_folders().map(|f| f.path.as_path()).collect();
+        for (i, a) in storage.iter().enumerate() {
+            if let Some(root) = &self.library_root.value
+                && overlap(a, root)
+            {
+                return Err(format!(
+                    "storage folder {} overlaps the library_root {}: keep the node's root apart from its photos",
+                    a.display(),
+                    root.display()
+                ));
+            }
+            if let Some(b) = storage[i + 1..].iter().find(|b| overlap(a, b)) {
+                return Err(format!(
+                    "storage folders {} and {} overlap: a copy would count twice",
+                    a.display(),
+                    b.display()
+                ));
+            }
+        }
         Ok(())
+    }
+
+    /// The declared folders Helios may file copies into.
+    pub fn storage_folders(&self) -> impl Iterator<Item = &Folder> {
+        self.folders.value.iter().filter(|f| f.storage.is_some())
+    }
+
+    /// The declared folders Helios only reads.
+    pub fn read_only_folders(&self) -> impl Iterator<Item = &Path> {
+        self.folders
+            .value
+            .iter()
+            .filter(|f| f.storage.is_none())
+            .map(|f| f.path.as_path())
     }
 
     /// Whether this setup must name a library root to start: a headless
@@ -1030,9 +1145,10 @@ impl NodeConfig {
         ))
     }
 
-    /// Whether Helios may write at `path`: never under a declared folder.
+    /// Whether Helios may write at `path`: never under a read-only
+    /// declared folder (one without `storage = true`).
     pub fn may_write(&self, path: &Path) -> bool {
-        !self.folders.value.iter().any(|f| path.starts_with(&f.path))
+        !self.read_only_folders().any(|f| path.starts_with(f))
     }
 
     /// The resolved setup, one value a line with where it came from.
@@ -1094,7 +1210,7 @@ impl NodeConfig {
             self.folders.origin.name()
         );
         for f in &self.folders.value {
-            let _ = writeln!(out, "  {} import={}", f.path.display(), f.import.name());
+            let _ = writeln!(out, "  {}", f.describe());
         }
         let c = &self.catalogue.value;
         let _ = writeln!(
@@ -1117,15 +1233,6 @@ impl NodeConfig {
             if self.scan.value.watch { "on" } else { "off" },
             self.scan.origin.name()
         );
-        let _ = writeln!(
-            out,
-            "supports = {}  ({})",
-            self.supports.value.len(),
-            self.supports.origin.name()
-        );
-        for s in &self.supports.value {
-            let _ = writeln!(out, "  {}", s.describe());
-        }
         match &self.settings {
             Some(text) => {
                 let _ = writeln!(out, "settings  (file)");
@@ -1146,32 +1253,36 @@ impl NodeConfig {
         out
     }
 
-    /// The machine's volumes with the supports applied ([`Supports`]).
+    /// The machine's volumes with the storage folders applied
+    /// ([`Supports`]).
     pub fn volumes(&self, detected: Arc<dyn Volumes>) -> Arc<dyn Volumes> {
-        if self.supports.value.is_empty() {
+        let applied: Vec<Folder> = self.storage_folders().cloned().collect();
+        if applied.is_empty() {
             return detected;
         }
         Arc::new(Supports {
             detected,
-            applied: self.supports.value.clone(),
+            applied,
             node: helios_storage::node(),
         })
     }
 }
 
-/// The machine's volumes with a node's supports applied: a detected
-/// volume mounted at a support's path takes its role and terms; another
-/// path is added as a folder volume, identified by the volume holding it
-/// and that volume's drive (two folders of one disk are not two copies).
+/// The machine's volumes with a node's storage folders applied: a
+/// detected volume mounted at a storage folder's path becomes a storage
+/// place with its terms; another path is added as a folder volume,
+/// identified by the volume holding it and that volume's drive (two
+/// folders of one disk are not two copies).
 pub struct Supports {
     detected: Arc<dyn Volumes>,
-    applied: Vec<Support>,
+    applied: Vec<Folder>,
     node: String,
 }
 
 impl Supports {
-    /// The volume `support` stands for, among the `detected` ones.
-    pub fn volume_of(support: &Support, detected: &[Volume], node: &str) -> Volume {
+    /// The volume the storage folder `support` stands for, among the
+    /// `detected` ones.
+    pub fn volume_of(support: &Folder, detected: &[Volume], node: &str) -> Volume {
         let mut volume = if let Some(v) = detected
             .iter()
             .find(|v| v.mount.as_deref() == Some(support.path.as_path()))
@@ -1214,8 +1325,8 @@ impl Supports {
                 support: None,
             }
         };
-        volume.roles = support.role.roles();
-        volume.support = Some(support.terms());
+        volume.roles = BTreeSet::from([Role::Storage]);
+        volume.support = support.storage.as_ref().map(Storage::terms);
         volume
     }
 }
@@ -1236,19 +1347,21 @@ impl Volumes for Supports {
     }
 }
 
-/// Seeds the supports' volumes in `vault` the first time it meets them
-/// (`helios_storage::registry::seed`): their roles and terms; once
-/// known, the vault's values are the reference.
+/// Seeds the storage folders' volumes in `vault` the first time it meets
+/// them (`helios_storage::registry::seed`): the storage role and their
+/// terms; once known, the vault's values are the reference. Folders
+/// without storage are left out.
 pub fn seed_supports<S: helios_vault::Store>(
     vault: &helios_vault::Vault<S>,
     volumes: &dyn Volumes,
-    supports: &[Support],
+    folders: &[Folder],
     now: u64,
 ) -> Result<Vec<Volume>, String> {
     let all = volumes.volumes();
     let node = helios_storage::node();
-    supports
+    folders
         .iter()
+        .filter(|f| f.storage.is_some())
         .map(|s| {
             let v = all
                 .iter()
@@ -1348,20 +1461,35 @@ mod tests {
     }
 
     #[test]
-    fn a_support_flag_reads_its_keys() {
-        let s =
-            Support::parse_flag("/mnt/b,role=archive,quota=2TB,class=protected,preferred").unwrap();
-        assert_eq!(s.path, PathBuf::from("/mnt/b"));
-        assert_eq!(s.role, SupportRole::Archive);
+    fn a_folder_flag_reads_its_storage_keys() {
+        let f = Folder::parse_flag("/srv/p,storage,quota=2TB,class=protected,preferred").unwrap();
+        assert_eq!(f.path, PathBuf::from("/srv/p"));
+        let s = f.storage.unwrap();
         assert_eq!(s.quota, Some(2_000_000_000_000));
         assert_eq!(s.class, SupportClass::Protected);
         assert!(s.preferred);
-        assert!(Support::parse_flag("/mnt/b,colour=red").is_err());
-        assert!(Support::parse_flag("/mnt/b,role=scratch").is_err());
-        assert!(Support::parse_flag("/mnt/b,class=solid").is_err());
+        assert_eq!(Folder::parse_flag("/srv/p").unwrap().storage, None);
         assert_eq!(
-            Support::parse_flag("/mnt/b").unwrap().class,
-            SupportClass::Normal
+            Folder::parse_flag("/srv/p,storage").unwrap().storage,
+            Some(Storage::default())
         );
+        assert!(Folder::parse_flag("/srv/p,class=protected").is_err());
+        assert!(Folder::parse_flag("/srv/p,storage,import=copy").is_err());
+        assert!(Folder::parse_flag("/srv/p,storage,class=solid").is_err());
+        assert!(Folder::parse_flag("/srv/p,colour=red").is_err());
+    }
+
+    #[test]
+    fn a_support_flag_is_a_storage_folder_its_role_ignored() {
+        let (f, note) = support_flag("/mnt/b,role=archive,quota=2TB,class=protected").unwrap();
+        assert_eq!(f.path, PathBuf::from("/mnt/b"));
+        assert_eq!(f.import, FolderImport::InPlace);
+        let s = f.storage.unwrap();
+        assert_eq!(
+            (s.quota, s.class),
+            (Some(2_000_000_000_000), SupportClass::Protected)
+        );
+        assert!(note.contains("deprecated"), "{note}");
+        assert!(support_flag("/mnt/b,colour=red").is_err());
     }
 }

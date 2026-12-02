@@ -2266,7 +2266,7 @@ fn move_to_trash_asks_then_trashes_through_a_journaled_job_a_backup_refused() {
             id: VolumeId("uuid:backup".into()),
             identified_by: Identity::Uuid,
             kind: VolumeKind::Removable,
-            roles: [helios_storage::Role::Backup].into(),
+            roles: [helios_storage::Role::Storage].into(),
             ..Volume::remote("x", "y", "BACKUP_A")
         },
         1,
@@ -2297,7 +2297,7 @@ fn move_to_trash_asks_then_trashes_through_a_journaled_job_a_backup_refused() {
     let detail = answer(&mut h, "dialog.current", json!(null)).to_string();
     assert!(detail.contains("Their 2 files in"), "{detail}");
     assert!(
-        detail.contains("BACKUP_A is a backup volume: its copies stay"),
+        detail.contains("BACKUP_A is a storage place: its copies are kept by the strategy"),
         "{detail}"
     );
     assert!(

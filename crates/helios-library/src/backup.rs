@@ -1,21 +1,24 @@
-//! The `backup` job: verified copies of library photos on the backup
-//! volumes of the library's strategy (`docs/storage-backup-research.md`,
-//! section 3; `helios_storage::strategy`).
+//! The `backup` job: verified copies of library photos on the storage
+//! places of the library's strategy (`docs/storage-backup-research.md`,
+//! section 3; `helios_storage::strategy`). Every copy has the same
+//! weight: a copy is one more place the photo lives, not a backup of it.
 //!
 //! - **From the library copy.** Each image is copied from its present copy
 //!   in the library folder (or, for a referenced photo, on a library
-//!   volume), never from a card, to `Helios Backup/` on the destination
-//!   plus the photo's path in the library.
-//! - **Verified.** The copy is written to a hidden part file with its hash
-//!   computed while copying, read back and checked, then given its name.
-//!   Nothing is overwritten: a name taken by another file gets `-1`,
-//!   `-2`...; a file there already holding the image is verified and kept.
+//!   volume or a storage place), never from a card, to the destination
+//!   storage place, mirroring the photo's folders: its path relative to
+//!   the library folder (or to the storage place it lies in).
+//! - **Verified.** The copy is written to a hidden part file in its
+//!   folder with its hash computed while copying, read back and checked,
+//!   then given its name. Nothing is overwritten: a name taken by another
+//!   file gets ` (2)`, ` (3)`...; a file there already holding the image
+//!   is verified and kept.
 //!   The copy is recorded as a location (the volume, its path inside it,
 //!   present, verified now) and as verified by hash, which is what makes it
 //!   count.
-//! - **Write permission.** Only to a volume with a backup, archive or
-//!   scratch role, never a card or an ingest volume, and only inside
-//!   `Helios Backup/` (`helios_storage::strategy::may_write`).
+//! - **Write permission.** Only to a storage place or a scratch volume,
+//!   never a card or an ingest volume, and only inside it
+//!   (`helios_storage::strategy::may_write`).
 //! - **Pause.** A destination unplugged mid-run pauses the job ("Plug in
 //!   `BACKUP_A` to go on") until it is back, at whatever mount point; it can
 //!   still be cancelled, a copy under way removed.
@@ -118,11 +121,11 @@ impl Support {
 }
 
 /// `volume` as a support placement may write to: writable
-/// (`strategy::may_back_up_to`), strongly identified, of a class that
+/// (`strategy::may_store_on`), strongly identified, of a class that
 /// counts, with room (its quota less `used`, no more than its free space
 /// when known). `None` otherwise, a support at or over its quota too.
 fn candidate(strategy: &Strategy, v: &Volume, used: &BTreeMap<VolumeId, u64>) -> Option<Support> {
-    if v.identified_by == helios_storage::Identity::Weak || strategy::may_back_up_to(v).is_err() {
+    if v.identified_by == helios_storage::Identity::Weak || strategy::may_store_on(v).is_err() {
         return None;
     }
     let class = levels::class_of(v)?;
@@ -198,7 +201,7 @@ pub fn set_node_placement<S: Store>(
 }
 
 /// The supports placement may write to now: plugged in, strongly
-/// identified, writable (`strategy::may_back_up_to`), of a class that
+/// identified, writable (`strategy::may_store_on`), of a class that
 /// counts; protected first, then the preferred ones, then by id. A
 /// support at or over its quota is left out.
 pub fn supports(
@@ -734,7 +737,7 @@ pub struct Network {
 /// The supports of other nodes, from the shared library documents: each
 /// `support` document whose owner is a known node's vault. A node
 /// reached last time it was asked (`state: online`) offers its supports
-/// as targets ([`candidate`]: role backup or archive, a class that
+/// as targets ([`candidate`]: a storage place, a class that
 /// counts, room left under its quota as `used` measures it); an offline
 /// node's are listed in [`Network::offline`]. Any number of nodes: each
 /// known node counts the same. `own` is this node's vault id;
@@ -1123,14 +1126,28 @@ fn library_copy(
     }) {
         return Some(l);
     }
-    // A referenced photo: its copy on a library volume, never a card's.
+    // A referenced photo: its copy on a library volume or a storage
+    // place, never a card's; filed by its path there, a copy in the old
+    // `Helios Backup/` folder by its path inside it.
     present().find_map(|l| {
         let volume = volumes.iter().find(|v| Some(&v.id) == l.volume.as_ref())?;
-        let library = volume.roles.contains(&Role::Library)
+        let library = (volume.roles.contains(&Role::Library) || volume.is_storage())
             && !volume.is_card()
             && !volume.roles.contains(&Role::Ingest);
-        library.then(|| Some((l.path.clone(), l.rel_path.clone()?)))?
+        library.then(|| Some((l.path.clone(), source_relative(l.rel_path.as_deref()?))))?
     })
+}
+
+/// A copy's path relative to its source root, as a copy elsewhere mirrors
+/// it: `rel`, out of the old `Helios Backup/` or `Helios Archive/` folder
+/// when it lies in one.
+pub fn source_relative(rel: &Path) -> PathBuf {
+    [strategy::BACKUP_FOLDER, strategy::ARCHIVE_FOLDER]
+        .iter()
+        .find_map(|f| rel.strip_prefix(f).ok())
+        .filter(|r| r.components().next().is_some())
+        .unwrap_or(rel)
+        .to_path_buf()
 }
 
 /// Whether one of `locations` is a verified copy on `dest`'s drive.
@@ -1237,17 +1254,20 @@ impl<S: Store> Run<'_, S> {
             &volumes,
         )
         .ok_or_else(|| format!("{}: no library copy at hand", id.hex()))?;
-        let target = strategy::backup_path(mount, &in_library);
+        let target = strategy::copy_path(mount, &in_library);
         strategy::may_write(&dest, &target)?;
         let dir = target.parent().ok_or("a copy needs a folder")?;
-        let staging = mount
-            .join(strategy::BACKUP_FOLDER)
-            .join(".helios-part")
-            .join(format!("{}-{}", std::process::id(), self.job));
-        strategy::may_write(&dest, &staging)?;
-        std::fs::create_dir_all(&staging).map_err(|e| format!("{}: {e}", staging.display()))?;
         let name = target.file_name().ok_or("a copy needs a name")?;
-        let part = Part(staging.join(name));
+        // The part lies in the copy's own folder, hidden: its rename is
+        // atomic, and a scan passes over it.
+        let part = Part(dir.join(format!(
+            ".{}.helios-part-{}-{}",
+            name.to_string_lossy(),
+            std::process::id(),
+            self.job
+        )));
+        strategy::may_write(&dest, &part.0)?;
+        std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
         let (stop, cancel) = (self.stop.clone(), self.cancel.clone());
         let stopped = move || {
             stop.load(Ordering::SeqCst) || cancel.as_ref().is_some_and(|c| c.load(Ordering::SeqCst))
@@ -1264,7 +1284,7 @@ impl<S: Store> Run<'_, S> {
             .and_then(|s| s.to_str())
             .unwrap_or("image");
         let ext = target.extension().and_then(|e| e.to_str()).unwrap_or("");
-        let (placed, copied) = import::place(&part.0, dir, stem, ext, id)?;
+        let (placed, copied) = import::place_numbered(&part.0, dir, stem, ext, id)?;
         let rel = placed
             .strip_prefix(mount)
             .map_err(|_| format!("{}: outside its volume", placed.display()))?
@@ -1305,7 +1325,7 @@ pub fn backup<S: Store>(
         .find(|v| &v.id == destination)
         .ok_or_else(|| format!("no volume {destination}"))
         .and_then(|dest| {
-            strategy::may_back_up_to(dest)?;
+            strategy::may_store_on(dest)?;
             if dest.identified_by == helios_storage::Identity::Weak {
                 return Err(format!(
                     "{}: known only by its label and size, a copy there would not count (mark the disk first)",
@@ -1395,11 +1415,6 @@ pub fn backup<S: Store>(
             }
         }
     }
-    if let Some(mount) = &last_mount {
-        let staging = mount.join(strategy::BACKUP_FOLDER).join(".helios-part");
-        let _ = std::fs::remove_dir_all(staging.join(format!("{}-{id}", std::process::id())));
-        let _ = std::fs::remove_dir(staging);
-    }
     if run.stopped() && run.report.images < total {
         run.report.cancelled = true;
         job.log(format!(
@@ -1422,7 +1437,7 @@ pub fn backup<S: Store>(
     // Where the copies are: the Activity focus offers the folder.
     match &last_mount {
         Some(mount) => job.finished_result(serde_json::json!({
-            "folder": mount.join(strategy::BACKUP_FOLDER),
+            "folder": mount,
         })),
         None => job.finished(),
     }
@@ -1493,7 +1508,7 @@ pub fn run_across<S: Store>(
     }
     let dests = strategy::destinations_online(&strategy, &volumes);
     if dests.is_empty() && by_hand {
-        return Err("no backup disk of the strategy is plugged in".into());
+        return Err("no storage place of the strategy is plugged in".into());
     }
     let mut reports = Vec::new();
     for dest in dests {
@@ -1597,8 +1612,9 @@ pub struct Pushed {
 /// the node's object link, resumable, and the node verifies and records
 /// it before answering.
 pub trait Push {
-    /// Sends `file` to the known node `node`, as a copy on its support
-    /// `support` at `path` (`Helios Backup/<path in library>`).
+    /// Sends `file` to the known node `node`, as a copy on its storage
+    /// place `support` at `path`: its path relative to its source root,
+    /// which the node mirrors there.
     ///
     /// # Errors
     /// The node cannot be reached or refused.
@@ -1733,7 +1749,8 @@ fn copy_to_node<S: Store>(
         &volumes,
     )
     .ok_or_else(|| format!("{}: no library copy at hand", image.hex()))?;
-    let path = Path::new(strategy::BACKUP_FOLDER).join(&in_library);
+    // The node files it in its storage folder, mirroring ours.
+    let path = in_library;
     let pushed = send.push.push(send.node, &send.dest.id, &path, &src)?;
     let location = Location {
         path: pushed.place.clone(),

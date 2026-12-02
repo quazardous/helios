@@ -107,7 +107,7 @@ fn an_import_through_the_node_is_backed_up_then_the_health_check_runs_and_the_no
     let file = p.0.join("vault.db");
     let vault = Vault::new(SqliteStore::open(&file).unwrap());
     let lib = disk("uuid:lib", &p.0.join("libdisk"), &[Role::Library]);
-    let backup = disk(BACKUP_DISK, &p.0.join("backup"), &[Role::Backup]);
+    let backup = disk(BACKUP_DISK, &p.0.join("backup"), &[Role::Storage]);
     registry::record(&vault, &[lib.clone(), backup.clone()], "studio", 10, None).unwrap();
     for v in [&lib, &backup] {
         registry::save(&vault, v).unwrap();

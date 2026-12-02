@@ -3198,9 +3198,7 @@ gui-storage-kind-remote = Stockage distant
 
 gui-storage-role-library = Bibliothèque
 
-gui-storage-role-archive = Archive
-
-gui-storage-role-backup = Sauvegarde
+gui-storage-role-storage = Stockage
 
 gui-storage-role-ingest = Source
 
@@ -3232,9 +3230,7 @@ gui-storage-card-safe = peut être formatée
 
 gui-storage-card-waiting = pas encore à formater
 
-gui-storage-dest-archive = Tout disque d’archive
-
-gui-storage-dest-backup = Tout disque de sauvegarde
+gui-storage-dest-storage = Tout emplacement de stockage
 
 gui-storage-off-site = Hors site
 
@@ -3342,9 +3338,8 @@ gui-backup-wizard-copies = Copies de chaque photo
 gui-backup-wizard-copies-about = Chaque copie est sur un disque différent, en plus de la photo dans la bibliothèque. Deux copies survivent à la panne d'un disque.
 gui-backup-wizard-step-destination = Disques
 gui-backup-wizard-destination = Copier sur
-gui-backup-wizard-destination-backup = Tout disque au rôle de sauvegarde
-gui-backup-wizard-destination-archive = Tout disque au rôle d'archive
-gui-backup-wizard-destination-help = Donnez son rôle à un disque dans Stockage › Volumes ; un disque par copie.
+gui-backup-wizard-destination-storage = Tout emplacement de stockage
+gui-backup-wizard-destination-help = Marquez un disque comme stockage dans Stockage › Volumes ; un disque par copie.
 gui-backup-wizard-step-off-site = Hors site
 gui-backup-wizard-off-site = Garder l'une des copies hors site
 gui-backup-wizard-off-site-help = Un disque gardé ailleurs survit à un incendie ou à un vol : marquez-le hors site dans Stockage › Volumes.

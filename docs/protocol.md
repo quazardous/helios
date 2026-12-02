@@ -525,9 +525,10 @@ their minimum grouped by where they live (`node`, null for this one,
 else the other node's vault id; `volume`; `photos`; `examples`: `id`,
 `path`, `rule`, `copies`), most photos first, and `more`; `supports`,
 each known volume that is not a card (`volume`, `name`, `node`,
-`class`, `roles`, `off_site`, `destination` of the strategy,
-`last_seen` in seconds, `copies` held, `backup_copies` under
-`Helios Backup/` or `Helios Archive/`, `verified`); `cards` (`volume`,
+`class`, `off_site`, `destination` of the strategy, `last_seen` in
+seconds, `copies` held, `backup_copies`, Helios's own copies (placed
+and verified in a storage place, or in the old `Helios Backup/` or
+`Helios Archive/` folders), `verified`); `cards` (`volume`,
 `name`, `last_seen`, `photos`, `short`, `safe`: every photo on it meets
 its minimum; without a strategy no photo does). Read-only.
 `library.workshop.sessions.list` lists the workshop sessions' records

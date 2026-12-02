@@ -567,15 +567,15 @@ fn the_offline_report_reads_in_french() {
     assert!(text.contains("vu pour la dernière fois"), "{text}");
 }
 
-/// What `library.backup.coverage` answers on a library disk, a backup
-/// disk (the strategy's destination) and a card: one photo short of its
+/// What `library.backup.coverage` answers on a library disk, a storage
+/// place (the strategy's destination) and a card: one photo short of its
 /// minimum on the library disk, the card's photo backed up (the card
 /// safe). The shape `helios_node_core::backup_coverage` pins.
 fn coverage() -> Value {
     json!({
         "strategy": {
             "name": "Backup", "copies": 1, "off_site_required": false,
-            "destinations": [{ "role": "backup" }],
+            "destinations": [{ "role": "storage" }],
             "rules": [{ "name": "Backup", "query": "",
                         "minimum": [{ "normal": 2 }],
                         "target": [{ "normal": 2 }, { "protected": 1, "off_site": true }] }],
@@ -589,10 +589,10 @@ fn coverage() -> Value {
         "more": 0,
         "supports": [
             { "volume": "uuid:lib", "name": "Library disk", "node": "pc", "class": "normal",
-              "roles": ["library"], "off_site": false, "destination": false,
+              "off_site": false, "destination": false,
               "last_seen": 1_764_590_400u64, "copies": 3, "backup_copies": 0, "verified": 0 },
             { "volume": "uuid:bak", "name": "Backup A", "node": "nas1", "class": "protected",
-              "roles": ["backup"], "off_site": true, "destination": true,
+              "off_site": true, "destination": true,
               "last_seen": 1_764_590_400u64, "copies": 2, "backup_copies": 2, "verified": 2 },
         ],
         "cards": [{ "volume": "uuid:card", "name": "EOS_DIGITAL", "last_seen": 1_764_590_400u64,
@@ -668,7 +668,7 @@ fn backup_says_the_strategy_the_photos_short_the_supports_and_the_safe_cards() {
                                        "copies": "number" }] }],
             "more": "number",
             "supports": [{ "volume": "string", "name": "string", "node": "string",
-                           "class": "string", "roles": ["string"], "off_site": "bool",
+                           "class": "string", "off_site": "bool",
                            "destination": "bool", "last_seen": "number", "copies": "number",
                            "backup_copies": "number", "verified": "number" }],
             "cards": [{ "volume": "string", "name": "string", "last_seen": "number",

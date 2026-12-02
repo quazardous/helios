@@ -318,8 +318,8 @@ fn the_remote_source_is_a_volume_and_its_items_sightings_on_it() {
     assert_eq!(volume.last_seen.as_ref().map(|s| s.at), Some(1000));
     // A remote source never takes a backup.
     let mut backup = volume.clone();
-    backup.roles.insert(helios_storage::Role::Backup);
-    assert!(strategy::may_back_up_to(&backup).is_err());
+    backup.roles.insert(helios_storage::Role::Storage);
+    assert!(strategy::may_store_on(&backup).is_err());
     // The item is a sighting on it, at its id, linked to its image.
     let seen = vault
         .sighting_at(Some(&volume.id), Some(Path::new("a")), Path::new(""))

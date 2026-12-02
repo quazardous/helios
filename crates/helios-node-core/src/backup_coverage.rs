@@ -165,14 +165,17 @@ pub fn coverage<S: Store>(
         let Some(v) = &l.volume else { continue };
         let entry = held.entry(v.0.clone()).or_default();
         entry.0 += 1;
-        if let Some(rel) = &l.rel_path
-            && strategy::is_helios_copy(rel)
-        {
-            entry.1 += 1;
-            if verified
+        // Helios's own copies, as quotas count them: those it placed and
+        // verified in a storage place, and those in the old
+        // `Helios Backup/` folders.
+        if let Some(rel) = &l.rel_path {
+            let checked = verified
                 .get(id)
-                .is_some_and(|m| m.contains_key(&strategy::copy_key(v, rel)))
-            {
+                .is_some_and(|m| m.contains_key(&strategy::copy_key(v, rel)));
+            if checked || strategy::is_helios_copy(rel) {
+                entry.1 += 1;
+            }
+            if checked {
                 entry.2 += 1;
             }
         }
@@ -193,7 +196,6 @@ pub fn coverage<S: Store>(
                 "name": v.name,
                 "node": node_of_volume(v),
                 "class": levels::class_of(v).map(helios_storage::SupportClass::name),
-                "roles": v.roles,
                 "off_site": v.off_site,
                 "destination": strategy.is_some_and(|s| s.destinations.iter().any(|d| d.takes(v))),
                 "last_seen": v.last_seen.as_ref().map(|s| s.at),
@@ -256,12 +258,11 @@ mod tests {
 
     use super::*;
 
-    fn disk(id: &str, roles: &[Role]) -> Volume {
+    fn disk(id: &str) -> Volume {
         Volume {
             id: VolumeId(id.into()),
             identified_by: Identity::Uuid,
             kind: VolumeKind::External,
-            roles: roles.iter().copied().collect(),
             last_seen: Some(LastSeen {
                 at: 1_764_590_400,
                 node: "pc".into(),
@@ -280,20 +281,20 @@ mod tests {
         }
     }
 
-    /// A library disk, a backup disk and a card: photo 1 backed up and
-    /// verified, photo 2 on the library disk only (short), photo 3 on the
-    /// card and backed up (the card safe).
+    /// A library disk, a storage place and a card: photo 1 copied to the
+    /// storage place and verified, photo 2 on the library disk only
+    /// (short), photo 3 on the card and copied (the card safe).
     fn fixture() -> (Vault<MemoryStore>, Vec<Volume>, Vec<ImageId>) {
         let card = Volume {
             kind: VolumeKind::Removable,
             has_dcim: true,
-            ..disk("uuid:card", &[Role::Ingest])
+            ..disk("uuid:card")
         };
-        let volumes = vec![
-            disk("uuid:lib", &[Role::Library]),
-            disk("uuid:bak", &[Role::Backup]),
-            card,
-        ];
+        let storage = Volume {
+            roles: [Role::Storage].into(),
+            ..disk("uuid:bak")
+        };
+        let volumes = vec![disk("uuid:lib"), storage, card];
         let mut store = MemoryStore::default();
         let ids: Vec<ImageId> = (1..=3u8)
             .map(|n| {
@@ -312,7 +313,8 @@ mod tests {
                 .put_location(id, &at("uuid:lib", &format!("2024/{n}.raf")))
                 .unwrap();
         }
-        let backup = |n: usize| format!("Helios Backup/2024/{n}.raf");
+        // A copy mirrors the library path, with no backup folder.
+        let backup = |n: usize| format!("2024/{n}.raf");
         for n in [0, 2] {
             store
                 .put_location(&ids[n], &at("uuid:bak", &backup(n)))

@@ -68,7 +68,7 @@ impl Library {
         let studio = disk("uuid:studio", "Studio", &a);
         let mut backup = disk("uuid:backup", "Backup", &b);
         scan::scan(&vault, &[studio.clone(), backup.clone()], "pc", FIRST, None).unwrap();
-        backup.roles.insert(Role::Backup);
+        backup.roles.insert(Role::Storage);
         registry::save(&vault, &backup).unwrap();
         Self {
             dir,

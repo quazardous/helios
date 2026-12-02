@@ -610,8 +610,15 @@ library_root = "/volume1/helios/library"   # the vault is created here on first 
 listen = ["/run/helios/node.sock", "tls://0.0.0.0:7879"]  # the socket and the node link
 
 [[folders]]                # scanned and imported by the node, never written
-path = "/volume1/photos"
+path = "/volume1/archive"
 import = "in-place"        # the default: the files stay where they are
+
+[[folders]]                # a storage folder: scanned, and the copies the
+path = "/volume1/photos"   # node receives are filed here, mirroring the sender's folders
+storage = true
+quota = "2TB"              # how much Helios may add
+class = "protected"        # temporary, unsafe, normal (the default) or protected (RAID, ZFS)
+preferred = true
 
 [[folders]]
 path = "/volume1/helios/incoming"
@@ -622,17 +629,10 @@ every = "6h"               # between two scans (one runs at start); s, m, h, d o
 workers = 1                # threads hashing new files, at a lower priority
 watch = true               # watch the folders and scan what is touched
 
-[[supports]]
-path = "/volume1/helios/backup"
-role = "backup"        # backup, archive or none
-quota = "2TB"          # how much Helios may fill
-class = "protected"    # unsafe, normal (the default) or protected (RAID, ZFS)
-preferred = true
-
-[[supports]]
+[[folders]]
 path = "/volumeUSB1/usbshare"
-role = "backup"
-class = "unsafe"       # a USB disk
+storage = true
+class = "unsafe"           # a USB disk
 
 [power]
 busy_flag = "/run/helios/busy"   # there only while the node works (off by default)
@@ -646,9 +646,9 @@ busy_flag = "/run/helios/busy"   # there only while the node works (off by defau
 | `library_root` | `--library-root DIR`, then `HELIOS_LIBRARY_ROOT` | none: the node refuses to start |
 | (the config file) | `--config FILE`, then `HELIOS_NODE_CONFIG` | none |
 | (the vault) | `--vault FILE` | `library.helios` under the library root |
-| `[[folders]]` | `--folder DIR[,import=copy]`, repeatable | none |
+| `[[folders]]` | `--folder DIR[,import=copy]`, or a storage folder `--folder DIR,storage[,class=protected][,quota=2TB][,preferred]`, repeatable | none |
 | `[scan]` | `--scan-every 6h\|off`, `--scan-watch on\|off` (or `--scan-every=off`) | `every = "6h"`, `workers = 1`, `watch = true` |
-| `supports` | `--support PATH,role=backup,quota=2TB,class=protected,preferred`, repeatable | none |
+| `[[supports]]` (deprecated) | `--support PATH,quota=2TB,class=protected,preferred` (deprecated), repeatable | none |
 | `listen` | `--listen ADDRESS`, once per kind (`--socket PATH` for the socket) | `node.sock` under the library root, no TLS port |
 | `[power] busy_flag` | `--busy-flag FILE` | none |
 | `[settings]` | `--global FILE` (not both) | the defaults |
@@ -676,9 +676,11 @@ busy_flag = "/run/helios/busy"   # there only while the node works (off by defau
   came from (`flag`, `env`, `file` or `default`), and exits. It prints
   even with no library root, the root then `(none)`.
 - Refused, exit code 2: an unknown key, a folder that does not exist, a
-  bad quota, a support path that is not a folder, an `import` other than
-  `in-place` or `copy`, and a declared folder holding, or inside, the
-  library root or a support (a declared folder is read only).
+  bad quota, an `import` other than `in-place` or `copy`, `class`,
+  `quota` or `preferred` on a folder without `storage = true`, a storage
+  folder imported by `copy`, a read-only declared folder holding, or
+  inside, the library root or a storage folder, and a storage folder
+  holding, or inside, the library root or another storage folder.
 - Refused at start, exit code 2: no library root; a root the node's user
   cannot write; a root that is neither empty (or missing) nor this
   node's own. A folder holding other files, another node's root (its
@@ -687,13 +689,25 @@ busy_flag = "/run/helios/busy"   # there only while the node works (off by defau
   `lost+found` alone counts as empty.
 - The first run creates the library root, the vault under it, and makes
   the root the library folder imports copy into.
-- Each support becomes a volume with its role: a volume mounted at its
-  path takes the role, another folder is added as a volume of the disk
-  holding it (two folders of one disk are not two copies). Backups go to
-  its `Helios Backup/` folder. The config **seeds** the vault: once a
-  support is known, the vault (the Storage page) is the reference. Quota,
-  class and preference are recorded on the volume; placement does
-  not use them yet.
+- **Storage folders** (`storage = true`): the node's photo tree is the
+  library's storage. Each is scanned like any declared folder, and is
+  where the node files the copies it receives, at
+  `<storage folder>/<the photo's folders at the source>/<file name>`,
+  never over a file (`name (2).ext` when the name holds other content;
+  the same content is the copy already). There is no backup folder and
+  no backup or archive role: every copy has the same weight, counted by
+  its class and node. Each storage folder becomes a storage volume: a
+  volume mounted at its path, else a folder added as a volume of the
+  disk holding it (two folders of one disk are not two copies). The
+  config **seeds** the vault: once a storage folder is known, the vault
+  (the Storage page) is the reference. Quota, class and preference are
+  recorded on the volume and read by placement.
+- `[[supports]]` and `--support`, from before storage folders, are
+  deprecated: each is a storage folder with its class, quota and
+  preference, its `role` ignored, and the node says so at start and in
+  `--print-config`. Rewrite them as `[[folders]]` with `storage = true`.
+  Copies already in a support's `Helios Backup/` folder stay there and
+  still count.
 - `map_dirs`, `auto_import_dirs`, `--map-dir` and `--auto-import-dir`
   are deprecated aliases: each of their folders is a declared folder
   imported in place, and the node says so at start and in
@@ -783,7 +797,7 @@ libc.
 the image `ghcr.io/quazardous/helios-node:X.Y.Z`, for linux/amd64 and
 linux/arm64. It runs as an unprivileged user (uid 65532), reads its
 config from `/etc/helios/node.toml`, keeps the library in `/library` and
-its socket in `/run/helios`, and takes backup disks under `/supports`.
+its socket in `/run/helios`, and its storage folders under `/supports`.
 Photo folders the node only reads are mounted read-only where the config
 says.
 
@@ -795,9 +809,9 @@ listen = "/run/helios/node.sock"
 [[folders]]
 path = "/photos"           # mounted read-only
 
-[[supports]]
-path = "/supports/usb"
-role = "backup"
+[[folders]]
+path = "/supports/usb"     # a storage folder: scanned, copies filed here
+storage = true
 class = "unsafe"
 ```
 
@@ -812,7 +826,7 @@ docker run -d --name helios-node --restart unless-stopped \
 ```
 
 - The folders mapped in must be writable by uid 65532 (`/library`,
-  `/run/helios`, the supports): `chown -R 65532:65532` them, or run the
+  `/run/helios`, the storage folders): `chown -R 65532:65532` them, or run the
   container with `--user UID:GID` of a NAS user that owns them.
 - Flags replace the config: `docker run … ghcr.io/quazardous/helios-node:X.Y.Z
   --library-root /library --listen /run/helios/node.sock --folder /photos`.
@@ -852,7 +866,7 @@ current setup as the default answers. Without a terminal, or with
 
 ```sh
 helios-node-setup [--mode system|user:NAME|user-unit] [--library-root DIR]
-    [--scan DIR]... [--support DIR:CLASS[:QUOTA]... | --no-support]
+    [--scan DIR]... [--storage DIR:CLASS[:QUOTA]... | --no-storage]
     [--listen ADDRESS] [--firewall lan|any|off] [--firewall-zone ZONE] [--enable [--no-restart]] [--yes] [--dry-run]
 helios-node-setup --remove [--dry-run]
 helios-node-setup --enrol [--name NAME] [--out FILE|DIR]
@@ -879,10 +893,17 @@ helios-node-setup --version
 
 - `--scan DIR`: a photo folder, scanned and imported in place, read only.
   The flag can be repeated.
-- `--support DIR:CLASS[:QUOTA]`: a backup support. The class is
-  `temporary`, `unsafe`, `normal` or `protected`, and the optional quota
-  is a size such as `500GB` or `2TB`. The flag can be repeated.
-- `--no-support`: no backup support, and no question about them.
+- `--storage DIR:CLASS[:QUOTA]`: a storage folder, scanned like a
+  `--scan` folder and where the node files the copies it receives,
+  mirroring the sender's folders (written as `[[folders]]` with
+  `storage = true`). The class is `temporary`, `unsafe`, `normal` or
+  `protected`, and the optional quota is a size such as `500GB` or
+  `2TB`. The flag can be repeated; a folder given to both `--scan` and
+  `--storage` is a storage folder. `--support` is its deprecated alias
+  (it says so); an old `[[supports]]` entry is rewritten as a storage
+  folder, its role dropped.
+- `--no-storage` (or `--no-support`): no storage folder, and no question
+  about them.
 - `--listen`: the node's address, for example `tls://0.0.0.0:7879` for
   the PCs and nodes on the network. Without it the node uses its local
   socket.
@@ -923,15 +944,15 @@ Before it writes anything, the script checks:
 
 - **rights, as the service's user.** It runs `test` through `runuser`,
   so ACLs count. That user must be able to read each scanned folder and
-  write the library root and each support. A library root that is
+  write the library root and each storage folder. A library root that is
   missing or empty is Helios's own folder: with `--enable` or `--yes`,
   setup creates it or `chown`s it to the service's user and says so.
   Any other failure prints the fix. Where ACLs work, it is a `setfacl`
   line. On a mount without them (`noacl` in `findmnt -no OPTIONS`, as a
   ZFS dataset may be, or no `setfacl`), it is `chown -R USER:GROUP DIR`,
   or `--mode user:OWNER` to run the service as the folder's owner.
-- **free space**, on the library root, and on each support against its
-  quota.
+- **free space**, on the library root, and on each storage folder
+  against its quota.
 - **the port**, through `ss`: is it already in use?
 - **the unit.** The system modes need the package's `helios-node.service`.
 
@@ -982,8 +1003,8 @@ disk, and the backups go on a mirrored volume mounted at `/backup`.
    ```sh
    sudo helios-node-setup --dry-run \
        --library-root /data/helios/library \
-       --scan /data/photos \
-       --support /backup/helios:protected:2TB \
+       --scan /data/archive \
+       --storage /data/photos:protected:2TB \
        --listen tls://0.0.0.0:7879
    ```
 
@@ -994,8 +1015,8 @@ disk, and the backups go on a mirrored volume mounted at `/backup`.
    ```text
    mode: user:admin
    library root: /data/helios/library
-   scan (read only): /data/photos
-   support: /backup/helios class protected quota 2TB
+   scan (read only): /data/archive
+   storage (scanned, copies filed here): /data/photos class protected quota 2TB
    listen: tls://0.0.0.0:7879
    would write /etc/helios/node.toml:
      | # Written by helios-node-setup; run it again to change it.
@@ -1007,20 +1028,20 @@ disk, and the backups go on a mirrored volume mounted at `/backup`.
      | [Service]
      | User=admin
      | Group=admin
-     | ReadWritePaths=/data/helios/library /backup/helios
+     | ReadWritePaths=/data/helios/library /data/photos
    would run: systemctl daemon-reload
    hint: firewall: with --enable, setup runs: firewall-cmd --permanent --add-rich-rule='rule family="ipv4" source address="192.168.1.0/24" port port="7879" protocol="tcp" accept'
    ```
 
-   If `admin` cannot write `/backup`, the run stops on `problem: admin:
-   cannot write /backup` with its `fix:` lines. Apply them, then run the
+   If `admin` cannot write `/data/photos`, the run stops on `problem:
+   admin: cannot write /data/photos` with its `fix:` lines. Apply them, then run the
    dry run again.
 3. Write it, open the port to the local subnet and start the node:
 
    ```sh
    sudo helios-node-setup --enable \
-       --library-root /data/helios/library --scan /data/photos \
-       --support /backup/helios:protected:2TB --listen tls://0.0.0.0:7879
+       --library-root /data/helios/library --scan /data/archive \
+       --storage /data/photos:protected:2TB --listen tls://0.0.0.0:7879
    ```
 
 4. Write the node's enrolment file on the NAS: the script's last lines
@@ -1041,8 +1062,8 @@ disk, and the backups go on a mirrored volume mounted at `/backup`.
 
 To change the setup later, run `sudo helios-node-setup` again with only
 the flags that change. A value you leave out keeps its current setting.
-A list you give (`--scan`, `--support`) replaces the current list, so
-repeat the supports you keep when you add one. Then restart the service
+A list you give (`--scan`, `--storage`) replaces the current list, so
+repeat the storage folders you keep when you add one. Then restart the service
 with `sudo systemctl restart helios-node.service`.
 
 ### A NAS that powers itself off

@@ -967,8 +967,9 @@ pub(crate) fn object_link_failed(remote: &str, refused: &objects::Refused) {
     }
 }
 
-/// Sends `file` to the known node `remote`, as a copy on its support
-/// `support` at `path` (`Helios Backup/<path in library>`): the copy it
+/// Sends `file` to the known node `remote`, as a copy on its storage
+/// place `support` at `path` (the photo's path relative to its source
+/// root, which the node mirrors there): the copy it
 /// verified and recorded, or the one it held already. A put cut earlier
 /// resumes from what the remote's part file holds.
 ///

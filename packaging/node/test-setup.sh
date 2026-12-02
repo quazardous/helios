@@ -178,7 +178,7 @@ setup() {
         "$setup" "$@" </dev/null 2>&1) || status=$?
 }
 
-common=(--library-root "$library" --scan "$photos" --support "$backup:protected:2TB")
+common=(--library-root "$library" --scan "$photos" --storage "$backup:protected:2TB")
 
 # The checks of a case, run as commands: start NAME, then check CMD...
 # for each condition (the first that fails is reported), then finish.
@@ -218,6 +218,10 @@ check has "would write $config:"
 check has "  | library_root = \"$library\""
 check has "  | path = \"$photos\""
 check has "  | quota = \"2TB\""
+check has "  | storage = true"
+check not has "[[supports]]"
+check not has "role"
+check has "storage (scanned, copies filed here): $backup class protected quota 2TB"
 check has "would write $dropins/paths.conf:"
 check has "  | ReadWritePaths=$library $backup"
 check has "would run: systemctl daemon-reload"
@@ -323,6 +327,30 @@ check line_in "$dropins/user.conf" "User=$me"
 check grep -q import.automatic.paused "$config"
 finish
 
+# --- An old [[supports]] entry is read as a storage folder ----------------
+
+cat >"$config" <<END
+library_root = "$library"
+
+[[folders]]
+path = "$photos"
+
+[[supports]]
+path = "$backup"
+role = "backup"
+class = "protected"
+quota = "2TB"
+END
+setup HELIOS_SETUP_EUID=0 -- --mode "user:$me"
+start "an old [[supports]] entry: rewritten as a storage folder, its role dropped"
+check exit_is 0
+check not grep -q '^\[\[supports\]\]' "$config"
+check not grep -q '^role' "$config"
+check grep -qx 'storage = true' "$config"
+check grep -qx 'quota = "2TB"' "$config"
+check line_in "$dropins/user.conf" "ReadWritePaths=$library $backup"
+finish
+
 # --- The config check restores the old file -------------------------------
 
 old=$(cat "$config")
@@ -353,18 +381,18 @@ finish
 fresh
 rm "$work/root/usr/lib/systemd/system/helios-node.service"
 setup FAKE_BUSY_PORT=7879 -- --dry-run --mode "user:$me" --library-root "$library" \
-    --scan "$photos" --support "$backup:normal:100PB" --listen tls://0.0.0.0:7879
+    --scan "$photos" --storage "$backup:normal:100PB" --listen tls://0.0.0.0:7879
 start "unit missing, port taken, quota above free space"
 check exit_is 1
 check has "problem: the system unit helios-node.service is not installed"
 check has "fix: or, from the tarball: --mode user-unit"
 check has "warning: port 7879 is in use"
-check has "warning: support $backup: quota 100PB but "
+check has "warning: storage $backup: quota 100PB but "
 finish
 
 fresh
-setup -- --dry-run --mode system --library-root "$library" --support "$backup:shiny"
-start "a bad support class: usage error"
+setup -- --dry-run --mode system --library-root "$library" --storage "$backup:shiny"
+start "a bad storage class: usage error"
 check exit_is 2
 check has "unknown class"
 finish
@@ -376,24 +404,42 @@ check exit_is 2
 check has "--library-root is required"
 finish
 
-# --- Questions: --no-support and --yes ------------------------------------
+fresh
+setup -- --dry-run --mode system --library-root "$library" --scan "$photos" --support "$backup:protected"
+start "--support, deprecated: a storage folder, with a note"
+check exit_is 0
+check has "--support is deprecated: write --storage $backup:protected"
+check has "  | storage = true"
+check has "  | class = \"protected\""
+check not has "[[supports]]"
+finish
+
+fresh
+setup -- --dry-run --mode system --library-root "$library" --scan "$backup" --storage "$backup:normal"
+start "a folder given to --scan and --storage: one storage folder"
+check exit_is 0
+check has "storage (scanned, copies filed here): $backup class normal"
+check not has "scan (read only): $backup"
+finish
+
+# --- Questions: --no-storage and --yes ------------------------------------
 
 fresh
 setup HELIOS_SETUP_TTY=1 -- --dry-run --mode system --library-root "$library"
 start "on a terminal: setup asks what the flags leave out"
 check exit_is 0
 check has "photo folders to scan"
-check has "backup supports DIR:CLASS"
+check has "storage folders, scanned and where copies are filed, DIR:CLASS"
 finish
 
 fresh
 setup HELIOS_SETUP_TTY=1 -- --dry-run --mode system --library-root "$library" \
-    --scan "$photos" --listen "" --no-support
-start "--no-support: no backup support, no question"
+    --scan "$photos" --listen "" --no-storage
+start "--no-storage: no storage folder, no question"
 check exit_is 0
-check not has "backup supports DIR:CLASS"
-check has "supports: none"
-check not has "[[supports]]"
+check not has "storage folders, scanned"
+check has "storage: none"
+check not has "storage = true"
 finish
 
 fresh
@@ -401,7 +447,7 @@ setup HELIOS_SETUP_TTY=1 -- --dry-run --mode system --library-root "$library" --
 start "--yes: no question at all"
 check exit_is 0
 check not has "photo folders to scan"
-check not has "backup supports DIR:CLASS"
+check not has "storage folders, scanned"
 check not has "listen address"
 finish
 
@@ -414,8 +460,8 @@ check not has "library root (the vault"
 finish
 
 fresh
-setup -- --dry-run --mode system --library-root "$library" --no-support --support "$backup:normal"
-start "--no-support with --support: usage error"
+setup -- --dry-run --mode system --library-root "$library" --no-storage --storage "$backup:normal"
+start "--no-storage with --storage: usage error"
 check exit_is 2
 finish
 

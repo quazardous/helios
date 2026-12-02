@@ -192,7 +192,7 @@ impl Pair {
                 class: SupportClass::Protected,
                 preferred: false,
             }),
-            ..disk(SUPPORT, &dir.join("nas"), &[Role::Backup])
+            ..disk(SUPPORT, &dir.join("nas"), &[Role::Storage])
         };
         registry::remember(&nas, &support, 1).unwrap();
         registry::save(&*nas, &support).unwrap();
@@ -202,7 +202,7 @@ impl Pair {
         let jobs = Jobs::new(Arc::new(Bus::new()));
         let mut mine = vec![disk("uuid:lib", &dir.join("lib"), &[Role::Library])];
         if second_disk {
-            mine.push(disk("uuid:pc2", &dir.join("pc2"), &[Role::Backup]));
+            mine.push(disk("uuid:pc2", &dir.join("pc2"), &[Role::Storage]));
         }
         registry::record(&pc, &mine, "pc", 10, None).unwrap();
         for v in &mine {
@@ -455,10 +455,22 @@ fn a_pc_photo_gets_its_one_copy_on_the_nas_verified_on_both_sides() {
     assert_eq!(report.shortfall, None);
     assert!(report.relies_offline.is_empty());
 
-    // On the NAS: the file under Helios Backup/, verified and recorded.
+    // On the NAS: the file at the photo's folders in the PC's library
+    // (no backup folder), verified and recorded.
     let key = verified_on(&pair.nas, &id, SUPPORT).expect("verified on the NAS");
     let rel = key.split_once('\t').unwrap().1;
-    assert!(rel.starts_with("Helios Backup/"), "{rel}");
+    assert!(!rel.starts_with("Helios Backup"), "{rel}");
+    let root = helios_library::import::library_root(&pair.pc)
+        .unwrap()
+        .expect("the PC's library folder");
+    let in_library = pair
+        .pc
+        .locations(&id)
+        .unwrap()
+        .iter()
+        .find_map(|l| l.path.strip_prefix(&root).ok().map(Path::to_path_buf))
+        .expect("the PC's copy in its library folder");
+    assert_eq!(Path::new(rel), in_library, "mirrored");
     assert!(pair.dir.join("nas").join(rel).is_file());
     // On the PC: the same copy, verified, as a place on the NAS.
     assert_eq!(verified_on(&pair.pc, &id, SUPPORT), Some(key));

@@ -124,7 +124,7 @@ fn world(name: &str, photos: u8) -> World {
     let bus = Arc::new(Bus::new());
     let jobs = Jobs::new(bus.clone());
     let lib = disk("uuid:lib", &p.join("libdisk"), &[Role::Library]);
-    let backup = disk("uuid:a", &p.join("A"), &[Role::Backup]);
+    let backup = disk("uuid:a", &p.join("A"), &[Role::Storage]);
     register(&vault, &[lib.clone(), backup.clone()]);
     let plugged = Plugged::default();
     plugged.plug(lib);
@@ -194,7 +194,8 @@ fn a_backup_copy_is_verified_recorded_and_counted() {
             .unwrap();
         assert_eq!(
             copy.rel_path.as_deref(),
-            Some(Path::new("Helios Backup").join(in_library).as_path())
+            Some(in_library),
+            "mirrored at the photo's folders in the library"
         );
         assert_eq!(
             (copy.presence, copy.last_verified),
@@ -205,7 +206,12 @@ fn a_backup_copy_is_verified_recorded_and_counted() {
         assert!(s.met() && s.have == 1, "{s:?}");
     }
     // No part file left behind, nothing pending, no job when run again.
-    assert!(!w.p.join("A/Helios Backup/.helios-part").exists());
+    let parts: Vec<_> = walk(&w.p.join("A"))
+        .into_iter()
+        .filter(|p| p.to_string_lossy().contains(".helios-part"))
+        .collect();
+    assert!(parts.is_empty(), "{parts:?}");
+    assert!(!w.p.join("A/Helios Backup").exists(), "no backup folder");
     let again = backup::run(&w.vault, &w.jobs, &w.plugged, Trigger::ByHand, 600, None).unwrap();
     assert!(again.is_empty(), "{again:?}");
 }
@@ -221,7 +227,7 @@ fn a_backup_never_overwrites_a_file() {
         .unwrap()
         .to_path_buf();
     // Another file already at the copy's place.
-    let taken = w.p.join("A/Helios Backup").join(&in_library);
+    let taken = w.p.join("A").join(&in_library);
     std::fs::create_dir_all(taken.parent().unwrap()).unwrap();
     std::fs::write(&taken, b"someone else's").unwrap();
     let reports = backup::backup(
@@ -249,7 +255,7 @@ fn a_backup_never_overwrites_a_file() {
             .file_name()
             .unwrap()
             .to_string_lossy()
-            .contains("-1")
+            .contains(" (2)")
     );
     assert_eq!(import::hash_file(&copy.path).unwrap(), id);
 }
@@ -259,7 +265,7 @@ fn a_backup_is_refused_on_a_card_or_a_volume_without_role() {
     let w = world("refused", 1);
     let id = w.vault.images().unwrap()[0].id;
     let none = disk("uuid:none", &w.p.join("N"), &[]);
-    let mut card = disk("uuid:card", &w.p.join("EOS"), &[Role::Backup]);
+    let mut card = disk("uuid:card", &w.p.join("EOS"), &[Role::Storage]);
     card.kind = VolumeKind::Removable;
     card.has_dcim = true;
     std::fs::create_dir_all(w.p.join("EOS/DCIM")).unwrap();
@@ -270,8 +276,12 @@ fn a_backup_is_refused_on_a_card_or_a_volume_without_role() {
         let e = backup::backup(&w.vault, &w.jobs, &w.plugged, &v.id, &[id], 500, None);
         assert!(e.is_err(), "{e:?}");
     }
-    assert!(!w.p.join("N/Helios Backup").exists());
-    assert!(!w.p.join("EOS/Helios Backup").exists());
+    assert_eq!(walk(&w.p.join("N")), Vec::<std::path::PathBuf>::new());
+    assert_eq!(
+        walk(&w.p.join("EOS")),
+        vec![w.p.join("EOS/DCIM")],
+        "nothing written on the card"
+    );
     // A strategy naming them by volume finds no destination either.
     let s = Strategy {
         destinations: vec![
@@ -607,7 +617,7 @@ fn nas(w: &World, quota: Option<u64>) -> Volume {
             class: SupportClass::Protected,
             preferred: false,
         }),
-        ..disk("uuid:nas", &w.p.join("NAS"), &[Role::Backup])
+        ..disk("uuid:nas", &w.p.join("NAS"), &[Role::Storage])
     }
 }
 
@@ -733,7 +743,7 @@ fn below_minimum_photos_are_placed_before_any_goes_toward_its_target() {
     assert_eq!(plan.shortfall, backup::Shortfall::default());
     // A favourites rule asking for three normal copies: its photo goes
     // toward its target on a second normal disk, after the minimum pass.
-    let b = disk("uuid:b", &w.p.join("B"), &[Role::Backup]);
+    let b = disk("uuid:b", &w.p.join("B"), &[Role::Storage]);
     let ids: Vec<ImageId> = w
         .vault
         .images()
@@ -937,8 +947,8 @@ fn a_pair_s_jpeg_is_measured_by_its_photo_s_rule_and_the_lowest_file_wins() {
 #[test]
 fn backup_placement_puts_a_pair_s_files_on_one_support() {
     let p = Place::new("pairs-place-b");
-    // An archive disk: not one of the strategy's preferred destinations.
-    let b = disk("uuid:b", &p.join("B"), &[Role::Archive]);
+    // Another storage place: not the strategy's preferred destination.
+    let b = disk("uuid:b", &p.join("B"), &[Role::Storage]);
     let (w, [raw, jpeg, lone]) = pair_world("pairs-place", std::slice::from_ref(&b));
     let small_a = Volume {
         support: Some(SupportTerms {
@@ -951,7 +961,12 @@ fn backup_placement_puts_a_pair_s_files_on_one_support() {
     w.plugged.pull("uuid:a");
     w.plugged.plug(small_a);
     let known = registry::merged(&w.vault, &w.plugged.volumes()).unwrap();
-    let together = strategy::load(&w.vault, &Scope::Library).unwrap().unwrap();
+    // Disk A is the strategy's preferred destination; B, a storage
+    // place like it, is not named.
+    let together = Strategy {
+        destinations: vec![strategy::Destination::Volume(VolumeId("uuid:a".into()))],
+        ..strategy::load(&w.vault, &Scope::Library).unwrap().unwrap()
+    };
     let whole = backup::plan(&w.vault, &known, &together).unwrap();
     for id in [&raw, &jpeg, &lone] {
         let on: Vec<&str> = whole
@@ -993,7 +1008,7 @@ fn backup_placement_puts_a_pair_s_files_on_one_support() {
 fn backup_placement_puts_a_renamed_pair_s_files_on_one_support() {
     use helios_storage::SupportClass::Normal;
     let p = Place::new("renamed-place-b");
-    let b = disk("uuid:b", &p.join("B"), &[Role::Archive]);
+    let b = disk("uuid:b", &p.join("B"), &[Role::Storage]);
     let w = world("renamed-place", 0);
     let roll = w.p.join("roll");
     photo(&roll.join("CAM_0001.NEF"), 1);
@@ -1078,7 +1093,10 @@ fn backup_placement_puts_a_renamed_pair_s_files_on_one_support() {
     w.plugged.pull("uuid:a");
     w.plugged.plug(small_a);
     let known = registry::merged(&w.vault, &w.plugged.volumes()).unwrap();
-    let together = strategy::load(&w.vault, &Scope::Library).unwrap().unwrap();
+    let together = Strategy {
+        destinations: vec![strategy::Destination::Volume(VolumeId("uuid:a".into()))],
+        ..strategy::load(&w.vault, &Scope::Library).unwrap().unwrap()
+    };
     assert!(together.keep_folders_together, "on by default");
     let whole = backup::plan(&w.vault, &known, &together).unwrap();
     for id in [&raw, &jpeg, &lone] {
@@ -1263,4 +1281,21 @@ fn a_card_is_safe_only_when_every_file_its_photo_s_rule_asks_for_is_copied() {
     let card = card_of(&w);
     assert!(!card.safe_to_format, "{card:?}");
     assert_eq!(card.short, 1, "{card:?}");
+}
+
+/// Every entry under `dir`, folders included, sorted.
+fn walk(dir: &Path) -> Vec<std::path::PathBuf> {
+    let mut out = Vec::new();
+    let mut todo = vec![dir.to_path_buf()];
+    while let Some(d) = todo.pop() {
+        for e in std::fs::read_dir(&d).into_iter().flatten().flatten() {
+            let p = e.path();
+            if p.is_dir() {
+                todo.push(p.clone());
+            }
+            out.push(p);
+        }
+    }
+    out.sort();
+    out
 }

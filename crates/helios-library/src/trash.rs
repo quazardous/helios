@@ -10,8 +10,9 @@
 //!   and those that failed, so a job can be read ([`get`], [`list`]) and
 //!   resumed.
 //! - **Refusals.** Files on a memory card or a camera (an import's
-//!   source), on a backup or archive volume, in a `Helios Backup/` or
-//!   `Helios Archive/` folder, or on a volume not plugged in are never
+//!   source), on a storage place (the strategy frees its surplus copies,
+//!   never the trash), in an old `Helios Backup/` or `Helios Archive/`
+//!   folder, or on a volume not plugged in are never
 //!   touched: they are recorded `refused` with the reason, when planned.
 //! - **The Library follows.** Each trashed file's location is marked
 //!   missing (a file restored from the trash is found again by a scan);
@@ -121,7 +122,7 @@ pub enum Outcome {
     Pending,
     /// Moved to the trash.
     Trashed,
-    /// Never touched: on a card, a backup or archive volume, or offline.
+    /// Never touched: on a card, a storage place, or offline.
     Refused,
     /// Tried and failed; tried again when the job is resumed.
     Failed,
@@ -187,18 +188,20 @@ fn refusal(volume: Option<&Volume>, path: &Path) -> Option<String> {
                 v.name
             ));
         }
-        if v.roles.contains(&Role::Backup) {
-            return Some(format!("{} is a backup volume: its copies stay", v.name));
-        }
-        if v.roles.contains(&Role::Archive) {
-            return Some(format!("{} is an archive volume: its copies stay", v.name));
+        if v.is_storage() {
+            // The strategy frees a storage place's surplus copies, once
+            // another verified copy exists; the trash never does.
+            return Some(format!(
+                "{} is a storage place: its copies are kept by the strategy",
+                v.name
+            ));
         }
     }
     let kept = path.components().any(|c| {
         let c = c.as_os_str();
         c == BACKUP_FOLDER || c == ARCHIVE_FOLDER
     });
-    kept.then(|| format!("{}: a backup copy, it stays", path.display()))
+    kept.then(|| format!("{}: a copy Helios keeps, it stays", path.display()))
 }
 
 /// The files of `images`, each with its outcome when refused or missing
@@ -469,7 +472,7 @@ mod tests {
         v.id = VolumeId("backup-a".into());
         v.identified_by = Identity::Marker;
         v.kind = VolumeKind::Removable;
-        v.roles = [Role::Backup].into();
+        v.roles = [Role::Storage].into();
         v.mount = Some(mount.to_path_buf());
         v
     }
@@ -500,7 +503,7 @@ mod tests {
         assert_eq!(refused.outcome, Outcome::Refused);
         assert_eq!(
             refused.reason.as_deref(),
-            Some("BACKUP_A is a backup volume: its copies stay")
+            Some("BACKUP_A is a storage place: its copies are kept by the strategy")
         );
         assert_eq!(get(&vault, &job.id).unwrap().as_ref(), Some(&job));
         assert!(lib.join("a.jpg").exists(), "nothing touched by planning");

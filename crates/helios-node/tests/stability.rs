@@ -546,7 +546,7 @@ fn round_of(text: &str) -> Option<u64> {
 fn disks(dir: &Path) -> (Volume, Volume) {
     (
         disk("uuid:lib", &dir.join("libdisk"), &[Role::Library]),
-        disk(BACKUP_DISK, &dir.join("backup"), &[Role::Backup]),
+        disk(BACKUP_DISK, &dir.join("backup"), &[Role::Storage]),
     )
 }
 

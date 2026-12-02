@@ -673,6 +673,9 @@ Each option is listed in order; the recommendation is marked.
      backup).
    - C. Only when the user gives that disk the backup role on the
      Storage page.
+   (Superseded: there is no backup role since storage folders,
+   2026-12-02; every copy on a storage place counts by its class,
+   `network-backup.md`, section 2.)
 4. **What the laptop keeps by default.**
    - A. Its own imports until safe elsewhere, its pins, previews for the
      rest (recommended).
