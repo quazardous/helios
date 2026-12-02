@@ -91,6 +91,7 @@ pub mod scope;
 mod search_keys;
 mod sources;
 pub mod suggest;
+pub mod trash_view;
 mod versions;
 
 /// The batch a change was asked in, if any
@@ -121,6 +122,7 @@ pub use metadata::{
 };
 pub use pairing::{PAIR_COMMAND, PairAsk, UNPAIR_COMMAND};
 pub use search_keys::{SearchKey, SearchKeys, Term as KeyTerm, ValueText, Values as KeyValues};
+pub use trash_view::{EMPTY_TRASH_COMMAND, RESTORE_COMMAND};
 pub use versions::{REMOVE_VERSION_COMMAND, VersionAsk, VersionHead};
 
 /// The library's name in egui-pop's steps and commands (`library` in
@@ -2165,6 +2167,8 @@ pub struct Library {
     /// Whether the albums must be read again
     /// ([`Library::take_albums_wanted`]).
     albums_wanted: Wanted,
+    /// The Library trash as the Trash view shows it.
+    trash: trash_view::TrashView,
     /// The import sessions of the import history, newest first, as the
     /// host last read them (the Imports section).
     imports: Vec<ImportSession>,
@@ -2365,6 +2369,7 @@ impl Default for Library {
             vfolders_stale: None,
             albums: None,
             albums_wanted: Wanted::Yes,
+            trash: trash_view::TrashView::default(),
             imports: Vec::new(),
             select_session: None,
             quick: Vec::new(),
@@ -5478,7 +5483,7 @@ impl Library {
     /// says them, removed to drop them ([`scope::FILTER_CLEAR_COMMAND`]).
     pub fn explore(&mut self, ui: &mut Ui, filters_open: bool) {
         self.show_part(ui, |library, ui| {
-            if library.entries.is_empty() {
+            if !library.explorable() {
                 let text = crate::i18n::text(
                     ui.ctx(),
                     Message::new("gui-library-explore-empty", "No photos to explore yet"),

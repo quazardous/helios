@@ -1193,7 +1193,26 @@ fn photo_trash<S: Store>(
     };
     let os = helios_library::trash::bin();
     match id {
-        TRASH_LIST => Ok(json!({ "photos": to_json(&bin::list(vault)?) })),
+        TRASH_LIST => {
+            // Each with its file's name, for the Trash view.
+            let mut photos = Vec::new();
+            for t in bin::list(vault)? {
+                let name = helios_vault::ImageId::from_hex(&t.image)
+                    .ok()
+                    .and_then(|id| vault.locations(&id).ok())
+                    .and_then(|l| {
+                        l.first()?
+                            .path
+                            .file_name()
+                            .map(|n| n.to_string_lossy().into_owned())
+                    })
+                    .unwrap_or_default();
+                let mut row = to_json(&t);
+                row["name"] = json!(name);
+                photos.push(row);
+            }
+            Ok(json!({ "photos": photos }))
+        }
         TRASH_EMPTY => Ok(purged(&bin::empty(vault, &*os, origin, now())?)),
         RESTORE => {
             let ids = named(vault, params, "images")?;

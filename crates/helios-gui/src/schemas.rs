@@ -283,6 +283,7 @@ pub fn schema(command: &str) -> Option<Json> {
         "library.trash" | "library.deleteRejected" => {
             object(&[], &[("images", images()), ("confirmed", boolean())])
         }
+        "library.emptyTrash" => object(&[], &[("confirmed", boolean())]),
         "library.removeVersion" => object(
             &[],
             &[
@@ -316,6 +317,7 @@ pub fn schema(command: &str) -> Option<Json> {
         | "library.rotateLeft"
         | "library.rotateRight"
         | "library.remove"
+        | "library.restore"
         | "library.resetRotation" => object(&[], &[("images", images())]),
         "library.fitCameraLook" => object(&[], &[("images", images()), ("default", any())]),
         "library.show" => object(&[], &[("ids", images())]),

@@ -1029,3 +1029,9 @@ command-library-metadata-template-save =
 
 command-photo-show =
     .title = Montrer une photo sur une surface d’affichage (`photo` : son identifiant ; `surface` : helios.viewport, helios.compare ou un autre Comparer helios.compare#<n>, new pour un nouveau Comparer, new_window pour un Comparer dans sa propre fenêtre, sinon la stratégie du double clic choisit ; `from` : le panneau qui demande)
+
+command-library-emptyTrash =
+    .title = Vider la corbeille… : chaque photo de la corbeille de la bibliothèque supprimée pour de bon, chaque copie sur chaque nœud, demandé d’abord sauf `confirmed`
+
+command-library-restore =
+    .title = Restaurer : les photos de la corbeille de la bibliothèque remises dans la bibliothèque (`images` : identifiants, sinon les photos choisies dans la vue Corbeille d’Explorer)

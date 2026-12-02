@@ -10,6 +10,10 @@
 //! - **Albums**, **Keywords**, **Imports**: their trees, as before.
 //! - **Dates**: years, months and days, built from the photos' capture
 //!   days ([`date_tree`]); a click scopes the grid through `captured:`.
+//! - **Trash**: the photos in the Library trash, the oldest first, with
+//!   when each was trashed and its size, the total against the trash's
+//!   quota, Restore and Empty Trash (`super::trash_view`). Not a scope of
+//!   the grid: the vault's queries answer only photos in the Library.
 
 use std::collections::BTreeMap;
 
@@ -32,17 +36,20 @@ pub enum Explorer {
     Dates,
     /// The import sessions.
     Imports,
+    /// The Library trash.
+    Trash,
 }
 
 impl Explorer {
     /// Every mode, in the switch's order.
-    pub const ALL: [Explorer; 6] = [
+    pub const ALL: [Explorer; 7] = [
         Explorer::Folders,
         Explorer::Physical,
         Explorer::Albums,
         Explorer::Keywords,
         Explorer::Dates,
         Explorer::Imports,
+        Explorer::Trash,
     ];
 
     /// Its name in the switch.
@@ -54,6 +61,7 @@ impl Explorer {
             Explorer::Keywords => Message::new("gui-library-keywords", "Keywords"),
             Explorer::Dates => Message::new("gui-library-explorer-dates", "Dates"),
             Explorer::Imports => Message::new("gui-library-imports", "Imports"),
+            Explorer::Trash => Message::new("gui-library-explorer-trash", "Trash"),
         }
     }
 
@@ -467,6 +475,9 @@ impl super::Library {
 
     /// Shows another mode in the gallery in force's left panel.
     pub fn set_explorer(&mut self, mode: Explorer) {
+        if mode == Explorer::Trash && self.view.explorer != mode {
+            self.ask_trash_list();
+        }
         self.view.explorer = mode;
     }
 

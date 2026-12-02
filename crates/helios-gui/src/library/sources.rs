@@ -45,6 +45,7 @@ const KEYWORDS: &str = "keywords";
 const IMPORTS: &str = "imports";
 const VFOLDERS: &str = "vfolders";
 const DATES: &str = "dates";
+const TRASH: &str = "trash";
 
 /// The sources' drop-down list's width, as the Filters column's.
 const SOURCES_MENU_WIDTH: f32 = 280.0;
@@ -91,6 +92,9 @@ enum Row {
     VRoot,
     /// A year, a month or a day, by its `captured:` value.
     Date(String),
+    /// A photo in the Library trash, by its id: a click chooses it for
+    /// Restore.
+    Trashed(String),
 }
 
 impl Row {
@@ -103,7 +107,12 @@ impl Row {
             Row::Album { album, .. } => Some((COLLECTION_COMMAND, "id", album.id.clone())),
             Row::Keyword(path) => Some((KEYWORD_COMMAND, "path", path.clone())),
             Row::Import(id) => Some((IMPORT_SESSION_COMMAND, "id", id.clone())),
-            Row::Volume { .. } | Row::Node | Row::VFolder(_) | Row::VRoot | Row::Date(_) => None,
+            Row::Volume { .. }
+            | Row::Node
+            | Row::VFolder(_)
+            | Row::VRoot
+            | Row::Date(_)
+            | Row::Trashed(_) => None,
         }
     }
 }
@@ -170,7 +179,7 @@ fn vfolders_passing(rows: &[VFolderRow], passing: &HashSet<String>) -> HashMap<u
 impl Library {
     /// The sources: the mode switch, then the mode's tree, one panel.
     pub(super) fn sources_panel(&mut self, ui: &mut Ui) {
-        if self.entries.is_empty() {
+        if !self.explorable() {
             self.drop_hover.set(None);
             return;
         }
@@ -182,7 +191,7 @@ impl Library {
     /// the Explore panel's scroll).
     pub(super) fn sources_tree(&mut self, ui: &mut Ui) {
         self.drop_hover.set(None);
-        if self.entries.is_empty() {
+        if !self.explorable() {
             return;
         }
         let ctx = ui.ctx().clone();
@@ -196,6 +205,7 @@ impl Library {
             Explorer::Keywords => self.keyword_section(&ctx, &mut sources),
             Explorer::Dates => self.date_section(&ctx, &mut sources),
             Explorer::Imports => self.import_section(&ctx, &mut sources),
+            Explorer::Trash => self.trash_section(&ctx, &mut sources),
         }
         if crate::library_vfolders::changed_since(&mut self.vfolders_seen) {
             self.forget_vfolders();
@@ -225,6 +235,7 @@ impl Library {
         if let Some(d) = self.date() {
             chosen_ids.push(format!("date:{d}"));
         }
+        chosen_ids.extend(self.trash.chosen.iter().map(|id| format!("trash:{id}")));
         let selected: Vec<&str> = chosen_ids.iter().map(String::as_str).collect();
 
         let selection = self.targets().is_ok();
@@ -233,6 +244,9 @@ impl Library {
         let runs: RefCell<Vec<(&'static str, serde_json::Value)>> = RefCell::default();
         let counted = matches!(self.folders, FolderCounts::Read(_));
         let no_album = self.albums.as_ref().is_some_and(Vec::is_empty);
+        let trash_chosen = !self.trash.chosen.is_empty();
+        let trash_filled = self.trash.rows.as_ref().is_some_and(|r| !r.is_empty());
+        let trash_summary = self.trash_summary(&ctx);
         let rows = &sources.rows;
         let hover = &self.drop_hover;
         let name = format!("helios.library.sources.{}", self.view_id);
@@ -258,6 +272,18 @@ impl Library {
                     }
                     album_buttons(ui, &word, &mut creates.borrow_mut());
                 }
+                TRASH => {
+                    if let Some(line) = &trash_summary {
+                        ui.muted(line.clone());
+                    }
+                    trash_buttons(
+                        ui,
+                        &word,
+                        trash_chosen,
+                        trash_filled,
+                        &mut creates.borrow_mut(),
+                    );
+                }
                 _ => {}
             })
             .show(ui);
@@ -281,7 +307,16 @@ impl Library {
             };
             Some(serde_json::json!({ "gallery": self.view_id, key: value }))
         });
-        if let Some(args) = browse {
+        let trashed = out
+            .chosen
+            .as_ref()
+            .and_then(|(_, item)| match sources.rows.get(&item.id) {
+                Some(Row::Trashed(id)) => Some(id.clone()),
+                _ => None,
+            });
+        if let Some(id) = trashed {
+            self.toggle_trashed(&id);
+        } else if let Some(args) = browse {
             runs.push((super::BROWSE_COMMAND, args));
         } else if let Some((_, item)) = out.chosen
             && let Some((command, key, value)) = sources.rows.get(&item.id).and_then(Row::scope)
@@ -311,7 +346,7 @@ impl Library {
     /// while folders and keywords are opened and chosen, until a click
     /// outside it. Nothing while the library is empty.
     pub(super) fn sources_menu(&mut self, ui: &mut Ui) {
-        if self.entries.is_empty() {
+        if !self.explorable() {
             return;
         }
         let ctx = ui.ctx().clone();
@@ -556,6 +591,59 @@ impl Library {
 
     /// The Imports section: every import session of the import history,
     /// newest first (when, source, how many photos).
+    /// The Trash mode: the photos in the Library trash, the oldest
+    /// first, each with its size and when it was trashed; a click chooses
+    /// it for Restore (`super::trash_view`).
+    fn trash_section(&self, ctx: &egui::Context, out: &mut Sources) {
+        let word = |m: Message| crate::i18n::text(ctx, m);
+        let mut section = PlaceSection::new(TRASH, String::new()).keep();
+        if let Some(rows) = &self.trash.rows {
+            section = section.empty(word(Message::new(
+                "gui-library-trash-none",
+                "The Trash is empty",
+            )));
+            for t in rows {
+                let id = format!("trash:{}", t.image);
+                let when = super::seen_text(t.at.saturating_mul(1000));
+                let size = super::size_text(ctx, t.size);
+                let tip = word(
+                    Message::new(
+                        "gui-library-trash-item-tip",
+                        "Trashed { $time }, { $size }: every copy is kept until the Trash is emptied or runs out of room",
+                    )
+                    .with("time", when.clone())
+                    .with("size", size.clone()),
+                );
+                section = section.item(
+                    PlaceItem::new(id.clone(), t.name.clone())
+                        .icon("phosphor:trash")
+                        .badge(size)
+                        .line(when)
+                        .detail(tip),
+                );
+                out.rows.insert(id, Row::Trashed(t.image.clone()));
+            }
+        }
+        out.sections.push(section);
+    }
+
+    /// The Trash view's total against the quota: "3 photos, 1.2 GiB of
+    /// 18.6 GiB"; none until the trash is read.
+    fn trash_summary(&self, ctx: &egui::Context) -> Option<String> {
+        let rows = self.trash.rows.as_ref()?;
+        let quota = super::trash_view::quota_bytes(super::trash_view::quota_gb());
+        Some(crate::i18n::text(
+            ctx,
+            Message::new(
+                "gui-library-trash-summary",
+                "{ $count } photos, { $size } of { $quota }",
+            )
+            .with("count", rows.len())
+            .with("size", super::size_text(ctx, self.trash.total()))
+            .with("quota", super::size_text(ctx, quota)),
+        ))
+    }
+
     fn import_section(&self, ctx: &egui::Context, out: &mut Sources) {
         let word = |m: Message| crate::i18n::text(ctx, m);
         let mut section = PlaceSection::new(IMPORTS, String::new()).empty(word(Message::new(
@@ -957,6 +1045,52 @@ fn album_buttons(
     });
 }
 
+/// The Trash view's actions, as a file manager's trash has them:
+/// Restore (the photos chosen) and Empty Trash… (asked first), each
+/// through its command.
+fn trash_buttons(
+    ui: &mut Ui,
+    word: &dyn Fn(Message) -> String,
+    chosen: bool,
+    filled: bool,
+    runs: &mut Vec<(&'static str, serde_json::Value)>,
+) {
+    ui.horizontal_wrapped(|ui| {
+        let restore = ui
+            .add_enabled_ui(chosen, |ui| {
+                helios_ui::action(
+                    ui,
+                    Action::Secondary,
+                    &word(Message::new("gui-library-trash-restore", "Restore")),
+                )
+            })
+            .inner
+            .tip(word(Message::new(
+                "gui-library-trash-restore-tip",
+                "Put the photos chosen back in the Library",
+            )));
+        if restore.clicked() {
+            runs.push((super::RESTORE_COMMAND, serde_json::json!({})));
+        }
+        let empty = ui
+            .add_enabled_ui(filled, |ui| {
+                helios_ui::action(
+                    ui,
+                    Action::Danger,
+                    &word(Message::new("gui-library-trash-empty", "Empty Trash…")),
+                )
+            })
+            .inner
+            .tip(word(Message::new(
+                "gui-library-trash-empty-tip",
+                "Delete every photo in the Trash for good, every copy on every node",
+            )));
+        if empty.clicked() {
+            runs.push((super::EMPTY_TRASH_COMMAND, serde_json::json!({})));
+        }
+    });
+}
+
 /// What a row adds to the panel's: its context menu, and the drag session's
 /// drop target or drag source it is.
 fn row_hook(
@@ -1001,7 +1135,7 @@ fn row_hook(
         }
         Row::Keyword(path) => keyword_row(r, path, selection, hover, runs),
         Row::VFolder(path) => vfolder_row(r, path, hover, runs),
-        Row::Import(_) | Row::Date(_) | Row::VRoot | Row::Node => {}
+        Row::Import(_) | Row::Date(_) | Row::VRoot | Row::Node | Row::Trashed(_) => {}
     }
 }
 

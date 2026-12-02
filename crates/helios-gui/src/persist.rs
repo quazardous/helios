@@ -197,6 +197,11 @@ enum Asked {
     /// What moving photos' files to the trash would do
     /// (`library.images.trash`, `plan`), to ask first.
     TrashPlan(crate::library::TrashAsk),
+    /// The photos in the Library trash, for the Trash view
+    /// (`library.trash.list`).
+    TrashList,
+    /// What Empty Trash would purge (`library.trash.list`), to ask first.
+    EmptyPlan,
     /// A photo's heads, for the versions strip (`library.versions.list`).
     Versions(String),
     /// The metadata templates (`library.documents.get`).
@@ -234,9 +239,14 @@ enum Write {
     /// Photos duplicated (`library.images.duplicate`): a new version of
     /// each, from its current edit or the original.
     Duplicate(Vec<String>, helios_vault::versions::DuplicateFrom),
-    /// Photos' files moved to the system trash, confirmed
-    /// (`library.images.trash`): a journaled job, not a history step.
-    Trash(Vec<String>),
+    /// Photos deleted into the Library trash, confirmed
+    /// (`library.images.trash`), with the trash's quota in GB the
+    /// settings say (`library.trash.quota_gb`): not a history step.
+    Trash(Vec<String>, Option<f64>),
+    /// Photos put back from the Library trash (`library.images.restore`).
+    Restore(Vec<String>),
+    /// Empty Trash, confirmed (`library.trash.empty`).
+    EmptyTrash,
     /// One of a photo's heads made its current version
     /// (`library.versions.switch`), asked at a time (seconds): one step of
     /// the library's history.
@@ -322,10 +332,18 @@ impl Write {
                     helios_vault::versions::DuplicateFrom::Original => "original",
                 } }),
             ),
-            Self::Trash(images) => (
+            Self::Trash(images, quota_gb) => (
                 helios_node_core::library::TRASH,
+                match quota_gb {
+                    Some(gb) => json!({ "images": images, "quota_gb": gb }),
+                    None => json!({ "images": images }),
+                },
+            ),
+            Self::Restore(images) => (
+                helios_node_core::library::RESTORE,
                 json!({ "images": images }),
             ),
+            Self::EmptyTrash => (helios_node_core::library::TRASH_EMPTY, json!({})),
             Self::Stack(ask, ..) => {
                 use crate::library::StackAsk;
                 match ask {
@@ -417,7 +435,9 @@ impl Write {
             | Self::Remove(..)
             | Self::Rotate(..)
             | Self::Duplicate(..)
-            | Self::Trash(_)
+            | Self::Trash(..)
+            | Self::Restore(_)
+            | Self::EmptyTrash
             | Self::SwitchVersion(..)
             | Self::RemoveVersion(..)
             | Self::Stack(..)
@@ -1228,6 +1248,7 @@ fn show_asked(shell: &mut Shell, asked: &Asked, answer: Result<Value, helios_ins
                     unreadable(shell, e.message);
                 }
                 Asked::TrashPlan(_) => not_trashed(shell, &e.message),
+                Asked::TrashList | Asked::EmptyPlan => unreadable(shell, e.message),
             }
             return;
         }
@@ -1275,6 +1296,10 @@ fn show_asked(shell: &mut Shell, asked: &Asked, answer: Result<Value, helios_ins
             shell.library_mut().set_albums(albums);
         }
         Asked::TrashPlan(ask) => ask_trash(shell, ask, &answer),
+        Asked::TrashList => shell
+            .library_mut()
+            .set_trash(crate::library::trash_view::trashed_of(&answer)),
+        Asked::EmptyPlan => ask_empty_trash(shell, &answer),
         Asked::Versions(image) => {
             let heads = answer["heads"]
                 .as_array()
@@ -1342,7 +1367,18 @@ fn write_asked(
         W::Remove(images, batch) => Write::Remove(images, now, batch),
         W::Rotate(images, turn, batch) => Write::Rotate(images, turn, now, batch),
         W::Duplicate(images, from) => Write::Duplicate(images, from),
-        W::Trash(ask) if ask.confirmed => Write::Trash(ask.images),
+        W::Trash(ask) if ask.confirmed => {
+            Write::Trash(ask.images, crate::library::trash_view::quota_gb())
+        }
+        W::Restore(images) => Write::Restore(images),
+        W::EmptyTrash(true) => Write::EmptyTrash,
+        W::EmptyTrash(false) => {
+            // Asked first: the node lists what would go, then the
+            // question names how many photos and their size.
+            let pending = node.call(helios_node_core::library::TRASH_LIST, json!({}));
+            held(asked).push((Asked::EmptyPlan, pending));
+            return;
+        }
         W::Trash(ask) => {
             // Asked first: the node says which files would go and which
             // stay, then the question names them.
@@ -1423,6 +1459,42 @@ fn not_trashed(shell: &mut Shell, error: &str) {
         )
         .with("error", error),
     );
+}
+
+/// Asks before emptying the Library trash, naming how many photos and
+/// their size, and saying it is for good: every copy, on every node.
+/// Says so when the trash is empty.
+fn ask_empty_trash(shell: &mut Shell, list: &Value) {
+    use crate::library::trash_view::trashed_of;
+    let rows = trashed_of(list);
+    if rows.is_empty() {
+        shell.notify(
+            Level::Info,
+            Message::new("gui-trash-empty-nothing", "The Trash is empty"),
+        );
+        return;
+    }
+    // In MB, whole: the question's order of size.
+    let size = rows.iter().map(|t| t.size).sum::<u64>().div_ceil(1_000_000);
+    let confirm = crate::dialogs::Confirm {
+        title: shell.text(
+            Message::new(
+                "gui-trash-empty-title",
+                "Empty the Trash of { $count } photos ({ $size } MB)?",
+            )
+            .with("count", rows.len())
+            .with("size", size),
+        ),
+        detail: shell.text(Message::new(
+            "gui-trash-empty-detail",
+            "They are deleted for good: every copy, on every node, at once where it is reached, else when it next connects. This cannot be undone.",
+        )),
+        verb: shell.text(Message::new("gui-trash-empty-verb", "Empty Trash")),
+        danger: true,
+        command: crate::library::EMPTY_TRASH_COMMAND.to_owned(),
+        args: json!({ "confirmed": true }),
+    };
+    shell.confirm(confirm);
 }
 
 /// Asks before deleting photos into the Library trash, naming how many
@@ -1916,7 +1988,38 @@ impl<S: Store + 'static> Persist<S> {
                     }
                 }
             }
-            (Write::Trash(_), Ok(done)) => {
+            (Write::Restore(_), Ok(done)) => {
+                shell.notify(
+                    Level::Info,
+                    Message::new(
+                        "gui-trash-restored",
+                        "{ $count } photos put back in the Library",
+                    )
+                    .with("count", done["restored"].as_u64().unwrap_or(0)),
+                );
+                shell.library_mut().ask_trash_list();
+            }
+            (Write::EmptyTrash, Ok(done)) => {
+                shell.notify(
+                    Level::Info,
+                    Message::new(
+                        "gui-trash-emptied",
+                        "The Trash was emptied: { $count } photos deleted, every copy",
+                    )
+                    .with("count", done["purged"].as_u64().unwrap_or(0)),
+                );
+                shell.library_mut().ask_trash_list();
+            }
+            (Write::Restore(_) | Write::EmptyTrash, Err(e)) => shell.notify(
+                Level::Error,
+                Message::new(
+                    "gui-trash-not-changed",
+                    "The Trash was not changed: { $error }",
+                )
+                .with("error", e.message),
+            ),
+            (Write::Trash(..), Ok(done)) => {
+                shell.library_mut().ask_trash_list();
                 let mut line = shell.text(
                     Message::new(
                         "gui-trash-library-done",
@@ -1964,7 +2067,7 @@ impl<S: Store + 'static> Persist<S> {
                 .with("error", e.message),
             ),
             (_, Ok(_)) => {}
-            (Write::Trash(_), Err(e)) => not_trashed(shell, &e.message),
+            (Write::Trash(..), Err(e)) => not_trashed(shell, &e.message),
             (Write::Duplicate(..), Err(e)) => shell.notify(
                 Level::Warning,
                 Message::new(
@@ -2944,6 +3047,7 @@ impl<S: Store + 'static> Persist<S> {
     fn edit_albums(&mut self, shell: &mut Shell) {
         self.keep_filter_history(shell);
         self.read_albums_if_wanted(shell);
+        self.read_trash_if_wanted(shell);
     }
 
     /// Asks the node the albums and the quick collection when the
@@ -2952,6 +3056,18 @@ impl<S: Store + 'static> Persist<S> {
         if shell.library_mut().take_albums_wanted() {
             let pending = self.node.call("library.albums.list", json!({}));
             held(&self.asked).push((Asked::Albums, pending));
+        }
+    }
+
+    /// Asks the node the Library trash when the Trash view wants it read
+    /// (at start, on its mode chosen, after a delete, a restore or a
+    /// purge): Explore shows while the trash holds photos.
+    fn read_trash_if_wanted(&mut self, shell: &mut Shell) {
+        if shell.library_mut().take_trash_wanted() {
+            let pending = self
+                .node
+                .call(helios_node_core::library::TRASH_LIST, json!({}));
+            held(&self.asked).push((Asked::TrashList, pending));
         }
     }
 

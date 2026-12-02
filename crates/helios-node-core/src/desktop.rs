@@ -139,6 +139,9 @@ impl<S: Store + 'static> Library<S> {
 
     /// Starts the scan of the volumes and where each photo is
     /// (`helios_storage::scan`), the library folder read at each scan.
+    /// After each scan, the files it found of photos already purged (a
+    /// volume unplugged during the purge) are deleted, journaled
+    /// (`helios_library::photo_trash::purge_found`).
     pub fn scan_volumes(
         &self,
         volumes: Arc<dyn Volumes>,
@@ -147,6 +150,24 @@ impl<S: Store + 'static> Library<S> {
         done: impl Fn(Result<helios_storage::scan::ScanReport, String>) + Send + 'static,
     ) -> helios_storage::scan::Scanner {
         let library = self.vault.clone();
+        let purging = self.vault.clone();
+        let done = move |outcome: Result<helios_storage::scan::ScanReport, String>| {
+            if outcome.is_ok() {
+                let now = std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .map_or(0, |d| d.as_secs());
+                let bin = helios_library::trash::bin();
+                match helios_library::photo_trash::purge_found(&purging, &*bin, "scan", now) {
+                    Ok(p) if !p.images.is_empty() => log::info!(
+                        "volumes: {} purged photos found again, their files deleted",
+                        p.images.len()
+                    ),
+                    Ok(_) => {}
+                    Err(e) => log::warn!("volumes: purged photos found again: {e}"),
+                }
+            }
+            done(outcome);
+        };
         helios_storage::scan::Scanner::start(
             self.vault.clone(),
             volumes,

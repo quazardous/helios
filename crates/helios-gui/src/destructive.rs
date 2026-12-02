@@ -26,6 +26,7 @@ pub const DESTRUCTIVE: &[&str] = &[
     "library.collection.delete",
     "library.collection.remove",
     "library.deleteRejected",
+    "library.emptyTrash",
     "library.keyword.merge",
     "library.keyword.remove",
     "library.metadata.template.delete",
@@ -151,6 +152,10 @@ mod tests {
             "one control to its default, one undo step",
         ),
         ("param.reset", "one value to its default, one undo step"),
+        (
+            "library.restore",
+            "puts photos back from the Library trash, nothing deleted",
+        ),
         (
             "keymap.package.remove",
             "takes keys away that keymap.package adds back",

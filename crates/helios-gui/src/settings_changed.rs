@@ -10,6 +10,7 @@
 //! | [`CACHES_BUDGET`] | `system.cache.budget`, `system.cache.share`, `system.cache.states` | the RAM tier's budget, to the cache service and to the engine the viewport, previews and exports render with; the photos' kept states' budget, to the image-state router |
 //! | [`THUMBS_BUDGET`] | `system.cache.thumbnails`, `system.cache.textures` | the library's thumbnail cache limit (on disk), the grids' textures budget |
 //! | [`PLUGINS_VALUES`] | a plugin's own settings | the running plugin is handed its new values, or restarted |
+//! | [`TRASH_QUOTA`] | `library.trash.quota_gb` | the quota sent with each delete into the Library trash |
 
 use std::cell::RefCell;
 use std::rc::Rc;
@@ -28,6 +29,9 @@ pub const CACHES_BUDGET: &str = "helios.caches.budget";
 pub const THUMBS_BUDGET: &str = "helios.thumbs.budget";
 /// A plugin's values follow its settings.
 pub const PLUGINS_VALUES: &str = "helios.plugins.values";
+/// The Library trash's quota sent with each delete follows
+/// `library.trash.quota_gb`.
+pub const TRASH_QUOTA: &str = "helios.library.trash.quota";
 
 const BUDGET: &str = "system.cache.budget";
 const SHARE: &str = "system.cache.share";
@@ -95,6 +99,27 @@ pub fn listen_caches(
     });
     if let Err(e) = listened {
         log::error!(target: "helios", "{CACHES_BUDGET}: {e}");
+    }
+}
+
+/// Registers [`TRASH_QUOTA`] on `bus`: the trash's quota the settings
+/// say, kept for each delete sent to the node
+/// (`crate::library::trash_view::set_quota_gb`), seeded with `app`'s
+/// value now.
+pub fn listen_trash_quota(bus: &dyn Bus, app: &AppHandle) {
+    use crate::library::trash_view::{QUOTA_SETTING, set_quota_gb};
+    set_quota_gb(number(app, QUOTA_SETTING));
+    bus.unlisten(&SettingsChanged::ID, TRASH_QUOTA);
+    let listened = bus.listen::<SettingsChanged>(TRASH_QUOTA, opts(), move |change, ()| {
+        if !is(change, &[QUOTA_SETTING]) {
+            return Ok(());
+        }
+        let Some(app) = asking() else { return Ok(()) };
+        set_quota_gb(number(&app, QUOTA_SETTING));
+        Ok(())
+    });
+    if let Err(e) = listened {
+        log::error!(target: "helios", "{TRASH_QUOTA}: {e}");
     }
 }
 

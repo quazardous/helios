@@ -1647,6 +1647,8 @@ gui-library-explorer-dates = Dates
 
 gui-library-explorer-physical = Physical
 
+gui-library-explorer-trash = Trash
+
 gui-library-facet-backup = Backup
 
 gui-library-facet-camera = Camera
@@ -1962,6 +1964,20 @@ gui-library-sync = Sync zoom and pan
 gui-library-tags = Keywords
 
 gui-library-trash = Move to Trash…
+
+gui-library-trash-empty = Empty Trash…
+
+gui-library-trash-empty-tip = Delete every photo in the Trash for good, every copy on every node
+
+gui-library-trash-item-tip = Trashed { $time }, { $size }: every copy is kept until the Trash is emptied or runs out of room
+
+gui-library-trash-none = The Trash is empty
+
+gui-library-trash-restore = Restore
+
+gui-library-trash-restore-tip = Put the photos chosen back in the Library
+
+gui-library-trash-summary = { $count } photos, { $size } of { $quota }
 
 gui-library-unpair-files = Unpair Files
 
@@ -3367,15 +3383,29 @@ gui-theme-problem = theme { $name }: { $problem }
 
 gui-theme-unknown = theme { $name }: no theme `{ $name }`: { $default } is used instead
 
+gui-trash-emptied = The Trash was emptied: { $count } photos deleted, every copy
+
+gui-trash-empty-detail = They are deleted for good: every copy, on every node, at once where it is reached, else when it next connects. This cannot be undone.
+
+gui-trash-empty-nothing = The Trash is empty
+
+gui-trash-empty-title = Empty the Trash of { $count } photos ({ $size } MB)?
+
+gui-trash-empty-verb = Empty Trash
+
 gui-trash-failed = The files were not moved to the Trash: { $error }
 
 gui-trash-library-detail = They leave the Library for its Trash, where they can be restored. Every copy stays until the Trash is emptied or runs out of room; then every copy, on every node, is deleted.
 
 gui-trash-library-done = { $count } photos moved to the Trash
 
+gui-trash-not-changed = The Trash was not changed: { $error }
+
 gui-trash-quota-purged = The Trash was full: its { $count } oldest photos were deleted, every copy
 
 gui-trash-rejected-title = Delete { $count } rejected photos?
+
+gui-trash-restored = { $count } photos put back in the Library
 
 gui-trash-title = Move { $count } photos to the Trash?
 

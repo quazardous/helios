@@ -2008,6 +2008,30 @@ fn run_import<S: Store>(
 }
 
 impl<S: Store> Run<'_, S> {
+    /// The library folder `root` is `need` bytes short: the Library
+    /// trash purged, the oldest first, until that much is freed or it is
+    /// empty. The room in `root` after, when anything was purged.
+    fn purge_trash(&self, root: &Path, need: u64, job: &helios_core::jobs::Report) -> Option<u64> {
+        let bin = crate::trash::bin();
+        let purged = match crate::photo_trash::make_room(self.vault, need, &*bin, "space", self.now)
+        {
+            Ok(p) => p,
+            Err(e) => {
+                job.log(format!("the Library trash, to make room: {e}"));
+                return None;
+            }
+        };
+        if purged.images.is_empty() {
+            return None;
+        }
+        job.log(format!(
+            "short of room: {} photos purged from the Library trash, {} bytes",
+            purged.images.len(),
+            purged.bytes
+        ));
+        library_room(self.vault, root, self.options).ok().flatten()
+    }
+
     /// When the library folder `root` has no room for every file of the
     /// import, which go to temp ([`crate::temp::split`]: whole virtual
     /// folders, in import order) and their booking there. An import that
@@ -2062,6 +2086,14 @@ impl<S: Store> Run<'_, S> {
         if total <= local {
             return;
         }
+        // Short of room: the Library trash is purged first, the oldest
+        // first, as a backup run does (`crate::photo_trash::make_room`),
+        // before anything goes to temp.
+        let local = match self.purge_trash(root, total - local, job) {
+            Some(room) if total <= room => return,
+            Some(room) => room,
+            None => local,
+        };
         let spool = match Spool::load(self.vault) {
             Ok(s) => s,
             Err(e) => {
@@ -2159,12 +2191,25 @@ fn library_room<S: Store>(
     let quota = support.and_then(|v| v.support.as_ref()?.quota);
     let left = match quota {
         Some(q) => {
-            let used: u64 = vault
+            let mut used: u64 = vault
                 .all_locations()?
                 .into_iter()
                 .filter(|(_, l)| l.present() && l.path.starts_with(root))
                 .map(|(_, l)| l.size)
                 .sum();
+            // The Library trash's photos are out of the Library but their
+            // files still take the room, until purged.
+            for t in crate::photo_trash::list(vault)? {
+                let Ok(id) = helios_vault::ImageId::from_hex(&t.image) else {
+                    continue;
+                };
+                used += vault
+                    .locations(&id)?
+                    .iter()
+                    .filter(|l| l.present() && l.path.starts_with(root))
+                    .map(|l| l.size)
+                    .sum::<u64>();
+            }
             Some(q.saturating_sub(used))
         }
         None => None,
