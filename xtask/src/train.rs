@@ -25,7 +25,9 @@
 //!    no result of `next` to compare with (noted): it bisects.
 //! 6. **Red:** [`Bisect`]: the train splits in halves, each gated in turn
 //!    on the advancing `next`, recursively, until the failing pull requests
-//!    are isolated. A green half merges as soon as it is proven. A single
+//!    are isolated. Every later round runs the red's failing tests
+//!    ([`Recheck`]), added to its jobs when they miss them, so a half whose
+//!    narrow filters skip the test is not called green by default. A green half merges as soon as it is proven. A single
 //!    pull request red is gated again with the same commits (at most
 //!    `--reruns` times, 1 by default): green on a rerun is a flaky failure,
 //!    noted and not blamed; red every time is the culprit, reported with
@@ -323,6 +325,29 @@ impl Bisect {
     }
 }
 
+/// What a red run failed, for every later round of the train to run
+/// again: a half whose own jobs skip the failing test would be green
+/// without having run it, and the red called flaky (a deterministic red of
+/// a narrowly filtered pull request merged so on 2026-12-02).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Recheck {
+    /// The job that runs it: `test-crate` on the test's crate and target
+    /// with its name as the filter; the run's targets whole when its log
+    /// names no failing test; any other job as it ran.
+    pub job: crate::manifest::Job,
+    /// The failing test the job must select, `(binary id, name)` as
+    /// nextest names it; `None`: the job runs whole.
+    pub test: Option<(String, String)>,
+}
+
+impl Recheck {
+    /// Whether the failing test's name could not be read from the red
+    /// log, so its whole target runs instead.
+    pub fn unnamed(&self) -> bool {
+        self.job.name == "test-crate" && self.test.is_none()
+    }
+}
+
 /// A red box run of a round: the job and what its log blames.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RedRun {
@@ -334,6 +359,8 @@ pub struct RedRun {
     /// The failing tests and who they point at, or why every pull request
     /// of the run is a suspect (`gate::culprits`).
     pub why: String,
+    /// What every later round runs again (`gate::rechecks_of`).
+    pub rechecks: Vec<Recheck>,
 }
 
 /// What one round on the box gave.
@@ -369,8 +396,9 @@ pub trait Rig {
     /// Builds the train branch from the current `next` with `prs` merged in
     /// order, runs the union of their manifests on the box, and says how it
     /// went. Called again with the same pull requests and an unmoved `next`,
-    /// it tests the same commits.
-    fn round(&mut self, label: &str, prs: &[u64]) -> Round;
+    /// it tests the same commits. Each of `rechecks` the union misses is
+    /// added to the run (`gate::add_rechecks`), and the report says so.
+    fn round(&mut self, label: &str, prs: &[u64], rechecks: &[Recheck]) -> Round;
     /// Fast-forwards `next` to the round's tested commit; the new head, or
     /// why not (`next` moved meanwhile).
     fn land(&mut self, round: &Round) -> Result<String, String>;
@@ -442,6 +470,29 @@ fn red_on_next(
     None
 }
 
+/// Adds the rechecks of `red` not in `rechecks` yet, with a log line each.
+fn add_rechecks(rechecks: &mut Vec<Recheck>, red: &[RedRun], log: &mut Vec<String>) {
+    for run in red {
+        for r in &run.rechecks {
+            if rechecks.contains(r) {
+                continue;
+            }
+            let line = crate::guards::line(&r.job);
+            log.push(match &r.test {
+                Some((binary, name)) => {
+                    format!("    every later round runs {binary} {name} (`{line}`)")
+                }
+                None if r.unnamed() => format!(
+                    "    the log of {} names no failing test: every later round runs `{line}` whole",
+                    run.job
+                ),
+                None => format!("    every later round runs `{line}`"),
+            });
+            rechecks.push(r.clone());
+        }
+    }
+}
+
 /// Runs the train `train` (preflight done) on `rig`, bisecting on red.
 /// Round labels are `r1`, `r2`… for the box ids.
 pub fn drive(rig: &mut impl Rig, train: &[u64], max_reruns: u32) -> Outcome {
@@ -451,11 +502,13 @@ pub fn drive(rig: &mut impl Rig, train: &[u64], max_reruns: u32) -> Outcome {
     // reproduce in any of its parts
     let mut reds: Vec<Vec<u64>> = Vec::new();
     let mut baselines = BTreeMap::new();
+    // the failing tests of every red so far: each later round runs them
+    let mut rechecks: Vec<Recheck> = Vec::new();
     let mut k = 0;
     while let Some(step) = bisect.next_step() {
         k += 1;
         let label = format!("r{k}");
-        let round = rig.round(&label, &step.prs);
+        let round = rig.round(&label, &step.prs, &rechecks);
         for (n, err) in &round.conflicts {
             let ahead: Vec<u64> = step
                 .prs
@@ -545,6 +598,9 @@ pub fn drive(rig: &mut impl Rig, train: &[u64], max_reruns: u32) -> Outcome {
             Event::Culprit(n) => {
                 out.fates.insert(n, Fate::Culprit(round.red.clone()));
             }
+        }
+        if !green {
+            add_rechecks(&mut rechecks, &round.red, &mut out.log);
         }
     }
     for red in reds {
@@ -913,7 +969,7 @@ mod tests {
     }
 
     impl Rig for MockRig {
-        fn round(&mut self, label: &str, prs: &[u64]) -> Round {
+        fn round(&mut self, label: &str, prs: &[u64], _rechecks: &[Recheck]) -> Round {
             let mut merged = Vec::new();
             let mut conflicts = Vec::new();
             for n in prs {
@@ -939,6 +995,7 @@ mod tests {
                         job: format!("test-crate crate=gui ({label})"),
                         request: vec!["test-crate".into(), "crate=gui".into()],
                         why: format!("helios-gui t::broken → #{n}"),
+                        rechecks: Vec::new(),
                     });
                 }
             }
@@ -1124,6 +1181,199 @@ mod tests {
             )),
             "{:?}",
             out.log
+        );
+    }
+
+    fn job(line: &str) -> crate::manifest::Job {
+        let mut words = line.split_whitespace();
+        crate::manifest::Job {
+            name: words.next().unwrap().into(),
+            params: words
+                .map(|w| {
+                    let (k, v) = w.split_once('=').unwrap();
+                    (k.into(), v.into())
+                })
+                .collect(),
+        }
+    }
+
+    /// A box that runs the real union of the manifests (`gate::merge`, with
+    /// the rechecks `gate::add_rechecks` adds): a test fails when a run
+    /// selects it and the pull request that breaks it is in `next` or in
+    /// the round. `ignore_rechecks`: the train as it was before rechecks.
+    struct FilterRig {
+        manifests: Vec<(u64, Vec<crate::manifest::Job>)>,
+        /// `(pull request, binary id, test name)`: it breaks that test.
+        breaks: Vec<(u64, String, String)>,
+        next: Vec<u64>,
+        ignore_rechecks: bool,
+        added: Vec<String>,
+    }
+
+    impl Rig for FilterRig {
+        fn round(&mut self, label: &str, prs: &[u64], rechecks: &[Recheck]) -> Round {
+            let branch = "gate/train-x";
+            let mut jobs: Vec<(u64, Vec<crate::manifest::Job>)> = self
+                .manifests
+                .iter()
+                .filter(|(n, _)| prs.contains(n))
+                .cloned()
+                .collect();
+            let mut report = String::new();
+            if !self.ignore_rechecks {
+                for l in crate::gate::add_rechecks(&mut jobs, rechecks, branch) {
+                    report.push_str(&l);
+                    report.push('\n');
+                    self.added.push(l);
+                }
+            }
+            let borrowed: Vec<(u64, &[crate::manifest::Job])> =
+                jobs.iter().map(|(n, j)| (*n, j.as_slice())).collect();
+            let mut red = Vec::new();
+            for run in crate::gate::merge(&borrowed, branch) {
+                let mut log = String::new();
+                for (n, binary, name) in &self.breaks {
+                    let probe = Recheck {
+                        job: job(&format!("test-crate crate=gui test=it filter={name}")),
+                        test: Some((binary.clone(), name.clone())),
+                    };
+                    let present = self.next.contains(n) || prs.contains(n);
+                    if present && crate::gate::covers(std::slice::from_ref(&run), &probe) {
+                        let _ = writeln!(log, "        FAIL [   0.01s] {binary} {name}");
+                    }
+                }
+                if !log.is_empty() {
+                    red.push(RedRun {
+                        job: format!("{} ({label})", run.args.join(" ")),
+                        request: crate::gate::request_of(&run.args),
+                        why: crate::gate::culprits(&run, &log).1,
+                        rechecks: crate::gate::rechecks_of(&run, &log),
+                    });
+                }
+            }
+            Round {
+                merged: prs.to_vec(),
+                tested: format!("{label}0000000000"),
+                red,
+                report,
+                ..Round::default()
+            }
+        }
+
+        fn land(&mut self, round: &Round) -> Result<String, String> {
+            self.next.extend(&round.merged);
+            Ok(round.tested.clone())
+        }
+
+        fn baseline(&mut self, _run: &RedRun) -> Baseline {
+            Baseline::Green("job n1".into())
+        }
+
+        fn clean(&mut self) {}
+    }
+
+    /// The 2026-12-02 train: #1 runs the desktop's `it` suite whole, #2
+    /// only its own filter, and #2 breaks a test only the whole run selects.
+    fn narrow_culprit(ignore_rechecks: bool) -> (FilterRig, Outcome) {
+        let mut rig = FilterRig {
+            manifests: vec![
+                (1, vec![job("test-crate crate=gui test=it")]),
+                (
+                    2,
+                    vec![job(
+                        "test-crate crate=gui test=it+lib filter=views+plugins@tests",
+                    )],
+                ),
+            ],
+            breaks: vec![(2, "gui::it".into(), "gallery::shows_the_columns".into())],
+            next: Vec::new(),
+            ignore_rechecks,
+            added: Vec::new(),
+        };
+        let out = drive(&mut rig, &[1, 2], 1);
+        (rig, out)
+    }
+
+    #[test]
+    fn a_half_whose_filters_skip_the_red_test_runs_it_and_is_blamed() {
+        // before rechecks: #2's own filters skip the test, its half is
+        // green, the red called flaky and #2 merged
+        let (_, out) = narrow_culprit(true);
+        assert!(
+            matches!(out.fates[&2], Fate::Merged { .. }),
+            "{:?}",
+            out.fates
+        );
+        assert!(out.log.iter().any(|l| l.contains("flaky")), "{:?}", out.log);
+
+        // with rechecks: the half runs the failing test, red, and #2 is
+        // the culprit; #1 merged
+        let (rig, out) = narrow_culprit(false);
+        assert_eq!(rig.next, [1]);
+        assert!(matches!(out.fates[&1], Fate::Merged { flaky: false, .. }));
+        let Fate::Culprit(runs) = &out.fates[&2] else {
+            panic!("{:?}\n{:?}", out.fates, out.log)
+        };
+        assert!(
+            runs[0].why.contains("gallery::shows_the_columns → #2"),
+            "{}",
+            runs[0].why
+        );
+        assert!(
+            !out.log.iter().any(|l| l.contains("flaky")),
+            "{:?}",
+            out.log
+        );
+        assert!(
+            out.log
+                .iter()
+                .any(|l| l.contains("every later round runs gui::it gallery::shows_the_columns")),
+            "{:?}",
+            out.log
+        );
+        // #1's half ran the whole suite: nothing added there; #2's run and
+        // its rerun each got the test
+        assert_eq!(rig.added.len(), 2, "{:?}", rig.added);
+        assert!(
+            rig.added[0].starts_with(
+                "added `test-crate crate=gui test=it filter=gallery::shows_the_columns`"
+            ),
+            "{}",
+            rig.added[0]
+        );
+    }
+
+    #[test]
+    fn a_half_missing_the_red_test_gets_it_and_stays_green_when_it_passes() {
+        let mut rig = FilterRig {
+            manifests: vec![
+                (1, vec![job("test-crate crate=gui test=it")]),
+                (2, vec![job("test-crate crate=gui test=it filter=views")]),
+            ],
+            breaks: Vec::new(),
+            next: Vec::new(),
+            ignore_rechecks: false,
+            added: Vec::new(),
+        };
+        // a red by chance on a test #2 does not break: added to its half,
+        // run, green
+        let first = RedRun {
+            job: "test-crate crate=gui test=it".into(),
+            request: vec!["test-crate".into(), "crate=gui".into(), "test=it".into()],
+            why: "gui::it gallery::t → #1".into(),
+            rechecks: vec![Recheck {
+                job: job("test-crate crate=gui test=it filter=gallery::t"),
+                test: Some(("gui::it".into(), "gallery::t".into())),
+            }],
+        };
+        let mut log = Vec::new();
+        let mut rechecks = Vec::new();
+        add_rechecks(&mut rechecks, &[first], &mut log);
+        let r = rig.round("r2", &[2], &rechecks);
+        assert!(r.red.is_empty());
+        assert!(
+            r.report
+                .contains("added `test-crate crate=gui test=it filter=gallery::t`")
         );
     }
 }

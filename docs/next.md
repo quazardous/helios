@@ -238,6 +238,20 @@ is the single gate above, unchanged.
    (`--reruns`, 1 by default, at most 3): green on a rerun is a flaky
    failure, noted and not blamed; red every time is the culprit. A red the
    halves never reproduce is noted as flaky too.
+   **Each half runs the failing test.** A half's own manifests may skip
+   it: a narrow filter, or no job on that crate (on 2026-12-02 a pull
+   request filtered to its own tests broke one only another's whole run
+   selected; its half went green and the red was called flaky). So the
+   train reads each red run's failing tests from its log and every later
+   round runs them: a half whose union does not select one (same crate,
+   target and checkout, a filter that matches its name) gets a
+   `test-crate crate=<crate> test=<target> filter=<test name>` job, asked
+   by each of its pull requests, and the round's report says `added …`.
+   A red there blames the half as any red does; "flaky" then means the
+   test ran everywhere and passed. When the log names no failing test (a
+   build error, a crash before the summary) the red run's targets run
+   whole instead, and the report says so. Another red job (`lint`,
+   `journey`…) is added as it ran to the halves that lack it.
 7. **Report:** one line per pull request: merged (with `next`'s head),
    dropped (with why), culprit (with its failing job and tests), or
    pending (the train stopped, for example because `next` moved under it),

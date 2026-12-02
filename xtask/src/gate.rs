@@ -52,7 +52,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode};
 
 use crate::manifest::{self, Manifest};
-use crate::train::{Baseline, Fate, Mode, RedRun, Rig, Round};
+use crate::train::{Baseline, Fate, Mode, Recheck, RedRun, Rig, Round};
 
 pub const USAGE: &str = "gate <PR> | gate <PR> <PR>… | gate --train <PR>,<PR>… [--reruns N]  (one pull request: merge it into next on a temporary branch, run its manifest on the box, fast-forward next when green; several: a merge train, the union of their manifests in one run, bisected on red, each green part merged as soon as proven; see train.rs)";
 
@@ -465,6 +465,188 @@ pub fn culprits(run: &Run, log: &str) -> (BTreeSet<u64>, String) {
         );
     }
     (prs, lines.join("; "))
+}
+
+/// The test target a nextest binary id is in `krate`: `lib` for the
+/// library (`helios-gui`), `T` for a test binary (`helios-gui::it`);
+/// `None` for another crate's.
+fn target_of(krate: &str, binary: &str) -> Option<String> {
+    if binary == krate {
+        return Some("lib".into());
+    }
+    binary
+        .strip_prefix(krate)?
+        .strip_prefix("::")
+        .map(str::to_string)
+}
+
+/// What the red `run` (its `log`) asks every later round of a train to
+/// run again ([`Recheck`]): for a `test-crate` run, each failing test on
+/// its own (`test-crate crate=<crate> test=<target> filter=<name>`), or,
+/// when the log names none, the run's targets whole (its filter dropped);
+/// any other job as it ran, but those the gate runs itself
+/// ([`run_by_the_gate`]).
+pub fn rechecks_of(run: &Run, log: &str) -> Vec<Recheck> {
+    let request = request_of(&run.args);
+    let Some(name) = request.first() else {
+        return Vec::new();
+    };
+    let params: Vec<(String, String)> = request[1..]
+        .iter()
+        .filter_map(|p| p.split_once('='))
+        .map(|(k, v)| (k.to_string(), v.to_string()))
+        .collect();
+    if name != "test-crate" {
+        let job = manifest::Job {
+            name: name.clone(),
+            params,
+        };
+        if run_by_the_gate(&job) {
+            return Vec::new();
+        }
+        return vec![Recheck { job, test: None }];
+    }
+    let krate = params
+        .iter()
+        .find(|(k, _)| k == "crate")
+        .map(|(_, v)| v.clone())
+        .unwrap_or_default();
+    let rest: Vec<(String, String)> = params
+        .iter()
+        .filter(|(k, _)| !["crate", "test", "filter"].contains(&k.as_str()))
+        .cloned()
+        .collect();
+    let mut out: Vec<Recheck> = Vec::new();
+    for (binary, test) in failed_tests(log) {
+        let Some(target) = target_of(&krate, &binary) else {
+            continue;
+        };
+        let mut params = vec![
+            ("crate".to_string(), krate.clone()),
+            ("test".to_string(), target),
+            ("filter".to_string(), test.clone()),
+        ];
+        params.extend(rest.iter().cloned());
+        let r = Recheck {
+            job: manifest::Job {
+                name: "test-crate".into(),
+                params,
+            },
+            test: Some((binary, test)),
+        };
+        if !out.contains(&r) {
+            out.push(r);
+        }
+    }
+    if out.is_empty() {
+        out.push(Recheck {
+            job: manifest::Job {
+                name: "test-crate".into(),
+                params: params.into_iter().filter(|(k, _)| k != "filter").collect(),
+            },
+            test: None,
+        });
+    }
+    out
+}
+
+/// Whether one of `runs` runs what `recheck` asks: its failing test (a
+/// `test-crate` run of the same crate and parameters whose targets hold
+/// the test's binary and whose filters, if any, select its name), its
+/// targets whole (no filter) when the name is unknown, or the same job
+/// with the same parameters.
+pub fn covers(runs: &[Run], recheck: &Recheck) -> bool {
+    let mut args = vec![recheck.job.name.clone()];
+    args.extend(recheck.job.params.iter().map(|(k, v)| format!("{k}={v}")));
+    let want = request_of(&args);
+    let get = |r: &[String], key: &str| {
+        r.iter()
+            .find_map(|p| p.strip_prefix(key))
+            .filter(|v| !v.is_empty())
+            .map(str::to_string)
+    };
+    let suite = |r: &[String]| -> Vec<String> {
+        r.iter()
+            .filter(|p| !p.starts_with("test=") && !p.starts_with("filter="))
+            .cloned()
+            .collect()
+    };
+    runs.iter().any(|run| {
+        let have = request_of(&run.args);
+        if recheck.job.name != "test-crate" {
+            return have == want;
+        }
+        if have.first().map(String::as_str) != Some("test-crate") || suite(&have) != suite(&want) {
+            return false;
+        }
+        let krate = get(&have, "crate=").unwrap_or_default();
+        let targets = get(&have, "test=");
+        let filters = get(&have, "filter=");
+        match &recheck.test {
+            Some((binary, name)) => {
+                let target_ok = targets.is_none_or(|ts| {
+                    ts.split('+').any(|t| {
+                        let ask = Ask {
+                            target: Some(t.to_string()),
+                            filter: None,
+                            prs: BTreeSet::new(),
+                        };
+                        asked_for(&ask, &krate, binary, name)
+                    })
+                });
+                target_ok
+                    && filters.is_none_or(|fs| {
+                        fs.split('+')
+                            .filter(|f| !f.is_empty())
+                            .any(|f| name.contains(&f.replace('@', "::")))
+                    })
+            }
+            None => {
+                filters.is_none()
+                    && match (targets, get(&want, "test=")) {
+                        (None, _) => true,
+                        (Some(_), None) => false,
+                        (Some(have), Some(want)) => {
+                            want.split('+').all(|w| have.split('+').any(|h| h == w))
+                        }
+                    }
+            }
+        }
+    })
+}
+
+/// Adds to a round's jobs (`jobs`: each pull request of the round with its
+/// manifest's jobs) each of `rechecks` their union on `branch` misses
+/// ([`covers`]). The added job is asked by every pull request of the
+/// round, so a red on it points at the round, as any red does. The report
+/// lines, one per job added.
+pub fn add_rechecks(
+    jobs: &mut [(u64, Vec<manifest::Job>)],
+    rechecks: &[Recheck],
+    branch: &str,
+) -> Vec<String> {
+    let mut notes = Vec::new();
+    for r in rechecks {
+        let borrowed: Vec<(u64, &[manifest::Job])> =
+            jobs.iter().map(|(n, j)| (*n, j.as_slice())).collect();
+        if covers(&merge(&borrowed, branch), r) {
+            continue;
+        }
+        for (_, list) in jobs.iter_mut() {
+            list.push(r.job.clone());
+        }
+        let line = crate::guards::line(&r.job);
+        notes.push(match &r.test {
+            Some((binary, name)) => {
+                format!("added `{line}`: no job of this round ran {binary} {name}, red earlier")
+            }
+            None if r.unnamed() => format!(
+                "added `{line}`: no job of this round ran it whole, red earlier (its log named no failing test)"
+            ),
+            None => format!("added `{line}`: red earlier, not in this round's jobs"),
+        });
+    }
+    notes
 }
 
 fn list(prs: &BTreeSet<u64>) -> String {
@@ -1069,6 +1251,7 @@ fn execute(
                 job: line,
                 request: request_of(&r.args),
                 why,
+                rechecks: rechecks_of(r, &text),
             });
         }
     }
@@ -1104,6 +1287,7 @@ fn execute(
             job: "the desktop build (build-gui)".into(),
             request: vec!["build-gui".into()],
             why: "it failed: every pull request of the round is a suspect".into(),
+            rechecks: Vec::new(),
         });
     }
     Ok(Executed {
@@ -1396,7 +1580,7 @@ struct BoxRig<'a> {
 }
 
 impl Rig for BoxRig<'_> {
-    fn round(&mut self, label: &str, prs: &[u64]) -> Round {
+    fn round(&mut self, label: &str, prs: &[u64], rechecks: &[Recheck]) -> Round {
         let (merged, conflicts) = match assemble(&self.prep, prs) {
             Ok(m) => m,
             Err(e) => {
@@ -1412,15 +1596,26 @@ impl Rig for BoxRig<'_> {
                 ..Round::default()
             };
         }
-        let jobs: Vec<(u64, &[manifest::Job])> = self
-            .prep
-            .plan
-            .jobs
+        // every pull request of the round, those without jobs too: an
+        // added recheck is asked by each
+        let mut jobs: Vec<(u64, Vec<manifest::Job>)> = merged
             .iter()
-            .filter(|(n, _)| merged.contains(n))
-            .map(|(n, j)| (*n, j.as_slice()))
+            .map(|n| {
+                let list = self
+                    .prep
+                    .plan
+                    .jobs
+                    .iter()
+                    .find(|(m, _)| m == n)
+                    .map(|(_, j)| j.clone())
+                    .unwrap_or_default();
+                (*n, list)
+            })
             .collect();
-        let mut runs = merge(&jobs, &self.temp);
+        let added = add_rechecks(&mut jobs, rechecks, &self.temp);
+        let borrowed: Vec<(u64, &[manifest::Job])> =
+            jobs.iter().map(|(n, j)| (*n, j.as_slice())).collect();
+        let mut runs = merge(&borrowed, &self.temp);
         let label = format!("gate-train-{}-{label}", self.stamp);
         relabel(&mut runs, &label);
         let build_id = crate::remote::clean_ext_job_id(&format!("{label}-build"));
@@ -1437,12 +1632,17 @@ impl Rig for BoxRig<'_> {
                 if ex.red_runs.is_empty() {
                     self.desktop = ex.desktop;
                 }
+                let mut report = String::new();
+                for l in &added {
+                    let _ = writeln!(report, "{l}");
+                }
+                report.push_str(&ex.report);
                 Round {
                     merged,
                     conflicts,
                     tested: ex.tested,
                     red: ex.red_runs,
-                    report: ex.report,
+                    report,
                     error: None,
                 }
             }
@@ -2062,5 +2262,141 @@ mod tests {
                 .count(),
             1
         );
+    }
+
+    fn recheck_job(line: &str) -> manifest::Job {
+        let mut words = line.split_whitespace();
+        manifest::Job {
+            name: words.next().unwrap().into(),
+            params: words
+                .map(|w| {
+                    let (k, v) = w.split_once('=').unwrap();
+                    (k.into(), v.into())
+                })
+                .collect(),
+        }
+    }
+
+    fn run_of(args: &str) -> Run {
+        Run {
+            ext_job_id: "x".into(),
+            args: args.split_whitespace().map(str::to_string).collect(),
+            asks: vec![Ask {
+                target: None,
+                filter: None,
+                prs: BTreeSet::from([1]),
+            }],
+        }
+    }
+
+    #[test]
+    fn a_red_run_rechecks_its_failing_tests_or_its_targets_whole() {
+        // the 2026-12-02 red: one failing test of the `it` binary
+        let red =
+            run_of("test-crate crate=helios-gui test=lib+it branch=gate/train-1 ext_job_id=r1-4");
+        let log = "        FAIL [   2.31s] helios-gui::it library_gallery::details_show_the_columns\n\
+                   FAIL [   0.10s] helios-gui plugins::tests::x\n";
+        let got = rechecks_of(&red, log);
+        let lines: Vec<String> = got.iter().map(|r| crate::guards::line(&r.job)).collect();
+        assert_eq!(
+            lines,
+            [
+                "test-crate crate=helios-gui test=it filter=library_gallery::details_show_the_columns",
+                "test-crate crate=helios-gui test=lib filter=plugins::tests::x",
+            ]
+        );
+        assert!(!got[0].unnamed());
+        // no test named (a build error): the run's targets whole
+        let filtered = run_of(
+            "test-crate crate=helios-gui test=it filter=views branch=gate/train-1 ext_job_id=r1-4",
+        );
+        let got = rechecks_of(&filtered, "error[E0425]: cannot find value");
+        assert_eq!(got.len(), 1);
+        assert!(got[0].unnamed());
+        assert_eq!(
+            crate::guards::line(&got[0].job),
+            "test-crate crate=helios-gui test=it"
+        );
+        // another job as it ran; none for the desktop build the gate runs
+        let lint = rechecks_of(&run_of("lint branch=gate/x ext_job_id=y"), "");
+        assert_eq!(crate::guards::line(&lint[0].job), "lint");
+        assert!(rechecks_of(&run_of("build-gui branch=gate/x"), "").is_empty());
+    }
+
+    #[test]
+    fn a_narrow_filter_does_not_cover_the_red_test_and_gets_it_added() {
+        let test = Recheck {
+            job: recheck_job(
+                "test-crate crate=helios-gui test=it filter=library_gallery::details_show_the_columns",
+            ),
+            test: Some((
+                "helios-gui::it".into(),
+                "library_gallery::details_show_the_columns".into(),
+            )),
+        };
+        // the 2026-12-02 half: its own filters only
+        let narrow = run_of(
+            "test-crate crate=helios-gui test=it+lib filter=library_commander+library_views+plugins::tests branch=b",
+        );
+        assert!(!covers(std::slice::from_ref(&narrow), &test));
+        // the whole target, a module target, a filter that selects it
+        for args in [
+            "test-crate crate=helios-gui test=lib+it branch=b",
+            "test-crate crate=helios-gui branch=b",
+            "test-crate crate=helios-gui test=library_gallery branch=b",
+            "test-crate crate=helios-gui test=it filter=library_gallery branch=b",
+        ] {
+            assert!(covers(&[run_of(args)], &test), "{args}");
+        }
+        // another crate, another target, another checkout
+        for args in [
+            "test-crate crate=helios-node test=it branch=b",
+            "test-crate crate=helios-gui test=lib branch=b",
+            "test-crate crate=helios-gui test=it src=egui-pop branch=b",
+        ] {
+            assert!(!covers(&[run_of(args)], &test), "{args}");
+        }
+        // a whole-target recheck: only an unfiltered run of its targets
+        let whole = Recheck {
+            job: recheck_job("test-crate crate=helios-gui test=it"),
+            test: None,
+        };
+        assert!(covers(
+            &[run_of("test-crate crate=helios-gui test=lib+it")],
+            &whole
+        ));
+        assert!(!covers(
+            &[run_of("test-crate crate=helios-gui test=it filter=a")],
+            &whole
+        ));
+
+        // added to the half, asked by each of its pull requests
+        let mut jobs = vec![
+            (
+                827,
+                vec![recheck_job(
+                    "test-crate crate=helios-gui test=it+lib filter=library_commander+library_views",
+                )],
+            ),
+            (828, Vec::new()),
+        ];
+        let notes = add_rechecks(&mut jobs, &[test.clone(), whole.clone()], "gate/train-1");
+        assert_eq!(notes.len(), 2, "{notes:?}");
+        assert!(notes[0].contains(
+            "no job of this round ran helios-gui::it library_gallery::details_show_the_columns"
+        ));
+        assert!(notes[1].contains("its log named no failing test"));
+        let borrowed: Vec<(u64, &[manifest::Job])> =
+            jobs.iter().map(|(n, j)| (*n, j.as_slice())).collect();
+        let runs = merge(&borrowed, "gate/train-1");
+        assert!(covers(&runs, &test));
+        let red = runs
+            .iter()
+            .find(|r| covers(std::slice::from_ref(r), &test))
+            .unwrap();
+        let log = "FAIL [ 1.0s] helios-gui::it library_gallery::details_show_the_columns\n";
+        assert_eq!(culprits(red, log).0, BTreeSet::from([827, 828]));
+        // covered already: nothing added
+        assert!(add_rechecks(&mut jobs, &[test], "gate/train-1").is_empty());
     }
 }
