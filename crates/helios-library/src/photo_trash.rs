@@ -5,7 +5,7 @@
 //! whole system, every copy on every node. But the delete is **logical**
 //! (owner, 2026-12-02):
 //!
-//! - **Trashed.** [`trash`] takes the photo out of the Library and lists
+//! - **Trashed.** [`trash()`] takes the photo out of the Library and lists
 //!   it in the trash ([`TRASHED`], with when and its size). No file is
 //!   touched, every copy stays, and no copy quorum is asked: the user
 //!   deletes the photo, not a copy. [`restore`] puts it back.
