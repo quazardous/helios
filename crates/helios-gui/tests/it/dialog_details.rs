@@ -126,8 +126,8 @@ fn a_failing_command_in_an_environment_holding_a_secret() {
             .is_err()
     );
     h.run();
-    // The toast offers the details: an error dialog.
-    h.get_by_role_and_label(Role::Button, "Details")
+    // The toast offers the bug report: an error dialog.
+    h.get_by_role_and_label(Role::Button, "Bug report")
         .click_accesskit();
     for _ in 0..3 {
         h.run();

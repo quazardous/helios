@@ -1463,13 +1463,15 @@ impl App {
             Ok(count) => {
                 start::mark("library shown");
                 // The status bar said it was being read.
-                self.shell.notify(
+                self.shell.notify_from(
+                    helios_gui::notices::Source::System,
                     helios_gui::dialogs::Level::Info,
                     Message::new("gui-library-read", "{ $count } images in the library")
                         .with("count", count),
                 );
             }
-            Err(e) => self.shell.notify(
+            Err(e) => self.shell.notify_from(
+                helios_gui::notices::Source::System,
                 helios_gui::dialogs::Level::Error,
                 format!("cannot fill the library: {e}"),
             ),
@@ -1636,7 +1638,8 @@ fn last_quit(shell: &mut Shell) {
     for line in &lines {
         log::warn!(target: "helios::quit", "{line}");
     }
-    shell.notify(
+    shell.notify_from(
+        helios_gui::notices::Source::System,
         helios_gui::dialogs::Level::Warning,
         Message::new("gui-last-quit-cut", "The last quit cut short: { $what }")
             .with("what", lines.join("; ")),
@@ -2844,7 +2847,8 @@ fn main() -> Result<(), String> {
                     .push(format!("{}: {e}", helios_gui::mask_display::FLAG));
             }
             if library_reading.is_some() {
-                shell.notify(
+                shell.notify_from(
+                    helios_gui::notices::Source::System,
                     helios_gui::dialogs::Level::Info,
                     Message::new("gui-library-reading", "Reading the library…"),
                 );
@@ -2933,7 +2937,8 @@ fn main() -> Result<(), String> {
             // Without a library (no `--vault`), nothing registers the
             // import the shell hands over: its imports say so instead.
             if let Some(e) = &no_library {
-                shell.notify(
+                shell.notify_from(
+                    helios_gui::notices::Source::System,
                     helios_gui::dialogs::Level::Error,
                     Message::new(
                         "gui-library-cannot-open",

@@ -1044,7 +1044,9 @@ gui-new-workspace-verb = Créer
 
 gui-no-dialogs = aucune boîte de dialogue pour montrer ceci
 
-gui-notice-details = Détails
+gui-notice-report = Rapport de bogue
+
+gui-notice-command-hint = Copiez les détails dans un rapport de bogue si l’échec se répète ; le panneau Journal dit ce qui l’a précédé.
 
 gui-notice-failed = Un problème est survenu
 

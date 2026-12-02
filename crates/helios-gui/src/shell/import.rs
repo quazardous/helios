@@ -615,7 +615,7 @@ impl Shell {
         listened.push(import_end::listen_local(
             &*bus,
             import_end::TOAST,
-            move |end, _| toast_import_end(&toast, &end.line()),
+            move |end, _| toast_import_end(&toast, end),
         ));
         listened.push(self.listen_import_session());
         let window = self.import.state.clone();
@@ -904,10 +904,18 @@ pub(super) struct Imports {
 /// `import.toast`: an import's outcome (its end line) in a short toast
 /// (a notice of its level when it failed, was cancelled or reports edits
 /// not kept whole).
-fn toast_import_end(teller: &super::said::Teller, line: &Value) {
-    let (_, level, message, plain) = import_end_said(line);
+fn toast_import_end(teller: &super::said::Teller, end: &ImportEnd) {
+    let (_, level, message, plain) = import_end_said(&end.line());
     if !plain {
-        teller.notify_unlogged(level, message);
+        // An import is background work: one the user asked for here
+        // tells them at once, any other (automatic, an agent's) waits in
+        // the bell.
+        let source = if end.origin == crate::persist::WHO {
+            crate::notices::Source::User
+        } else {
+            crate::notices::Source::Background
+        };
+        teller.notify_unlogged(source, level, message);
         return;
     }
     // Information alone has no toast: an import's end has a short one.

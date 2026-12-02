@@ -2511,11 +2511,13 @@ gui-nodes-step-joining = Joining the library
 
 gui-nodes-step-linking = Linked
 
-gui-notice-details = Details
+gui-notice-command-hint = Copy the details into a bug report if it keeps failing; the Log panel says what led to it.
 
 gui-notice-failed = Something went wrong
 
 gui-notice-no-details = No failure to show the details of
+
+gui-notice-report = Bug report
 
 gui-oauth-client-built-in = Helios's client
 

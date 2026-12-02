@@ -631,6 +631,7 @@ impl Shell {
                 // the scope follows the place (a toast says it).
                 if let Some(id) = crate::contexts::leave_gone(&app, &list) {
                     teller.notify(
+                        crate::notices::Source::User,
                         crate::dialogs::Level::Warning,
                         helios_core::Message::new(
                             "gui-subworkspace-gone",

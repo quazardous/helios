@@ -1646,9 +1646,10 @@ gui-nodes-step-enrolling 563ceb8081132ceb
 gui-nodes-step-exchanging 3ed132e671013928
 gui-nodes-step-joining 30e4b3ca2e8525f7
 gui-nodes-step-linking 81295da86f58fbd6
-gui-notice-details 6b7485aa06c674c5
+gui-notice-command-hint 7149245c6db1efd7
 gui-notice-failed fc253f41d7464394
 gui-notice-no-details 0c2517717aad26c6
+gui-notice-report 4feab51932757629
 gui-oauth-client-built-in be40f2d0cf7fb1da
 gui-oauth-client-environment e722fb172787843b
 gui-oauth-client-none 123e75000c7bcd88
@@ -2420,6 +2421,7 @@ node-no-vault fe5090ae561bc352
 node-param-refused 77c55143a4f80e4b
 node-path-not-absolute f47d3a231464438a
 node-source-refused 5df66eacf25e8942
+panel-egui-pop-notices.title 221679b021efde7c
 panel-helios-compare.title 0b2cb0ac030421c2
 panel-helios-decisions.title b5763e317b887036
 panel-helios-duplicates.title 29e870919dd2ab47
@@ -2769,6 +2771,7 @@ param-whitebalance-mode.label fb7fa70993198320
 param-whitebalance-red.description 722fa3ef16bb771a
 param-whitebalance-red.label c52ebe3823cca04a
 plugin-egui-pop-imaging.title 219716cbb2031449
+plugin-egui-pop-notices.title 221679b021efde7c
 plugin-egui-pop-windows.title 560516975f81d2b8
 plugin-helios-agent-state.title c09c31dbc863229f
 plugin-helios-clipboard.title e653820221e1c6bc

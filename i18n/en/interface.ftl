@@ -112,8 +112,14 @@ menu-helios-window-panels =
 menu-helios-window-studio =
     .label = Studio
 
+panel-egui-pop-notices =
+    .title = Notices
+
 plugin-egui-pop-imaging =
     .title = Image tools
+
+plugin-egui-pop-notices =
+    .title = Notices
 
 plugin-egui-pop-windows =
     .title = Windows

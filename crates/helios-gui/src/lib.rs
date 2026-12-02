@@ -74,6 +74,7 @@ pub mod navigator;
 /// The local node the desktop embeds, from the node's crate.
 pub use helios_node_core::node;
 pub mod node_jobs;
+pub mod notices;
 /// The node's volume watch, from the node's crate.
 pub use helios_node_core::volumes as node_volumes;
 pub mod forget;

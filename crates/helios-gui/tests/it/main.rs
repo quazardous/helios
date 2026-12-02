@@ -98,6 +98,7 @@ mod node_jobs;
 mod node_link_baseline;
 mod node_volumes;
 mod normalized;
+mod notices;
 mod palettes;
 mod params;
 mod persist;

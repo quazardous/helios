@@ -14,9 +14,7 @@ use std::rc::Rc;
 
 use egui_pop::api::app::AppHandle;
 use egui_pop::api::toasts::{TOASTS, Toast};
-use egui_pop::model::ids::CommandId;
 use helios_core::Message;
-use serde_json::json;
 
 use crate::dialogs::{Level, Notice};
 
@@ -62,44 +60,46 @@ impl Teller {
         said.notices.push(notice);
     }
 
-    /// As [`super::Shell::notify_unlogged`]: a notice of `level`, a toast
-    /// unless it is plain information; a failure's toast offers its
-    /// details (the last failure's).
-    pub(super) fn notify_unlogged(&self, level: Level, message: Message) {
+    /// As [`super::Shell::notify_from`], unlogged: a notice of `level`
+    /// from `source`, raised once (`AppHandle::report`) and shown where
+    /// the routing table puts it; a failure offers its details and its
+    /// bug report (the last failure's).
+    pub(super) fn notify_unlogged(
+        &self,
+        source: crate::notices::Source,
+        level: Level,
+        message: Message,
+    ) {
         let report = (level == Level::Error)
             .then(|| crate::report::Context::default().cause(message.english.clone()));
         let text = self.text(message.clone());
-        let details = report
+        let label = report
             .as_ref()
-            .map(|_| self.text(Message::new("gui-notice-details", "Details")));
-        let toast = match level {
-            Level::Info => None,
-            Level::Warning => Some(Toast::warning(&text)),
-            Level::Error => Some(Toast::error(&text)),
-        };
-        if let Some(toast) = toast {
-            self.toast(match &details {
-                Some(label) => toast.action(
-                    label,
-                    CommandId::from_static(super::NOTICE_DETAILS),
-                    json!({}),
-                ),
-                None => toast,
-            });
+            .map(|_| self.text(Message::new("gui-notice-report", "Bug report")));
+        let mut raised = crate::notices::from(
+            egui_pop::model::notice::Notice::new(crate::notices::severity(level), text.clone()),
+            &source,
+        );
+        if let Some(r) = &report {
+            raised = raised.details(crate::notices::details(r));
         }
+        if let Some(l) = &label {
+            raised = raised.action(super::NOTICE_DETAILS, l.clone());
+        }
+        self.app.report(raised);
         self.notice(Notice {
             level,
             text,
             key: message.key,
-            action: details.map(|label| (label, super::NOTICE_DETAILS.to_string())),
+            action: label.map(|label| (label, super::NOTICE_DETAILS.to_string())),
             at: 0.0,
             report,
         });
     }
 
     /// As [`super::Shell::notify`]: written to the log file too.
-    pub(super) fn notify(&self, level: Level, message: Message) {
+    pub(super) fn notify(&self, source: crate::notices::Source, level: Level, message: Message) {
         crate::log_panel::write(level, &message);
-        self.notify_unlogged(level, message);
+        self.notify_unlogged(source, level, message);
     }
 }

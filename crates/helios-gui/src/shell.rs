@@ -1192,6 +1192,10 @@ impl Shell {
             // then the status items (Helios's by place, the jobs'); no
             // activity bar.
             .plugin(egui_pop::api::strips::StripsPlugin::status_only())
+            // The status bar's bell (the errors and warnings not seen yet)
+            // and the Notices panel: every notice raised, kept across
+            // sessions (`notices.json` beside the layout).
+            .plugin(egui_pop::api::notices::NoticesPlugin::default())
             // Help > About Helios. Help > Report a problem attaches the
             // last 5 minutes of the journal, redacted, image ids aliased
             // (`photo-1`…), with the library's shape, the layout and the
@@ -1436,6 +1440,13 @@ impl Shell {
         // What follows a Library view's scope and filters (Explore's
         // counts after the filters).
         shell.listen_library_scope();
+        // Where each notice shows: egui-pop's table, Helios's plain
+        // information kept out of toasts.
+        shell
+            .core
+            .app
+            .handle()
+            .route_notices(crate::notices::Routing);
         // The Library's import sessions, read again once an import is
         // recorded (`library.changed`).
         if let Err(e) = shell.listen_import_sessions() {
@@ -3185,8 +3196,7 @@ impl Shell {
             Err(e) => Err(e.to_string()),
         };
         if let Err(e) = &result {
-            let report = crate::report::Context::command(id).cause(e.clone());
-            self.notify_failure(Level::Warning, e.clone(), report);
+            self.command_failed(id, e);
         }
         result
     }
@@ -3227,8 +3237,7 @@ impl Shell {
             Err(e) => Reply::Done(Err(e.to_string())),
         };
         if let Reply::Done(Err(e)) = &reply {
-            let report = crate::report::Context::command(id).cause(e.clone());
-            self.notify_failure(Level::Warning, e.clone(), report);
+            self.command_failed(id, e);
         }
         reply
     }
@@ -5295,26 +5304,45 @@ impl Shell {
         helios_i18n::message(&self.core.i18n, &m.into())
     }
 
-    /// Shows a notice, in the shell's language: the status bar always, a
-    /// toast unless it is plain information. Kept in `notes` too, and
-    /// written to the log file in English (target `helios`).
-    /// An error offers its details (see [`Shell::notify_failure`]).
+    /// Shows a notice from the user's own action, in the shell's
+    /// language: raised once on the bus (`AppHandle::report`), shown where
+    /// the routing table puts it (`crate::notices::route`: a toast for a
+    /// warning or an error, the status bar for plain information), kept in
+    /// the Notices panel, in `notes` too, and written to the log file in
+    /// English (target `helios`). An error offers its details (see
+    /// [`Shell::notify_failure`]).
     pub fn notify(&mut self, level: Level, text: impl Into<Message>) {
+        self.notify_from(crate::notices::Source::User, level, text);
+    }
+
+    /// [`Shell::notify`] for a notice from `source`: background work, the
+    /// system or a remote node never pop up, their warnings and errors
+    /// wait in the status bar's bell and the Notices panel.
+    pub fn notify_from(
+        &mut self,
+        source: crate::notices::Source,
+        level: Level,
+        text: impl Into<Message>,
+    ) {
         let message = text.into();
         crate::log_panel::write(level, &message);
-        self.notify_unlogged(level, message);
+        self.notify_unlogged_from(source, level, message);
     }
 
-    /// [`Shell::notify`] for a message the Log panel has already taken,
-    /// and so written to the log file.
-    pub(crate) fn notify_unlogged(&mut self, level: Level, message: Message) {
+    fn notify_unlogged_from(
+        &mut self,
+        source: crate::notices::Source,
+        level: Level,
+        message: Message,
+    ) {
         let report = (level == Level::Error)
             .then(|| crate::report::Context::default().cause(message.english.clone()));
-        self.notify_with(level, message, report);
+        self.notify_with(source, level, message, report, None);
     }
 
-    /// Shows a notice about a failure: its toast offers "Details", an
-    /// error dialog whose Copy button gives a bug report (`report`).
+    /// Shows a notice about a failure of the user's action: its details
+    /// copyable, its "Bug report" an error dialog whose Copy button gives
+    /// a bug report (`report`).
     pub fn notify_failure(
         &mut self,
         level: Level,
@@ -5323,48 +5351,99 @@ impl Shell {
     ) {
         let message = text.into();
         crate::log_panel::write(level, &message);
-        self.notify_with(level, message, Some(report));
+        self.notify_with(
+            crate::notices::Source::User,
+            level,
+            message,
+            Some(report),
+            None,
+        );
     }
 
+    /// Raises a notice (`notice`, else one made of `message`) and keeps
+    /// it in the shell's notes and notices. While a window draws its own
+    /// toasts (`toasts_in`), its toast is shown there and the notice
+    /// raised at [`crate::notices::IN_WINDOW`], with no toast of its own.
     fn notify_with(
         &mut self,
+        source: crate::notices::Source,
         level: Level,
         message: Message,
         report: Option<crate::report::Context>,
+        notice: Option<egui_pop::model::notice::Notice>,
     ) {
+        use egui_pop::model::notice::Notice as Raised;
         let text = self.text(message.clone());
         self.notes.push(text.clone());
         let index = self.core.notices.len();
-        let details = report
+        let label = report
             .as_ref()
-            .map(|_| self.text(Message::new("gui-notice-details", "Details")));
-        let toast = match level {
-            Level::Info => None,
-            Level::Warning => Some(Toast::warning(&text)),
-            Level::Error => Some(Toast::error(&text)),
+            .map(|_| self.text(Message::new("gui-notice-report", "Bug report")));
+        let mut raised = match notice {
+            Some(n) => n,
+            None => {
+                let mut n = crate::notices::from(
+                    Raised::new(crate::notices::severity(level), text.clone()),
+                    &source,
+                );
+                if let Some(r) = &report {
+                    n = n.details(crate::notices::details(r));
+                }
+                n
+            }
         };
-        let toast = match (toast, &details) {
-            (Some(t), Some(label)) => Some(t.action(
-                label,
-                CommandId::from_static(NOTICE_DETAILS),
-                json!({ "notice": index }),
-            )),
-            (t, _) => t,
-        };
-        if let (Some(t), Some(toasts)) = (toast, self.core.app.handle().service(&TOASTS)) {
-            match self.toasts_in {
-                Some(group) => toasts.notify_in(group, t),
-                None => toasts.notify(t),
-            };
+        if let Some(l) = &label {
+            raised = raised.action(NOTICE_DETAILS, l.clone());
         }
+        if let Some(group) = self.toasts_in {
+            raised = raised.place(crate::notices::IN_WINDOW);
+            let toast = match level {
+                Level::Info => None,
+                Level::Warning => Some(Toast::warning(&text)),
+                Level::Error => Some(Toast::error(&text)),
+            };
+            let toast = match (toast, &label) {
+                (Some(t), Some(label)) => Some(t.action(
+                    label,
+                    CommandId::from_static(NOTICE_DETAILS),
+                    json!({ "notice": index }),
+                )),
+                (t, _) => t,
+            };
+            if let (Some(t), Some(toasts)) = (toast, self.core.app.handle().service(&TOASTS)) {
+                toasts.notify_in(group, t);
+            }
+        }
+        self.core.app.handle().report(raised);
         self.core.notices.push(Notice {
             level,
             text,
             key: message.key,
-            action: details.map(|label| (label, NOTICE_DETAILS.to_string())),
+            action: label.map(|label| (label, NOTICE_DETAILS.to_string())),
             at: self.core.now,
             report,
         });
+    }
+
+    /// A command's failure, told by its text: egui-pop's
+    /// [`CommandError`](egui_pop::api::notices::CommandError) notice from
+    /// the user ("*Command* did not work", a hint, the text as its
+    /// details), with its bug report.
+    fn command_failed(&mut self, id: &str, error: &str) {
+        let report = crate::report::Context::command(id).cause(error.to_string());
+        let hint = self.text(crate::notices::command_hint());
+        let err = crate::notices::command_error(error, hint);
+        let headline = crate::notices::command_failed_headline(self.core.app.handle(), id);
+        let notice = crate::notices::command_failed(id, &err, headline);
+        let message = Message::from(error.to_string());
+        crate::log_panel::write(Level::Warning, &message);
+        self.notify_with(
+            crate::notices::Source::User,
+            Level::Warning,
+            message,
+            Some(report),
+            Some(notice),
+        );
     }
 
     /// Opens a notice's details (the last failure's by default) as an
@@ -5447,7 +5526,7 @@ impl Shell {
                     if self.core.fell_back.insert(module)
                         && let Some(m) = message()
                     {
-                        self.notify(Level::Warning, m);
+                        self.notify_from(crate::notices::Source::System, Level::Warning, m);
                     }
                 }
                 "helios.engine.gpu_lost" => {
@@ -5457,7 +5536,7 @@ impl Shell {
                         } else {
                             Level::Error
                         };
-                        self.notify(level, m);
+                        self.notify_from(crate::notices::Source::System, level, m);
                     }
                 }
                 _ => {}
