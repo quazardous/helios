@@ -514,6 +514,7 @@ Exit code 3 when no node can be reached or started.
 
 ```bash
 helios report NAME[,NAME...] [--vault library.db | --node ADDRESS] [--json] [--limit N]
+              [--local] [--cross]
 helios report --list
 ```
 
@@ -530,6 +531,8 @@ with one line.
 | `summary` | the photos present, offline and missing; per node and volume (another node's places apart); per file type; the culling state; the last scan; the known nodes | photos are missing, or the scan has failures |
 | `scan` | the folder scan's state, its counters (the scan running and the last one, each with its meaning), and the files and folders that failed with their reasons (the first 100 a scan keeps) | a file failed or a folder could not be listed |
 | `folders` | the folder tree per node and volume with its photo counts, from the deepest folder holding every photo down, then its anomalies (`library.folders.anomalies`) | a folder counted under two volumes, gone from disk or empty while the library counts photos there; one counted under no volume and a volume, unless a scan runs |
+| `duplicates` | the exact duplicates (the same content hash) in groups: within this node (`--local`) and across nodes (`--cross`, e.g. a photo on the PC and on the NAS), both by default; each file with its node, volume, path and size, the copy the library reads (its master) marked; the totals: groups, extra copies, the bytes the local extra copies take; the renamed pairs (the same content under another name) (`library.duplicates`) | two copies or more on this node. Copies on other nodes are backups: reported, never a problem by themselves |
+| `offline` | the photos this node cannot read, grouped by why: a volume unplugged (named), a node offline (named, with when it was last seen), a file missing on disk, a photo only on another node (never a copy here); counts and the first examples of each (`library.offline`) | a file is missing on a volume at hand. Unplugged volumes and offline nodes only say where photos are |
 
 A folder counted under no volume and under a volume is "not yet bound
 to a volume" while a scan runs: a scan links each copy to its volume
@@ -546,8 +549,18 @@ Before, the second pass's counters were only added once a whole folder
 was imported, so a scan of one large folder showed `imported: 0` for
 hours while photos were arriving.
 
+A photo is its content, so exact duplicates are one photo's copies.
+The master is the copy every reader opens: the library folder's first,
+then a library volume's, any other, a card's, another node's last.
+`offline` gives each photo one reason, the first that holds in the
+order above (a missing file first): a photo with a copy on an
+unplugged volume and another gone from disk is counted as missing.
+It looks at this machine's disk for the copies the library says
+present, so a file deleted since the last scan counts as missing.
+
 Tables are aligned, long paths shortened in their middle, numbers right;
-`--limit N` (50 by default) bounds each table's rows. The text is in the
+`--limit N` (50 by default) bounds each table's rows (and the groups
+the duplicates and offline reports read). The text is in the
 user's language: `HELIOS_LANG`, else `LC_ALL`, `LC_MESSAGES` or `LANG`
 (English and French). `--json` prints one document for scripts:
 `{"reports": {NAME: {…, "problem": bool}}, "problem": bool}`.
@@ -559,6 +572,8 @@ reached.
 ```bash
 helios report summary,scan --vault library.db
 helios report folders --vault library.db --json | jq '.reports.folders.anomalies'
+helios report duplicates --local --vault library.db
+helios report offline --json | jq '.reports.offline.totals'
 ```
 
 ## Running a headless node from a config file

@@ -27,11 +27,34 @@ pub const ANOMALIES: &str = helios_node_core::folder_anomalies::ANOMALIES;
 pub const SCAN: &str = crate::folder_scan::STATUS;
 pub const VOLUMES: &str = helios_node_core::library::STORAGE_VOLUMES;
 pub const NODES: &str = helios_node_core::nodes::LIST;
+pub const DUPLICATES: &str = helios_node_core::library_copies::DUPLICATES;
+pub const OFFLINE: &str = helios_node_core::library_copies::OFFLINE;
+
+pub use helios_node_core::library_copies::Scope;
+
+/// What the command line asks beside the reports' names: which
+/// duplicates (`--local`, `--cross`) and how many rows (`--limit`).
+#[derive(Clone, Copy, Debug)]
+pub struct Options {
+    pub scope: Scope,
+    pub limit: usize,
+}
+
+impl Default for Options {
+    fn default() -> Self {
+        Self {
+            scope: Scope::All,
+            limit: 50,
+        }
+    }
+}
 
 /// The params each read command is asked with.
-pub fn params_of(command: &str) -> Value {
+pub fn params_of(command: &str, options: &Options) -> Value {
     match command {
         FACETS | FOLDERS => json!({ "query": {} }),
+        DUPLICATES => json!({ "scope": options.scope.as_str(), "limit": options.limit }),
+        OFFLINE => json!({ "limit": options.limit }),
         _ => json!({}),
     }
 }
@@ -79,6 +102,28 @@ pub const REPORTS: &[Spec] = &[
         },
         needs: &[FOLDERS, ANOMALIES, VOLUMES, SCAN, NODES],
         build: folders,
+    },
+    Spec {
+        name: "duplicates",
+        line: || {
+            Message::new(
+                "report-line-duplicates",
+                "the exact duplicates within this node (--local) and across nodes (--cross), the bytes to reclaim, the renamed pairs",
+            )
+        },
+        needs: &[DUPLICATES, VOLUMES, NODES],
+        build: duplicates,
+    },
+    Spec {
+        name: "offline",
+        line: || {
+            Message::new(
+                "report-line-offline",
+                "the photos this node cannot read, grouped by why: volume unplugged, node offline, file missing, remote only",
+            )
+        },
+        needs: &[OFFLINE, VOLUMES, NODES],
+        build: offline,
     },
 ];
 
@@ -846,6 +891,292 @@ fn folders(facts: &Facts, words: &Words, limit: usize) -> Built {
             "disk_checked": disk_checked,
         }),
         problem,
+        text,
+    }
+}
+
+/// A node in words: this one, or another by its name (its vault id when
+/// unknown).
+fn node_words(node: &Value, facts: &Facts, words: &Words) -> String {
+    match node.as_str() {
+        None => words.text(&Message::new("report-this-node", "this node")),
+        Some(vault) => nodes_by_vault(facts)
+            .get(vault)
+            .map_or_else(|| vault.to_string(), |(name, _)| name.clone()),
+    }
+}
+
+/// A volume in words: its name, its id when unknown, `-` for none.
+fn volume_words(volume: &Value, facts: &Facts) -> String {
+    match volume.as_str() {
+        None => "-".into(),
+        Some(id) => volumes(facts)
+            .get(id)
+            .map_or_else(|| id.to_string(), |(name, _)| name.clone()),
+    }
+}
+
+fn duplicates(facts: &Facts, words: &Words, limit: usize) -> Built {
+    let mut text = Vec::new();
+    let Some(a) = answer(facts, DUPLICATES) else {
+        text.extend(unread(facts, DUPLICATES, words));
+        return Built {
+            json: json!({ "scope": Value::Null, "groups": [], "totals": Value::Null }),
+            text,
+            problem: true,
+        };
+    };
+    let totals = &a["totals"];
+    let local = count(&totals["local"]["groups"]);
+    let groups: Vec<Value> = a["groups"].as_array().cloned().unwrap_or_default();
+    if count(&totals["groups"]) == 0 {
+        text.push(words.text(&Message::new(
+            "report-duplicates-none",
+            "No exact duplicate.",
+        )));
+    } else {
+        text.push(
+            words.text(
+                &Message::new(
+                    "report-duplicates-local",
+                    "Within this node: { $groups } groups, { $extra } extra copies, { $bytes } to reclaim",
+                )
+                .with("groups", local)
+                .with("extra", count(&totals["local"]["extra_copies"]))
+                .with(
+                    "bytes",
+                    helios_cache::size_text(count(&totals["local"]["reclaimable_bytes"])),
+                ),
+            ),
+        );
+        text.push(
+            words.text(
+                &Message::new(
+                    "report-duplicates-cross",
+                    "Across nodes: { $groups } groups, { $extra } copies on other nodes ({ $bytes }), backups and no problem by themselves",
+                )
+                .with("groups", count(&totals["cross"]["groups"]))
+                .with("extra", count(&totals["cross"]["extra_copies"]))
+                .with(
+                    "bytes",
+                    helios_cache::size_text(count(&totals["cross"]["bytes"])),
+                ),
+            ),
+        );
+        let renamed = count(&totals["renamed"]);
+        if renamed > 0 {
+            text.push(
+                words.text(
+                    &Message::new(
+                        "report-duplicates-renamed",
+                        "{ $n } renamed: the same content under another name",
+                    )
+                    .with("n", renamed),
+                ),
+            );
+        }
+        let mut rows = vec![vec![
+            "#".to_string(),
+            words.text(&Message::new("report-col-kind", "Kind")),
+            words.text(&Message::new("report-col-node", "Node")),
+            words.text(&Message::new("report-col-volume", "Volume")),
+            words.text(&Message::new("report-col-size", "Size")),
+            words.text(&Message::new("report-col-master", "Master")),
+            words.text(&Message::new("report-col-path", "Path")),
+        ]];
+        for (n, g) in groups.iter().take(limit).enumerate() {
+            let mut kinds = Vec::new();
+            if g["local"] == true {
+                kinds.push(words.text(&Message::new("report-duplicate-local", "local")));
+            }
+            if g["cross"] == true {
+                kinds.push(words.text(&Message::new("report-duplicate-cross", "across nodes")));
+            }
+            if g["renamed"] == true {
+                kinds.push(words.text(&Message::new("report-duplicate-renamed", "renamed")));
+            }
+            let files = g["files"].as_array().cloned().unwrap_or_default();
+            for (i, f) in files.iter().enumerate() {
+                let first = i == 0;
+                rows.push(vec![
+                    if first {
+                        (n + 1).to_string()
+                    } else {
+                        String::new()
+                    },
+                    if first {
+                        kinds.join(", ")
+                    } else {
+                        String::new()
+                    },
+                    node_words(&f["node"], facts, words),
+                    volume_words(&f["volume"], facts),
+                    if first {
+                        helios_cache::size_text(count(&g["size"]))
+                    } else {
+                        String::new()
+                    },
+                    if f["master"] == true {
+                        words.text(&Message::new("report-master", "master"))
+                    } else {
+                        String::new()
+                    },
+                    shorten(f["path"].as_str().unwrap_or("?"), PATH_WIDTH),
+                ]);
+            }
+        }
+        text.push(String::new());
+        text.extend(table(&rows, &[0, 4]));
+        let more = groups.len().saturating_sub(limit) + count(&a["more"]) as usize;
+        if more > 0 {
+            text.push(
+                words.text(&Message::new("report-more", "… and { $n } more").with("n", more)),
+            );
+        }
+    }
+    Built {
+        json: json!({
+            "scope": a["scope"],
+            "groups": groups.iter().take(limit).collect::<Vec<_>>(),
+            "more": groups.len().saturating_sub(limit) as u64 + count(&a["more"]),
+            "totals": totals,
+        }),
+        // Copies on other nodes are backups: only local ones are a problem.
+        problem: local > 0,
+        text,
+    }
+}
+
+/// How many examples a group of the offline report shows as text.
+const EXAMPLES: usize = 3;
+
+fn offline(facts: &Facts, words: &Words, limit: usize) -> Built {
+    let mut text = Vec::new();
+    let Some(a) = answer(facts, OFFLINE) else {
+        text.extend(unread(facts, OFFLINE, words));
+        return Built {
+            json: json!({ "groups": [], "totals": Value::Null }),
+            text,
+            problem: true,
+        };
+    };
+    let totals = &a["totals"];
+    let missing = count(&totals["missing"]);
+    if count(&totals["photos"]) == 0 {
+        text.push(words.text(&Message::new(
+            "report-offline-none",
+            "Every photo has a copy this node can read.",
+        )));
+    } else {
+        text.push(
+            words.text(
+                &Message::new(
+                    "report-offline-totals",
+                    "{ $photos } photos this node cannot read: { $missing } missing, { $unplugged } on an unplugged volume, { $node } on a node offline, { $remote } only on another node",
+                )
+                .with("photos", count(&totals["photos"]))
+                .with("missing", missing)
+                .with("unplugged", count(&totals["volume_unplugged"]))
+                .with("node", count(&totals["node_offline"]))
+                .with("remote", count(&totals["remote_only"])),
+            ),
+        );
+    }
+    let nodes: BTreeMap<String, Value> = answer(facts, NODES)
+        .and_then(|a| a["nodes"].as_array())
+        .into_iter()
+        .flatten()
+        .filter_map(|n| Some((n["vault_id"].as_str()?.to_string(), n.clone())))
+        .collect();
+    let groups: Vec<Value> = a["groups"].as_array().cloned().unwrap_or_default();
+    let mut rows = vec![vec![
+        words.text(&Message::new("report-col-why", "Why")),
+        words.text(&Message::new("report-col-where", "Where")),
+        words.text(&Message::new("report-col-photos", "Photos")),
+        words.text(&Message::new("report-col-example", "Example")),
+    ]];
+    let mut out = Vec::new();
+    for g in groups.iter().take(limit) {
+        let reason = g["reason"].as_str().unwrap_or("?");
+        let place = &g["place"];
+        let (why, place_said, last_seen) = match reason {
+            "missing" => (
+                Message::new("report-offline-missing", "file missing on disk"),
+                words.text(&Message::new("report-this-node", "this node")),
+                Value::Null,
+            ),
+            "volume_unplugged" => (
+                Message::new("report-offline-unplugged", "volume unplugged"),
+                volume_words(place, facts),
+                Value::Null,
+            ),
+            "node_offline" => {
+                let seen = place
+                    .as_str()
+                    .and_then(|v| nodes.get(v))
+                    .map_or(Value::Null, |n| n["last_seen"].clone());
+                let name = node_words(place, facts, words);
+                let said = match seen.as_u64() {
+                    Some(ms) => words.text(
+                        &Message::new("report-node-last-seen", "{ $node }, last seen { $when }")
+                            .with("node", name.as_str())
+                            .with("when", when(ms / 1000)),
+                    ),
+                    None => name,
+                };
+                (
+                    Message::new("report-offline-node", "node offline"),
+                    said,
+                    seen,
+                )
+            }
+            "remote_only" => (
+                Message::new("report-offline-remote", "only on another node"),
+                node_words(place, facts, words),
+                Value::Null,
+            ),
+            other => (
+                Message::new("report-anomaly-other", "{ $kind }").with("kind", other),
+                "-".into(),
+                Value::Null,
+            ),
+        };
+        let examples = g["examples"].as_array().cloned().unwrap_or_default();
+        let shown = examples.len().clamp(1, EXAMPLES);
+        for i in 0..shown {
+            let example = examples
+                .get(i)
+                .and_then(|e| e["path"].as_str())
+                .map_or_else(String::new, |p| shorten(p, PATH_WIDTH));
+            rows.push(if i == 0 {
+                vec![
+                    words.text(&why),
+                    place_said.clone(),
+                    count(&g["photos"]).to_string(),
+                    example,
+                ]
+            } else {
+                vec![String::new(), String::new(), String::new(), example]
+            });
+        }
+        out.push(json!({
+            "reason": reason,
+            "place": place,
+            "place_name": place_said,
+            "last_seen": last_seen,
+            "photos": g["photos"],
+            "examples": examples.iter().take(limit).collect::<Vec<_>>(),
+        }));
+    }
+    if !groups.is_empty() {
+        text.push(String::new());
+        text.extend(table(&rows, &[2]));
+    }
+    Built {
+        json: json!({ "groups": out, "totals": totals, "disk_checked": a["disk_checked"] }),
+        // Unplugged volumes and offline nodes say where photos are; a
+        // file gone from a volume at hand is lost.
+        problem: missing > 0,
         text,
     }
 }
