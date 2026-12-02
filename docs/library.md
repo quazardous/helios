@@ -623,7 +623,10 @@ trash, the oldest first.
   whose library folder is short of room, before anything goes to the
   temporary support), it purges the trash, oldest first, before it gives
   up any copy of a photo still in the Library. The trash's files count
-  against the library folder's quota until purged.
+  against the library folder's quota until purged. A purge made for room
+  deletes for good, never to the system trash: one on the same disk would
+  free nothing, and the photo went through the Library trash already
+  (the quota's purges and Empty Trash still use the system trash).
 - **A volume unplugged during a purge** keeps its file (refused, said in
   the job). The volumes' scan keeps following the trashed and purged
   photos' files; when it finds one of a purged photo again, that file is

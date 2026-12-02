@@ -577,10 +577,12 @@ fn an_import_short_of_room_purges_the_library_trash_oldest_first() {
     let report = l.import();
     trash::redirect(None);
     assert_eq!((report.added, report.temp), (6, 0), "{report:?}");
-    // The two trashed longest ago went (o2, then o3), each journaled and
+    // The two trashed longest ago went (o2, then o3), deleted for good
+    // (no system-trash copy: it would free nothing), each journaled and
     // recorded purged; o1 is still in the trash.
-    let gone: Vec<String> = files_under(&bin);
-    assert_eq!(gone, ["o2.jpg", "o3.jpg"]);
+    assert!(!l.library().join("old/o2.jpg").exists());
+    assert!(!l.library().join("old/o3.jpg").exists());
+    assert!(files_under(&bin).is_empty(), "no system-trash copy");
     assert!(photo_trash::is_purged(&l.vault, &trashed[1]).unwrap());
     assert!(photo_trash::is_purged(&l.vault, &trashed[2]).unwrap());
     let left = photo_trash::list(&l.vault).unwrap();

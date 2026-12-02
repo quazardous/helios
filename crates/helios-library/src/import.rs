@@ -2012,9 +2012,7 @@ impl<S: Store> Run<'_, S> {
     /// trash purged, the oldest first, until that much is freed or it is
     /// empty. The room in `root` after, when anything was purged.
     fn purge_trash(&self, root: &Path, need: u64, job: &helios_core::jobs::Report) -> Option<u64> {
-        let bin = crate::trash::bin();
-        let purged = match crate::photo_trash::make_room(self.vault, need, &*bin, "space", self.now)
-        {
+        let purged = match crate::photo_trash::make_room(self.vault, need, "space", self.now) {
             Ok(p) => p,
             Err(e) => {
                 job.log(format!("the Library trash, to make room: {e}"));
