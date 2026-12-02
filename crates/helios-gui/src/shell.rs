@@ -5379,19 +5379,16 @@ impl Shell {
         let label = report
             .as_ref()
             .map(|_| self.text(Message::new("gui-notice-report", "Bug report")));
-        let mut raised = match notice {
-            Some(n) => n,
-            None => {
-                let mut n = crate::notices::from(
-                    Raised::new(crate::notices::severity(level), text.clone()),
-                    &source,
-                );
-                if let Some(r) = &report {
-                    n = n.details(crate::notices::details(r));
-                }
-                n
+        let mut raised = notice.unwrap_or_else(|| {
+            let n = crate::notices::from(
+                Raised::new(crate::notices::severity(level), text.clone()),
+                &source,
+            );
+            match &report {
+                Some(r) => n.details(crate::notices::details(r)),
+                None => n,
             }
-        };
+        });
         if let Some(l) = &label {
             raised = raised.action(NOTICE_DETAILS, l.clone());
         }
