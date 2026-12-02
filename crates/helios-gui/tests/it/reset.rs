@@ -186,7 +186,9 @@ fn the_danger_zone_resets_only_once_reset_is_typed_and_never_for_an_agent() {
             .is_some()
     });
     assert!(
-        h.query_by_label_contains("your 3 photos").is_some(),
+        h.query_all_by_label_contains("your 3 photos")
+            .next()
+            .is_some(),
         "the photos kept are counted"
     );
     assert!(
@@ -347,7 +349,9 @@ fn reset_snapshots() {
     h.run();
     run(&mut h, "admin.open", json!({ "path": reset::SECTION })).unwrap();
     until(&mut h, "the Danger zone drawn", |h| {
-        h.query_by_label_contains("your 3 photos").is_some()
+        h.query_all_by_label_contains("your 3 photos")
+            .next()
+            .is_some()
     });
     h.run_steps(4);
     // The Danger zone shows the fixture's folders, under the system's

@@ -154,6 +154,7 @@ egui-pop in the lock: 0.25.0.
 | a toast, a short notice that fades | **`helios_ui::notify(..)`** (Helios preset)<br>`helios_ui::notify` | Raises `text` at `level`: a toast of egui-pop's toasts service. |
 |  | `Toasts` (egui-pop, under the preset)<br>`egui_pop::api::toasts::Toasts` | The queue of toasts. |
 | a tooltip | `.tip(..)` (egui-pop)<br>`egui_pop::core::tooltip::TooltipExt::tip` | Shows `text` in the kit's tooltip while the widget is hovered and enabled, as `Response::on_hover_text` does with egui's. |
+| an inline message (an error, a warning, a success) in sentences, selectable and copyable | `Note` (egui-pop)<br>`egui_pop::core::note::Note` | An inline message in sentences: see the module. |
 | why a control is disabled | `.disabled_tip(..)` (egui-pop)<br>`egui_pop::core::tooltip::TooltipExt::disabled_tip` | Shows `text` in the kit's tooltip while the widget is hovered and disabled (the reason it is), as `Response::on_disabled_hover_text`. |
 
 ## Dialogs, menus and pages
