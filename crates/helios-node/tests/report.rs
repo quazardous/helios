@@ -64,7 +64,16 @@ fn the_list_and_a_wrong_name_need_no_node() {
         .collect();
     assert_eq!(
         names,
-        ["summary", "scan", "folders", "duplicates", "offline"],
+        [
+            "summary",
+            "scan",
+            "folders",
+            "duplicates",
+            "offline",
+            "backup",
+            "conflicts",
+            "unreadable"
+        ],
         "{out}"
     );
     let (code, out, _) = helios("fr", &["report", "--list"]);
@@ -78,7 +87,8 @@ fn the_list_and_a_wrong_name_need_no_node() {
     assert_eq!(code, 2, "{err}");
     assert!(
         err.contains(
-            "unknown report `nope`: the reports are summary, scan, folders, duplicates, offline"
+            "unknown report `nope`: the reports are summary, scan, folders, duplicates, offline, \
+             backup, conflicts, unreadable"
         ),
         "{err}"
     );
@@ -208,4 +218,47 @@ fn a_local_duplicate_and_a_missing_file_exit_1() {
     let (code, out, _) = helios("fr", &["report", "offline", "--vault", &vault]);
     assert_eq!(code, 1);
     assert!(out.contains("fichier manquant sur le disque"), "{out}");
+}
+
+#[test]
+fn no_backup_strategy_exits_1_and_no_conflict_nor_unreadable_file_exits_0() {
+    let p = Place::new("backup");
+    let roll = p.0.join("roll");
+    picture(&roll.join("a.png"), 0);
+    let vault = p.s("vault.db");
+    let (code, out, err) = helios("en", &["import", "--vault", &vault, roll.to_str().unwrap()]);
+    assert_eq!(code, 0, "{out}{err}");
+
+    let (code, out, err) = helios("en", &["report", "backup", "--vault", &vault, "--json"]);
+    assert_eq!(code, 1, "{out}{err}");
+    let doc: Value = serde_json::from_str(&out).unwrap();
+    let report = &doc["reports"]["backup"];
+    assert_eq!(report["strategy"], Value::Null, "{doc}");
+    assert_eq!(
+        report["problems"],
+        serde_json::json!(["no_strategy"]),
+        "{doc}"
+    );
+    assert_eq!(report["totals"]["photos"], 1, "{doc}");
+    let (code, out, _) = helios("fr", &["report", "backup", "--vault", &vault]);
+    assert_eq!(code, 1);
+    assert!(
+        out.contains("Aucune stratégie de sauvegarde n’est définie"),
+        "{out}"
+    );
+
+    let (code, out, err) = helios(
+        "en",
+        &[
+            "report",
+            "conflicts,unreadable",
+            "--vault",
+            &vault,
+            "--json",
+        ],
+    );
+    assert_eq!(code, 0, "{out}{err}");
+    let doc: Value = serde_json::from_str(&out).unwrap();
+    assert_eq!(doc["reports"]["conflicts"]["waiting"], 0, "{doc}");
+    assert_eq!(doc["reports"]["unreadable"]["failed"], 0, "{doc}");
 }

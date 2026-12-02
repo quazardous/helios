@@ -18,7 +18,8 @@ extend-exclude = [
 [default]
 # "PNGs": the plural of PNG, split as PN + Gs by typos.
 # "/FO": tasklist's output-format flag (`tasklist /FO CSV`), on Windows.
-extend-ignore-re = ["PNGs", '"/FO"']
+# "Formatable sans risque": French text a test checks (report-col-safe).
+extend-ignore-re = ["PNGs", '"/FO"', "Formatable sans risque"]
 
 [default.extend-words]
 # THM, the small thumbnail file some cameras write beside a video (DCF).

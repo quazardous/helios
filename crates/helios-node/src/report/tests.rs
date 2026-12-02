@@ -312,14 +312,16 @@ fn the_names_are_parsed_each_once_and_an_unknown_one_lists_the_known() {
     };
     assert_eq!(
         e.english,
-        "unknown report `nope`: the reports are summary, scan, folders, duplicates, offline"
+        "unknown report `nope`: the reports are summary, scan, folders, duplicates, offline, \
+         backup, conflicts, unreadable"
     );
     assert!(parse(" , ").is_err());
     let all: Vec<&Spec> = REPORTS.iter().collect();
     assert_eq!(
         needs(&all),
         [
-            FACETS, FOLDERS, VOLUMES, SCAN, NODES, ANOMALIES, DUPLICATES, OFFLINE
+            FACETS, FOLDERS, VOLUMES, SCAN, NODES, ANOMALIES, DUPLICATES, OFFLINE, COVERAGE,
+            CONFLICTS
         ]
     );
 }
@@ -338,6 +340,19 @@ fn the_list_names_each_report_on_one_line() {
     );
     assert!(
         lines[4].starts_with("  offline     the photos this node cannot read"),
+        "{lines:?}"
+    );
+    assert_eq!(lines.len(), 8, "{lines:?}");
+    assert!(
+        lines[5].starts_with("  backup      the backup strategy in force"),
+        "{lines:?}"
+    );
+    assert!(
+        lines[6].starts_with("  conflicts   the replication conflicts waiting"),
+        "{lines:?}"
+    );
+    assert!(
+        lines[7].starts_with("  unreadable  the files that could not be read"),
         "{lines:?}"
     );
 }
@@ -550,4 +565,249 @@ fn the_offline_report_reads_in_french() {
     );
     assert!(text.contains("volume débranché"), "{text}");
     assert!(text.contains("vu pour la dernière fois"), "{text}");
+}
+
+/// What `library.backup.coverage` answers on a library disk, a backup
+/// disk (the strategy's destination) and a card: one photo short of its
+/// minimum on the library disk, the card's photo backed up (the card
+/// safe). The shape `helios_node_core::backup_coverage` pins.
+fn coverage() -> Value {
+    json!({
+        "strategy": {
+            "name": "Backup", "copies": 1, "off_site_required": false,
+            "destinations": [{ "role": "backup" }],
+            "rules": [{ "name": "Backup", "query": "",
+                        "minimum": [{ "normal": 2 }],
+                        "target": [{ "normal": 2 }, { "protected": 1, "off_site": true }] }],
+            "counts": [{ "rule": "Backup", "photos": 3, "below_minimum": 1,
+                         "at_minimum": 0, "at_target": 2 }],
+        },
+        "totals": { "photos": 3, "below_minimum": 1, "at_minimum": 0, "at_target": 2 },
+        "short": [{ "node": null, "volume": "uuid:lib", "photos": 1, "examples": [
+            { "id": "02", "path": "/home/ann/photos/2024/b.nef", "rule": "Backup", "copies": 1 },
+        ]}],
+        "more": 0,
+        "supports": [
+            { "volume": "uuid:lib", "name": "Library disk", "node": "pc", "class": "normal",
+              "roles": ["library"], "off_site": false, "destination": false,
+              "last_seen": 1_764_590_400u64, "copies": 3, "backup_copies": 0, "verified": 0 },
+            { "volume": "uuid:bak", "name": "Backup A", "node": "nas1", "class": "protected",
+              "roles": ["backup"], "off_site": true, "destination": true,
+              "last_seen": 1_764_590_400u64, "copies": 2, "backup_copies": 2, "verified": 2 },
+        ],
+        "cards": [{ "volume": "uuid:card", "name": "EOS_DIGITAL", "last_seen": 1_764_590_400u64,
+                    "photos": 1, "short": 0, "safe": true }],
+    })
+}
+
+/// A rating written apart on this PC and on the NAS.
+fn conflict() -> Value {
+    json!({ "decisions": [{
+        "id": "c1", "kind": "field", "key": "0a0b0c0d0e0f1011\trating",
+        "photo": "0a0b0c0d0e0f1011", "field": "rating", "group": "field:rating",
+        "winner": { "value": 4, "node": "nas1", "name": "nas", "at": 1_764_590_460_000u64 },
+        "other": { "value": 2, "node": "pc1", "name": "pc", "at": 1_764_590_400_000u64 },
+        "default": "winner", "seen_at": 1_764_590_500u64,
+    }]})
+}
+
+fn safety_facts() -> Facts {
+    let mut facts = fixture(false);
+    facts.insert(COVERAGE, Ok(coverage()));
+    facts.insert(CONFLICTS, Ok(conflict()));
+    facts
+}
+
+#[test]
+fn backup_says_the_strategy_the_photos_short_the_supports_and_the_safe_cards() {
+    let facts = safety_facts();
+    let b = built("backup", &facts, &Words::of("en"));
+    let text = b.text.join("\n");
+    assert!(b.problem, "one photo short: {text}");
+    assert!(
+        text.contains("Strategy Backup: 1 verified copies per photo besides the library copy"),
+        "{text}"
+    );
+    assert!(
+        text.contains("Backup  2 normal  2 normal or 1 protected, one off site"),
+        "{text}"
+    );
+    assert!(
+        text.contains("3 photos: 1 short of their minimum, 0 at their minimum, 2 at their target"),
+        "{text}"
+    );
+    assert!(
+        row(&text, "this node", "/home/ann/photos/2024/b.nef"),
+        "{text}"
+    );
+    assert!(
+        row(&text, "Library disk", "/home/ann/photos/2024/b.nef"),
+        "{text}"
+    );
+    assert!(
+        row(&text, "Backup A *", "nas"),
+        "the NAS by its name: {text}"
+    );
+    assert!(row(&text, "Backup A *", "2025-12-01 12:00 UTC"), "{text}");
+    assert!(row(&text, "EOS_DIGITAL", "yes"), "{text}");
+    assert_eq!(
+        schema(&b.json),
+        json!({
+            "strategy": { "name": "string", "copies": "number", "off_site_required": "bool",
+                          "destinations": [{ "role": "string" }],
+                          "rules": [{ "name": "string", "query": "string",
+                                      "minimum": [{ "normal": "number" }],
+                                      "target": [{ "normal": "number" }] }],
+                          "counts": [{ "rule": "string", "photos": "number",
+                                       "below_minimum": "number", "at_minimum": "number",
+                                       "at_target": "number" }] },
+            "totals": { "photos": "number", "below_minimum": "number",
+                        "at_minimum": "number", "at_target": "number" },
+            "short": [{ "node": "null", "volume": "string", "photos": "number",
+                        "examples": [{ "id": "string", "path": "string", "rule": "string",
+                                       "copies": "number" }] }],
+            "more": "number",
+            "supports": [{ "volume": "string", "name": "string", "node": "string",
+                           "class": "string", "roles": ["string"], "off_site": "bool",
+                           "destination": "bool", "last_seen": "number", "copies": "number",
+                           "backup_copies": "number", "verified": "number" }],
+            "cards": [{ "volume": "string", "name": "string", "last_seen": "number",
+                        "photos": "number", "short": "number", "safe": "bool" }],
+            "problems": ["string"],
+        })
+    );
+    assert_eq!(b.json["problems"], json!(["short"]));
+
+    // Every photo at its minimum: no problem.
+    let mut met = coverage();
+    met["totals"]["below_minimum"] = json!(0);
+    met["short"] = json!([]);
+    let mut facts = safety_facts();
+    facts.insert(COVERAGE, Ok(met));
+    assert!(!built("backup", &facts, &Words::of("en")).problem);
+}
+
+#[test]
+fn no_backup_strategy_is_a_problem_with_a_hint() {
+    let mut none = coverage();
+    none["strategy"] = Value::Null;
+    none["short"] = json!([]);
+    none["cards"][0]["short"] = json!(1);
+    none["cards"][0]["safe"] = json!(false);
+    let mut facts = safety_facts();
+    facts.insert(COVERAGE, Ok(none));
+    let b = built("backup", &facts, &Words::of("en"));
+    let text = b.text.join("\n");
+    assert!(b.problem);
+    assert_eq!(b.json["problems"], json!(["no_strategy"]));
+    assert!(text.contains("No backup strategy is set"), "{text}");
+    assert!(text.contains("Hint: set one in the Settings app"), "{text}");
+    assert!(row(&text, "EOS_DIGITAL", "no"), "{text}");
+
+    // Not read: a problem, said.
+    let mut facts = safety_facts();
+    facts.insert(COVERAGE, Err("no vault".into()));
+    let b = built("backup", &facts, &Words::of("en"));
+    assert!(b.problem);
+    assert!(b.text[0].contains("not read: library.backup.coverage: no vault"));
+}
+
+#[test]
+fn the_backup_report_reads_in_french() {
+    let b = built("backup", &safety_facts(), &Words::of("fr"));
+    let text = b.text.join("\n");
+    assert!(
+        text.contains("2 normal ou 1 protégé, dont une hors site"),
+        "{text}"
+    );
+    assert!(
+        text.contains("3 photos : 1 sous leur minimum, 0 à leur minimum, 2 à leur objectif"),
+        "{text}"
+    );
+    assert!(row(&text, "EOS_DIGITAL", "oui"), "{text}");
+    assert!(text.contains("Formatable sans risque"), "{text}");
+}
+
+#[test]
+fn conflicts_show_both_sides_with_their_node_and_time_and_waiting_ones_are_a_problem() {
+    let b = built("conflicts", &safety_facts(), &Words::of("en"));
+    let text = b.text.join("\n");
+    assert!(b.problem);
+    assert!(text.contains("1 conflicts waiting"), "{text}");
+    assert!(
+        row(&text, "field:rating", "rating (0a0b0c0d0e0f)"),
+        "{text}"
+    );
+    assert!(
+        row(
+            &text,
+            "4 (nas, 2025-12-01 12:01 UTC)",
+            "2 (pc, 2025-12-01 12:00 UTC)"
+        ),
+        "{text}"
+    );
+    assert_eq!(
+        schema(&b.json),
+        json!({
+            "decisions": [{ "id": "string", "kind": "string", "key": "string",
+                            "photo": "string", "field": "string", "group": "string",
+                            "winner": { "value": "number", "node": "string", "name": "string",
+                                        "at": "number" },
+                            "other": { "value": "number", "node": "string", "name": "string",
+                                       "at": "number" },
+                            "default": "string", "seen_at": "number" }],
+            "waiting": "number",
+        })
+    );
+    let mut facts = safety_facts();
+    facts.insert(CONFLICTS, Ok(json!({ "decisions": [] })));
+    let none = built("conflicts", &facts, &Words::of("en"));
+    assert!(!none.problem);
+    assert_eq!(none.text, ["No conflict waiting."]);
+}
+
+#[test]
+fn unreadable_lists_the_files_that_failed_with_node_error_and_when() {
+    let b = built("unreadable", &fixture(false), &Words::of("en"));
+    let text = b.text.join("\n");
+    assert!(b.problem);
+    assert!(
+        text.contains("1 files or folders could not be read or decoded"),
+        "{text}"
+    );
+    assert!(
+        row(&text, "/home/ann/photos/2024/broken.jpg", "this node"),
+        "{text}"
+    );
+    assert!(
+        row(
+            &text,
+            "No such file or directory (os error 2)",
+            "2025-12-01 12:00 UTC"
+        ),
+        "{text}"
+    );
+    assert_eq!(
+        b.json,
+        json!({ "files": [{ "path": "/home/ann/photos/2024/broken.jpg", "node": null,
+                            "error": "No such file or directory (os error 2)",
+                            "when": 1_764_590_400u64 }],
+                "failed": 1 })
+    );
+    // Mid-scan, the running scan's failure is said once, as this scan's.
+    let running = built("unreadable", &fixture(true), &Words::of("en"));
+    assert_eq!(running.json["files"].as_array().unwrap().len(), 1);
+    assert_eq!(running.json["files"][0]["when"], Value::Null);
+    assert!(running.text.join("\n").contains("this scan"));
+
+    // A clean scan: no problem.
+    let mut facts = fixture(false);
+    facts.insert(
+        SCAN,
+        Ok(json!({ "running": false, "scans": 1, "current": null,
+                   "last": { "failed": 0, "unreadable": 0 }, "last_ended": 1 })),
+    );
+    let clean = built("unreadable", &facts, &Words::of("en"));
+    assert!(!clean.problem);
+    assert_eq!(clean.text, ["Every file the scans met could be read."]);
 }
