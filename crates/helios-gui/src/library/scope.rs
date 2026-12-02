@@ -146,7 +146,7 @@ impl super::Library {
     /// The filters of the gallery in force, as the search field types
     /// them (`rating>=3 label:red`), its scope apart; empty for none.
     pub fn filters(&self) -> String {
-        crate::recent_filters::text(&filters_of(&self.view.filter))
+        filters_of(&self.view.filter).to_text()
     }
 
     /// Whether the gallery in force filters within its scope.
@@ -215,7 +215,7 @@ impl super::Library {
                 };
                 (split(&g.filter.text).0, filters_of(&g.filter))
             };
-            let filters_text = crate::recent_filters::text(&filters);
+            let filters_text = filters.to_text();
             let last = self.said_scope.get(&id);
             let scope_changed = last.is_none_or(|(s, _)| *s != scope);
             let filters_changed = last.is_none_or(|(_, f)| *f != filters_text);

@@ -359,8 +359,8 @@ fn an_offline_node_is_struck_and_dimmed_its_folders_still_listed() {
     let cloudy = h.get_by_label("cloudy");
     let tip = cloudy.accesskit_node().description().unwrap_or_default();
     assert!(
-        tip.starts_with("Unavailable, On cloudy, offline since "),
-        "said unavailable, the tip saying since when: {tip:?}"
+        tip.starts_with("Offline, Unavailable, On cloudy, offline since "),
+        "its offline mark said first, then unavailable, the tip saying since when: {tip:?}"
     );
     // Still listed, dimmed (said unavailable).
     for label in [

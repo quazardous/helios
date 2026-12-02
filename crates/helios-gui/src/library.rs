@@ -803,7 +803,7 @@ impl Change {
 
 /// The vault query a search filter makes: all of it runs in the vault
 /// (`docs/design/library.md`, L4). The filter is written as one search
-/// text ([`crate::recent_filters::text`]: its chips, then the text typed)
+/// text ([`Filter::to_text`]: its chips, then the text typed)
 /// and read with the vault's grammar (`helios_vault::rules::parse_text`):
 /// every key, `-`, `OR`, ranges and relative dates, a date being the
 /// capture day by the camera's clock; the words left are looked for in the
@@ -811,7 +811,7 @@ impl Change {
 /// searches its words. A `backup:` term is measured against no volume
 /// until the library sets its rule ([`Library::set_backup_rule`]).
 pub fn query_of(filter: &Filter) -> Query {
-    let text = crate::recent_filters::text(filter);
+    let text = filter.to_text();
     match helios_vault::rules::parse_text(&text) {
         Ok(rules) => Query {
             rules: (!matches!(&rules, helios_vault::rules::Rule::Group { rules, .. } if rules.is_empty()))
@@ -1026,13 +1026,10 @@ fn cull_value(state: &str) -> Message {
 
 /// `filter` with a facet's term added: a mark (`rating>=3`, `label:red`,
 /// `flag:pick`) as its chip, any other term in the text whole, as
-/// written ([`quoted`]), never cut at its spaces (`camera:"Z 8"`).
+/// written ([`quoted`]): `Filter::parse` never cuts a quoted value at
+/// its spaces (`camera:"Z 8"`).
 pub fn with_facet_term(filter: &Filter, term: &str) -> Filter {
-    let mut add = Filter::parse(term);
-    if !add.text.is_empty() {
-        add.text = term.to_string();
-    }
-    filter.merged(&add)
+    filter.merged(&Filter::parse(term))
 }
 
 /// The filter term taking a facet's value (`label:red`, `camera:"Z 8"`).

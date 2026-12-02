@@ -3171,6 +3171,7 @@ gui-library-offline-on = Sur { $volume }, vu pour la dernière fois le { $date }
 gui-library-offline-unknown = Sur un disque qui n’est pas branché
 
 gui-library-node-offline-since = Sur { $node }, hors ligne depuis { $time }
+gui-library-node-offline-badge = Hors ligne
 
 gui-library-disk-unplugged = Sur { $disk }, débranché
 

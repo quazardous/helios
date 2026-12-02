@@ -102,34 +102,6 @@ impl FilterHistory {
     }
 }
 
-/// A filter written as it is typed in the search field: `rating>=3
-/// label:red flag:pick tag:beach date:2024-06-01..2024-06-30`, then its
-/// words (Helios's own terms among them: `collection:`, `cull:`…).
-pub fn text(filter: &Filter) -> String {
-    let mut parts: Vec<String> = Vec::new();
-    if let Some(r) = filter.min_rating {
-        parts.push(format!("rating>={r}"));
-    }
-    parts.extend(filter.labels.iter().map(|l| format!("label:{}", l.name())));
-    parts.extend(filter.flags.iter().map(|f| format!("flag:{}", f.name())));
-    parts.extend(
-        filter
-            .tags
-            .iter()
-            .map(|t| format!("tag:{}", crate::library::quoted(t))),
-    );
-    match (&filter.from, &filter.to) {
-        (Some(a), Some(b)) => parts.push(format!("date:{a}..{b}")),
-        (Some(a), None) => parts.push(format!("from:{a}")),
-        (None, Some(b)) => parts.push(format!("to:{b}")),
-        (None, None) => {}
-    }
-    if !filter.text.is_empty() {
-        parts.push(filter.text.clone());
-    }
-    parts.join(" ")
-}
-
 /// The filter an agent names: `filter` (an object, as listed) or
 /// `query` (typed as in the search field); none when neither is given.
 pub fn filter_arg(args: &Value) -> Result<Option<Filter>, String> {
@@ -193,7 +165,7 @@ pub fn entries(history: &FilterHistory, smart: &[(String, String)]) -> Vec<Entry
         out.extend(list.iter().map(|f| Entry {
             filter: f.clone(),
             kind,
-            label: text(f),
+            label: f.to_text(),
         }));
     }
     for (id, name) in smart {
@@ -264,7 +236,7 @@ mod tests {
             "from:2024-06-01 collection:quick",
             "cull:sharp",
         ] {
-            assert_eq!(Filter::parse(&text(&f(q))), f(q), "{q}");
+            assert_eq!(Filter::parse(&f(q).to_text()), f(q), "{q}");
         }
     }
 

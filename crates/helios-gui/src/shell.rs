@@ -6274,7 +6274,7 @@ impl Shell {
     /// switcher, the list, apply, pin.
     fn recent_filters(&mut self, command: &'static str, args: &Value) -> Result<Value, String> {
         use crate::recent_filters::{
-            APPLY_COMMAND, Kind, PIN_COMMAND, SWITCH_COMMAND, entries, filter_arg, text,
+            APPLY_COMMAND, Kind, PIN_COMMAND, SWITCH_COMMAND, entries, filter_arg,
         };
         let smart: Vec<(String, String)> = self
             .focus
@@ -6297,7 +6297,7 @@ impl Shell {
             let filter = filter_arg(args)?.ok_or("`query` or `filter` is missing")?;
             let mut lib = self.focus.library.borrow_mut();
             lib.apply_filter(filter);
-            return Ok(json!({ "query": text(lib.filter()) }));
+            return Ok(json!({ "query": lib.filter().to_text() }));
         }
         if command == PIN_COMMAND {
             let mut lib = self.focus.library.borrow_mut();
@@ -6307,7 +6307,7 @@ impl Shell {
             }
             let pinned = args.get("pinned").and_then(Value::as_bool).unwrap_or(true);
             let changed = lib.pin_filter(&filter, pinned);
-            return Ok(json!({ "query": text(&filter), "pinned": pinned, "changed": changed }));
+            return Ok(json!({ "query": filter.to_text(), "pinned": pinned, "changed": changed }));
         }
         let listed = entries(&history, &smart);
         if command == SWITCH_COMMAND {
@@ -6348,7 +6348,7 @@ impl Shell {
                 .filter(|e| e.kind == kind)
                 .map(|e| {
                     let mut item = json!({
-                        "query": text(&e.filter),
+                        "query": e.filter.to_text(),
                         "filter": serde_json::to_value(&e.filter).unwrap_or(Value::Null),
                     });
                     if kind == Kind::Smart {
@@ -6362,7 +6362,7 @@ impl Shell {
             "pinned": of(Kind::Pinned),
             "recent": of(Kind::Recent),
             "smart": of(Kind::Smart),
-            "in_force": text(self.focus.library.borrow().filter()),
+            "in_force": self.focus.library.borrow().filter().to_text(),
         }))
     }
 

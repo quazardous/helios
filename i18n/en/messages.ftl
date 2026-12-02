@@ -1807,6 +1807,8 @@ gui-library-missing-note = Missing: its file is not where it was, and no other c
 
 gui-library-no-cursor = No image under the cursor
 
+gui-library-node-offline-badge = Offline
+
 gui-library-node-offline-since = On { $node }, offline since { $time }
 
 gui-library-node-online = { $node }: reached
