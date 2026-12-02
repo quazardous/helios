@@ -47,7 +47,7 @@
 # copy has the same weight (no backup or archive role). It must exist.
 # ([[supports]] from before still loads, as a storage folder.)
 # [[folders]]
-# path = "/srv/photos"
+# path = "/mnt/storage"
 # storage = true
 # quota = "2TB"          # how much Helios may add
 # class = "protected"    # unsafe, normal (the default) or protected (RAID, ZFS)

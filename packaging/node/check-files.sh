@@ -138,10 +138,11 @@ else
 fi
 # Every commented example key on: the lines `# key = …` and `# [table]`,
 # but the tls:// listen, a second `listen` key (checked below).
-mkdir -p "$work/srv/archive" "$work/srv/incoming" "$work/mnt/backup" "$work/run"
+mkdir -p "$work/srv/archive" "$work/srv/incoming" "$work/mnt/backup" "$work/mnt/storage" "$work/run"
 sed -E -e '/^# listen = "tls:/d' -e 's/^# (\[|"|[a-z_]+ += )/\1/' \
   -e "s|/var/lib/helios|$work/lib|g" -e "s|/srv/photos|$work/srv|g" \
-  -e "s|/mnt/backup|$work/mnt/backup|g" -e "s|/run/helios|$work/run|g" \
+  -e "s|/mnt/backup|$work/mnt/backup|g" -e "s|/mnt/storage|$work/mnt/storage|g" \
+  -e "s|/run/helios|$work/run|g" \
   "$example" >"$work/full.toml"
 echo "keys turned on:"
 diff "$work/plain.toml" "$work/full.toml" | sed -n 's/^> /  /p' | grep -v "^  #" || true
