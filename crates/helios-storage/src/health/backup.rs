@@ -278,7 +278,7 @@ impl Owned for DestinationsSeen {
             .volumes
             .iter()
             .filter(|v| s.destinations.iter().any(|d| d.takes(v)))
-            .filter(|v| strategy::may_back_up_to(v).is_ok())
+            .filter(|v| strategy::may_store_on(v).is_ok())
             .collect();
         if destinations.is_empty() {
             return Vec::new();

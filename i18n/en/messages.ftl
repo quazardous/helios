@@ -231,11 +231,9 @@ gui-backup-wizard-copies-about = Each copy is on a different disk, besides the p
 
 gui-backup-wizard-destination = Copy to
 
-gui-backup-wizard-destination-archive = Any disk with the archive role
+gui-backup-wizard-destination-help = Mark a disk as storage on Storage › Volumes; one disk per copy.
 
-gui-backup-wizard-destination-backup = Any disk with the backup role
-
-gui-backup-wizard-destination-help = Give a disk its role on Storage › Volumes; one disk per copy.
+gui-backup-wizard-destination-storage = Any storage place
 
 gui-backup-wizard-finish = Use this strategy
 
@@ -3283,9 +3281,7 @@ gui-storage-card-safe = safe to format
 
 gui-storage-card-waiting = not safe to format yet
 
-gui-storage-dest-archive = Any archive disk
-
-gui-storage-dest-backup = Any backup disk
+gui-storage-dest-storage = Any storage place
 
 gui-storage-forget-hint = Drops what the image map knows of this volume's files not in the Library; the volume stays known
 
@@ -3329,15 +3325,13 @@ gui-storage-raid = RAID
 
 gui-storage-raid-note = A RAID counts as one copy: it survives a dead disk, not a deletion or a theft.
 
-gui-storage-role-archive = Archive
-
-gui-storage-role-backup = Backup
-
 gui-storage-role-ingest = Ingest
 
 gui-storage-role-library = Library
 
 gui-storage-role-scratch = Scratch
+
+gui-storage-role-storage = Storage
 
 gui-storage-strategy-none = No backup set up
 

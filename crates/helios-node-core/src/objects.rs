@@ -34,23 +34,30 @@
 //!   `{library_id, vault_id, seen, changes, more}`: the shared library's
 //!   documents ([`crate::shared`]), both ways, in one line each.
 //!
-//! **Where a put lands.** `support` is one of this node's own volumes,
-//! plugged in, strongly identified and writable by Helios
-//! (`helios_storage::strategy::may_write`); `path` is the copy's path on
-//! it, under `Helios Backup/` (the `Helios Backup/<path in library>`
-//! layout), never under the library folder nor a mapped folder; the
-//! support has room for it. The bytes go to a part file in
-//! `Helios Backup/.helios-part/`, hashed with BLAKE3 as they come; the
-//! hash is checked once the part is complete and read back, then the part
-//! is placed with no overwrite (`import::place`: `name-1.ext` when the
-//! name is taken). A part whose hash differs is deleted. The copy is
-//! recorded in this node's vault as a location and a verified copy. A
-//! catalogue snapshot (a path under `Helios Backup/.catalogue/`) is
-//! checked as a database instead, kept by count and never recorded
-//! (`crate::catalogue`).
+//! **Where a put lands.** `support` is one of this node's own storage
+//! places (a storage folder of its config, or a storage disk), plugged
+//! in, strongly identified and writable by Helios
+//! (`helios_storage::strategy::may_write`); `path` is the copy's path
+//! relative to its source root (the sender's library folder, or the
+//! storage folder it lies in), which the copy mirrors inside the place:
+//! `<storage folder>/<source folders>/<file name>`. Never under the
+//! library folder nor a read-only declared folder; the place has room
+//! for it. The bytes go to a hidden part file on the place
+//! (`.helios-part/`, the same file system: the rename is atomic),
+//! hashed with BLAKE3 as they come; the hash is checked once the part
+//! is complete and read back, then the part is placed with no overwrite
+//! (`import::place_numbered`: `name (2).ext` when the name holds other
+//! content; a file there with the same content is the copy already). A
+//! part whose hash differs is deleted. The copy is recorded in this
+//! node's vault as a location and a verified copy; the node's own scan
+//! then meets it as a file it knows, the same photo. A catalogue
+//! snapshot (a path under `Helios Backup/.catalogue/`) is checked as a
+//! database instead, kept by count and never recorded
+//! (`crate::catalogue`). A sender from before storage places names
+//! `Helios Backup/<path>`: taken as written.
 //!
-//! **Safety.** A put never overwrites, never writes outside
-//! `Helios Backup/`, and refuses a hash this node already holds ("already
+//! **Safety.** A put never overwrites, never writes outside its storage
+//! place, and refuses a hash this node already holds ("already
 //! have it", with where). A get serves only the files this node's vault
 //! knows as present copies of that hash (originals or Helios copies).
 //! Headers are capped ([`MAX_HEADER`]), objects too ([`MAX_OBJECT`]), and
@@ -99,7 +106,7 @@ const ACCEPT_POLL: Duration = Duration::from_millis(50);
 /// Why the object socket is refused where there are no Unix sockets.
 pub const NO_UNIX_SOCKET: &str =
     "object transfer needs a Unix socket or the link transport on this platform";
-/// The part files' folder, under `Helios Backup/`.
+/// The part files' folder, hidden at a storage place's root.
 pub const PART_FOLDER: &str = ".helios-part";
 
 /// The object socket beside the command socket `command`.
@@ -376,12 +383,9 @@ fn hash_of(header: &Value) -> Result<ImageId, Refused> {
         .map_err(|e| Refused::new("hash", format!("not a BLAKE3 hash: {e}")))
 }
 
-/// The part file of `id` on a support mounted at `mount`.
+/// The part file of `id` on a storage place mounted at `mount`.
 fn part_path(mount: &Path, id: &ImageId) -> PathBuf {
-    mount
-        .join(strategy::BACKUP_FOLDER)
-        .join(PART_FOLDER)
-        .join(format!("node-{}", id.hex()))
+    mount.join(PART_FOLDER).join(format!("node-{}", id.hex()))
 }
 
 impl<S: Store> Shared<S> {
@@ -513,7 +517,7 @@ impl<S: Store> Shared<S> {
                     format!("`{support}` is plugged in but not known to this node's vault"),
                 )
             })?;
-        strategy::may_back_up_to(&volume).map_err(|e| Refused::new("read-only", e))?;
+        strategy::may_store_on(&volume).map_err(|e| Refused::new("read-only", e))?;
         if volume.identified_by == Identity::Weak {
             return Err(Refused::new(
                 "support",
@@ -538,24 +542,17 @@ impl<S: Store> Shared<S> {
         path: &str,
     ) -> Result<PathBuf, Refused> {
         let rel = Path::new(path);
-        let mut parts = rel.components();
         let normal = rel.components().all(|c| matches!(c, Component::Normal(_)));
-        let first = parts.next();
-        let second = parts.next();
-        let backup = first
-            == Some(Component::Normal(std::ffi::OsStr::new(
-                strategy::BACKUP_FOLDER,
-            )));
-        if !normal || !backup || second.is_none() || rel.file_name().is_none() {
+        if rel.as_os_str().is_empty() || !normal || rel.file_name().is_none() {
             return Err(Refused::new(
                 "path",
-                format!(
-                    "`{path}`: a copy goes under {}/ on its support, as a relative path",
-                    strategy::BACKUP_FOLDER
-                ),
+                format!("`{path}`: a copy's path is relative to its storage place, with a name"),
             ));
         }
-        if second == Some(Component::Normal(std::ffi::OsStr::new(PART_FOLDER))) {
+        if rel
+            .components()
+            .any(|c| c.as_os_str() == std::ffi::OsStr::new(PART_FOLDER))
+        {
             return Err(Refused::new(
                 "path",
                 format!("`{path}`: the part files' folder is not a copy's place"),
@@ -573,7 +570,7 @@ impl<S: Store> Shared<S> {
             return Err(Refused::new(
                 "map-dir",
                 format!(
-                    "`{path}` is under {}, a folder this node reads but never writes",
+                    "`{path}` is under {}, a folder this node reads but never writes (not a storage folder)",
                     dir.display()
                 ),
             ));
@@ -689,7 +686,7 @@ impl<S: Store> Shared<S> {
             .and_then(|s| s.to_str())
             .unwrap_or("image");
         let ext = target.extension().and_then(|e| e.to_str()).unwrap_or("");
-        let (placed, _) = helios_library::import::place(&part, dir, stem, ext, &id)
+        let (placed, _) = helios_library::import::place_numbered(&part, dir, stem, ext, &id)
             .map_err(|e| Refused::new("io", e))?;
         let rel = placed
             .strip_prefix(&mount)

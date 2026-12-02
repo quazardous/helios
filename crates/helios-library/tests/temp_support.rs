@@ -269,7 +269,7 @@ fn placement_pushes_the_photos_on_temp_first_then_temp_empties_and_the_card_is_s
     let nas = disk(
         "uuid:nas",
         &l.p.join("NAS"),
-        &[Role::Backup],
+        &[Role::Storage],
         Some(SupportTerms {
             quota: None,
             class: SupportClass::Protected,
@@ -491,7 +491,7 @@ fn temp_empties_by_whole_folders_unless_the_setting_is_off() {
     let nas = disk(
         "uuid:nas",
         &l.p.join("NAS"),
-        &[Role::Backup],
+        &[Role::Storage],
         Some(SupportTerms {
             quota: None,
             class: SupportClass::Protected,

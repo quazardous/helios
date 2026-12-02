@@ -32,6 +32,25 @@ what needs the user waits in a **Decisions panel**.
 
 ## 2. Nodes and supports
 
+> **Storage folders (decided 2026-12-02).** There is no backup folder
+> and no backup or archive role: the library *is* the backup, through
+> automatic copy management, and every copy of a photo has the same
+> weight. A node's **photo tree is the library's storage**: a declared
+> folder with `storage = true` (with its `class` and `quota`) is both
+> scanned and written. A copy a node receives lands at
+> `<storage folder>/<the photo's folders at the source>/<file name>`,
+> its folders relative to the source's library folder or storage
+> folder, a whole folder to one place (`keep_folders_together`). Never
+> over a file: a name holding other content gets ` (2)`, the same
+> content is the copy already. It is written to a hidden part file on
+> the same storage place, its hash checked, then renamed and recorded;
+> the node's own scan meets it as a file it knows. The only distinction
+> between copies to come is **proximity** (how fast a copy displays on
+> the calling node), a later slice. A "support" below is a storage
+> place: a storage folder, or a disk given the storage role on the
+> Storage page. An old `[[supports]]` entry loads as a storage folder,
+> its role ignored; old copies under `Helios Backup/` stay and count.
+
 A **node** is a running Helios core: the desktop's embedded one, or a
 headless `helios-node` on a NAS or a server. Nodes know each other: the
 PC's node knows the NAS's node, and the reverse.
@@ -515,8 +534,10 @@ follows the listening nodes it knows at runtime (read again every
   `record_verified`, `storage/verified`; `helios_vault::Location`): a copy
   counts once read back and matched by hash, on a strongly identified
   volume, one per physical drive.
-- **The `Helios Backup/` layout and the write permission**
-  (`may_write`): Helios writes only there, never to a card.
+- **The write permission** (`may_write`): Helios writes only inside a
+  storage place, never to a card. (The `Helios Backup/` layout is gone
+  since storage folders, 2026-12-02: copies mirror the source's folders;
+  only the catalogue snapshots still go there.)
 - **The backup job** (`helios_library::backup`): part file, hash while
   writing, read back, rename, never overwrite, pause when the destination
   goes away. Placement calls it per support.
@@ -534,10 +555,11 @@ follows the listening nodes it knows at runtime (read again every
   `off_site_required`, `triggers`) counts backup copies besides the
   library copy. It becomes an ordered list of rules whose levels are
   alternatives of copies per class, and the original counts.
-- **Roles.** Today only the backup and archive roles count, and the
-  library copy never does. Now every support has a class, and every copy
-  on a `normal` or `protected` support counts under its class, the
-  original's included.
+- **Roles.** The backup and archive roles are gone (2026-12-02): one
+  `storage` role says Helios may write a disk, and every copy on a
+  `normal` or `protected` place counts under its class, the original's
+  included. A vault from before reads `backup` and `archive` as
+  `storage`.
 - **RAID.** Today a volume marked `raid` counts as one copy, on purpose
   (redundancy does not guard against deletion). It still counts as one
   copy, now of class `protected`; the flag only seeds the class.

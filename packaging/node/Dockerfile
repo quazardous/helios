@@ -35,7 +35,7 @@ COPY --from=layout --chown=65532:65532 /out/ /
 COPY --chmod=0755 $TARGETARCH/helios-node $TARGETARCH/helios /usr/local/bin/
 
 # The library (the vault and what imports copy in), the node's socket, and
-# the supports (backup disks) mounted under /supports/NAME. Photo folders
+# the storage folders (scanned, copies filed there) mounted under /supports/NAME. Photo folders
 # the node only reads are mounted wherever node.toml says, read-only.
 VOLUME ["/library", "/run/helios", "/supports"]
 

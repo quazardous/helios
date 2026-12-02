@@ -76,7 +76,7 @@ impl Node {
             capacity: Some(1 << 40),
             free: Some(1 << 30),
             mount: Some(disk.clone()),
-            roles: [Role::Backup].into_iter().collect(),
+            roles: [Role::Storage].into_iter().collect(),
             ..detect::weak(&support, None)
         };
         let volumes = if with_disk {

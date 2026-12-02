@@ -5,8 +5,8 @@
 //! ([`crate::nodes::push`], resumable), verified and recorded by the
 //! node, then recorded here as a verified copy on its support.
 //!
-//! - A node reached last time it was asked offers its supports with
-//!   role backup or archive, a class that counts and room under their
+//! - A node reached last time it was asked offers its storage places
+//!   (the storage role), a class that counts and room under their
 //!   quota; an offline node's supports are never targets.
 //! - A copy on an offline node keeps counting while it was verified
 //!   within `backup.offline_copy.max_age_days`

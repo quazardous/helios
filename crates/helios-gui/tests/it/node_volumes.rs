@@ -205,7 +205,7 @@ fn a_backup_disk_plugged_in_with_no_window_is_backed_up_by_the_node() {
     let vault = node.vault();
     let jobs = Jobs::new(Arc::new(Bus::new()));
     let lib = disk("uuid:lib", &dir.join("libdisk"), &[Role::Library]);
-    let backup = disk("uuid:backup", &dir.join("backup"), &[Role::Backup]);
+    let backup = disk("uuid:backup", &dir.join("backup"), &[Role::Storage]);
     registry::record(vault, &[lib.clone(), backup.clone()], "studio", 10, None).unwrap();
     for v in [&lib, &backup] {
         registry::save(vault, v).unwrap();
@@ -315,7 +315,7 @@ fn a_disk_plugged_in_is_scanned_before_its_backup_starts() {
     let vault = node.vault();
     let jobs = Jobs::new(Arc::new(Bus::new()));
     let lib = disk("uuid:lib", &dir.join("libdisk"), &[Role::Library]);
-    let backup = disk("uuid:backup", &dir.join("backup"), &[Role::Backup]);
+    let backup = disk("uuid:backup", &dir.join("backup"), &[Role::Storage]);
     registry::record(vault, &[lib.clone(), backup.clone()], "studio", 10, None).unwrap();
     for v in [&lib, &backup] {
         registry::save(vault, v).unwrap();

@@ -307,8 +307,8 @@ mod tests {
         assert_eq!(known(&vault).unwrap(), vec![again.clone()]);
         // Even given the role, it never takes a backup.
         let mut backup = again;
-        backup.roles.insert(Role::Backup);
-        assert!(crate::strategy::may_back_up_to(&backup).is_err());
+        backup.roles.insert(Role::Storage);
+        assert!(crate::strategy::may_store_on(&backup).is_err());
         assert!(Volume::remote("a", "b", "c").connector() == Some("a"));
         assert_eq!(disk("uuid:x", "/x", VolumeKind::External).connector(), None);
     }
@@ -350,7 +350,7 @@ mod tests {
             .storage_transaction(|tx| {
                 let mut v = decode("uuid:backup", tx.volume("uuid:backup")?.unwrap())?;
                 v.name = "Backup-2".into();
-                v.roles = BTreeSet::from([Role::Backup]);
+                v.roles = BTreeSet::from([Role::Storage]);
                 tx.set_volume("uuid:backup", Some(&encode(&v)?))
             })
             .unwrap();
@@ -363,7 +363,7 @@ mod tests {
         assert_eq!(all.len(), 4, "offline volumes are kept");
         assert_eq!(all[0].id.as_str(), "uuid:backup", "online first");
         assert_eq!(all[0].name, "Backup-2");
-        assert_eq!(all[0].roles, BTreeSet::from([Role::Backup]));
+        assert_eq!(all[0].roles, BTreeSet::from([Role::Storage]));
         assert_eq!(all[0].free, Some(10));
         assert_eq!(
             all[0].last_seen,
@@ -391,7 +391,7 @@ mod tests {
         record(&vault, std::slice::from_ref(&backup), "studio", 1, None).unwrap();
         let mut edited = backup.clone();
         edited.name = "  Backup-2 ".into();
-        edited.roles = BTreeSet::from([Role::Backup]);
+        edited.roles = BTreeSet::from([Role::Storage]);
         edited.off_site = true;
         edited.raid = true;
         // A save does not take the detected facts it is given.
@@ -401,7 +401,7 @@ mod tests {
         assert_eq!(saved.free, backup.free);
         let all = record(&vault, std::slice::from_ref(&backup), "studio", 2, None).unwrap();
         assert_eq!(all[0].name, "Backup-2");
-        assert_eq!(all[0].roles, BTreeSet::from([Role::Backup]));
+        assert_eq!(all[0].roles, BTreeSet::from([Role::Storage]));
         assert!(all[0].off_site && all[0].raid);
         // A blank name is its label again.
         edited.name = " ".into();

@@ -41,11 +41,15 @@
 # every = "6h"
 # workers = 1
 
-# Places the node may write backup copies to; each must exist.
-# [[supports]]
-# path = "/mnt/backup"
-# role = "backup"        # backup, archive or none
-# quota = "2TB"          # how much Helios may fill
+# A storage folder: the node's photo tree as the library's storage. It is
+# scanned like the folders above, and the copies the node receives are
+# filed there, mirroring the sender's folders, never over a file. Every
+# copy has the same weight (no backup or archive role). It must exist.
+# ([[supports]] from before still loads, as a storage folder.)
+# [[folders]]
+# path = "/srv/photos"
+# storage = true
+# quota = "2TB"          # how much Helios may add
 # class = "protected"    # unsafe, normal (the default) or protected (RAID, ZFS)
 # preferred = true
 

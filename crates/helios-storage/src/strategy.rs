@@ -1,23 +1,29 @@
-//! Backup strategies and how copies count
+//! Strategies and how copies count
 //! (`docs/storage-backup-research.md`, sections 3.1 and 3.2).
 //!
-//! - A [`Strategy`] says how many verified backup copies a photo needs,
-//!   where they go ([`Destination`]: any volume of a role, or one volume),
+//! Every copy of a photo has the same weight: there is no original or
+//! backup status, no backup or archive role. A copy counts by the class
+//! of the storage place it is on and by its drive.
+//!
+//! - A [`Strategy`] says how many verified copies a photo needs,
+//!   where they go ([`Destination`]: any storage place, or one volume),
 //!   whether one must be off site, and when they are made ([`Trigger`]).
 //! - The library has one default strategy, or none (a new library's
 //!   default). It is kept in the vault's documents (`storage/strategies`,
 //!   key `library`), beside the volumes. v1 has only that one: a
 //!   [`Scope`] names where a strategy applies, so per-shoot, per-import
 //!   and per-card overrides can be added as more scopes.
-//! - [`status`] counts an image's backup copies ([`BackupStatus`]): its
-//!   locations on volumes with the backup or archive role, present or
+//! - [`status`] counts an image's copies ([`BackupStatus`]): its
+//!   locations on storage places, present or
 //!   offline, verified by hash (the backup job records each copy it read
 //!   back, see [`record_verified`]). One per physical drive (a RAID, or two
 //!   partitions of one disk, count once); a volume known only by its label
-//!   and size never counts; the library copy is not a backup copy.
-//! - [`may_write`] is the write permission: only volumes with a backup,
-//!   archive or scratch role, never a card or an ingest volume, and only
-//!   inside `Helios Backup/` or `Helios Archive/` at their root.
+//!   and size never counts; the library copy is counted by the rules
+//!   ([`level_copies`]), not here.
+//! - [`may_write`] is the write permission: only storage places and
+//!   scratch volumes, never a card or an ingest volume. A copy goes to
+//!   the place's folder mirroring the source's ([`copy_path`]); Helios
+//!   never writes over a file (`helios_library::import::place_numbered`).
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
@@ -28,16 +34,20 @@ use serde_json::{Value, json};
 
 use crate::{Identity, Role, Volume, VolumeId, VolumeKind, levels};
 
-/// The folder backup copies go to, at a volume's root.
+/// The folder copies went to before storage places, at a volume's root:
+/// copies there are still read (and never trashed); the catalogue's
+/// snapshots still go there ([`catalogue_path`]).
 pub const BACKUP_FOLDER: &str = "Helios Backup";
-/// The folder archived shoots go to, at a volume's root.
+/// The folder archived shoots went to before storage places: copies
+/// there are still read, never written.
 pub const ARCHIVE_FOLDER: &str = "Helios Archive";
 
 /// Where a strategy's copies may go.
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Destination {
-    /// Any volume with this role (a rotation of backup disks).
+    /// Any volume with this role: [`Role::Storage`], any storage place
+    /// (a strategy kept before reads its `backup` or `archive` so).
     Role(Role),
     /// This volume only.
     Volume(VolumeId),
@@ -108,13 +118,13 @@ const fn is_yes(b: &bool) -> bool {
 }
 
 impl Default for Strategy {
-    /// One copy on any backup disk, made after each import, when a backup
-    /// disk is plugged in and by hand.
+    /// One copy on any storage place, made after each import, when a
+    /// storage disk is plugged in and by hand.
     fn default() -> Self {
         Self {
             name: "Backup".into(),
             copies: 1,
-            destinations: vec![Destination::Role(Role::Backup)],
+            destinations: vec![Destination::Role(Role::Storage)],
             off_site_required: false,
             triggers: BTreeSet::from([Trigger::OnImport, Trigger::OnConnect, Trigger::ByHand]),
             rules: Vec::new(),
@@ -251,7 +261,7 @@ pub struct BackupStatus {
     pub want: u8,
     /// Whether the off-site copy is there, or none is asked for.
     pub off_site_ok: bool,
-    /// Copies on backup or archive volumes not verified by hash.
+    /// Copies on storage places not verified by hash.
     pub unverified: u8,
 }
 
@@ -318,10 +328,10 @@ pub fn drive_of(volume: &Volume) -> String {
         .unwrap_or_else(|| volume.id.as_str().to_string())
 }
 
-/// Whether a copy on `volume` is a backup copy: a backup or archive
-/// volume, strongly identified.
+/// Whether a copy on `volume` counts: a storage place, strongly
+/// identified.
 fn counts_on(volume: &Volume) -> bool {
-    (volume.roles.contains(&Role::Backup) || volume.roles.contains(&Role::Archive))
+    volume.is_storage()
         && volume.identified_by != Identity::Weak
         && volume.kind != VolumeKind::Remote
 }
@@ -428,17 +438,19 @@ pub fn statuses<S: Store>(
         .collect())
 }
 
-/// Whether a copy at `rel` (a path inside its volume) is one of Helios's
-/// own, under `Helios Backup/` or `Helios Archive/`.
+/// Whether a copy at `rel` (a path inside its volume) lies in the folders
+/// Helios wrote its copies to before storage places, `Helios Backup/` or
+/// `Helios Archive/`.
 pub fn is_helios_copy(rel: &Path) -> bool {
     rel.starts_with(BACKUP_FOLDER) || rel.starts_with(ARCHIVE_FOLDER)
 }
 
 /// An image's copies as levels count them ([`levels`]): each location not
-/// missing on a known volume whose class counts, the original included.
-/// A copy Helios made counts once verified by hash (`verified`); any
-/// other file of the image is its original or a sighting, matched by hash
-/// when it was read. Unsafe copies are kept (they never count).
+/// missing on a known volume whose class counts, all of the same weight.
+/// A copy in the old `Helios Backup/` folders counts once verified by
+/// hash (`verified`); any other file of the image (a copy Helios placed
+/// in a storage folder, recorded verified, or a file a scan matched by
+/// hash) counts as read. Unsafe copies are kept (they never count).
 pub fn level_copies(
     locations: &[Location],
     volumes: &[Volume],
@@ -722,17 +734,22 @@ pub fn rule_counts(strategy: &Strategy, photos: &BTreeMap<ImageId, PhotoLevel>) 
     counts
 }
 
-/// How many bytes of Helios's own copies (`Helios Backup/`, `Helios
-/// Archive/`) each volume holds, as the vault knows them: what a quota is
-/// measured against.
+/// How many bytes of Helios's own copies each volume holds, as the vault
+/// knows them: the copies it placed and verified ([`record_verified`]),
+/// and those in the old `Helios Backup/` folders. What a quota is
+/// measured against; the files a storage folder held before are not.
 pub fn usage<S: Store>(vault: &Vault<S>) -> Result<BTreeMap<VolumeId, u64>, String> {
+    let verified = verified(vault)?;
     let mut used = BTreeMap::new();
-    for (_, l) in vault.all_locations()? {
+    for (image, l) in vault.all_locations()? {
         if l.presence == Presence::Missing {
             continue;
         }
         if let (Some(id), Some(rel)) = (l.volume, l.rel_path)
-            && is_helios_copy(&rel)
+            && (is_helios_copy(&rel)
+                || verified
+                    .get(&image)
+                    .is_some_and(|v| v.contains_key(&copy_key(&id, &rel))))
         {
             *used.entry(id).or_insert(0u64) += l.size;
         }
@@ -740,52 +757,55 @@ pub fn usage<S: Store>(vault: &Vault<S>) -> Result<BTreeMap<VolumeId, u64>, Stri
     Ok(used)
 }
 
-/// Whether Helios may write backup copies to `volume`: a backup, archive
-/// or scratch role, never a card or an ingest volume.
-pub fn may_back_up_to(volume: &Volume) -> Result<(), String> {
+/// Whether Helios may store copies on `volume`: a storage place or a
+/// scratch volume, never a card, an ingest volume or a remote.
+pub fn may_store_on(volume: &Volume) -> Result<(), String> {
     if volume.kind == VolumeKind::Remote {
         // Helios cannot verify later what a remote holds, and a
         // re-encoding service never holds the original.
         return Err(format!(
-            "{}: a remote source is never a backup or archive",
+            "{}: a remote source is never a storage place",
             volume.name
         ));
     }
     if volume.is_card() || volume.has_dcim || volume.roles.contains(&Role::Ingest) {
         return Err(format!("{}: Helios never writes to a card", volume.name));
     }
-    if ![Role::Backup, Role::Archive, Role::Scratch]
+    if ![Role::Storage, Role::Scratch]
         .iter()
         .any(|r| volume.roles.contains(r))
     {
         return Err(format!(
-            "{}: not a backup, archive or scratch disk (give it a role on the Storage page)",
+            "{}: not a storage place (mark it as storage on the Storage page, or declare the folder with storage = true)",
             volume.name
         ));
     }
     Ok(())
 }
 
-/// Whether Helios may write `path` on `volume`: [`may_back_up_to`], and
-/// only inside its `Helios Backup/` or `Helios Archive/` folder.
+/// Whether Helios may write `path` on `volume`: [`may_store_on`], and
+/// only inside the volume (a storage folder: inside that folder), by a
+/// plain relative path. It never writes over a file: the caller places
+/// with no overwrite (`helios_library::import::place_numbered`).
 pub fn may_write(volume: &Volume, path: &Path) -> Result<(), String> {
-    may_back_up_to(volume)?;
+    may_store_on(volume)?;
     let mount = volume
         .mount
         .as_ref()
         .ok_or_else(|| format!("{}: not plugged in", volume.name))?;
-    let inside = [BACKUP_FOLDER, ARCHIVE_FOLDER].iter().any(|f| {
-        path.strip_prefix(mount.join(f)).is_ok_and(|rest| {
-            rest.components()
+    let inside = path.strip_prefix(mount).is_ok_and(|rest| {
+        rest.components().next().is_some()
+            && rest
+                .components()
                 .all(|c| matches!(c, std::path::Component::Normal(_)))
-        })
     });
     if inside {
         Ok(())
     } else {
         Err(format!(
-            "{}: Helios writes only in {BACKUP_FOLDER}/ or {ARCHIVE_FOLDER}/ there",
-            path.display()
+            "{}: outside the storage place {}",
+            path.display(),
+            mount.display()
         ))
     }
 }
@@ -798,7 +818,7 @@ pub fn destinations_online(strategy: &Strategy, volumes: &[Volume]) -> Vec<Volum
         .iter()
         .filter(|v| v.online() && v.identified_by != Identity::Weak)
         .filter(|v| strategy.destinations.iter().any(|d| d.takes(v)))
-        .filter(|v| may_back_up_to(v).is_ok())
+        .filter(|v| may_store_on(v).is_ok())
         .cloned()
         .collect();
     if strategy.off_site_required {
@@ -807,10 +827,13 @@ pub fn destinations_online(strategy: &Strategy, volumes: &[Volume]) -> Vec<Volum
     found
 }
 
-/// Where a backup copy of a file goes on a volume mounted at `mount`:
-/// `Helios Backup/` plus its path in the library.
-pub fn backup_path(mount: &Path, in_library: &Path) -> PathBuf {
-    mount.join(BACKUP_FOLDER).join(in_library)
+/// Where a copy of a file goes on a storage place mounted at `mount`:
+/// the place's folder plus the file's path relative to its source root
+/// (the library folder, or the storage or declared folder it lies in),
+/// so the source's folders are mirrored. A name taken by another file is
+/// numbered when placed, never written over.
+pub fn copy_path(mount: &Path, source_relative: &Path) -> PathBuf {
+    mount.join(source_relative)
 }
 
 /// The folder catalogue snapshots go to, inside [`BACKUP_FOLDER`].
@@ -884,22 +907,22 @@ mod tests {
     fn the_vault_filter_takes_what_each_status_marks() {
         use helios_vault::{BackupFilter, BackupState, Image, Query, parse_hash};
         let library = disk("uuid:lib", &[Role::Library]);
-        let a = disk("uuid:a", &[Role::Backup]);
+        let a = disk("uuid:a", &[Role::Storage]);
         let b1 = Volume {
             drive: Some("sdb".into()),
-            ..disk("uuid:b1", &[Role::Backup])
+            ..disk("uuid:b1", &[Role::Storage])
         };
         let b2 = Volume {
             drive: Some("sdb".into()),
-            ..disk("uuid:b2", &[Role::Archive])
+            ..disk("uuid:b2", &[Role::Storage])
         };
         let far = Volume {
             off_site: true,
-            ..disk("uuid:far", &[Role::Backup])
+            ..disk("uuid:far", &[Role::Storage])
         };
         let weak = Volume {
             identified_by: Identity::Weak,
-            ..disk("weak:w", &[Role::Backup])
+            ..disk("weak:w", &[Role::Storage])
         };
         let volumes = [library, a, b1, b2, far, weak];
         let mut store = MemoryStore::default();
@@ -993,31 +1016,31 @@ mod tests {
     #[test]
     fn copies_count_per_drive_raid_once_weak_never_library_excluded() {
         let library = disk("uuid:lib", &[Role::Library]);
-        let a = disk("uuid:a", &[Role::Backup]);
+        let a = disk("uuid:a", &[Role::Storage]);
         // Two partitions of one disk.
         let b1 = Volume {
             drive: Some("sdb".into()),
-            ..disk("uuid:b1", &[Role::Backup])
+            ..disk("uuid:b1", &[Role::Storage])
         };
         let b2 = Volume {
             drive: Some("sdb".into()),
-            ..disk("uuid:b2", &[Role::Archive])
+            ..disk("uuid:b2", &[Role::Storage])
         };
         // Two volumes of one RAID array.
         let r1 = Volume {
             raid: true,
             drive: Some("md0".into()),
             off_site: true,
-            ..disk("uuid:r1", &[Role::Backup])
+            ..disk("uuid:r1", &[Role::Storage])
         };
         let r2 = Volume {
             raid: true,
             drive: Some("md0".into()),
-            ..disk("uuid:r2", &[Role::Backup])
+            ..disk("uuid:r2", &[Role::Storage])
         };
         let weak = Volume {
             identified_by: Identity::Weak,
-            ..disk("weak:w", &[Role::Backup])
+            ..disk("weak:w", &[Role::Storage])
         };
         let scratch = disk("uuid:s", &[Role::Scratch]);
         let volumes = [library, a, b1, b2, r1, r2, weak, scratch];
@@ -1070,30 +1093,51 @@ mod tests {
     }
 
     #[test]
-    fn writes_go_only_to_backup_folders_of_writable_volumes() {
-        let mut backup = disk("uuid:a", &[Role::Backup]);
-        backup.mount = Some("/media/A".into());
-        assert!(may_write(&backup, Path::new("/media/A/Helios Backup/2024/x.raf")).is_ok());
-        assert!(may_write(&backup, Path::new("/media/A/Helios Archive/x.raf")).is_ok());
-        assert!(may_write(&backup, Path::new("/media/A/photos/x.raf")).is_err());
-        assert!(may_write(&backup, Path::new("/media/A/Helios Backup/../x.raf")).is_err());
+    fn writes_go_only_inside_storage_places() {
+        let mut storage = disk("uuid:a", &[Role::Storage]);
+        storage.mount = Some("/media/A".into());
+        // Anywhere inside the place, mirroring the source's folders.
+        assert!(may_write(&storage, Path::new("/media/A/2024/shoot/x.raf")).is_ok());
+        assert!(may_write(&storage, Path::new("/media/A/Helios Backup/x.raf")).is_ok());
+        assert!(may_write(&storage, Path::new("/media/A/../x.raf")).is_err());
+        assert!(may_write(&storage, Path::new("/media/B/x.raf")).is_err());
+        assert!(may_write(&storage, Path::new("/media/A")).is_err());
+        assert_eq!(
+            copy_path(Path::new("/media/A"), Path::new("2024/shoot/x.raf")),
+            Path::new("/media/A/2024/shoot/x.raf")
+        );
         let mut none = disk("uuid:n", &[]);
         none.mount = Some("/media/N".into());
-        assert!(may_write(&none, Path::new("/media/N/Helios Backup/x.raf")).is_err());
-        let mut card = disk("uuid:c", &[Role::Backup]);
+        assert!(may_write(&none, Path::new("/media/N/x.raf")).is_err());
+        let mut card = disk("uuid:c", &[Role::Storage]);
         card.kind = VolumeKind::Removable;
         card.has_dcim = true;
         card.mount = Some("/media/C".into());
-        assert!(may_write(&card, Path::new("/media/C/Helios Backup/x.raf")).is_err());
-        let ingest = disk("uuid:i", &[Role::Backup, Role::Ingest]);
-        assert!(may_back_up_to(&ingest).is_err());
+        assert!(may_write(&card, Path::new("/media/C/x.raf")).is_err());
+        let ingest = disk("uuid:i", &[Role::Storage, Role::Ingest]);
+        assert!(may_store_on(&ingest).is_err());
+    }
+
+    /// A vault kept before storage places named `backup` and `archive`
+    /// roles: both read as storage, in a volume and in a strategy.
+    #[test]
+    fn old_backup_and_archive_roles_read_as_storage() {
+        let roles: BTreeSet<Role> =
+            serde_json::from_value(json!(["backup", "archive", "library"])).unwrap();
+        assert_eq!(roles, BTreeSet::from([Role::Library, Role::Storage]));
+        let d: Destination = serde_json::from_value(json!({ "role": "archive" })).unwrap();
+        assert_eq!(d, Destination::Role(Role::Storage));
+        assert_eq!(
+            serde_json::to_value(Role::Storage).unwrap(),
+            json!("storage")
+        );
     }
 
     #[test]
     fn catalogue_snapshots_go_to_the_destinations_plugged_in() {
-        let mut a = disk("uuid:a", &[Role::Backup]);
+        let mut a = disk("uuid:a", &[Role::Storage]);
         a.mount = Some("/media/A".into());
-        let b = disk("uuid:b", &[Role::Backup]);
+        let b = disk("uuid:b", &[Role::Storage]);
         let mut none = disk("uuid:n", &[]);
         none.mount = Some("/media/N".into());
         let s = Strategy::default();
@@ -1118,7 +1162,7 @@ mod tests {
         let strategy = Strategy {
             copies: 2,
             destinations: vec![
-                Destination::Role(Role::Backup),
+                Destination::Role(Role::Storage),
                 Destination::Volume(VolumeId("uuid:nas".into())),
             ],
             off_site_required: true,
@@ -1164,8 +1208,8 @@ mod tests {
             LevelState::AtTarget
         );
         // The destination stays a preference.
-        let nas = disk("uuid:nas", &[Role::Backup]);
-        let other = disk("uuid:b", &[Role::Backup]);
+        let nas = disk("uuid:nas", &[Role::Storage]);
+        let other = disk("uuid:b", &[Role::Storage]);
         assert!(old.prefers(&nas) && !old.prefers(&other));
         // Its JSON is unchanged: no `rules` key is written back.
         assert!(serde_json::to_value(&old).unwrap().get("rules").is_none());

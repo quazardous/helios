@@ -19,8 +19,11 @@
 # systemd. With --enable it also opens the node's tls:// port in the
 # firewall (firewalld or ufw, to the local subnet by default) and records
 # that rule in setup.state, next to the config, so a later run or
-# --remove takes back what it added. Scanned folders are only read: setup
-# never touches a photo, and --remove never touches the library root.
+# --remove takes back what it added. Scanned folders (--scan) are only
+# read; storage folders (--storage) are scanned too, and the node files
+# the copies it receives there, mirroring the sender's folders, never
+# over a file. Setup itself never touches a photo, and --remove never
+# touches the library root.
 #
 # Testing: HELIOS_SETUP_ROOT prefixes every system path (/etc, /usr/lib,
 # /etc/passwd, /etc/group); under it, HELIOS_SETUP_EUID stands for the
@@ -33,13 +36,13 @@ set -euo pipefail
 readonly SERVICE=helios-node.service
 readonly SYSTEM_USER=helios
 readonly LOW_SPACE=1000000000
-# The field separator of the folder and support records: not whitespace,
+# The field separator of the folder and storage records: not whitespace,
 # so an empty field (no quota) stays a field.
 readonly SEP=$'\x1f'
 # The release this setup belongs to, written in by the packaging
 # (packages.sh, tarball.sh); left as is in a source checkout.
 readonly SETUP_VERSION="@VERSION@"
-readonly USAGE="usage: helios-node-setup [--mode system|user:NAME|user-unit] [--library-root DIR] [--scan DIR]... [--support DIR:CLASS[:QUOTA]... | --no-support] [--listen ADDRESS] [--firewall lan|any|off] [--firewall-zone ZONE] [--enable] [--yes] [--dry-run]
+readonly USAGE="usage: helios-node-setup [--mode system|user:NAME|user-unit] [--library-root DIR] [--scan DIR]... [--storage DIR:CLASS[:QUOTA]... | --no-storage] [--listen ADDRESS] [--firewall lan|any|off] [--firewall-zone ZONE] [--enable] [--yes] [--dry-run]
        helios-node-setup --remove [--dry-run]
        helios-node-setup --enrol [--name NAME] [--out FILE|DIR]
        helios-node-setup --version"
@@ -147,10 +150,12 @@ is_class() {
     return 1
 }
 
-# A support's fields, tab separated: path, role, class, quota, preferred.
+# A storage folder's fields, SEP separated: path, role (always
+# "storage": no role any more, the field kept for the record's shape),
+# class, quota, preferred.
 parse_support() {
     local text=$1 path class quota=""
-    local shape="--support '$text': DIR:CLASS[:QUOTA], such as /mnt/backup:protected:2TB"
+    local shape="--storage '$text': DIR:CLASS[:QUOTA], such as /srv/photo:protected:2TB"
     [[ $text == *:* ]] || usage_error "$shape"
     local last=${text##*:} head=${text%:*}
     local classes="temporary, unsafe, normal or protected"
@@ -158,14 +163,14 @@ parse_support() {
         path=$head class=$last
     else
         # DIR:WORD with WORD no class: an unknown class, not a quota.
-        [[ $head == *:* ]] || usage_error "--support '$text': unknown class '$last': $classes"
+        [[ $head == *:* ]] || usage_error "--storage '$text': unknown class '$last': $classes"
         quota=$last class=${head##*:} path=${head%:*}
-        is_class "$class" || usage_error "--support '$text': unknown class '$class': $classes"
+        is_class "$class" || usage_error "--storage '$text': unknown class '$class': $classes"
         [[ $quota =~ ^[0-9]+(\.[0-9]+)?\ *([KMGTPkmgtp][Ii]?[Bb]?|[Bb])?$ ]] ||
-            usage_error "--support '$text': bad quota '$quota': a size such as 500GB or 2TB"
+            usage_error "--storage '$text': bad quota '$quota': a size such as 500GB or 2TB"
     fi
-    [[ -n $path ]] || usage_error "--support '$text': the folder comes first"
-    printf '%s%sbackup%s%s%s%s%sfalse\n' "$(absolute "$path")" "$SEP" "$SEP" "$class" "$SEP" "$quota" "$SEP"
+    [[ -n $path ]] || usage_error "--storage '$text': the folder comes first"
+    printf '%s%sstorage%s%s%s%s%sfalse\n' "$(absolute "$path")" "$SEP" "$SEP" "$class" "$SEP" "$quota" "$SEP"
 }
 
 # quota_bytes TEXT: the quota in bytes (the node's own units).
@@ -211,7 +216,9 @@ config_of() {
 }
 
 # read_config FILE: the values setup writes, one per line, tab separated:
-#   root PATH | listen ADDR | folder PATH IMPORT | support PATH ROLE CLASS QUOTA PREFERRED
+#   root PATH | listen ADDR | folder PATH IMPORT | support PATH storage CLASS QUOTA PREFERRED
+# A [[folders]] entry with storage = true is a storage record; so is an
+# old [[supports]] entry (its role dropped).
 read_config() {
     awk -v t="$SEP" '
     function unq(v,   m) {
@@ -222,10 +229,11 @@ read_config() {
         sub(/[ \t]*#.*$/, "", v); sub(/[ \t]+$/, "", v); return v
     }
     function flush() {
-        if (sec == "folders" && f["path"] != "")
+        store = (sec == "supports" || (sec == "folders" && f["storage"] == "true"))
+        if (sec == "folders" && !store && f["path"] != "")
             print "folder" t f["path"] t (f["import"] == "" ? "in-place" : f["import"])
-        if (sec == "supports" && f["path"] != "")
-            print "support" t f["path"] t (f["role"] == "" ? "backup" : f["role"]) t \
+        if (store && f["path"] != "")
+            print "support" t f["path"] t "storage" t \
                 (f["class"] == "" ? "normal" : f["class"]) t f["quota"] t \
                 (f["preferred"] == "" ? "false" : f["preferred"])
         delete f
@@ -266,8 +274,15 @@ while (($#)); do
     --mode) need $#; MODE=$1; shift ;;
     --library-root) need $#; LIBRARY_ROOT=$(absolute "$1"); shift ;;
     --scan) need $#; FOLDERS+=("$(absolute "$1")${SEP}in-place"); shift ;;
-    --support) need $#; SUPPORTS+=("$(parse_support "$1")"); shift ;;
-    --no-support) NO_SUPPORT=1 ;;
+    --storage) need $#; SUPPORTS+=("$(parse_support "$1")"); shift ;;
+    --support)
+        # Deprecated: a storage folder (no role any more).
+        need $#
+        echo "helios-node-setup: --support is deprecated: write --storage $1 (a storage folder, scanned, copies filed there)" >&2
+        SUPPORTS+=("$(parse_support "$1")")
+        shift
+        ;;
+    --no-storage | --no-support) NO_SUPPORT=1 ;;
     --listen) need $#; LISTEN=$1; LISTEN_SET=1; shift ;;
     --firewall)
         need $#
@@ -288,7 +303,7 @@ while (($#)); do
     *) usage_error "unknown flag '$arg'" ;;
     esac
 done
-((!NO_SUPPORT || ${#SUPPORTS[@]} == 0)) || usage_error "--no-support and --support: give one"
+((!NO_SUPPORT || ${#SUPPORTS[@]} == 0)) || usage_error "--no-storage and --storage: give one"
 ((!REMOVE || !ENABLE)) || usage_error "--remove and --enable: give one"
 ((!ENROL || (!REMOVE && !ENABLE))) || usage_error "--enrol runs alone (after setup): no --enable nor --remove"
 ((ENROL)) || [[ -z $ENROL_NAME && -z $ENROL_TO ]] || usage_error "--name and --out go with --enrol"
@@ -628,7 +643,7 @@ if interactive; then
             IFS=$SEP read -r sp _ sc sq _ <<<"$s"
             was="$was $sp:$sc${sq:+:$sq}"
         done
-        for s in $(ask "backup supports DIR:CLASS[:QUOTA] (space separated)" "${was# }"); do
+        for s in $(ask "storage folders, scanned and where copies are filed, DIR:CLASS[:QUOTA] (space separated)" "${was# }"); do
             SUPPORTS+=("$(parse_support "$s")")
         done
     fi
@@ -642,6 +657,16 @@ fi
 
 ((${#FOLDERS[@]})) || FOLDERS=(${WAS_FOLDERS[@]+"${WAS_FOLDERS[@]}"})
 ((${#SUPPORTS[@]} || NO_SUPPORT)) || SUPPORTS=(${WAS_SUPPORTS[@]+"${WAS_SUPPORTS[@]}"})
+# A folder given both to --scan and --storage is a storage folder.
+if ((${#FOLDERS[@]} && ${#SUPPORTS[@]})); then
+    kept=()
+    for f in "${FOLDERS[@]}"; do
+        stored=0
+        for s in "${SUPPORTS[@]}"; do [[ ${f%%"$SEP"*} != "${s%%"$SEP"*}" ]] || stored=1; done
+        ((stored)) || kept+=("$f")
+    done
+    FOLDERS=(${kept[@]+"${kept[@]}"})
+fi
 [[ -n $LIBRARY_ROOT ]] || LIBRARY_ROOT=$WAS_ROOT
 [[ -n $LIBRARY_ROOT ]] || usage_error "--library-root is required"
 ((LISTEN_SET)) || LISTEN=$WAS_LISTEN
@@ -658,9 +683,9 @@ echo "library root: $LIBRARY_ROOT"
 for f in ${FOLDERS[@]+"${FOLDERS[@]}"}; do echo "scan (read only): ${f%%"$SEP"*}"; done
 for s in ${SUPPORTS[@]+"${SUPPORTS[@]}"}; do
     IFS=$SEP read -r sp _ sc sq _ <<<"$s"
-    echo "support: $sp class $sc${sq:+ quota $sq}"
+    echo "storage (scanned, copies filed here): $sp class $sc${sq:+ quota $sq}"
 done
-((${#SUPPORTS[@]})) || echo "supports: none (no backup support)"
+((${#SUPPORTS[@]})) || echo "storage: none (this node takes no copies)"
 [[ -z $LISTEN ]] || echo "listen: $LISTEN"
 
 # --- The service's user ---------------------------------------------------
@@ -859,7 +884,7 @@ for s in ${SUPPORTS[@]+"${SUPPORTS[@]}"}; do
     free=$(free_bytes "$(nearest_existing "$sp")")
     [[ -n $free ]] || continue
     if (($(quota_bytes "$sq") > free)); then
-        WARNINGS+=("support $sp: quota $sq but $(human "$free") free")
+        WARNINGS+=("storage $sp: quota $sq but $(human "$free") free")
     fi
 done
 
@@ -934,7 +959,7 @@ esac
 # --- The files ------------------------------------------------------------
 
 render_config() {
-    local f s path import role class quota preferred
+    local f s path import class quota preferred
     echo "# Written by helios-node-setup; run it again to change it."
     echo "library_root = $(toml_str "$LIBRARY_ROOT")"
     [[ -z $LISTEN ]] || echo "listen = $(toml_str "$LISTEN")"
@@ -948,8 +973,8 @@ render_config() {
         [[ -z $s ]] || printf '\n%s\n' "$s"
     fi
     for s in ${SUPPORTS[@]+"${SUPPORTS[@]}"}; do
-        IFS=$SEP read -r path role class quota preferred <<<"$s"
-        printf '\n[[supports]]\npath = %s\nrole = "%s"\nclass = "%s"\n' "$(toml_str "$path")" "$role" "$class"
+        IFS=$SEP read -r path _ class quota preferred <<<"$s"
+        printf '\n[[folders]]\npath = %s\nstorage = true\nclass = "%s"\n' "$(toml_str "$path")" "$class"
         [[ -z $quota ]] || echo "quota = \"$quota\""
         [[ $preferred != true ]] || echo "preferred = true"
     done

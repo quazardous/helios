@@ -96,7 +96,7 @@ fn library(name: &str, photos: u8, jobs: &Jobs) -> Library {
     );
     let vault = node.vault();
     let lib = disk("uuid:lib", &dir.join("libdisk"), &[Role::Library]);
-    let backup = disk(BACKUP_DISK, &dir.join("backup"), &[Role::Backup]);
+    let backup = disk(BACKUP_DISK, &dir.join("backup"), &[Role::Storage]);
     registry::record(vault, &[lib.clone(), backup.clone()], "studio", 10, None).unwrap();
     for v in [&lib, &backup] {
         registry::save(vault, v).unwrap();

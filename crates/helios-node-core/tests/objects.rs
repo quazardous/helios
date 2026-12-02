@@ -4,9 +4,10 @@
 //! way, `-L here:there`, so no sshd is needed; it needs `python3`).
 //!
 //! Each test makes its own pair of nodes in this process: the NAS's
-//! vault, its object server and its backup support (a folder standing for
-//! a plugged-in disk), and the PC's vault knowing the NAS as a paired
-//! node.
+//! vault, its object server and its storage place (a folder standing for
+//! a plugged-in disk, or a storage folder), and the PC's vault knowing
+//! the NAS as a paired node. A copy lands in the storage place at the
+//! photo's folders at the source, never over a file.
 #![cfg(unix)]
 // Setting HELIOS_SSH, once, for the tunnels this process opens.
 #![allow(
@@ -86,6 +87,8 @@ while True:
 
 const SUPPORT: &str = "uuid:nas-backup";
 const SMALL: &str = "uuid:nas-small";
+/// A disk of the NAS with no storage role: never written.
+const PLAIN: &str = "uuid:nas-plain";
 
 /// The stand-in ssh, written once for the process.
 fn fake_ssh() {
@@ -113,7 +116,7 @@ fn disk(id: &str, mount: &Path, free: u64) -> Volume {
         capacity: Some(1 << 40),
         free: Some(free),
         mount: Some(mount.to_path_buf()),
-        roles: [Role::Backup].into_iter().collect(),
+        roles: [Role::Storage].into_iter().collect(),
         ..detect::weak(id, None)
     }
 }
@@ -152,6 +155,10 @@ impl Pair {
         let disks = vec![
             disk(SUPPORT, &dir.join("disk"), 1 << 30),
             disk(SMALL, &dir.join("small"), 70 << 20),
+            Volume {
+                roles: std::collections::BTreeSet::new(),
+                ..disk(PLAIN, &dir.join("plain"), 1 << 30)
+            },
         ];
         // The NAS's vault knows its supports (and the roles set on them).
         for disk in &disks {
@@ -163,11 +170,7 @@ impl Pair {
             nas.clone(),
             objects::Options {
                 volumes,
-                map_dirs: vec![
-                    dir.join("disk")
-                        .join(strategy::BACKUP_FOLDER)
-                        .join("mapped"),
-                ],
+                map_dirs: vec![dir.join("disk").join("mapped")],
                 catalogue_kept: kept,
             },
             &objects::socket_of(&command),
@@ -240,7 +243,6 @@ impl Pair {
 
     fn part(&self, id: &ImageId) -> PathBuf {
         self.mount()
-            .join(strategy::BACKUP_FOLDER)
             .join(objects::PART_FOLDER)
             .join(format!("node-{}", id.hex()))
     }
@@ -280,22 +282,21 @@ fn bytes(n: usize, seed: u8) -> Vec<u8> {
 }
 
 #[test]
-fn a_put_is_verified_recorded_never_overwrites_and_a_get_reads_it_back() {
+fn a_put_lands_at_the_mirrored_path_verified_recorded_never_overwrites_and_reads_back() {
     let pair = Pair::new();
     let content = bytes(300_000, 1);
     let (file, id) = pair.photo("a.cr3", &content);
-    // A file of other content holds the name already: the copy takes `-1`.
-    let taken = pair.mount().join("Helios Backup/2026/11/a.cr3");
+    // A file of other content holds the name already, at the mirrored
+    // path: the copy takes ` (2)`.
+    let taken = pair.mount().join("2026/11/a.cr3");
     std::fs::create_dir_all(taken.parent().unwrap()).unwrap();
     std::fs::write(&taken, b"another photo").unwrap();
 
-    let copy = pair
-        .push(SUPPORT, "Helios Backup/2026/11/a.cr3", &file)
-        .unwrap();
+    let copy = pair.push(SUPPORT, "2026/11/a.cr3", &file).unwrap();
     assert!(!copy.already);
     assert_eq!(copy.sent, content.len() as u64);
     assert_eq!(copy.support, SUPPORT);
-    assert_eq!(copy.path, PathBuf::from("Helios Backup/2026/11/a-1.cr3"));
+    assert_eq!(copy.path, PathBuf::from("2026/11/a (2).cr3"));
     assert_eq!(
         std::fs::read(&taken).unwrap(),
         b"another photo",
@@ -314,18 +315,17 @@ fn a_put_is_verified_recorded_never_overwrites_and_a_get_reads_it_back() {
     assert!(
         verified[&id].contains_key(&strategy::copy_key(
             &VolumeId(SUPPORT.into()),
-            Path::new("Helios Backup/2026/11/a-1.cr3")
+            Path::new("2026/11/a (2).cr3")
         )),
         "{verified:?}"
     );
 
     // Sent again: the NAS has it already, nothing is written.
-    let again = pair
-        .push(SUPPORT, "Helios Backup/2026/11/a.cr3", &file)
-        .unwrap();
+    let again = pair.push(SUPPORT, "2026/11/a.cr3", &file).unwrap();
     assert!(again.already);
     assert_eq!(again.sent, 0);
     assert_eq!(again.path, copy.path);
+    assert!(!pair.mount().join("2026/11/a (3).cr3").exists());
     let have = objects::have(&pair.local(), &pair.token, &[id], None).unwrap();
     assert_eq!(have["held"], json!([id.hex()]));
 
@@ -353,7 +353,7 @@ fn a_put_cut_midway_resumes_from_its_offset() {
         let header = json!({
             "op": objects::PUT, "token": pair.token, "hash": id.hex(),
             "size": content.len(), "offset": 0, "support": SUPPORT,
-            "path": "Helios Backup/b.nef",
+            "path": "b.nef",
         });
         stream.write_all(format!("{header}\n").as_bytes()).unwrap();
         let mut reader = BufReader::new(stream.try_clone().unwrap());
@@ -378,7 +378,7 @@ fn a_put_cut_midway_resumes_from_its_offset() {
         "not a copy yet"
     );
 
-    let copy = pair.push(SUPPORT, "Helios Backup/b.nef", &file).unwrap();
+    let copy = pair.push(SUPPORT, "b.nef", &file).unwrap();
     assert_eq!(
         copy.sent,
         (content.len() - half) as u64,
@@ -397,34 +397,52 @@ fn bytes_that_do_not_match_their_hash_are_refused_and_the_part_removed() {
     let (file, _) = pair.photo("c.jpg", &bytes(50_000, 3));
     let (_, other) = pair.photo("d.jpg", &bytes(50_000, 4));
     let err = pair
-        .raw_put(&pair.token, other, "Helios Backup/c.jpg", &file)
+        .raw_put(&pair.token, other, "c.jpg", &file)
         .unwrap_err();
     assert_eq!(err.code, "mismatch", "{err}");
     assert!(!pair.part(&other).exists(), "the part was removed");
-    assert!(!pair.mount().join("Helios Backup/c.jpg").exists());
+    assert!(!pair.mount().join("c.jpg").exists());
     assert!(pair.nas.locations(&other).unwrap().is_empty());
 }
 
 #[test]
-fn puts_are_refused_unpaired_outside_the_backup_folder_in_a_map_dir_and_over_quota() {
+fn puts_are_refused_unpaired_outside_the_storage_place_in_a_read_only_folder_and_over_quota() {
     let pair = Pair::new();
     let content = bytes(80_000, 9);
     let (file, id) = pair.photo("e.arw", &content);
     let refused = |token: &str, path: &str| pair.raw_put(token, id, path, &file).unwrap_err().code;
 
-    assert_eq!(refused("not-the-token", "Helios Backup/e.arw"), "unpaired");
+    assert_eq!(refused("not-the-token", "e.arw"), "unpaired");
     for outside in [
-        "photos/e.arw",
-        "Helios Backup",
-        "Helios Backup/../e.arw",
+        "",
+        "../e.arw",
+        "photos/../../e.arw",
         "/etc/e.arw",
-        "Helios Backup/.helios-part/e.arw",
+        ".helios-part/e.arw",
+        "2026/.helios-part/e.arw",
     ] {
         assert_eq!(refused(&pair.token, outside), "path", "{outside}");
     }
-    assert_eq!(
-        refused(&pair.token, "Helios Backup/mapped/e.arw"),
-        "map-dir"
+    assert_eq!(refused(&pair.token, "mapped/e.arw"), "map-dir");
+    // A disk without the storage role is never written.
+    let err = objects::put(
+        &pair.link(),
+        &objects::Put {
+            token: &pair.token,
+            hash: id,
+            support: PLAIN,
+            path: "e.arw",
+            offset: 0,
+        },
+        &file,
+    )
+    .unwrap_err();
+    assert_eq!(err.code, "read-only", "{err}");
+    assert!(
+        std::fs::read_dir(pair.dir.join("plain"))
+            .unwrap()
+            .next()
+            .is_none()
     );
     // Not one of the NAS's supports.
     let err = objects::put(
@@ -433,7 +451,7 @@ fn puts_are_refused_unpaired_outside_the_backup_folder_in_a_map_dir_and_over_quo
             token: &pair.token,
             hash: id,
             support: "uuid:elsewhere",
-            path: "Helios Backup/e.arw",
+            path: "e.arw",
             offset: 0,
         },
         &file,
@@ -445,7 +463,7 @@ fn puts_are_refused_unpaired_outside_the_backup_folder_in_a_map_dir_and_over_quo
     let f = std::fs::File::create(&big).unwrap();
     f.set_len(8 << 20).unwrap();
     drop(f);
-    let err = pair.push(SMALL, "Helios Backup/big.bin", &big).unwrap_err();
+    let err = pair.push(SMALL, "big.bin", &big).unwrap_err();
     assert!(err.contains("(quota)"), "{err}");
     // An unpaired node gets no bytes either.
     let err = objects::get(&pair.link(), "not-the-token", &id, 0, &mut Vec::new()).unwrap_err();
@@ -455,6 +473,18 @@ fn puts_are_refused_unpaired_outside_the_backup_folder_in_a_map_dir_and_over_quo
         let name = e.unwrap().file_name();
         name != "photos" && name != "e.arw"
     }));
+}
+
+/// A sender from before storage places names `Helios Backup/<path>`:
+/// taken as written, the copy still verified and recorded.
+#[test]
+fn an_old_senders_backup_folder_path_is_taken_as_written() {
+    let pair = Pair::new();
+    let (file, id) = pair.photo("old.jpg", &bytes(20_000, 5));
+    let copy = pair.push(SUPPORT, "Helios Backup/old.jpg", &file).unwrap();
+    assert_eq!(copy.path, PathBuf::from("Helios Backup/old.jpg"));
+    assert!(pair.mount().join("Helios Backup/old.jpg").is_file());
+    assert_eq!(pair.nas.locations(&id).unwrap().len(), 1);
 }
 
 // Catalogue snapshots as backup items (`helios_node_core::catalogue`).

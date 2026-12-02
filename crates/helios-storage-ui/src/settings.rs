@@ -61,23 +61,16 @@ pub fn backup_wizard(t: &dyn Fn(Message) -> String) -> Wizard {
                     FieldKind::Choice,
                 )
                 .choice(
-                    json!("backup"),
+                    json!("storage"),
                     &t(Message::new(
-                        "gui-backup-wizard-destination-backup",
-                        "Any disk with the backup role",
-                    )),
-                )
-                .choice(
-                    json!("archive"),
-                    &t(Message::new(
-                        "gui-backup-wizard-destination-archive",
-                        "Any disk with the archive role",
+                        "gui-backup-wizard-destination-storage",
+                        "Any storage place",
                     )),
                 )
                 .required()
                 .help(&t(Message::new(
                     "gui-backup-wizard-destination-help",
-                    "Give a disk its role on Storage › Volumes; one disk per copy.",
+                    "Mark a disk as storage on Storage › Volumes; one disk per copy.",
                 ))),
             );
         },

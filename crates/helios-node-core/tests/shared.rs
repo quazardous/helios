@@ -105,7 +105,7 @@ fn disk(id: &str, mount: &Path) -> Volume {
         capacity: Some(1 << 40),
         free: Some(1 << 30),
         mount: Some(mount.to_path_buf()),
-        roles: [Role::Backup].into_iter().collect(),
+        roles: [Role::Storage].into_iter().collect(),
         ..detect::weak(id, None)
     }
 }
@@ -286,7 +286,7 @@ fn the_pc_sees_the_nas_photos_present_on_the_nas_while_it_is_up_offline_once_it_
         .into_iter()
         .find(|v| v.id.as_str() == SUPPORT)
         .expect("the NAS's support");
-    assert!(support.roles.contains(&Role::Backup));
+    assert!(support.roles.contains(&Role::Storage));
     assert_eq!(support.mount, None);
 
     // A second sync has nothing new.
@@ -526,7 +526,7 @@ fn a_support_edited_on_the_pc_reaches_the_nas_and_a_copy_verified_on_the_nas_rea
         .unwrap();
     assert!(on_nas.off_site, "the PC's edit reached the NAS");
     assert_eq!(on_nas.mount, Some(pair.dir.join("disk")));
-    assert!(on_nas.roles.contains(&Role::Backup));
+    assert!(on_nas.roles.contains(&Role::Storage));
 
     // On the PC: the copy verified on the NAS, and it counts.
     let verified = strategy::verified(&pair.pc).unwrap();

@@ -2,8 +2,9 @@
 //! file, with matching flags. A flag wins over the file, the file over
 //! the defaults; `--print-config` says where each value came from; a bad
 //! setup is refused with a clear message; the first run creates the vault
-//! under the library root; a support reaches the volume list with its
-//! role, its terms recorded.
+//! under the library root; a storage folder reaches the volume list as a
+//! storage place, its terms recorded; an old `[[supports]]` entry loads
+//! as a storage folder.
 
 mod common;
 
@@ -14,8 +15,8 @@ use std::sync::Arc;
 use common::disk;
 
 use helios_node::node_config::{
-    ENV_CONFIG, ENV_LIBRARY_ROOT, Flags, Folder, NodeConfig, Origin, RootState, Support,
-    SupportRole, seed_supports,
+    ENV_CONFIG, ENV_LIBRARY_ROOT, Flags, Folder, NodeConfig, Origin, RootState, seed_supports,
+    support_flag,
 };
 use helios_storage::{Role, SupportClass, Volume, registry};
 use helios_vault::Vault;
@@ -100,9 +101,9 @@ path = "map"
 every = "30m"
 workers = 2
 
-[[supports]]
+[[folders]]
 path = "backup"
-role = "archive"
+storage = true
 quota = "2TB"
 class = "protected"
 
@@ -134,7 +135,7 @@ class = "protected"
     );
     assert!(!stdout.contains(text(&in_file)), "{stdout}");
     // The file wins over the defaults; its relative paths are its folder's.
-    assert_eq!(line(&stdout, "folders"), "folders = 1  (file)");
+    assert_eq!(line(&stdout, "folders"), "folders = 2  (file)");
     assert!(
         stdout.contains(&format!("  {} import=in-place", map.display())),
         "{stdout}"
@@ -156,15 +157,16 @@ class = "protected"
         )
     );
     assert!(!stdout.contains("deprecated"), "{stdout}");
-    // The supports, the settings table and `--set`, each with its origin.
-    assert_eq!(line(&stdout, "supports"), "supports = 1  (file)");
+    // The storage folder, the settings table and `--set`, each with its
+    // origin.
     assert!(
         stdout.contains(&format!(
-            "  {} role=archive quota=2000000000000 class=protected",
+            "  {} import=in-place storage class=protected quota=2000000000000",
             backup.display()
         )),
         "{stdout}"
     );
+    assert!(!stdout.contains("role"), "{stdout}");
     assert!(stdout.contains("settings  (file)"), "{stdout}");
     assert!(stdout.contains("system.scheduler.workers"), "{stdout}");
     assert!(
@@ -172,20 +174,20 @@ class = "protected"
         "{stdout}"
     );
 
-    // A support flag replaces the file's list.
+    // A folder flag replaces the file's list.
     let out = node(&[
         "--config",
         text(&config),
-        "--support",
-        &format!("{},role=backup,preferred", in_file.display()),
+        "--folder",
+        &format!("{},storage,preferred", backup.display()),
         "--print-config",
     ]);
     let stdout = String::from_utf8_lossy(&out.stdout);
-    assert_eq!(line(&stdout, "supports"), "supports = 1  (flag)");
+    assert_eq!(line(&stdout, "folders"), "folders = 1  (flag)");
     assert!(
         stdout.contains(&format!(
-            "  {} role=backup class=normal preferred",
-            in_file.display()
+            "  {} import=in-place storage class=normal preferred",
+            backup.display()
         )),
         "{stdout}"
     );
@@ -237,9 +239,22 @@ fn a_bad_setup_is_refused_with_a_clear_message() {
         "[[supports]]\npath = \"root\"\nclass = \"solid\"\n",
         "unknown support class `solid`",
     );
+    // Storage terms belong to a storage folder.
     refused(
-        "[[supports]]\npath = \"root\"\nrole = \"scratch\"\n",
-        "unknown support role `scratch`",
+        "[[folders]]\npath = \"map\"\nclass = \"protected\"\n",
+        "add storage = true",
+    );
+    refused(
+        "[[folders]]\npath = \"map\"\nstorage = true\nimport = \"copy\"\n",
+        "a storage folder is imported in place",
+    );
+    // A storage folder keeps apart from the node's root.
+    refused(
+        &format!(
+            "library_root = \"{}\"\n[[folders]]\npath = \"map\"\nstorage = true\n",
+            map.join("lib").display()
+        ),
+        "overlaps the library_root",
     );
     refused(
         &format!("[[supports]]\npath = \"{}\"\n", plain.display()),
@@ -253,21 +268,29 @@ fn a_bad_setup_is_refused_with_a_clear_message() {
             "library_root = \"{}\"\n[[folders]]\npath = \"map\"\n",
             map.join("lib").display()
         ),
-        "a declared folder is read only",
+        "is read only",
     );
     refused(
         "map_dirs = [\"root\"]\n[[supports]]\npath = \"root\"\n",
-        "a declared folder is read only",
+        "is read only",
+    );
+    std::fs::create_dir_all(map.join("in")).unwrap();
+    refused(
+        &format!(
+            "[[folders]]\npath = \"map\"\n[[folders]]\npath = \"{}\"\nstorage = true\n",
+            map.join("in").display()
+        ),
+        "is read only",
     );
     // A flag is checked the same way.
-    let out = node(&["--support", "/x,quota=2XB", "--print-config"]);
+    let out = node(&["--folder", "/x,storage,quota=2XB", "--print-config"]);
     assert_eq!(out.status.code(), Some(2));
     assert!(String::from_utf8_lossy(&out.stderr).contains("bad quota `2XB`"));
     let _ = root;
 }
 
 /// The first run makes the library root and the vault under it, seeds
-/// the support with its role and terms, and keeps the auto-import folder
+/// an old `[[supports]]` entry as a storage place with its terms, and keeps the auto-import folder
 /// among the saved sources.
 #[cfg(unix)]
 #[test]
@@ -340,7 +363,7 @@ preferred = true
         .iter()
         .find(|v| v.last_seen.as_ref().and_then(|s| s.mount.as_deref()) == Some(backup.as_path()))
         .unwrap_or_else(|| panic!("no volume for the support in {known:?}"));
-    assert_eq!(seeded.roles, [Role::Backup].into());
+    assert_eq!(seeded.roles, [Role::Storage].into());
     let terms = seeded.support.as_ref().unwrap();
     assert_eq!(terms.quota, Some(500_000_000_000));
     assert_eq!(terms.class, SupportClass::Protected);
@@ -349,6 +372,12 @@ preferred = true
     // itself, not kept among the saved sources.
     assert!(
         stderr.contains("auto_import_dirs is deprecated"),
+        "{stderr}"
+    );
+    // An old `[[supports]]` entry loads as a storage folder, its role
+    // dropped with a note.
+    assert!(
+        stderr.contains("[[supports]] is deprecated") && stderr.contains("its role ignored"),
         "{stderr}"
     );
     assert!(
@@ -458,12 +487,13 @@ fn the_old_folder_keys_are_declared_folders_with_a_note() {
     );
 }
 
-/// A support reaches the volume list with its role: a detected volume
-/// mounted at its path takes it, another path is added as a folder of the
-/// volume holding it, on that volume's drive; both seeded in the vault
-/// once, the vault the reference after.
+/// A storage folder reaches the volume list as a storage place: a
+/// detected volume mounted at its path becomes one, another path is added
+/// as a folder of the volume holding it, on that volume's drive; both
+/// seeded in the vault once, the vault the reference after. A `--support`
+/// from before is a storage folder too, its role ignored.
 #[test]
-fn a_support_reaches_the_volume_list_with_its_role() {
+fn a_storage_folder_reaches_the_volume_list_as_a_storage_place() {
     let p = Place::new("volumes");
     let usb = p.0.join("usb");
     let mut nas = disk("uuid:nas", &p.0.join("nas"), &[]);
@@ -471,27 +501,33 @@ fn a_support_reaches_the_volume_list_with_its_role() {
     let detected: Vec<Volume> = vec![disk("uuid:usb", &usb, &[]), nas];
     let folder = p.dir("nas/helios");
     let flags = Flags {
+        folders: vec![
+            Folder::parse_flag(&format!("{},storage,class=unsafe", usb.display())).unwrap(),
+        ],
         supports: vec![
-            Support::parse_flag(&format!("{},role=archive,class=unsafe", usb.display())).unwrap(),
-            Support::parse_flag(&format!("{},quota=2TB,class=protected", folder.display()))
-                .unwrap(),
+            support_flag(&format!(
+                "{},role=archive,quota=2TB,class=protected",
+                folder.display()
+            ))
+            .unwrap()
+            .0,
         ],
         ..Flags::default()
     };
     let setup = NodeConfig::resolve(&flags).unwrap();
     setup.validate().unwrap();
-    assert_eq!(setup.supports.value[1].role, SupportRole::Backup);
+    assert_eq!(setup.storage_folders().count(), 2);
     let volumes = setup.volumes(Arc::new(detected));
     let all = volumes.volumes();
     assert_eq!(all.len(), 3, "{all:?}");
     let usb_volume = all.iter().find(|v| v.id.as_str() == "uuid:usb").unwrap();
-    assert_eq!(usb_volume.roles, [Role::Archive].into());
+    assert_eq!(usb_volume.roles, [Role::Storage].into());
     let added = all
         .iter()
         .find(|v| v.mount.as_deref() == Some(folder.as_path()))
         .unwrap();
     assert_eq!(added.id.as_str(), "folder:uuid:nas:helios");
-    assert_eq!(added.roles, [Role::Backup].into());
+    assert_eq!(added.roles, [Role::Storage].into());
     assert_eq!(added.drive.as_deref(), Some("md0"));
     assert_eq!(
         added.support.as_ref().unwrap().class,
@@ -503,7 +539,7 @@ fn a_support_reaches_the_volume_list_with_its_role() {
     );
 
     let vault = Vault::new(SqliteStore::open(&p.0.join("vault.db")).unwrap());
-    seed_supports(&vault, &*volumes, &setup.supports.value, 10).unwrap();
+    seed_supports(&vault, &*volumes, &setup.folders.value, 10).unwrap();
     let merged = registry::merged(&vault, &volumes.volumes()).unwrap();
     let roles = |id: &str| {
         merged
@@ -511,10 +547,10 @@ fn a_support_reaches_the_volume_list_with_its_role() {
             .find(|v| v.id.as_str() == id)
             .map(|v| (v.roles.clone(), v.online()))
     };
-    assert_eq!(roles("uuid:usb"), Some(([Role::Archive].into(), true)));
+    assert_eq!(roles("uuid:usb"), Some(([Role::Storage].into(), true)));
     assert_eq!(
         roles("folder:uuid:nas:helios"),
-        Some(([Role::Backup].into(), true))
+        Some(([Role::Storage].into(), true))
     );
 
     // Seeded once: what the user set since (the Storage page) stays.
@@ -523,13 +559,20 @@ fn a_support_reaches_the_volume_list_with_its_role() {
         .find(|v| v.id.as_str() == "uuid:usb")
         .unwrap()
         .clone();
-    edited.roles = [Role::Backup].into();
+    edited.roles = [Role::Library].into();
     registry::save(&vault, &edited).unwrap();
-    seed_supports(&vault, &*volumes, &setup.supports.value, 20).unwrap();
+    seed_supports(&vault, &*volumes, &setup.folders.value, 20).unwrap();
     let again = registry::known(&vault).unwrap();
     let usb_again = again.iter().find(|v| v.id.as_str() == "uuid:usb").unwrap();
-    assert_eq!(usb_again.roles, [Role::Backup].into());
-    // Helios never writes under a mapped folder.
+    assert_eq!(usb_again.roles, [Role::Library].into());
+    // Helios never writes under a read-only folder; a storage folder it
+    // may write.
+    let stored = NodeConfig::resolve(&Flags {
+        folders: vec![Folder::storage(p.dir("store"), SupportClass::Normal)],
+        ..Flags::default()
+    })
+    .unwrap();
+    assert!(stored.may_write(&p.0.join("store/2024/a.jpg")));
     let mapped = NodeConfig::resolve(&Flags {
         folders: vec![Folder::in_place(p.dir("photos"))],
         ..Flags::default()

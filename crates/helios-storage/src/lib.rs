@@ -21,8 +21,8 @@
 //!   own ([`scan::Scanner`]).
 //! - [`exclude`] is the image map's blacklist: the places never recorded,
 //!   by default per OS and by the user's `system.map.exclude`.
-//! - [`strategy`] keeps the library's backup strategy, counts each photo's
-//!   verified backup copies and says where Helios may write them.
+//! - [`strategy`] keeps the library's strategy, counts each photo's
+//!   verified copies and says where Helios may write them.
 
 pub mod detect;
 pub mod exclude;
@@ -80,27 +80,28 @@ impl VolumeKind {
 }
 
 /// What the user keeps on a volume (section 2.4). Helios writes only to
-/// volumes with a library, archive, backup or scratch role, never to an
-/// ingest one.
+/// volumes with a library, storage or scratch role, never to an ingest
+/// one.
+///
+/// Every copy of a photo has the same weight: there is no backup or
+/// archive role. A storage volume is one Helios may write copies to, as
+/// it may a node's storage folder; its terms ([`SupportTerms`]) say its
+/// class and quota. A vault kept before (roles `backup` or `archive`)
+/// reads them as `storage`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Role {
     Library,
-    Archive,
-    Backup,
+    /// Helios may write copies there.
+    #[serde(alias = "backup", alias = "archive")]
+    Storage,
     Ingest,
     Scratch,
 }
 
 impl Role {
     /// Every role, in the order the Storage page shows them.
-    pub const ALL: [Role; 5] = [
-        Role::Library,
-        Role::Archive,
-        Role::Backup,
-        Role::Ingest,
-        Role::Scratch,
-    ];
+    pub const ALL: [Role; 4] = [Role::Library, Role::Storage, Role::Ingest, Role::Scratch];
 }
 
 /// When and on which node a volume was last seen, and where it was
@@ -158,15 +159,16 @@ pub struct Volume {
     /// against deletion, corruption or theft.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub raid: bool,
-    /// What the user set on it as a backup support (a headless node's
-    /// config seeds it, `docs/design/network-backup.md`, section 2): its
-    /// quota, class and preference, which placement reads
+    /// What the user set on it as a storage place (a headless node's
+    /// config seeds it from a storage folder,
+    /// `docs/design/network-backup.md`, section 2): its quota, class and
+    /// preference, which placement reads
     /// (`helios_library::backup::plan`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub support: Option<SupportTerms>,
 }
 
-/// A support's terms: how much of it Helios may fill, how safe it is,
+/// A storage place's terms: how much of it Helios may fill, how safe it is,
 /// and whether it is preferred among supports of equal class.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SupportTerms {
@@ -241,6 +243,11 @@ impl Volume {
     /// Whether it is online (mounted here, now).
     pub fn online(&self) -> bool {
         self.mount.is_some()
+    }
+
+    /// A storage place: Helios may write copies there.
+    pub fn is_storage(&self) -> bool {
+        self.roles.contains(&Role::Storage)
     }
 
     /// A card or a camera: removable and holding `DCIM`.

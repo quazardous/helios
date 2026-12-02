@@ -130,7 +130,7 @@ impl Nas {
             capacity: Some(1 << 40),
             free: Some(1 << 30),
             mount: Some(mount),
-            roles: [Role::Backup].into_iter().collect(),
+            roles: [Role::Storage].into_iter().collect(),
             ..detect::weak(SUPPORT, None)
         };
         helios_storage::registry::remember(&vault, &disk, 1).unwrap();

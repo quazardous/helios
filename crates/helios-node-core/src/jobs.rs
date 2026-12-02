@@ -194,7 +194,7 @@ where
             .ok_or("no backup strategy set: choose one on the Storage page")?;
         let volumes = helios_storage::registry::merged(&self.vault, &self.volumes.volumes())?;
         if strategy::destinations_online(&s, &volumes).is_empty() {
-            return Err("no backup disk of the strategy is plugged in".into());
+            return Err("no storage place of the strategy is plugged in".into());
         }
         if !self.start(Trigger::ByHand, None) {
             return Err("Helios is quitting: no backup starts now".into());

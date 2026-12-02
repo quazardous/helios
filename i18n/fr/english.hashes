@@ -504,9 +504,8 @@ gui-backup-wizard-about c46c8208be55538e
 gui-backup-wizard-copies d025c772114de074
 gui-backup-wizard-copies-about 0ce7501fd33ee615
 gui-backup-wizard-destination 193b5f3e51f6ea15
-gui-backup-wizard-destination-archive 17a6843a5060dca5
-gui-backup-wizard-destination-backup 036ed9ccae325637
-gui-backup-wizard-destination-help d626c059dc42e605
+gui-backup-wizard-destination-help a655b358aaa46fc2
+gui-backup-wizard-destination-storage db5566cb93f46157
 gui-backup-wizard-finish c9d93230799d02ed
 gui-backup-wizard-off-site 2352f8fe695aa7a1
 gui-backup-wizard-off-site-help 5a65706ac140d275
@@ -2030,8 +2029,7 @@ gui-storage-backup-on-connect 92ef1f7b5efcc1d8
 gui-storage-backup-on-import 4f1098d1c2062d33
 gui-storage-card-safe 6b3636ba15586c6a
 gui-storage-card-waiting fb084f585ab57f49
-gui-storage-dest-archive 682c314264c76df2
-gui-storage-dest-backup a15f2913d776321c
+gui-storage-dest-storage db5566cb93f46157
 gui-storage-forget-hint b48856a4bf3d07a8
 gui-storage-free acb9b4a088648dc0
 gui-storage-intro 962af15992d7d261
@@ -2053,11 +2051,10 @@ gui-storage-offline 01064de9e41d67ce
 gui-storage-online d54a0513a5d18e08
 gui-storage-raid b08386dda4d7bc49
 gui-storage-raid-note 1d9dc7a9cc9d3d8c
-gui-storage-role-archive 9f528c28f65b2e25
-gui-storage-role-backup 20d776af0fba6d57
 gui-storage-role-ingest 98af8095eb4120dd
 gui-storage-role-library 6d7e88ea6aaf5346
 gui-storage-role-scratch 15a0679c4a4c55c5
+gui-storage-role-storage afe5a5223bb567fc
 gui-storage-strategy-none 4863336455443275
 gui-storage-summary ed59fe2c05620589
 gui-studio-save-as 9d06e1c76e2fab7b

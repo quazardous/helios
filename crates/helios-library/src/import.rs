@@ -1021,13 +1021,38 @@ fn settle(part: &Path, dest: &Path) -> Result<bool, String> {
 /// Places the verified copy `part` of the image `id` in `dir` as
 /// `name.ext`, or `name-1.ext`... when the name is taken by another file.
 /// The path, and whether the copy took it (false when a file there
-/// already holds the image: the part is then removed).
+/// already holds the image: `part` is then removed).
 pub fn place(
     part: &Path,
     dir: &Path,
     name: &str,
     ext: &str,
     id: &ImageId,
+) -> Result<(PathBuf, bool), String> {
+    place_as(part, dir, name, ext, id, |k| format!("-{k}"))
+}
+
+/// [`place`] for a copy into a storage place, as a file manager names
+/// copies: `name.ext`, else `name (2).ext`, `name (3).ext`... Never
+/// written over: a name holding other content is passed; a file there
+/// already holding the image (same hash) is the copy, `part` removed.
+pub fn place_numbered(
+    part: &Path,
+    dir: &Path,
+    name: &str,
+    ext: &str,
+    id: &ImageId,
+) -> Result<(PathBuf, bool), String> {
+    place_as(part, dir, name, ext, id, |k| format!(" ({})", k + 1))
+}
+
+fn place_as(
+    part: &Path,
+    dir: &Path,
+    name: &str,
+    ext: &str,
+    id: &ImageId,
+    suffix: impl Fn(u32) -> String,
 ) -> Result<(PathBuf, bool), String> {
     std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
     let dot = if ext.is_empty() { "" } else { "." };
@@ -1039,7 +1064,7 @@ pub fn place(
         let file = if k == 0 {
             format!("{name}{dot}{ext}")
         } else {
-            format!("{name}-{k}{dot}{ext}")
+            format!("{name}{}{dot}{ext}", suffix(k))
         };
         let dest = dir.join(file);
         if dest.exists() {

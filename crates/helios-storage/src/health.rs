@@ -104,12 +104,9 @@ impl FreeSpace {
 
 /// Whether Helios writes to a volume with these roles.
 fn writes_to(roles: &BTreeSet<Role>) -> bool {
-    roles.iter().any(|r| {
-        matches!(
-            r,
-            Role::Library | Role::Archive | Role::Backup | Role::Scratch
-        )
-    })
+    roles
+        .iter()
+        .any(|r| matches!(r, Role::Library | Role::Storage | Role::Scratch))
 }
 
 impl Owned for FreeSpace {
@@ -235,7 +232,7 @@ mod tests {
         let ctx = Disks {
             volumes: vec![
                 volume("home", "/home", &[], 10 * GB, 1000 * GB),
-                volume("backup", "/mnt/b", &[Role::Backup], 2 * GB, 1000 * GB),
+                volume("backup", "/mnt/b", &[Role::Storage], 2 * GB, 1000 * GB),
                 volume("card", "/media/c", &[Role::Ingest], 0, 64 * GB),
                 volume("other", "/mnt/o", &[], 0, 64 * GB),
             ],

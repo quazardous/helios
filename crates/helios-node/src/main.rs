@@ -102,7 +102,7 @@ use helios_inspect::control::ControlRequest;
 use helios_inspect::rpc::Service;
 use helios_inspect::{Inspector, Listen, new_token, serve_inspector, write_token};
 use helios_node::ExportDesc;
-use helios_node::node_config::{Flags as NodeFlags, Folder, ListenAt, NodeConfig, Support};
+use helios_node::node_config::{Flags as NodeFlags, Folder, ListenAt, NodeConfig};
 use helios_node::vault_node::{Options as VaultNodeOptions, VaultNode};
 use helios_node::workflow::extract::ImageSource;
 use helios_node::workflow::extract_runner::ExtractRunner;
@@ -2016,7 +2016,14 @@ fn parse_args() -> Result<Args, String> {
                 flags.folders.push(folder);
             }
             "--busy-flag" => flags.busy_flag = Some(PathBuf::from(value()?)),
-            "--support" => flags.supports.push(Support::parse_flag(&value()?)?),
+            // Deprecated: a storage folder, its role ignored.
+            "--support" => {
+                let (folder, note) = helios_node::node_config::support_flag(&value()?)?;
+                if !flags.deprecated.contains(&note) {
+                    flags.deprecated.push(note);
+                }
+                flags.supports.push(folder);
+            }
             "--print-config" => print_config = true,
             "--scan-every" => flags.scan_every = Some(value()?),
             "--scan-watch" => flags.scan_watch = Some(value()?),
@@ -2130,17 +2137,17 @@ fn setup(args: &mut Args) -> Result<bool, String> {
     Ok(false)
 }
 
-/// What the config gives the vault before its node starts: the supports
-/// seeded in the registry, the library folder (the library root, when
+/// What the config gives the vault before its node starts: the storage
+/// folders seeded in the registry, the library folder (the library root, when
 /// none is set yet).
 fn seed_vault(node: &NodeConfig, vault: &Vault, volumes: &dyn helios_storage::Volumes) {
     let now = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |d| d.as_secs());
     if let Err(e) =
-        helios_node::node_config::seed_supports(vault, volumes, &node.supports.value, now)
+        helios_node::node_config::seed_supports(vault, volumes, &node.folders.value, now)
     {
-        eprintln!("helios-node: supports: {e}");
+        eprintln!("helios-node: storage folders: {e}");
     }
     if let Some(root) = &node.library_root.value {
         match vault.library_folder() {
@@ -2494,7 +2501,7 @@ fn main() -> ExitCode {
         Err(e) => {
             eprintln!(
                 "helios-node: {e}
-usage: helios-node [--config FILE] [--print-config] [--graph FILE] [--listen PATH|unix://PATH|tcp://127.0.0.1:PORT|tls://HOST:PORT]... [--socket PATH] [--library-root DIR] [--folder DIR]... [--scan-every 6h|off] [--scan-watch on|off] [--map-dir DIR]... [--auto-import-dir DIR]... [--busy-flag FILE] [--support PATH,role=backup,quota=2TB,class=protected,preferred]... [--global FILE] [--project DIR] [--user FILE] [--vault FILE] [--runs-vault FILE] [--set KEY=VALUE]... [--control PATH] [--batch-control PATH] [--token-file FILE] [--idle-exit SECONDS]
+usage: helios-node [--config FILE] [--print-config] [--graph FILE] [--listen PATH|unix://PATH|tcp://127.0.0.1:PORT|tls://HOST:PORT]... [--socket PATH] [--library-root DIR] [--folder DIR[,storage,class=protected,quota=2TB]]... [--scan-every 6h|off] [--scan-watch on|off] [--map-dir DIR]... [--auto-import-dir DIR]... [--busy-flag FILE] [--global FILE] [--project DIR] [--user FILE] [--vault FILE] [--runs-vault FILE] [--set KEY=VALUE]... [--control PATH] [--batch-control PATH] [--token-file FILE] [--idle-exit SECONDS]
        helios-node status --busy [--config FILE | --listen PATH | --library-root DIR]
 environment: HELIOS_LIBRARY_ROOT (after --library-root), HELIOS_NODE_CONFIG (when no --config)"
             );
@@ -2803,7 +2810,7 @@ fn serve(args: &Args, stopper: &Stopper) -> ExitCode {
     // backups, the health check.
     let held = vault.zip(args.vault.as_ref()).map(|(vault, file)| {
         let mut options = VaultNodeOptions::system(hooks.clone());
-        // The config's supports, over the machine's volumes.
+        // The config's storage folders, over the machine's volumes.
         if let Some(setup) = &args.node {
             options.volumes = setup.volumes(options.volumes);
         }
@@ -3149,8 +3156,17 @@ fn serve(args: &Args, stopper: &Stopper) -> ExitCode {
         helios_node::objects::service(
             importer.vault().clone(),
             helios_node::objects::Options {
-                volumes: helios_storage::system(),
-                map_dirs: Vec::new(),
+                // The storage folders are places a put may land in; the
+                // read-only declared folders never.
+                volumes: args
+                    .node
+                    .as_ref()
+                    .map_or_else(helios_storage::system, |setup| {
+                        setup.volumes(helios_storage::system())
+                    }),
+                map_dirs: args.node.as_ref().map_or_else(Vec::new, |setup| {
+                    setup.read_only_folders().map(Path::to_path_buf).collect()
+                }),
                 catalogue_kept: node
                     .snapshots
                     .as_ref()
