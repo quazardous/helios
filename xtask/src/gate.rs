@@ -52,7 +52,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode};
 
 use crate::manifest::{self, Manifest};
-use crate::train::{Fate, Mode, RedRun, Rig, Round};
+use crate::train::{Baseline, Fate, Mode, RedRun, Rig, Round};
 
 pub const USAGE: &str = "gate <PR> | gate <PR> <PR>… | gate --train <PR>,<PR>… [--reruns N]  (one pull request: merge it into next on a temporary branch, run its manifest on the box, fast-forward next when green; several: a merge train, the union of their manifests in one run, bisected on red, each green part merged as soon as proven; see train.rs)";
 
@@ -1042,7 +1042,11 @@ fn execute(
             let (who, why) = culprits(r, &text);
             let _ = writeln!(report, "    red points at {}: {why}", list(&who));
             red.extend(who);
-            red_runs.push(RedRun { job: line, why });
+            red_runs.push(RedRun {
+                job: line,
+                request: request_of(&r.args),
+                why,
+            });
         }
     }
 
@@ -1075,6 +1079,7 @@ fn execute(
     if desktop.is_none() {
         red_runs.push(RedRun {
             job: "the desktop build (build-gui)".into(),
+            request: vec!["build-gui".into()],
             why: "it failed: every pull request of the round is a suspect".into(),
         });
     }
@@ -1158,6 +1163,7 @@ fn gate(root: &Path, numbers: &[u64]) -> Result<String, String> {
         if own_benchfile {
             let _ = forget_benchfile(root, &temp);
         }
+        crate::remote::drop_branch_target(root, &temp);
     };
     let red = ex.red;
     let desktop = ex.desktop;
@@ -1206,6 +1212,132 @@ fn gate(root: &Path, numbers: &[u64]) -> Result<String, String> {
         );
     }
     Ok(report)
+}
+
+/// The parameters that only say where or as what a run goes, not what it
+/// tests: left out when runs of one job are compared.
+const RUN_ONLY: [&str; 4] = ["branch", "ext_job_id", "benchfile", "priority"];
+
+/// A run's job and what it tests, from its `bench-remote` arguments: the
+/// job, then its parameters sorted, without [`RUN_ONLY`] ones and flags.
+pub fn request_of(args: &[String]) -> Vec<String> {
+    let mut it = args.iter().filter(|a| !a.starts_with("--"));
+    let Some(job) = it.next() else {
+        return Vec::new();
+    };
+    let mut params: Vec<String> = it
+        .filter(|a| {
+            a.split_once('=')
+                .is_some_and(|(k, _)| !RUN_ONLY.contains(&k))
+        })
+        .cloned()
+        .collect();
+    params.sort();
+    let mut v = vec![job.clone()];
+    v.extend(params);
+    v
+}
+
+/// A line of the box's `list`: `<id>  <state>  job <name> k=v…  [notes]`;
+/// its id, state, branch and request (as [`request_of`] gives it).
+fn list_entry(line: &str) -> Option<(&str, &str, String, Vec<String>)> {
+    let (head, rest) = line.split_once("  job ")?;
+    let mut h = head.split_whitespace();
+    let id = h.next()?;
+    let state = head[id.len()..].trim();
+    let words: Vec<String> = rest
+        .split_whitespace()
+        .take_while(|w| !w.starts_with('['))
+        .map(str::to_string)
+        .collect();
+    let branch = words
+        .iter()
+        .find_map(|w| w.strip_prefix("branch="))
+        .unwrap_or("")
+        .to_string();
+    Some((id, state, branch, request_of(&words)))
+}
+
+/// `request` without its `filter=`: a run of the whole suite.
+fn unfiltered(request: &[String]) -> Vec<String> {
+    request
+        .iter()
+        .filter(|p| !p.starts_with("filter="))
+        .cloned()
+        .collect()
+}
+
+/// `next`'s own last result on the job `request`, at `next_head`:
+/// - a failure recorded on this machine (`failures`, the
+///   `bench-remote` history) of that job whose log checked Helios out at
+///   `next_head`: red on next's current head;
+/// - else the newest finished run of that job with `branch=next` in the
+///   box's `list`: its exit says; a green run of the whole suite (no
+///   `filter=`) also proves a filtered one green;
+/// - else unknown.
+pub fn baseline_from(
+    list: &str,
+    failures: &[serde_json::Value],
+    request: &[String],
+    next_head: &str,
+) -> Baseline {
+    let Some(job) = request.first() else {
+        return Baseline::Unknown("no job".into());
+    };
+    let short = &next_head[..next_head.len().min(12)];
+    if short.len() == 12 {
+        let at = format!(" at {short}");
+        for f in failures.iter().rev() {
+            if f["job"].as_str() != Some(job.as_str()) {
+                continue;
+            }
+            let mut args = vec![job.clone()];
+            if let Some(params) = f["params"].as_object() {
+                args.extend(
+                    params
+                        .iter()
+                        .map(|(k, v)| format!("{k}={}", v.as_str().unwrap_or(""))),
+                );
+            }
+            let on_head = f["errors"].as_array().is_some_and(|e| {
+                e.iter().filter_map(|l| l.as_str()).any(|l| {
+                    l.starts_with("bench: checkout helios:") && l.trim_end().ends_with(&at)
+                })
+            });
+            if on_head && request_of(&args) == request {
+                return Baseline::Red(format!(
+                    "box job {} on next {}",
+                    f["id"].as_str().unwrap_or("?"),
+                    &short[..8]
+                ));
+            }
+        }
+    }
+    let whole = unfiltered(request);
+    for line in list.lines() {
+        let Some((id, state, branch, req)) = list_entry(line) else {
+            continue;
+        };
+        if branch != "next" || !state.starts_with("exit ") {
+            continue;
+        }
+        let green = state.split_whitespace().nth(1) == Some("0");
+        if req == request {
+            let at = format!("box job {id} on next");
+            return if green {
+                Baseline::Green(at)
+            } else {
+                Baseline::Red(at)
+            };
+        }
+        if green && req == whole && req.len() < request.len() {
+            return Baseline::Green(format!("box job {id}, the whole suite, on next"));
+        }
+    }
+    Baseline::Unknown(format!(
+        "no run of {} on next in the box's list nor in this machine's failures",
+        request.join(" ")
+    ))
 }
 
 /// Renames a round's runs `<label>-<n>` on the box, so the rounds of one
@@ -1296,6 +1428,28 @@ impl Rig for BoxRig<'_> {
         }
     }
 
+    fn baseline(&mut self, run: &RedRun) -> Baseline {
+        let work = &self.prep.work;
+        let head = git(work, &["fetch", "-q", "origin", "next"])
+            .and_then(|_| git(work, &["rev-parse", "FETCH_HEAD"]));
+        let head = match head {
+            Ok(h) => h,
+            Err(e) => return Baseline::Unknown(format!("next's head unknown: {e}")),
+        };
+        let list = crate::remote::Bench::configure(self.root)
+            .ok()
+            .and_then(|b| b.ssh(30, &["list"]).output().ok())
+            .filter(|o| o.status.success())
+            .map(|o| String::from_utf8_lossy(&o.stdout).to_string())
+            .unwrap_or_default();
+        baseline_from(
+            &list,
+            &crate::remote::read_failures(),
+            &run.request,
+            head.trim(),
+        )
+    }
+
     fn clean(&mut self) {
         if !self.pushed {
             return;
@@ -1304,13 +1458,13 @@ impl Rig for BoxRig<'_> {
         if self.own_benchfile {
             let _ = forget_benchfile(self.root, &self.temp);
         }
-        if let Ok(bench) = crate::remote::Bench::configure(self.root) {
-            let _ = bench
-                .ssh(30, &["storage", "rm", &format!("target/{}", self.temp)])
-                .stdout(std::process::Stdio::null())
-                .status();
-        }
+        crate::remote::drop_branch_target(self.root, &self.temp);
     }
+}
+
+/// A train's branch: `gate/train-<stamp>`.
+fn train_branch(stamp: &str) -> String {
+    format!("gate/train-{stamp}")
 }
 
 /// Runs a merge train (`train.rs`) from the checkout `root`.
@@ -1320,7 +1474,7 @@ fn train(root: &Path, numbers: &[u64], reruns: u32) -> Result<String, String> {
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |d| d.as_secs())
         .to_string();
-    let temp = format!("gate/train-{stamp}");
+    let temp = train_branch(&stamp);
     let take: Vec<u64> = numbers
         .iter()
         .filter(|n| prep.plan.take.contains(n))
@@ -1678,6 +1832,71 @@ mod tests {
     fn a_batch_is_tested_on_a_branch_named_after_its_pull_requests() {
         assert_eq!(temp_branch(&[187, 189]), "gate/187-189");
         assert_eq!(build_ext_job_id("gate/187-189"), "gate-build-187-189");
+    }
+
+    #[test]
+    fn next_baseline_reads_the_failures_then_the_box_list() {
+        let head = "1234567890abcdef1234";
+        let req = request_of(&[
+            "test-crate".into(),
+            "test=it".into(),
+            "crate=helios-gui".into(),
+            "filter=a+b".into(),
+            "branch=gate/train-9".into(),
+            "ext_job_id=gate-train-9-r1-1".into(),
+        ]);
+        assert_eq!(
+            req,
+            ["test-crate", "crate=helios-gui", "filter=a+b", "test=it"]
+        );
+        // a recorded failure of that job, checked out at next's head
+        let failure = serde_json::json!({
+            "id": "20261202-1",
+            "job": "test-crate",
+            "params": {"crate": "helios-gui", "test": "it", "filter": "a+b", "branch": "gate/7"},
+            "errors": ["bench: checkout helios: gate/7 at 1234567890ab", "FAIL [1s] t::x"],
+        });
+        assert_eq!(
+            baseline_from("", std::slice::from_ref(&failure), &req, head),
+            Baseline::Red("box job 20261202-1 on next 12345678".into())
+        );
+        // the same failure on another commit says nothing of next
+        assert!(matches!(
+            baseline_from("", &[failure], &req, "ffff567890abcdef"),
+            Baseline::Unknown(_)
+        ));
+        // the box's list: a run on next, exact or of the whole suite
+        let list = "20261202-3  exit 101   job test-crate crate=helios-gui test=it filter=a+b branch=next  [2 error line(s)]\n";
+        assert!(matches!(
+            baseline_from(list, &[], &req, head),
+            Baseline::Red(w) if w == "box job 20261202-3 on next"
+        ));
+        let list = "20261202-4  exit 0     job test-crate crate=helios-gui test=it branch=next\n20261202-5  queued     job test-crate crate=helios-gui test=it filter=a+b branch=next\n";
+        assert!(matches!(
+            baseline_from(list, &[], &req, head),
+            Baseline::Green(w) if w.contains("20261202-4")
+        ));
+        // a red whole suite does not make a filtered run red on next
+        let list = "20261202-6  exit 101   job test-crate crate=helios-gui test=it branch=next\n";
+        assert!(matches!(
+            baseline_from(list, &[], &req, head),
+            Baseline::Unknown(_)
+        ));
+    }
+
+    #[test]
+    fn a_gate_branch_box_target_is_named_as_the_box_names_it() {
+        // the box turns each `/` of the branch into `_`: `storage rm
+        // target/gate/train-123` removed nothing and left 15 GB behind
+        let train = train_branch("123");
+        assert_eq!(
+            crate::remote::storage_key("target", &train),
+            "target/gate_train-123"
+        );
+        assert_eq!(
+            crate::remote::storage_key("target", &temp_branch(&[1, 4])),
+            "target/gate_1-4"
+        );
     }
 
     #[test]

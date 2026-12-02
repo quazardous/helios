@@ -211,6 +211,69 @@ pub fn guard_problems(manifest: &Manifest, diff: &str) -> Vec<String> {
         .collect()
 }
 
+/// The longest `about` the box takes for a job: one line of at most 120
+/// characters (the box's `docs benchfile`). Over it, the box refuses the
+/// whole Benchfile, but only when one is uploaded: a gate or a train whose
+/// tested Benchfile differs from main's.
+pub const ABOUT_MAX: usize = 120;
+
+/// What the box would refuse in `benchfile` at upload, checked here so a
+/// pull request learns it before a gate: each `[jobs.*]` needs an `about`
+/// on one line of at most [`ABOUT_MAX`] characters.
+pub fn benchfile_problems(benchfile: &str) -> Vec<String> {
+    let mut problems = Vec::new();
+    let mut job: Option<(&str, bool)> = None;
+    let close = |job: Option<(&str, bool)>, problems: &mut Vec<String>| {
+        if let Some((name, false)) = job {
+            problems.push(format!(
+                "tools/bench/Benchfile: [jobs.{name}] has no `about`: the box refuses the Benchfile"
+            ));
+        }
+    };
+    for line in benchfile.lines() {
+        let t = line.trim();
+        if t.starts_with('[') && !t.starts_with("[[") && t.ends_with(']') {
+            close(job.take(), &mut problems);
+            job = t
+                .strip_prefix("[jobs.")
+                .and_then(|n| n.strip_suffix(']'))
+                .filter(|n| !n.contains('.'))
+                .map(|n| (n, false));
+            continue;
+        }
+        let Some((name, seen)) = job.as_mut() else {
+            continue;
+        };
+        let Some(value) = t
+            .strip_prefix("about")
+            .map(str::trim_start)
+            .and_then(|r| r.strip_prefix('='))
+            .map(str::trim)
+        else {
+            continue;
+        };
+        *seen = true;
+        let Some(text) = Some(value)
+            .filter(|v| !v.starts_with("\"\"\"") && !v.starts_with("'''"))
+            .and_then(|v| v.strip_prefix('"'))
+            .and_then(|v| v.strip_suffix('"'))
+        else {
+            problems.push(format!(
+                "tools/bench/Benchfile: [jobs.{name}] about is not one quoted line: the box wants one line"
+            ));
+            continue;
+        };
+        let len = text.chars().count();
+        if len > ABOUT_MAX {
+            problems.push(format!(
+                "tools/bench/Benchfile: [jobs.{name}] about is {len} characters, over the box's {ABOUT_MAX}: the box refuses the Benchfile when a gate uploads it"
+            ));
+        }
+    }
+    close(job, &mut problems);
+    problems
+}
+
 pub fn run(root: &Path, args: &[&str]) -> Option<ExitCode> {
     let ["check", rest @ ..] = args else {
         return None;
@@ -244,6 +307,13 @@ pub fn run(root: &Path, args: &[&str]) -> Option<ExitCode> {
         },
     };
     let benchfile = std::fs::read_to_string(root.join("tools/bench/Benchfile")).unwrap_or_default();
+    let refused = benchfile_problems(&benchfile);
+    if !refused.is_empty() {
+        for p in refused {
+            eprintln!("{p}");
+        }
+        return Some(ExitCode::from(1));
+    }
     let manifest = match parse(&body, &benchfile) {
         Ok(m) => m,
         Err(problems) => {
@@ -283,6 +353,39 @@ mod tests {
     use super::*;
 
     const BF: &str = "[jobs.test-crate]\ncommand = \"\"\"cargo test -p ${crate} ${test:+--test $test} ${filter:-} ${branch}\"\"\"\n[jobs.i18n-extract]\ncommand = \"\"\"x\"\"\"\n[jobs.test-affected]\ncommand = \"\"\"y\"\"\"\n[jobs.test]\ncommand = \"\"\"z\"\"\"\n";
+
+    #[test]
+    fn a_job_about_over_120_characters_is_refused_with_its_job_and_length() {
+        let bf = |n: usize| {
+            format!(
+                "[jobs.long]\nabout = \"{}\"\ncommand = \"x\"\n",
+                "é".repeat(n)
+            )
+        };
+        assert_eq!(benchfile_problems(&bf(120)), Vec::<String>::new());
+        let problems = benchfile_problems(&bf(121));
+        assert_eq!(problems.len(), 1, "{problems:?}");
+        assert!(problems[0].contains("[jobs.long]"), "{}", problems[0]);
+        assert!(problems[0].contains("121 characters"), "{}", problems[0]);
+        // storage abouts are not jobs: the box does not limit them
+        let storage = format!("[storage]\nt = {{ about = \"{}\" }}\n", "x".repeat(300));
+        assert!(benchfile_problems(&storage).is_empty());
+    }
+
+    #[test]
+    fn a_job_without_about_or_with_a_multiline_about_is_refused() {
+        let problems =
+            benchfile_problems("[jobs.a]\ncommand = \"x\"\n[jobs.b]\nabout = \"\"\"\nx\n\"\"\"\n");
+        assert_eq!(problems.len(), 2, "{problems:?}");
+        assert!(problems[0].contains("[jobs.a] has no `about`"));
+        assert!(problems[1].contains("[jobs.b] about is not one quoted line"));
+    }
+
+    #[test]
+    fn the_benchfile_fits_the_box_limits() {
+        let bf = include_str!("../../tools/bench/Benchfile");
+        assert_eq!(benchfile_problems(bf), Vec::<String>::new());
+    }
 
     #[test]
     fn a_manifest_lists_its_jobs_and_what_they_prove() {

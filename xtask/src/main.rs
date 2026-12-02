@@ -10,7 +10,8 @@
 //!   (`gate --train N,M,K`, see `train.rs`).
 //! - `manifest check [FILE|-] [--base REF] [--head REF]`: the test manifest
 //!   of a pull request into `next`, and the registry guards its diff
-//!   against the base calls for (see `manifest.rs`, `guards.rs`).
+//!   against the base calls for (see `manifest.rs`, `guards.rs`), and the
+//!   Benchfile within the box's limits (`manifest::benchfile_problems`).
 //! - `promote <SHA> [--run full|select] [--remote NAME]`: what `promote.yml`
 //!   runs once CI passed on a commit of `next`: a full run only, the release
 //!   of its fragments committed on top of it, then `main` (and `next`)
@@ -22,7 +23,8 @@
 //!   version bump fails its own CI rather than `--locked` builds on `next`.
 //!   Only the vault driver and the node open the vault file or a raw SQLite
 //!   connection (see `vault_access.rs`). The UI crates hold the same
-//!   `clippy.toml` (see `raw_egui::UI_CLIPPY`).
+//!   `clippy.toml` (see `raw_egui::UI_CLIPPY`). Each Benchfile job has an
+//!   `about` the box takes (one line, at most 120 characters).
 //! - `i18n extract | check [--new-since REF] | stamp LOCALE [--all]`: the translation
 //!   catalogs of `i18n/` (see `i18n.rs`).
 //! - `lint [--fix] [--require-all] [--base REF]`: rustfmt, clippy,
@@ -861,9 +863,12 @@ fn main() -> ExitCode {
             problems.extend(vault_access::problems(&root));
             problems.extend(vault_access::gui_problems(&root));
             problems.extend(raw_egui::clippy_copy_problems(&root));
+            if let Ok(benchfile) = std::fs::read_to_string(root.join("tools/bench/Benchfile")) {
+                problems.extend(manifest::benchfile_problems(&benchfile));
+            }
             if problems.is_empty() {
                 println!(
-                    "Changelog fragments, plugin ranges, Cargo.lock, vault access and the UI crates' Clippy rule OK."
+                    "Changelog fragments, plugin ranges, Cargo.lock, vault access, the UI crates' Clippy rule and the Benchfile's box limits OK."
                 );
                 ExitCode::SUCCESS
             } else {

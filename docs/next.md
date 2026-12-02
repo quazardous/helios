@@ -211,7 +211,17 @@ is the single gate above, unchanged.
 4. **Green:** `next` fast-forwards to the tested commit, which holds one
    `Merge pull request #N` commit per pull request, in order. The box
    proved that combination, so nothing runs again.
-5. **Red: bisect.** The train splits in halves (the extra one left), and
+5. **Red: next first.** Before blaming anyone, the train asks what `next`
+   itself gave on each red job: a failure of that job recorded on this
+   machine (`bench-remote` keeps them) whose log checked out `next`'s
+   current head, else the newest finished run of that job with
+   `branch=next` in the box's `list` (a green run of the whole suite also
+   clears a filtered one). Red on `next` too: the train stops with "next
+   is red on <job>: fix next first", blames no pull request, lands
+   nothing more and cleans up; the remaining pull requests stay pending
+   for the next train once `next` is fixed. Green on `next`, or no result
+   of `next` to compare with (the report says so): it bisects.
+6. **Red: bisect.** The train splits in halves (the extra one left), and
    each half is gated in turn on `next`, recursively. A green half merges
    at once, so the next half is tested on top of it; when a red part's left
    half is green, its right half is known red and split without a run of
@@ -219,13 +229,15 @@ is the single gate above, unchanged.
    (`--reruns`, 1 by default, at most 3): green on a rerun is a flaky
    failure, noted and not blamed; red every time is the culprit. A red the
    halves never reproduce is noted as flaky too.
-6. **Report:** one line per pull request: merged (with `next`'s head),
+7. **Report:** one line per pull request: merged (with `next`'s head),
    dropped (with why), culprit (with its failing job and tests), or
    pending (the train stopped, for example because `next` moved under it),
    then each round with its verdict. It is the tester's handover as it
    stands. Every round uses the one train branch, so the box keeps one
    warm target; the branch, its Benchfile and its box storage are removed
-   at the end.
+   at the end (the box names a branch's storage with each `/` as `_`:
+   `storage rm target/gate_train-<stamp>`; a single gate removes its
+   `target/gate_<N>` the same way).
 
 A train of four with one bad pull request costs five rounds (the train,
 its green half, the bad one and its rerun, the last one) where gating
