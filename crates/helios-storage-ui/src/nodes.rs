@@ -35,6 +35,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use egui_pop::api::admin::model::{CellText, IconCell, Tone};
 use helios_core::Message;
+use helios_core::errors::Explained;
 use helios_shell::commands::CommandSpec;
 use serde_json::{Value, json};
 
@@ -392,8 +393,11 @@ pub fn node_rows(
 const ADDING_ROW: &str = "adding";
 
 /// The last add's outcome as one row (`/added`): `state` (`running`,
-/// `added`, `refused`), `text` and `tone`, and `left` (the enrolment
-/// file kept outside the temp folder, to offer deleting it).
+/// `added`, `refused`), `text` and `tone`, `subtitle` (what to do about
+/// a failure, or where the enrolment file was left), and `left` (the
+/// enrolment file kept outside the temp folder, to offer deleting it).
+/// A failure's reason is told in the user's words when the error
+/// vocabulary knows it ([`Explained`]), never as the system's English.
 fn added_rows(t: &dyn Fn(Message) -> String, added: Option<&Added>) -> Value {
     let Some(added) = added else {
         return json!([]);
@@ -417,7 +421,8 @@ fn added_rows(t: &dyn Fn(Message) -> String, added: Option<&Added>) -> Value {
             )
             .with("node", name.clone())
             .with("step", step_text(t, *step))
-            .with("reason", reason.clone())),
+            .with("reason", Explained::of_text(reason).reason)),
+            "subtitle": hint(t, reason),
             "tone": "warning",
             "left": Value::Null,
         }),
@@ -429,7 +434,7 @@ fn added_rows(t: &dyn Fn(Message) -> String, added: Option<&Added>) -> Value {
                 "text": t(Message::new("gui-nodes-added", "{ $node } added").with("node", name)),
                 "tone": "success",
                 "left": left,
-                "leftText": left.as_ref().map(|l| t(Message::new(
+                "subtitle": left.as_ref().map(|l| t(Message::new(
                     "gui-nodes-file-left",
                     "The enrolment file is still at { $path }: it is of no more use",
                 ).with("path", l.clone()))),
@@ -439,12 +444,22 @@ fn added_rows(t: &dyn Fn(Message) -> String, added: Option<&Added>) -> Value {
             "state": "refused",
             "text": t(Message::new("gui-nodes-add-refused", "{ $node } was not added: { $reason }")
                 .with("node", name.clone())
-                .with("reason", reason.clone())),
+                .with("reason", Explained::of_text(reason).reason)),
+            "subtitle": hint(t, reason),
             "tone": "danger",
             "left": Value::Null,
         }),
     };
     json!([row])
+}
+
+/// What to do about a failed add's `reason`, in the interface's language,
+/// when the error vocabulary knows its cause (its technical chain stays
+/// in the log and the add's job).
+fn hint(t: &dyn Fn(Message) -> String, reason: &str) -> Value {
+    Explained::of_text(reason)
+        .hint
+        .map_or(Value::Null, |h| json!(t(h)))
 }
 
 /// The enrolment file named in `args` (`enrol`).
@@ -678,6 +693,72 @@ mod tests {
         assert!(said(&other).contains("not an enrolment file"));
         assert!(said(&d.join("none.enrol")).contains("cannot be read"));
         let _ = std::fs::remove_dir_all(d);
+    }
+
+    /// The system's English an io failure is told in, by the error
+    /// vocabulary's causes: none may reach a French row.
+    const IO_ENGLISH: &[&str] = &[
+        "No route to host",
+        "Connection refused",
+        "timed out",
+        "Permission denied",
+        "No space left on device",
+        "Name or service not known",
+        "os error",
+    ];
+
+    #[test]
+    fn a_failed_add_is_told_in_french_without_the_systems_english() {
+        let i18n = helios_i18n::I18n::new("fr");
+        i18n.add_catalogues(helios_i18n::CATALOGUES).unwrap();
+        let fr = |m: Message| helios_i18n::message(&i18n, &m);
+        let reasons = [
+            "cannot enrol with cloudy: connect 192.168.1.12:7443: No route to host (os error 113)",
+            "nodes.add: Connection refused (os error 111)",
+            "nodes.add: timed out after 10 s",
+            "open /photos: Permission denied (os error 13)",
+            "write: No space left on device (os error 28)",
+            "failed to lookup address information: Name or service not known",
+        ];
+        for reason in reasons {
+            let refused = Added::Refused {
+                name: "cloudy".into(),
+                reason: reason.into(),
+            };
+            let unfinished = Added::Unfinished {
+                name: "cloudy".into(),
+                id: "node-1".into(),
+                step: AddStep::Linking,
+                reason: reason.into(),
+                answer: json!({}),
+            };
+            for added in [refused, unfinished] {
+                let row = &added_rows(&fr, Some(&added))[0];
+                let said = format!("{} {}", row["text"], row["subtitle"]);
+                assert!(said.contains("cloudy"), "{said}");
+                let hint = Explained::of_text(reason).hint.unwrap();
+                assert_eq!(row["subtitle"], fr(hint.clone()), "the French hint");
+                assert_ne!(row["subtitle"], hint.english.as_str(), "{said}");
+                for english in IO_ENGLISH {
+                    assert!(!said.contains(english), "{english} in {said}");
+                }
+            }
+        }
+        let row = &added_rows(
+            &english,
+            Some(&Added::Refused {
+                name: "cloudy".into(),
+                reason: "cannot enrol with cloudy: No route to host (os error 113)".into(),
+            }),
+        )[0];
+        assert_eq!(
+            row["text"],
+            "cloudy was not added: The network found no route to the other computer."
+        );
+        assert_eq!(
+            row["subtitle"],
+            "Check that the other computer is on and on the same network."
+        );
     }
 
     #[test]

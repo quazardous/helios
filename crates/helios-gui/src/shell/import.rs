@@ -828,12 +828,14 @@ impl Shell {
             if let Some(e) = edit["error"].as_str() {
                 log.push(
                     Level::Error,
-                    Message::new(
-                        "gui-import-darktable-failed",
-                        "{ $sidecar }: not kept: { $error }",
-                    )
-                    .with("sidecar", sidecar)
-                    .with("error", e),
+                    with_failure(
+                        Message::new(
+                            "gui-import-darktable-failed",
+                            "{ $sidecar }: not kept: { $error }",
+                        )
+                        .with("sidecar", sidecar),
+                        e,
+                    ),
                 );
             } else if edit["warning"].is_string() {
                 let report = serde_json::from_value::<Message>(edit["warning_message"].clone())
@@ -937,13 +939,27 @@ pub(crate) fn no_library() -> Message {
         "No library is open: start Helios with one (--vault FILE) to import photos",
     )
 }
+/// `message` with the failure `error` as its argument `error`: its cause
+/// in the user's words with what to do (the error vocabulary), never the
+/// system's English inside a translated sentence (an error the
+/// vocabulary does not know, as it is); its technical text kept as
+/// `details`, an argument the sentence does not show.
+fn with_failure(message: Message, error: &str) -> Message {
+    let explained = helios_core::errors::Explained::of_text(error);
+    message
+        .with("error", explained.sentence())
+        .with("details", explained.details)
+}
+
 /// What an import's end says (its end line): the Log panel's entries
 /// before its own, its own message with its level, and whether it
 /// takes the short success toast (else a notice of its level).
 fn import_end_said(line: &Value) -> (Vec<(Level, Message)>, Level, Message, bool) {
     if let Some(e) = line["failed"].as_str() {
-        let message =
-            Message::new("gui-import-failed", "The import failed: { $error }").with("error", e);
+        let message = with_failure(
+            Message::new("gui-import-failed", "The import failed: { $error }"),
+            e,
+        );
         return (Vec::new(), Level::Error, message, false);
     }
     let report = &line["ended"];
@@ -995,4 +1011,26 @@ fn import_end_said(line: &Value) -> (Vec<(Level, Message)>, Level, Message, bool
         Level::Info
     };
     (before, level, message, level == Level::Info)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_failed_import_is_told_in_french_without_the_systems_english() {
+        let fr = helios_i18n::I18n::new("fr");
+        fr.add_catalogues(helios_i18n::CATALOGUES).unwrap();
+        let line = json!({ "failed": "copy /media/card/DCIM/a.NEF: No space left on device (os error 28)" });
+        let (_, level, message, _) = import_end_said(&line);
+        assert!(matches!(level, Level::Error));
+        let said = helios_i18n::message(&fr, &message);
+        assert!(!said.contains("No space left"), "{said}");
+        assert!(!said.contains("os error"), "{said}");
+        assert!(said.contains("plein"), "the French reason: {said}");
+        assert!(
+            matches!(&message.args["details"], helios_core::Arg::Text(t) if t.contains("No space left")),
+            "{message:?}"
+        );
+    }
 }

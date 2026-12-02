@@ -129,6 +129,52 @@ engine-gpu-lost = The GPU ({ $gpu }) failed ({ $failure }: { $reason }) and coul
 
 engine-gpu-lost-recovered = The GPU ({ $gpu }) failed ({ $failure }: { $reason }); it was restarted and the render replayed.
 
+errors-already-exists = A file of the same name is already there.
+
+errors-already-exists-hint = Choose another name or folder.
+
+errors-auth = The access was refused: the sign-in is missing or expired.
+
+errors-auth-hint = Sign in again, or check the account's access.
+
+errors-connection-lost = The connection was cut.
+
+errors-connection-lost-hint = Try again; if it keeps happening, check the network.
+
+errors-disk-full = The disk is full.
+
+errors-disk-full-hint = Free some space on it, or choose another disk.
+
+errors-not-found = The file or folder is not there.
+
+errors-not-found-hint = Check that the disk holding it is plugged in, and that it was not moved or deleted.
+
+errors-permission-denied = The system does not allow Helios to read or write there.
+
+errors-permission-denied-hint = Check the folder's permissions, or choose a folder you own.
+
+errors-read-only = The disk is read-only.
+
+errors-read-only-hint = Choose another folder, or unlock the disk or card.
+
+errors-reason-hint = { $reason } { $hint }
+
+errors-refused = The other computer refused the connection.
+
+errors-refused-hint = Check that Helios runs on the other computer, then try again.
+
+errors-timed-out = The other computer did not answer in time.
+
+errors-timed-out-hint = Check that the other computer is on and the network works, then try again.
+
+errors-unknown-host = The network does not know the other computer's name.
+
+errors-unknown-host-hint = Check the computer's name or address, and the network.
+
+errors-unreachable = The network found no route to the other computer.
+
+errors-unreachable-hint = Check that the other computer is on and on the same network.
+
 export-cancelled = cancelled
 
 export-channels = cannot export an image of { $channels } channels

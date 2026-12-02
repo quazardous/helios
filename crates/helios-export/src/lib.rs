@@ -253,9 +253,14 @@ pub fn write_atomic(path: &Path, bytes: &[u8]) -> Result<(), Message> {
     let written = std::fs::write(&temp, bytes).and_then(|()| std::fs::rename(&temp, path));
     written.map_err(|e| {
         let _ = std::fs::remove_file(&temp);
+        // The cause in the user's words (a full disk, no permission…),
+        // never the system's English; its technical text kept as
+        // `details`, an argument the sentence does not show.
+        let explained = helios_core::errors::Explained::of_error(&e);
         Message::new("export-write-failed", "cannot write { $path }: { $error }")
             .with("path", path)
-            .with("error", e.to_string())
+            .with("error", explained.sentence())
+            .with("details", explained.details)
     })
 }
 
