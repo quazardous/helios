@@ -198,6 +198,7 @@ impl World {
         Self::over(name, size, None)
     }
 
+    #[cfg(unix)]
     /// [`World::new`], the node's exchanges slow while `slow` holds (and
     /// each add step given 1 s).
     fn slow(
@@ -1032,6 +1033,7 @@ impl Drop for Nas {
     }
 }
 
+#[cfg(unix)]
 /// Counts the repaints asked from the Storage link's thread.
 fn repaints_from_the_link(h: &H<'_>) -> Arc<std::sync::atomic::AtomicUsize> {
     let asked = Arc::new(std::sync::atomic::AtomicUsize::new(0));
@@ -1076,6 +1078,7 @@ fn a_node_added_asks_for_the_frame_that_shows_it() {
     });
 }
 
+#[cfg(unix)]
 /// The steps of an add as the jobs centre folds them, from the bus.
 fn job_steps(bus: &helios_core::Bus) -> Vec<(String, serde_json::Value)> {
     bus.since(0)
