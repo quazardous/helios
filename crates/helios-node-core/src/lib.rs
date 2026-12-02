@@ -30,6 +30,7 @@ pub mod init;
 pub mod job_promises;
 pub mod jobs;
 pub mod library;
+pub mod library_copies;
 pub mod link;
 pub mod map;
 pub mod members;

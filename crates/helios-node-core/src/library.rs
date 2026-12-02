@@ -17,7 +17,9 @@
 //! (`import.history.again`, run as `library.import` by whoever serves
 //! it), the library's documents (`library.documents.get`, `.set`), its
 //! folders counted (`library.folders`) and their anomalies
-//! (`library.folders.anomalies`, [`crate::folder_anomalies`]), the workshop sessions' records
+//! (`library.folders.anomalies`, [`crate::folder_anomalies`]), where
+//! the photos' copies are (`library.duplicates`, `library.offline`,
+//! [`crate::library_copies`]), the workshop sessions' records
 //! (`library.workshop.sessions.list`, `.set`), the albums and the quick
 //! collection read (`library.albums.list`) and changed
 //! (`library.albums.edit`, answering what changed for an undo history),
@@ -84,6 +86,8 @@ pub const IDS: &[&str] = &[
     "library.documents.set",
     "library.folders",
     crate::folder_anomalies::ANOMALIES,
+    crate::library_copies::DUPLICATES,
+    crate::library_copies::OFFLINE,
     "library.workshop.sessions.list",
     "library.workshop.sessions.set",
     "library.albums.list",
@@ -697,6 +701,44 @@ pub fn specs() -> Vec<CommandSpec> {
                 "limit",
                 json!({ "type": "integer", "minimum": 1,
                         "description": "at most this many anomalies (1000 by default)" }),
+                false,
+            ),
+        ]))
+        .read_only(),
+        library(
+            crate::library_copies::DUPLICATES,
+            "Find the exact duplicates: photos with two copies on this node, or copies on two nodes",
+        )
+        .params(object(&[
+            (
+                "scope",
+                json!({ "type": "string", "enum": ["local", "cross", "all"],
+                        "description": "local: two copies on this node; cross: copies on two nodes; all (the default): both" }),
+                false,
+            ),
+            (
+                "limit",
+                json!({ "type": "integer", "minimum": 1,
+                        "description": "at most this many groups (1000 by default); the totals count them all" }),
+                false,
+            ),
+        ]))
+        .read_only(),
+        library(
+            crate::library_copies::OFFLINE,
+            "Find the photos with no copy this node can read, grouped by why",
+        )
+        .params(object(&[
+            (
+                "disk",
+                json!({ "type": "boolean",
+                        "description": "look at this machine's disk for copies said present (true by default)" }),
+                false,
+            ),
+            (
+                "limit",
+                json!({ "type": "integer", "minimum": 1,
+                        "description": "at most this many examples per group (1000 by default)" }),
                 false,
             ),
         ]))
@@ -1866,6 +1908,32 @@ pub fn run<S: Store>(
             let probe: &dyn Fn(&Path) -> crate::folder_anomalies::Disk = &probe;
             Ok(anomalies(&locations, disk.then_some(probe), limit))
         }
+        crate::library_copies::DUPLICATES => {
+            use crate::library_copies::{LIMIT, Scope, duplicates};
+            let scope = Scope::parse(params["scope"].as_str())?;
+            let limit = params["limit"]
+                .as_u64()
+                .map_or(LIMIT, |n| usize::try_from(n).unwrap_or(LIMIT));
+            Ok(duplicates(
+                &vault.all_locations()?,
+                &vault.read_order()?,
+                scope,
+                limit,
+            ))
+        }
+        crate::library_copies::OFFLINE => {
+            use crate::library_copies::{LIMIT, offline};
+            let disk = params["disk"].as_bool().unwrap_or(true);
+            let limit = params["limit"]
+                .as_u64()
+                .map_or(LIMIT, |n| usize::try_from(n).unwrap_or(LIMIT));
+            let exists: &dyn Fn(&Path) -> bool = &|p: &Path| p.exists();
+            Ok(offline(
+                &vault.all_locations()?,
+                disk.then_some(exists),
+                limit,
+            ))
+        }
         "library.workshop.sessions.list" => vault.workshop_sessions().map(|sessions| {
             json!({
                 "sessions": sessions
@@ -2060,6 +2128,8 @@ mod tests {
             json!({ "ns": "filters", "key": "history" }),
             json!({ "ns": "filters", "key": "history", "document": { "pinned": [] } }),
             json!({ "query": {} }),
+            json!({ "disk": false, "limit": 50 }),
+            json!({ "scope": "local", "limit": 50 }),
             json!({ "disk": false, "limit": 50 }),
             json!({}),
             json!({ "id": "w1", "record": null }),

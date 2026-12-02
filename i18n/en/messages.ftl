@@ -4033,13 +4033,19 @@ report-col-counter = Counter
 
 report-col-culling = Culling
 
+report-col-example = Example
+
 report-col-file-type = File type
 
 report-col-folder = Folder
 
+report-col-kind = Kind
+
 report-col-known-node = Known node
 
 report-col-last = Last
+
+report-col-master = Master
 
 report-col-meaning = Meaning
 
@@ -4053,9 +4059,15 @@ report-col-reason = Reason
 
 report-col-running = Running
 
+report-col-size = Size
+
 report-col-state = State
 
 report-col-volume = Volume
+
+report-col-where = Where
+
+report-col-why = Why
 
 report-counter-candidates = new or changed, to read
 
@@ -4079,19 +4091,53 @@ report-counter-unchanged = read, as the library holds them
 
 report-counter-unreadable = folders not listed
 
+report-duplicate-cross = across nodes
+
+report-duplicate-local = local
+
+report-duplicate-renamed = renamed
+
+report-duplicates-cross = Across nodes: { $groups } groups, { $extra } copies on other nodes ({ $bytes }), backups and no problem by themselves
+
+report-duplicates-local = Within this node: { $groups } groups, { $extra } extra copies, { $bytes } to reclaim
+
+report-duplicates-none = No exact duplicate.
+
+report-duplicates-renamed = { $n } renamed: the same content under another name
+
 report-folders-place = { $node } / { $volume }: { $photos } photos
 
+report-line-duplicates = the exact duplicates within this node (--local) and across nodes (--cross), the bytes to reclaim, the renamed pairs
+
 report-line-folders = the folder tree per node and volume with counts, and its anomalies
+
+report-line-offline = the photos this node cannot read, grouped by why: volume unplugged, node offline, file missing, remote only
 
 report-line-scan = the folder scan's state and counters, and the files that failed with their reasons
 
 report-line-summary = photos per node, volume and file type; present or offline; the last scan; the culling state
 
+report-master = master
+
 report-more = … and { $n } more
 
 report-no-volume = no volume
 
+report-node-last-seen = { $node }, last seen { $when }
+
 report-none = name a report: { $known }
+
+report-offline-missing = file missing on disk
+
+report-offline-node = node offline
+
+report-offline-none = Every photo has a copy this node can read.
+
+report-offline-remote = only on another node
+
+report-offline-totals = { $photos } photos this node cannot read: { $missing } missing, { $unplugged } on an unplugged volume, { $node } on a node offline, { $remote } only on another node
+
+report-offline-unplugged = volume unplugged
 
 report-remote-places = its places
 

@@ -72,9 +72,74 @@ fn fixture(scan_running: bool) -> Facts {
         NODES,
         Ok(json!({ "nodes": [
             { "id": "n1", "name": "nas", "vault_id": "nas1", "state": "online" },
+            { "id": "n2", "name": "old-pc", "vault_id": "old1", "state": "offline",
+              "last_seen": 1_764_590_400_000u64 },
         ]})),
     );
+    // What `library.duplicates` and `library.offline` answer on the
+    // fixture of `helios_node_core::library_copies`: a local duplicate
+    // pair, a cross-node copy, a renamed pair; an unplugged volume, an
+    // offline node, missing files and a photo only on the NAS.
+    let locations = copies();
+    let order = helios_vault::read_order::ReadOrder {
+        library: Some("/home/ann/photos".into()),
+        ..Default::default()
+    };
+    facts.insert(
+        DUPLICATES,
+        Ok(helios_node_core::library_copies::duplicates(
+            &locations,
+            &order,
+            Scope::All,
+            1000,
+        )),
+    );
+    let gone = |p: &std::path::Path| !p.ends_with("h.jpg");
+    facts.insert(
+        OFFLINE,
+        Ok(helios_node_core::library_copies::offline(
+            &locations,
+            Some(&gone),
+            1000,
+        )),
+    );
     facts
+}
+
+/// Two nodes' copies: this PC (its library folder, a USB disk
+/// unplugged) and the NAS (`nas1`), and a node not reached (`old1`).
+fn copies() -> Vec<(helios_vault::ImageId, helios_vault::Location)> {
+    use helios_vault::Presence::{Missing, Offline, Present};
+    use helios_vault::{ImageId, Location, Presence, storage::VolumeId};
+    let copy = |n: u8, path: &str, volume: Option<&str>, presence: Presence| {
+        (
+            ImageId(helios_core::ContentHash([n; 32])),
+            Location {
+                volume: volume.map(|v| VolumeId(v.into())),
+                presence,
+                ..Location::seen(path.into(), 1_000_000 * u64::from(n), 1, 1)
+            },
+        )
+    };
+    vec![
+        copy(1, "/home/ann/photos/a.nef", Some("uuid:lib"), Present),
+        copy(1, "/home/ann/inbox/a.nef", None, Present),
+        copy(2, "/home/ann/photos/b.nef", Some("uuid:lib"), Present),
+        copy(2, "helios-node:nas1/photo/b.nef", None, Present),
+        copy(3, "/home/ann/photos/c.jpg", Some("uuid:lib"), Present),
+        copy(
+            3,
+            "/home/ann/photos/IMG_0003.jpg",
+            Some("uuid:lib"),
+            Present,
+        ),
+        copy(3, "helios-node:nas1/photo/c.jpg", None, Present),
+        copy(4, "/media/usb/d.jpg", Some("uuid:usb"), Offline),
+        copy(5, "helios-node:old1/e.jpg", None, Offline),
+        copy(6, "/home/ann/photos/f.jpg", Some("uuid:lib"), Missing),
+        copy(7, "helios-node:nas1/photo/g.jpg", None, Present),
+        copy(8, "/home/ann/photos/h.jpg", Some("uuid:lib"), Present),
+    ]
 }
 
 fn built(name: &str, facts: &Facts, words: &Words) -> Built {
@@ -247,13 +312,15 @@ fn the_names_are_parsed_each_once_and_an_unknown_one_lists_the_known() {
     };
     assert_eq!(
         e.english,
-        "unknown report `nope`: the reports are summary, scan, folders"
+        "unknown report `nope`: the reports are summary, scan, folders, duplicates, offline"
     );
     assert!(parse(" , ").is_err());
     let all: Vec<&Spec> = REPORTS.iter().collect();
     assert_eq!(
         needs(&all),
-        [FACETS, FOLDERS, VOLUMES, SCAN, NODES, ANOMALIES]
+        [
+            FACETS, FOLDERS, VOLUMES, SCAN, NODES, ANOMALIES, DUPLICATES, OFFLINE
+        ]
     );
 }
 
@@ -262,11 +329,15 @@ fn the_list_names_each_report_on_one_line() {
     let lines = list(&Words::of("en"));
     assert_eq!(lines.len(), REPORTS.len());
     assert!(
-        lines[0].starts_with("  summary  photos per node"),
+        lines[0].starts_with("  summary     photos per node"),
         "{lines:?}"
     );
     assert!(
-        lines[2].starts_with("  folders  the folder tree"),
+        lines[2].starts_with("  folders     the folder tree"),
+        "{lines:?}"
+    );
+    assert!(
+        lines[4].starts_with("  offline     the photos this node cannot read"),
         "{lines:?}"
     );
 }
@@ -295,4 +366,188 @@ fn long_paths_are_shortened_in_the_middle_and_tables_aligned() {
     assert_eq!(table(&rows, &[1]), ["  a       1  x", "  long  100  y"]);
     assert_eq!(when(0), "1970-01-01 00:00 UTC");
     assert_eq!(when(1_764_590_400), "2025-12-01 12:00 UTC");
+}
+
+#[test]
+fn duplicates_group_local_and_cross_copies_with_their_master_and_only_local_ones_are_a_problem() {
+    let facts = fixture(false);
+    let b = built("duplicates", &facts, &Words::of("en"));
+    let text = b.text.join("\n");
+    assert!(b.problem, "two copies on this node: {text}");
+    assert!(
+        text.contains("Within this node: 2 groups, 2 extra copies, 3.8 MiB to reclaim"),
+        "{text}"
+    );
+    assert!(
+        text.contains("Across nodes: 2 groups, 2 copies on other nodes (4.8 MiB)"),
+        "{text}"
+    );
+    assert!(
+        text.contains("1 renamed: the same content under another name"),
+        "{text}"
+    );
+    assert!(
+        text.contains("local, across nodes, renamed"),
+        "the renamed pair's kind: {text}"
+    );
+    assert!(text.contains("nas"), "a NAS copy named by its node: {text}");
+    assert!(text.contains("Library disk"), "{text}");
+    assert!(text.contains("master"), "{text}");
+    assert_eq!(
+        b.json,
+        json!({
+            "scope": "all",
+            "more": 0,
+            "totals": {
+                "groups": 3,
+                "local": { "groups": 2, "extra_copies": 2, "reclaimable_bytes": 4_000_000 },
+                "cross": { "groups": 2, "extra_copies": 2, "bytes": 5_000_000 },
+                "renamed": 1,
+            },
+            "groups": [
+                { "id": "03".repeat(32), "size": 3_000_000, "local": true, "cross": true,
+                  "renamed": true, "nodes": 2, "files": [
+                    { "node": null, "volume": "uuid:lib", "path": "/home/ann/photos/c.jpg",
+                      "size": 3_000_000, "presence": "present", "master": true },
+                    { "node": null, "volume": "uuid:lib", "path": "/home/ann/photos/IMG_0003.jpg",
+                      "size": 3_000_000, "presence": "present", "master": false },
+                    { "node": "nas1", "volume": null, "path": "/photo/c.jpg",
+                      "size": 3_000_000, "presence": "present", "master": false },
+                ]},
+                { "id": "01".repeat(32), "size": 1_000_000, "local": true, "cross": false,
+                  "renamed": false, "nodes": 1, "files": [
+                    { "node": null, "volume": "uuid:lib", "path": "/home/ann/photos/a.nef",
+                      "size": 1_000_000, "presence": "present", "master": true },
+                    { "node": null, "volume": null, "path": "/home/ann/inbox/a.nef",
+                      "size": 1_000_000, "presence": "present", "master": false },
+                ]},
+                { "id": "02".repeat(32), "size": 2_000_000, "local": false, "cross": true,
+                  "renamed": false, "nodes": 2, "files": [
+                    { "node": null, "volume": "uuid:lib", "path": "/home/ann/photos/b.nef",
+                      "size": 2_000_000, "presence": "present", "master": true },
+                    { "node": "nas1", "volume": null, "path": "/photo/b.nef",
+                      "size": 2_000_000, "presence": "present", "master": false },
+                ]},
+            ],
+        })
+    );
+
+    // Copies across nodes alone are backups: no problem.
+    let mut backups = fixture(false);
+    let locations: Vec<_> = copies()
+        .into_iter()
+        .filter(|(id, _)| id.0.0[0] == 2)
+        .collect();
+    backups.insert(
+        DUPLICATES,
+        Ok(helios_node_core::library_copies::duplicates(
+            &locations,
+            &helios_vault::read_order::ReadOrder::default(),
+            Scope::Cross,
+            1000,
+        )),
+    );
+    let b = built("duplicates", &backups, &Words::of("en"));
+    assert!(!b.problem, "{:?}", b.text);
+    backups.insert(
+        DUPLICATES,
+        Ok(helios_node_core::library_copies::duplicates(
+            &[],
+            &helios_vault::read_order::ReadOrder::default(),
+            Scope::All,
+            1000,
+        )),
+    );
+    let none = built("duplicates", &backups, &Words::of("en"));
+    assert!(!none.problem);
+    assert_eq!(none.text, ["No exact duplicate."]);
+}
+
+/// Whether one line of `text` holds both `a` and `b`, in this order.
+fn row(text: &str, a: &str, b: &str) -> bool {
+    text.lines()
+        .any(|l| l.find(a).is_some_and(|i| l[i + a.len()..].contains(b)))
+}
+
+#[test]
+fn offline_groups_the_photos_out_of_reach_by_why_and_only_missing_files_are_a_problem() {
+    let facts = fixture(false);
+    let b = built("offline", &facts, &Words::of("en"));
+    let text = b.text.join("\n");
+    assert!(b.problem, "files missing on a volume at hand: {text}");
+    assert!(
+        text.contains(
+            "5 photos this node cannot read: 2 missing, 1 on an unplugged volume, \
+             1 on a node offline, 1 only on another node"
+        ),
+        "{text}"
+    );
+    assert!(row(&text, "volume unplugged", "USB"), "{text}");
+    assert!(
+        row(
+            &text,
+            "node offline",
+            "old-pc, last seen 2025-12-01 12:00 UTC"
+        ),
+        "{text}"
+    );
+    assert!(row(&text, "only on another node", "nas"), "{text}");
+    assert!(text.contains("/home/ann/photos/f.jpg"), "{text}");
+    assert_eq!(
+        b.json,
+        json!({
+            "disk_checked": true,
+            "totals": { "photos": 5, "missing": 2, "volume_unplugged": 1,
+                        "node_offline": 1, "remote_only": 1 },
+            "groups": [
+                { "reason": "missing", "place": null, "place_name": "this node",
+                  "last_seen": null, "photos": 2, "examples": [
+                    { "id": "06".repeat(32), "path": "/home/ann/photos/f.jpg" },
+                    { "id": "08".repeat(32), "path": "/home/ann/photos/h.jpg" },
+                ]},
+                { "reason": "volume_unplugged", "place": "uuid:usb", "place_name": "USB",
+                  "last_seen": null, "photos": 1, "examples": [
+                    { "id": "04".repeat(32), "path": "/media/usb/d.jpg" },
+                ]},
+                { "reason": "node_offline", "place": "old1",
+                  "place_name": "old-pc, last seen 2025-12-01 12:00 UTC",
+                  "last_seen": 1_764_590_400_000u64, "photos": 1, "examples": [
+                    { "id": "05".repeat(32), "path": "/e.jpg" },
+                ]},
+                { "reason": "remote_only", "place": "nas1", "place_name": "nas",
+                  "last_seen": null, "photos": 1, "examples": [
+                    { "id": "07".repeat(32), "path": "/photo/g.jpg" },
+                ]},
+            ],
+        })
+    );
+
+    // Unplugged volumes and offline nodes alone say where photos are.
+    let mut facts = fixture(false);
+    let locations: Vec<_> = copies()
+        .into_iter()
+        .filter(|(id, _)| matches!(id.0.0[0], 4 | 5 | 7))
+        .collect();
+    facts.insert(
+        OFFLINE,
+        Ok(helios_node_core::library_copies::offline(
+            &locations, None, 1000,
+        )),
+    );
+    assert!(!built("offline", &facts, &Words::of("en")).problem);
+}
+
+#[test]
+fn the_offline_report_reads_in_french() {
+    let b = built("offline", &fixture(false), &Words::of("fr"));
+    let text = b.text.join("\n");
+    assert!(
+        text.contains(
+            "5 photos que ce nœud ne peut pas lire : 2 manquantes, 1 sur un volume débranché, \
+             1 sur un nœud hors ligne, 1 seulement sur un autre nœud"
+        ),
+        "{text}"
+    );
+    assert!(text.contains("volume débranché"), "{text}");
+    assert!(text.contains("vu pour la dernière fois"), "{text}");
 }

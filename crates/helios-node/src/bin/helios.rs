@@ -62,11 +62,14 @@
 //!     helios doctor plugins [--vault FILE|--node ADDRESS]
 //!
 //!     helios report NAME[,NAME...] [--vault FILE|--node ADDRESS] [--json] [--limit N]
+//!                   [--local] [--cross]
 //!     helios report --list
 //! ```
 //!
 //! `report` checks a library from a shell, read-only
-//! (`helios_node::report`): `summary`, `scan` and `folders`, read from
+//! (`helios_node::report`): `summary`, `scan`, `folders`, `duplicates`
+//! (`--local`, `--cross`: within this node, across nodes; both by
+//! default) and `offline`, read from
 //! the node holding the library (found as for `import`, the default
 //! library without `--vault`) through its read commands. Aligned tables
 //! in the user's language (`helios_node::words`), or JSON with `--json`;
@@ -251,6 +254,7 @@ const USAGE: &str = "usage:
   helios doctor ai
   helios doctor plugins [--vault FILE|--node ADDRESS]
   helios report NAME[,NAME...] [--vault FILE|--node ADDRESS] [--json] [--limit N]
+                [--local] [--cross]
   helios report --list";
 
 fn usage(error: &str) -> ExitCode {
@@ -1733,6 +1737,7 @@ fn report(args: &[String]) -> ExitCode {
     use helios_node::report;
     let words = helios_node::words::Words::from_env(|n| std::env::var(n).ok());
     let (mut vault, mut node, mut json, mut list, mut limit) = (None, None, false, false, 50);
+    let (mut local, mut cross) = (false, false);
     let mut names = None;
     let mut words_in = args.iter();
     while let Some(word) = words_in.next() {
@@ -1747,6 +1752,8 @@ fn report(args: &[String]) -> ExitCode {
             },
             "--json" => json = true,
             "--list" => list = true,
+            "--local" => local = true,
+            "--cross" => cross = true,
             "--limit" => match number(words_in.next().cloned(), "--limit") {
                 Ok(n) if n > 0 => limit = usize::try_from(n).unwrap_or(usize::MAX),
                 Ok(_) => return usage("--limit needs a number above 0"),
@@ -1779,11 +1786,18 @@ fn report(args: &[String]) -> ExitCode {
         Ok(c) => c,
         Err(code) => return code,
     };
+    // Both or neither: every duplicate.
+    let scope = match (local, cross) {
+        (true, false) => report::Scope::Local,
+        (false, true) => report::Scope::Cross,
+        _ => report::Scope::All,
+    };
+    let options = report::Options { scope, limit };
     let facts: report::Facts = report::needs(&asked)
         .into_iter()
         .map(|command| {
             let call = serde_json::json!({ "id": command, "origin": "cli",
-                                           "params": report::params_of(command) });
+                                           "params": report::params_of(command, &options) });
             let answer = client
                 .call("command.run", call)
                 .wait()

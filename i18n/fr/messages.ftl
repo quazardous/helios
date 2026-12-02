@@ -1693,13 +1693,19 @@ report-col-counter = Compteur
 
 report-col-culling = Tri
 
+report-col-example = Exemple
+
 report-col-file-type = Type de fichier
 
 report-col-folder = Dossier
 
+report-col-kind = Type
+
 report-col-known-node = Nœud connu
 
 report-col-last = Dernière
+
+report-col-master = Maître
 
 report-col-meaning = Sens
 
@@ -1713,9 +1719,15 @@ report-col-reason = Raison
 
 report-col-running = En cours
 
+report-col-size = Taille
+
 report-col-state = État
 
 report-col-volume = Volume
+
+report-col-where = Où
+
+report-col-why = Raison
 
 report-counter-candidates = nouveaux ou modifiés, à lire
 
@@ -1739,19 +1751,74 @@ report-counter-unchanged = lus, tels que la bibliothèque les a
 
 report-counter-unreadable = dossiers non listés
 
+report-duplicate-cross = entre nœuds
+
+report-duplicate-local = local
+
+report-duplicate-renamed = renommé
+
+report-duplicates-cross = Entre nœuds : { $groups } { $groups ->
+        [one] groupe
+       *[other] groupes
+    }, { $extra } { $extra ->
+        [one] copie
+       *[other] copies
+    } sur d’autres nœuds ({ $bytes }), des sauvegardes, pas un problème en soi
+
+report-duplicates-local = Dans ce nœud : { $groups } { $groups ->
+        [one] groupe
+       *[other] groupes
+    }, { $extra } { $extra ->
+        [one] copie
+       *[other] copies
+    } en trop, { $bytes } à récupérer
+
+report-duplicates-none = Aucun doublon exact.
+
+report-duplicates-renamed = { $n } { $n ->
+        [one] renommé
+       *[other] renommés
+    } : le même contenu sous un autre nom
+
 report-folders-place = { $node } / { $volume } : { $photos } photos
 
+report-line-duplicates = les doublons exacts dans ce nœud (--local) et entre nœuds (--cross), les octets à récupérer, les paires renommées
+
 report-line-folders = l’arborescence des dossiers par nœud et volume avec leurs nombres, et ses anomalies
+
+report-line-offline = les photos que ce nœud ne peut pas lire, groupées par raison : volume débranché, nœud hors ligne, fichier manquant, seulement sur un autre nœud
 
 report-line-scan = l’état et les compteurs de l’analyse des dossiers, et les fichiers en échec avec leurs raisons
 
 report-line-summary = photos par nœud, volume et type de fichier ; présentes ou hors ligne ; la dernière analyse ; l’état du tri
 
+report-master = maître
+
 report-more = … et { $n } de plus
 
 report-no-volume = aucun volume
 
+report-node-last-seen = { $node }, vu pour la dernière fois le { $when }
+
 report-none = nommez un rapport : { $known }
+
+report-offline-missing = fichier manquant sur le disque
+
+report-offline-node = nœud hors ligne
+
+report-offline-none = Chaque photo a une copie que ce nœud peut lire.
+
+report-offline-remote = seulement sur un autre nœud
+
+report-offline-totals = { $photos } { $photos ->
+        [one] photo
+       *[other] photos
+    } que ce nœud ne peut pas lire : { $missing } { $missing ->
+        [one] manquante
+       *[other] manquantes
+    }, { $unplugged } sur un volume débranché, { $node } sur un nœud hors ligne, { $remote } seulement sur un autre nœud
+
+report-offline-unplugged = volume débranché
 
 report-remote-places = ses emplacements
 

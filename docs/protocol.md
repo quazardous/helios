@@ -491,6 +491,27 @@ nothing in it), its `path`, `photos` and, for the first two, `volumes`
 (`volume`, `photos`); `more` (left out by `limit`) and `disk_checked`.
 The disk is looked at only for this machine's folders whose copies are
 not all offline, never for another node's places. Read-only.
+`library.duplicates` (`scope`: `local`, two copies or more on this
+node; `cross`, copies on two nodes or more; `all`, the default; `limit`,
+1000 groups) reads the exact duplicates, one photo's copies:
+`groups`, each with the photo's `id`, `size`, `local`, `cross`,
+`renamed` (its files have different names), `nodes` and `files` in the
+order they are read (`node`, null for this one, else the other node's
+vault id; `volume`; `path`, on another node the path there; `size`;
+`presence`; `master`, the copy a reader opens); sorted by the bytes
+their local extra copies take, largest first; `more` (left out by
+`limit`); `totals` over all of them: `groups`, `local` (`groups`,
+`extra_copies`, `reclaimable_bytes`), `cross` (`groups`,
+`extra_copies`, `bytes`: the copies on other nodes, backups) and
+`renamed`. `library.offline` (`disk`, true by default; `limit`, 1000
+examples per group) reads the photos with no copy this node can read,
+each under one reason, the first that holds: `missing` (a copy of this
+machine gone from its disk, looked at when `disk`), `volume_unplugged`
+(`place`: the volume), `node_offline` (`place`: the node's vault id),
+`remote_only` (copies only on other nodes, `place`: the first's node):
+`groups` (`reason`, `place`, `photos`, `examples`: `id`, `path`),
+`totals` (`photos` and one count per reason) and `disk_checked`.
+Both read-only.
 `library.workshop.sessions.list` lists the workshop sessions' records
 (`sessions`: `id`, `record`), and `library.workshop.sessions.set` (`id`,
 `record`) keeps one, a null `record` dropping it.
