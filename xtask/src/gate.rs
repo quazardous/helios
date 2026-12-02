@@ -778,19 +778,7 @@ fn prepare(root: &Path, numbers: &[u64], train: bool) -> Result<Prepared, String
     // A worktree of its own, so the caller's checkout is left alone.
     let work = root.join("target/gate");
     git(root, &["fetch", "-q", "origin", "next", "main"])?;
-    if !work.exists() {
-        git(
-            root,
-            &[
-                "worktree",
-                "add",
-                "-q",
-                "--detach",
-                work.to_str().unwrap_or(""),
-                "origin/next",
-            ],
-        )?;
-    }
+    gate_worktree(root, &work, "origin/next")?;
     git(&work, &["fetch", "-q", "origin", "next"])?;
     git(&work, &["checkout", "-q", "--detach", "origin/next"])?;
     let base = git(&work, &["rev-parse", "HEAD"])?;
@@ -891,6 +879,41 @@ fn prepare(root: &Path, numbers: &[u64], train: bool) -> Result<Prepared, String
         heads,
         plan,
     })
+}
+
+/// Makes `work` a live worktree of `root`, added at `at` when it is not
+/// one. A gate killed mid-run can leave it stale: its folder deleted while
+/// git still lists it (`worktree add` then refuses the path), or a folder
+/// that is no worktree of `root`. Either is removed and pruned first, so
+/// the next gate starts instead of failing until someone runs
+/// `git worktree prune`.
+fn gate_worktree(root: &Path, work: &Path, at: &str) -> Result<(), String> {
+    let path = work
+        .to_str()
+        .ok_or("the gate's worktree path is not UTF-8")?;
+    // a plain folder inside the checkout answers with the checkout's own
+    // top level: only a worktree answers with its own path
+    let live = work.exists()
+        && git(work, &["rev-parse", "--show-toplevel"])
+            .ok()
+            .and_then(|top| std::fs::canonicalize(top).ok())
+            .is_some_and(|top| std::fs::canonicalize(work).is_ok_and(|w| w == top));
+    if live {
+        return Ok(());
+    }
+    let registered = git(root, &["worktree", "list", "--porcelain"])
+        .unwrap_or_default()
+        .lines()
+        .any(|l| l.strip_prefix("worktree ") == Some(path));
+    if registered || work.exists() {
+        eprintln!("gate: {path} is a stale worktree, removing it");
+        let _ = git(root, &["worktree", "remove", "--force", path]);
+        if work.exists() {
+            std::fs::remove_dir_all(work).map_err(|e| format!("cannot remove {path}: {e}"))?;
+        }
+    }
+    git(root, &["worktree", "prune"])?;
+    git(root, &["worktree", "add", "-q", "--detach", path, at]).map(|_| ())
 }
 
 /// Resets the gate's worktree to `origin/next` and merges `take`'s
@@ -1105,6 +1128,12 @@ enum LandError {
 /// merged.
 fn land(root: &Path, prep: &Prepared, tested: &str, merged: &[u64]) -> Result<(), LandError> {
     let work = &prep.work;
+    if !work.is_dir() {
+        return Err(LandError::Git(format!(
+            "the gate's worktree {} vanished during the run",
+            work.display()
+        )));
+    }
     git(work, &["fetch", "-q", "origin", "next"]).map_err(LandError::Git)?;
     if git(
         work,
@@ -1543,6 +1572,46 @@ mod tests {
             body: body.into(),
             mergeable: "MERGEABLE".into(),
         }
+    }
+
+    #[test]
+    fn a_stale_gate_worktree_is_pruned_and_added_again() {
+        let top = std::env::temp_dir().join(format!("xtask-gate-wt-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&top);
+        std::fs::create_dir_all(&top).unwrap();
+        let root = top.join("repo");
+        git(&top, &["init", "-q", "repo"]).unwrap();
+        for kv in ["user.name=t", "user.email=t@t", "commit.gpgsign=false"] {
+            let (k, v) = kv.split_once('=').unwrap();
+            git(&root, &["config", k, v]).unwrap();
+        }
+        std::fs::write(root.join("a.txt"), "a\n").unwrap();
+        git(&root, &["add", "-A"]).unwrap();
+        git(&root, &["commit", "-q", "-m", "first"]).unwrap();
+        let work = root.join("target/gate");
+        let is_live = || {
+            git(&work, &["rev-parse", "--is-inside-work-tree"]).is_ok()
+                && work.join("a.txt").exists()
+        };
+
+        gate_worktree(&root, &work, "HEAD").unwrap();
+        assert!(is_live());
+        // a live one is kept as it is
+        std::fs::write(work.join("mark"), "").unwrap();
+        gate_worktree(&root, &work, "HEAD").unwrap();
+        assert!(work.join("mark").exists());
+        // a killed gate's folder deleted, git still lists it: plain
+        // `worktree add` refuses the path
+        std::fs::remove_dir_all(&work).unwrap();
+        let path = work.to_str().unwrap();
+        assert!(git(&root, &["worktree", "add", "-q", "--detach", path, "HEAD"]).is_err());
+        gate_worktree(&root, &work, "HEAD").unwrap();
+        assert!(is_live());
+        // a folder that is no worktree (its git link gone) is replaced
+        std::fs::remove_file(work.join(".git")).unwrap();
+        gate_worktree(&root, &work, "HEAD").unwrap();
+        assert!(is_live() && !work.join("mark").exists());
+        let _ = std::fs::remove_dir_all(&top);
     }
 
     #[test]
