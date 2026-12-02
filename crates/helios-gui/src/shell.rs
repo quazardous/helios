@@ -444,7 +444,7 @@ enum Action {
     /// Sorts the library (`by`, `descending`), as whom; without `by`,
     /// says how it is sorted.
     Sort(Value, Origin),
-    /// `library.view.set`: a Library view's mode and the library's sort.
+    /// `library.view.set`: a Library pane's mode and sort.
     ViewSet(Value, Origin),
     /// Scopes the library to a folder (`path`; null: none), as whom;
     /// without `path`, says the folder.
@@ -3824,7 +3824,7 @@ impl Shell {
         add(
             CommandSpec::new(
                 crate::library_views::SET_COMMAND,
-                "Show a Library view as thumbnails, a list or details in columns (`view`: its id or main; none: the one in use; `mode`: thumbnails, list or details), kept with the view; and sort the library (`sort`: name, -name for descending, or by and descending)",
+                "Show a pane of the Library as thumbnails, a list or details in columns, and sort it (`pane`, or `view`: its id or main; none: the one in use; `mode`: thumbnails, list or details; `sort`: name, -name for descending, or by and descending), each kept with that pane alone",
                 "Library",
             ),
             Box::new(|a, origin| Ok(Action::ViewSet(a.clone(), origin.clone()))),
@@ -5991,12 +5991,15 @@ impl Shell {
         Ok(())
     }
 
-    /// `library.view.set`: how a Library view shows its photos (its
-    /// `mode`, kept with the view as the view menu's choice) and the
-    /// library's sort (`sort`, as [`Shell::sort_library`]).
+    /// `library.view.set`: how a pane of the Library shows its photos
+    /// (`pane`, or `view`; none: the pane the user works in): its `mode`
+    /// and its `sort`, each kept with that pane in the layout; the other
+    /// panes keep theirs. A sort the pane cannot make alone (import or
+    /// edit time) sorts the library, as [`Shell::sort_library_in`].
     fn view_set(&mut self, args: &Value, origin: &Origin) -> Result<Value, String> {
         let focused = self.focus.library.borrow().focused_gallery().to_string();
-        let gallery = crate::library_views::gallery_arg(self.core.app.handle(), args, &focused)?;
+        let args = crate::library_views::pane_as_view(args)?;
+        let gallery = crate::library_views::gallery_arg(self.core.app.handle(), &args, &focused)?;
         let mode = match args.get("mode") {
             None | Some(Value::Null) => None,
             Some(Value::String(m)) => Some(
@@ -6010,17 +6013,31 @@ impl Shell {
             None | Some(Value::Null) => None,
             Some(s) => Some(crate::library_views::sort_arg(s)?),
         };
-        let sorted = match sort {
-            Some(sort) => self.sort_library(&sort, origin)?,
-            None => self.sort_library(&json!({}), origin)?,
+        let own = match &sort {
+            None => None,
+            Some(sort) => {
+                let order = crate::library_views::order_of(sort)?;
+                if crate::library::sorts_in_memory(order.by) {
+                    Some(order)
+                } else {
+                    // Read by the vault: the library's sort, which this
+                    // pane then shows.
+                    self.sort_library_in(sort, origin, Some(&gallery))?;
+                    None
+                }
+            }
         };
         let mut library = self.focus.library.borrow_mut();
-        let mode = library.with_gallery(&gallery, |lib| {
+        let (mode, sorted) = library.with_gallery(&gallery, |lib| {
             if let Some(mode) = mode {
                 lib.set_results_mode(mode);
             }
-            lib.results().mode
+            if own.is_some() {
+                lib.set_gallery_sort(own);
+            }
+            (lib.results().mode, lib.gallery_sort())
         });
+        let sorted = json!({ "by": sorted.by.name(), "descending": sorted.descending });
         let view = if gallery == crate::library::MAIN_GALLERY {
             "main"
         } else {
@@ -6033,7 +6050,14 @@ impl Shell {
     /// with the workspace (view state, never an undo step) when one is
     /// open; answers the
     /// sort in force.
-    fn sort_library(&mut self, args: &Value, origin: &Origin) -> Result<Value, String> {
+    /// `gallery`: the one that shows the library's sort from now on (its
+    /// own dropped); none: the one the user works in.
+    fn sort_library_in(
+        &mut self,
+        args: &Value,
+        origin: &Origin,
+        gallery: Option<&str>,
+    ) -> Result<Value, String> {
         let current = self.focus.library.borrow().sort();
         if let Some(by) = args.get("by").filter(|v| !v.is_null()) {
             let name = by.as_str().ok_or("`by`: not a sort's name")?;
@@ -6065,7 +6089,13 @@ impl Shell {
                     self.edit_workspace(&json!({ "library": library }), origin)?;
                 }
             }
-            self.focus.library.borrow_mut().set_sort(sort);
+            let mut library = self.focus.library.borrow_mut();
+            // That gallery shows the library's sort: its own dropped.
+            match gallery {
+                Some(g) => library.with_gallery(g, |lib| lib.set_gallery_sort(None)),
+                None => library.set_gallery_sort(None),
+            }
+            library.set_sort(sort);
         }
         let sort = self.focus.library.borrow().sort();
         Ok(json!({ "by": sort.by.name(), "descending": sort.descending }))
@@ -8350,7 +8380,7 @@ impl Shell {
             }
             Action::ComparePhotos(args) => return self.compare_photos(&args),
             Action::CompareLeave => return self.leave_comparison(),
-            Action::Sort(args, origin) => return self.sort_library(&args, &origin),
+            Action::Sort(args, origin) => return self.sort_library_in(&args, &origin, None),
             Action::ViewSet(args, origin) => return self.view_set(&args, &origin),
             Action::Folder(args, origin) => return self.folder_library(&args, &origin),
             Action::LibraryView(command, args) => {

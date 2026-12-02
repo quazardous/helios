@@ -129,7 +129,7 @@ fn the_list_shows_its_columns_sorts_from_a_header_and_keeps_the_grid_s_selection
         .click();
     h.run_steps(4);
     assert_eq!(
-        h.state().library().sort(),
+        h.state().library().gallery_sort(),
         helios_vault::Order::asc(helios_vault::Sort::Name)
     );
     assert!(any(&h, "File name, sorted ascending"));
@@ -404,4 +404,114 @@ fn photos_dragged_from_a_pane_onto_an_album_of_explore_are_added_by_its_command(
         .find(|r| r.id == "library.collection.add")
         .expect("the album's command ran");
     assert_eq!(added.args, json!({ "id": "trip", "images": ["c"] }));
+}
+
+/// A header of the details found by its accessible name inside the pane
+/// `panel` (its target's rect), clicked.
+fn click_header_in(h: &mut Harness<'static, Shell>, panel: &str, label: &str) {
+    let rect = h.state().target_rect(panel).expect("the pane drawn");
+    let at = h
+        .query_all_by_label(label)
+        .filter(|n| {
+            n.accesskit_node().role() == egui::accesskit::Role::Button
+                && rect.contains(n.rect().center())
+        })
+        .map(|n| n.rect().center())
+        .next()
+        .unwrap_or_else(|| panic!("the {label} header in {panel}"));
+    h.hover_at(at);
+    h.run_steps(2);
+    for pressed in [true, false] {
+        h.event(egui::Event::PointerButton {
+            pos: at,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        });
+    }
+    h.run_steps(4);
+}
+
+/// Whether the pane `panel` shows a node named `label`.
+fn shows_in(h: &Harness<'_, Shell>, panel: &str, label: &str) -> bool {
+    let Ok(rect) = h.state().target_rect(panel) else {
+        return false;
+    };
+    h.query_all_by_label(label)
+        .any(|n| rect.contains(n.rect().center()))
+}
+
+#[test]
+fn each_compare_pane_keeps_its_own_sort_through_a_save_and_a_reload() {
+    let mut h = harness();
+    switch(&mut h, helios_gui::PANES);
+    for pane in ["main", SECOND_PANE] {
+        answer(
+            &mut h,
+            SET_COMMAND,
+            json!({ "pane": pane, "mode": "details" }),
+        )
+        .unwrap();
+    }
+    h.run_steps(3);
+    let shown =
+        |h: &Harness<'_, Shell>, g: &str| h.state().library_mut().with_gallery(g, |l| l.shown());
+
+    // The main pane by name, down (two clicks on its header).
+    click_header_in(&mut h, "helios.vault", "File name");
+    click_header_in(&mut h, "helios.vault", "File name, sorted ascending");
+    // The second pane by rating, up: the main pane left as it is.
+    click_header_in(&mut h, SECOND_PANE, "Rating");
+    assert_eq!(shown(&h, MAIN_GALLERY), ["c", "b", "a"]);
+    assert_eq!(shown(&h, SECOND_PANE), ["c", "a", "b"]);
+    assert!(shows_in(&h, "helios.vault", "File name, sorted descending"));
+    assert!(!shows_in(&h, "helios.vault", "Rating, sorted ascending"));
+    assert!(shows_in(&h, SECOND_PANE, "Rating, sorted ascending"));
+    assert!(!shows_in(&h, SECOND_PANE, "File name, sorted descending"));
+    // The library's own sort (the read order) is untouched.
+    assert_eq!(
+        h.state().library().sort(),
+        helios_gui::library::DEFAULT_SORT
+    );
+    // Each kept in its pane's state, in the layout.
+    let app = h.state().app().handle().clone();
+    let kept = |id: &str| app.instance_payload(&PanelId::new(id).unwrap())["sort"].clone();
+    assert_eq!(
+        kept("helios.vault"),
+        json!({ "by": "name", "descending": true })
+    );
+    assert_eq!(kept(SECOND_PANE), json!({ "by": "rating" }));
+
+    // Saved and read back: each pane sorted as it was.
+    let saved = app.layout().to_json();
+    drop(h);
+    let mut shell = Shell::new(helios_panels(), None);
+    shell.set_library(entries());
+    shell.set_layout(egui_pop::model::layout::Layout::from_json(&saved).unwrap());
+    let mut h = headless::harness(shell, vec2(1800.0, 1000.0));
+    h.run_steps(4);
+    assert_eq!(shown(&h, MAIN_GALLERY), ["c", "b", "a"]);
+    assert_eq!(shown(&h, SECOND_PANE), ["c", "a", "b"]);
+    // The second pane's mode came back with it: its header says its sort.
+    assert!(shows_in(&h, SECOND_PANE, "Rating, sorted ascending"));
+
+    // `view`, the pane's older name, still names it.
+    let out = answer(
+        &mut h,
+        SET_COMMAND,
+        json!({ "view": SECOND_PANE, "sort": "size" }),
+    )
+    .unwrap();
+    assert_eq!(out["sort"], json!({ "by": "size", "descending": false }));
+    assert_eq!(shown(&h, SECOND_PANE), ["b", "a", "c"]);
+    assert_eq!(shown(&h, MAIN_GALLERY), ["c", "b", "a"]);
+    // Two panes named at once: refused.
+    assert!(
+        answer(
+            &mut h,
+            SET_COMMAND,
+            json!({ "pane": "main", "view": SECOND_PANE })
+        )
+        .is_err()
+    );
 }

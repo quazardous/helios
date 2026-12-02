@@ -21,6 +21,12 @@
 //! its payload; the other views keep theirs. A view's state is view
 //! state, never an undo step, and opening or closing one is layout.
 //!
+//! **Sorted per pane.** Each view, the main one included, may be sorted
+//! apart ([`SET_COMMAND`]'s `sort`, a header click in its details): its
+//! own sort is kept with the rest of its state, so a remodelled desk
+//! gives each pane its sort back after a restart; a view closed drops
+//! it. A view without one shows the library's sort (`library.sort`).
+//!
 //! **On the bus.** A view opens through `pop.panel.open` (`instance:
 //! "new"`), as the View menu's "New Library" does; an agent runs
 //! [`OPEN_COMMAND`] or [`CLOSE_COMMAND`].
@@ -83,13 +89,14 @@ pub const SELECTION_COMMAND: &str = "library.view.selection";
 /// its own. Kept with the view. Answers `{ "view", "linked" }`.
 pub const LINK_COMMAND: &str = "library.view.link";
 
-/// Sets how a Library view shows its photos (`view`: its id,
-/// `helios.vault#<n>`, or `main`; none: the view the user works in):
-/// `mode` (`thumbnails`, `list` or `details`, the view menu's choice,
-/// kept with the view) and `sort` (`name`, `-name` for descending, or
-/// `{ "by", "descending" }`: the library's sort, `library.sort`, shared
-/// by the views as the vault reads the photos in one order). Answers
-/// `{ "view", "mode", "sort": { "by", "descending" } }`.
+/// Sets how a pane of the Library shows its photos (`pane`, or its
+/// older name `view`: the pane's id, `helios.vault#<n>`, or `main`;
+/// none: the pane the user works in): `mode` (`thumbnails`, `list` or
+/// `details`, the view menu's choice) and `sort` (`name`, `-name` for
+/// descending, or `{ "by", "descending" }`), each that pane's alone and
+/// kept with it in the layout. A sort by import or edit time, which the
+/// vault reads, sorts the library (`library.sort`) and that pane follows
+/// it. Answers `{ "view", "mode", "sort": { "by", "descending" } }`.
 pub const SET_COMMAND: &str = "library.view.set";
 
 /// What a linked view follows: the main view.
@@ -130,6 +137,27 @@ pub struct ViewState {
     /// What its left panel shows, when not the virtual folders.
     #[serde(skip_serializing_if = "crate::library::explorer::Explorer::is_default")]
     pub explorer: crate::library::explorer::Explorer,
+    /// Its own sort, when sorted apart from the library
+    /// ([`SET_COMMAND`]'s `sort`).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub sort: Option<helios_template::SortDesc>,
+}
+
+/// A pane's own sort as its state keeps it.
+fn sort_kept(order: Option<helios_vault::Order>) -> Option<helios_template::SortDesc> {
+    order.map(|o| helios_template::SortDesc {
+        by: o.by.name().into(),
+        descending: o.descending,
+    })
+}
+
+/// A pane's own sort from its kept state (none for a sort not known).
+fn sort_read(desc: Option<&helios_template::SortDesc>) -> Option<helios_vault::Order> {
+    let d = desc?;
+    Some(helios_vault::Order {
+        by: helios_vault::Sort::parse(&d.by)?,
+        descending: d.descending,
+    })
 }
 
 impl ViewState {
@@ -208,6 +236,49 @@ pub fn sort_arg(sort: &Value) -> Result<Value, String> {
             "`sort`: {other} is not a sort (`name`, `-name` or {{ \"by\", \"descending\" }})"
         )),
     }
+}
+
+/// A command's arguments with its `pane` read as `view` (the pane's id,
+/// [`SET_COMMAND`]'s newer name for it); both given must agree.
+pub fn pane_as_view(args: &Value) -> Result<Value, String> {
+    let pane = args.get("pane").filter(|p| !p.is_null());
+    let view = args.get("view").filter(|v| !v.is_null());
+    let mut out = args.clone();
+    match (pane, view) {
+        (Some(p), Some(v)) if p != v => Err(format!(
+            "`pane` {p} and `view` {v} name two panes: give one"
+        )),
+        (Some(p), _) => {
+            if let Some(o) = out.as_object_mut() {
+                o.insert("view".into(), p.clone());
+                o.remove("pane");
+            }
+            Ok(out)
+        }
+        _ => Ok(out),
+    }
+}
+
+/// The sort a command's `sort` names ([`sort_arg`]) as an order: by one
+/// of the library's sorts, or by focus.
+pub fn order_of(sort: &Value) -> Result<helios_vault::Order, String> {
+    let name = sort["by"].as_str().unwrap_or_default();
+    let by = helios_vault::Sort::parse(name)
+        .filter(|s| {
+            helios_template::format::SORTS.contains(&s.name()) || *s == helios_vault::Sort::Focus
+        })
+        .ok_or_else(|| {
+            format!(
+                "`sort`: `{name}` is not one of {}, focus",
+                helios_template::format::SORTS.join(", ")
+            )
+        })?;
+    let descending = match &sort["descending"] {
+        Value::Null => false,
+        Value::Bool(b) => *b,
+        v => return Err(format!("`descending`: {v} is not true or false")),
+    };
+    Ok(helios_vault::Order { by, descending })
 }
 
 /// The place a command's `place` names (`fallback` when none).
@@ -519,7 +590,10 @@ impl Views {
         let payload = app.instance_payload(id);
         if self.main_seen.as_ref() != Some(&payload) {
             let state: ViewState = serde_json::from_value(payload.clone()).unwrap_or_default();
-            library.with_gallery(main, |lib| lib.set_explorer(state.explorer));
+            library.with_gallery(main, |lib| {
+                lib.set_explorer(state.explorer);
+                lib.set_gallery_sort(sort_read(state.sort.as_ref()));
+            });
             self.main_pending =
                 (state.cursor.is_some() || !state.selection.is_empty()).then_some(Kept {
                     selection: state.selection,
@@ -536,11 +610,12 @@ impl Views {
             Some(k) => k.clone(),
             None => library.with_gallery(main, |lib| Kept::of(lib)),
         };
-        let explorer = library.with_gallery(main, |lib| lib.explorer());
+        let (explorer, sort) = library.with_gallery(main, |lib| (lib.explorer(), lib.own_sort()));
         let now = ViewState {
             selection: kept.selection_kept(),
             cursor: kept.cursor,
             explorer,
+            sort: sort_kept(sort),
             ..ViewState::default()
         };
         let now = serde_json::to_value(&now).unwrap_or(Value::Null);
@@ -589,6 +664,7 @@ impl Views {
                 lib.set_results(results);
             }
             lib.set_explorer(state.explorer);
+            lib.set_gallery_sort(sort_read(state.sort.as_ref()));
         });
         if state.cursor.is_some() || !state.selection.is_empty() {
             self.pending.insert(
@@ -629,6 +705,7 @@ impl Views {
                 strip,
                 pane,
                 explorer: lib.explorer(),
+                sort: sort_kept(lib.own_sort()),
             }
         })
     }
@@ -873,10 +950,46 @@ mod tests {
             strip: true,
             pane: false,
             explorer: crate::library::explorer::Explorer::Dates,
+            sort: Some(helios_template::SortDesc {
+                by: "rating".into(),
+                descending: true,
+            }),
         };
         let back: ViewState =
             serde_json::from_value(serde_json::to_value(&state).unwrap()).unwrap();
         assert_eq!(back, state);
+    }
+
+    #[test]
+    fn view_set_without_a_pane_names_none_and_pane_is_read_as_view() {
+        // Without `pane`: the arguments as they were, the focused pane's.
+        let old = json!({ "sort": "-rating" });
+        assert_eq!(pane_as_view(&old).unwrap(), old);
+        let view = json!({ "view": "main", "mode": "list" });
+        assert_eq!(pane_as_view(&view).unwrap(), view);
+        // `pane` is the view's id.
+        assert_eq!(
+            pane_as_view(&json!({ "pane": SECOND_PANE, "sort": "name" })).unwrap(),
+            json!({ "view": SECOND_PANE, "sort": "name" })
+        );
+        assert_eq!(
+            pane_as_view(&json!({ "pane": "main", "view": "main" })).unwrap(),
+            json!({ "view": "main" })
+        );
+        // Two panes named: refused.
+        assert!(pane_as_view(&json!({ "pane": "main", "view": SECOND_PANE })).is_err());
+        // The sort reads as an order; an unknown key is refused.
+        let order = order_of(&sort_arg(&json!("-rating")).unwrap()).unwrap();
+        assert_eq!(
+            order,
+            helios_vault::Order {
+                by: helios_vault::Sort::Rating,
+                descending: true
+            }
+        );
+        assert!(order_of(&sort_arg(&json!("colour")).unwrap()).is_err());
+        // Kept and read back.
+        assert_eq!(sort_read(sort_kept(Some(order)).as_ref()), Some(order));
     }
 
     #[test]

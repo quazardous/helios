@@ -2106,6 +2106,10 @@ pub struct Library {
     /// The other galleries, by id: each keeps its own state while
     /// another is in force.
     parked: Vec<(String, Gallery)>,
+    /// The library's sort (`library.sort`, kept with the workspace): the
+    /// order the vault reads the entries in, which a gallery without a
+    /// sort of its own shows.
+    read_sort: helios_vault::Order,
     /// The gallery commands act on: the last one drawn in a pass with
     /// input (the window the user works in).
     focused: String,
@@ -2294,6 +2298,68 @@ pub const DEFAULT_SORT: helios_vault::Order =
 /// The command that sorts the library (`by`, `descending`).
 pub const SORT_COMMAND: &str = "library.sort";
 
+/// Whether a gallery can sort by `by` alone, from what its entries hold
+/// (the import and edit times are the vault's to read: those sort the
+/// whole library).
+pub fn sorts_in_memory(by: helios_vault::Sort) -> bool {
+    use helios_vault::Sort;
+    matches!(
+        by,
+        Sort::Id | Sort::Captured | Sort::Name | Sort::Rating | Sort::Size | Sort::Focus
+    )
+}
+
+/// `order` (indices of `entries`, a stack's members right after its
+/// top) sorted by `sort`: each stack moves as one, by its top; a photo
+/// without the value sorts last; ties keep the order read.
+fn sorted_in_memory(entries: &[Entry], order: Vec<usize>, sort: helios_vault::Order) -> Vec<usize> {
+    use helios_vault::Sort;
+    use std::cmp::Ordering;
+    // The units moved: a photo, or a stack (its top first).
+    let mut units: Vec<Vec<usize>> = Vec::new();
+    for i in order {
+        let joins = units.last().is_some_and(|u| {
+            let (top, e) = (&entries[u[0]], &entries[i]);
+            top.stack.is_some()
+                && top.stack.as_ref().map(|s| &s.id) == e.stack.as_ref().map(|s| &s.id)
+        });
+        match units.last_mut() {
+            Some(u) if joins => u.push(i),
+            _ => units.push(vec![i]),
+        }
+    }
+    let by = |a: &Entry, b: &Entry| -> Ordering {
+        // A missing value last, whichever the direction.
+        fn opt<T: PartialOrd>(a: Option<T>, b: Option<T>, desc: bool) -> Ordering {
+            match (a, b) {
+                (Some(x), Some(y)) => {
+                    let o = x.partial_cmp(&y).unwrap_or(Ordering::Equal);
+                    if desc { o.reverse() } else { o }
+                }
+                (Some(_), None) => Ordering::Less,
+                (None, Some(_)) => Ordering::Greater,
+                (None, None) => Ordering::Equal,
+            }
+        }
+        let desc = sort.descending;
+        let plain = |o: Ordering| if desc { o.reverse() } else { o };
+        match sort.by {
+            Sort::Captured => {
+                opt(a.captured, b.captured, desc).then_with(|| plain(a.name.cmp(&b.name)))
+            }
+            Sort::Name => plain(a.name.cmp(&b.name)),
+            Sort::Rating => plain(a.rating.cmp(&b.rating)),
+            Sort::Size => opt(a.bytes, b.bytes, desc),
+            Sort::Focus => opt(a.focus, b.focus, desc),
+            Sort::Id => plain(a.id.cmp(&b.id)),
+            Sort::Imported | Sort::Edited => Ordering::Equal,
+        }
+    };
+    // Stable: ties keep the order read.
+    units.sort_by(|a, b| by(&entries[a[0]], &entries[b[0]]));
+    units.into_iter().flatten().collect()
+}
+
 /// The sort a template's library names (its default when it names none);
 /// `None` for a sort it does not know.
 pub fn sort_of(desc: Option<&helios_template::SortDesc>) -> Option<helios_vault::Order> {
@@ -2346,6 +2412,7 @@ impl Default for Library {
             view: Gallery::new(LIBRARY),
             view_id: GalleryOptions::MAIN_PANEL.id.to_string(),
             parked: Vec::new(),
+            read_sort: DEFAULT_SORT,
             focused: GalleryOptions::MAIN_PANEL.id.to_string(),
             pane: MAIN_GALLERY.to_string(),
             search_keys: SearchKeys::builtin(),
@@ -2939,8 +3006,8 @@ impl Library {
     }
 
     /// Puts the gallery `id` in force, made showing everything the first
-    /// time. The sort is the entries' reading order: one for every
-    /// gallery, it follows to the gallery put in force.
+    /// time. Each gallery keeps its own sort ([`Library::gallery_sort`]);
+    /// one without shows the entries in the library's.
     pub fn activate(&mut self, id: &str) {
         if self.view_id == id {
             return;
@@ -2949,11 +3016,9 @@ impl Library {
             Some(i) => (self.parked.swap_remove(i).1, false),
             None => (Gallery::new(&format!("{LIBRARY}.{id}")), true),
         };
-        let sort = self.view.sort;
         let out = std::mem::replace(&mut self.view, incoming);
         let out_id = std::mem::replace(&mut self.view_id, id.to_string());
         self.parked.push((out_id, out));
-        self.view.sort = sort;
         if made {
             self.reorder_view();
         }
@@ -3656,6 +3721,9 @@ impl Library {
                 }
             }
         }
+        if let Some(sort) = self.view.own_sort.filter(|s| *s != self.read_sort) {
+            order = sorted_in_memory(&self.entries, order, sort);
+        }
         self.view.order = order;
         self.revision += 1;
     }
@@ -3714,25 +3782,52 @@ impl Library {
         self.reorder_view();
     }
 
-    /// The order the photos are read in: this focus's sort.
+    /// The library's sort (`library.sort`): the order the photos are
+    /// read in, shown by every gallery without a sort of its own.
     pub fn sort(&self) -> helios_vault::Order {
-        self.view.sort
+        self.read_sort
     }
 
     /// Sorts the library: the host reads it again in that order
-    /// ([`Library::take_resort`]); the selection follows its photos.
+    /// ([`Library::take_resort`]); the selection follows its photos. The
+    /// galleries with a sort of their own keep it.
     pub fn set_sort(&mut self, sort: helios_vault::Order) {
-        if sort != self.view.sort {
+        if sort != self.read_sort {
             self.shown_changed();
-            self.view.sort = sort;
+            self.read_sort = sort;
             self.view.resort = Some(sort);
+        }
+    }
+
+    /// The gallery in force's sort: its own (a pane sorted apart,
+    /// `library.view.set`), else the library's.
+    pub fn gallery_sort(&self) -> helios_vault::Order {
+        self.view.own_sort.unwrap_or(self.read_sort)
+    }
+
+    /// The gallery in force's own sort, when it has one: what its pane
+    /// keeps with the layout.
+    pub fn own_sort(&self) -> Option<helios_vault::Order> {
+        self.view.own_sort
+    }
+
+    /// Sorts the gallery in force alone (`None`: as the library is), its
+    /// photos ordered here from what the entries hold, the other
+    /// galleries left as they are. A sort the entries do not hold
+    /// ([`sorts_in_memory`]) is the library's to read: none is kept.
+    pub fn set_gallery_sort(&mut self, sort: Option<helios_vault::Order>) {
+        let sort = sort.filter(|s| sorts_in_memory(s.by));
+        if sort != self.view.own_sort {
+            self.shown_changed();
+            self.view.own_sort = sort;
+            self.reorder_view();
         }
     }
 
     /// Asks the host to read the photos again in the sort (they were read
     /// in another).
     pub fn ask_resort(&mut self) {
-        self.view.resort = Some(self.view.sort);
+        self.view.resort = Some(self.read_sort);
     }
 
     /// Whether the photos must be read again in the sort, once.
@@ -5294,18 +5389,19 @@ impl Library {
         use helios_vault::{Order, Sort};
         let ctx = ui.ctx().clone();
         let word = |m: Message| crate::i18n::text(&ctx, m);
-        let mut chosen = self.view.sort;
-        let current = word(sort_label(self.view.sort.by));
+        let shown = self.gallery_sort();
+        let mut chosen = shown;
+        let current = word(sort_label(shown.by));
         let tip = word(Message::new("gui-library-sort-tip", "Sort by"));
         let combo = widgets::combo_box("helios.library.sort").selected_text(current.clone());
         let menu = ui
             .combo_box(combo, |ui| {
                 for by in Sort::ALL.into_iter().filter(|s| *s != Sort::Id) {
                     // Sharpness starts with the sharpest.
-                    let descending = if by == Sort::Focus && self.view.sort.by != Sort::Focus {
+                    let descending = if by == Sort::Focus && shown.by != Sort::Focus {
                         true
                     } else {
-                        self.view.sort.descending
+                        shown.descending
                     };
                     widgets::selectable_value(
                         ui,
@@ -5324,7 +5420,7 @@ impl Library {
             info.current_text_value = Some(current.clone());
             info
         });
-        let (arrow, tip) = if self.view.sort.descending {
+        let (arrow, tip) = if shown.descending {
             (
                 "↓",
                 Message::new(
@@ -5347,16 +5443,34 @@ impl Library {
         if flip.clicked() {
             chosen.descending = !chosen.descending;
         }
-        if chosen != self.view.sort {
-            crate::dialogs::request(
-                ui.ctx(),
-                crate::dialogs::Request::Run(
-                    SORT_COMMAND.into(),
-                    serde_json::json!({ "by": chosen.by.name(), "descending": chosen.descending }),
-                    helios_shell::commands::Origin::User,
-                ),
-            );
+        if chosen != shown {
+            self.ask_sort(ui.ctx(), chosen);
         }
+    }
+
+    /// Asks the gallery in force sorted by `order`: a pane (the main
+    /// gallery or a Library view) alone, through `library.view.set`, as
+    /// its sort menu or a header click does; another gallery sorts the
+    /// library ([`SORT_COMMAND`]).
+    pub(crate) fn ask_sort(&self, ctx: &egui::Context, order: helios_vault::Order) {
+        let sort = serde_json::json!({ "by": order.by.name(), "descending": order.descending });
+        let id = self.view_id.as_str();
+        let (command, args) = if id == MAIN_GALLERY || crate::library_views::is_view(id) {
+            (
+                crate::library_views::SET_COMMAND,
+                serde_json::json!({ "pane": id, "sort": sort }),
+            )
+        } else {
+            (SORT_COMMAND, sort)
+        };
+        crate::dialogs::request(
+            ctx,
+            crate::dialogs::Request::Run(
+                command.into(),
+                args,
+                helios_shell::commands::Origin::User,
+            ),
+        );
     }
 
     /// A mark button's tooltip and name: what a click does, with the
