@@ -2755,11 +2755,12 @@ mod tests {
 
         let mut volume = read["volumes"][0].clone();
         volume["name"] = json!("Vault disk");
+        // An old client's `backup` role is saved as the storage role.
         volume["roles"] = json!(["backup"]);
         let saved = call(STORAGE_SAVE, json!({ "volume": volume }));
         assert_eq!(saved["name"], "Vault disk");
         let again = call(STORAGE_VOLUMES, json!({}));
-        assert_eq!(again["volumes"][0]["roles"], json!(["backup"]));
+        assert_eq!(again["volumes"][0]["roles"], json!(["storage"]));
 
         let strategy = json!(helios_storage::strategy::Strategy::default());
         assert_eq!(
