@@ -521,8 +521,8 @@ fn details_show_the_columns_and_sort_as_the_gallery() {
     drop(h);
 
     // In the window: a click on the File name header (the first column, in
-    // view in the narrow panel) sorts the gallery by name, its header
-    // then says so.
+    // view in the narrow panel) sorts that pane alone by name (its own
+    // sort, the library's left as it was), its header then says so.
     let mut shell = helios_gui::Shell::new(helios_gui::helios_panels(), None);
     shell.set_library(detailed());
     shell.library_mut().set_results(&ResultsDesc {
@@ -537,9 +537,14 @@ fn details_show_the_columns_and_sort_as_the_gallery() {
         .click();
     h.run_steps(4);
     assert_eq!(
-        h.state().library().sort(),
+        h.state().library().gallery_sort(),
         helios_vault::Order::asc(helios_vault::Sort::Name),
-        "the header ran the gallery's sort"
+        "the header sorted its pane"
+    );
+    assert_eq!(
+        h.state().library().sort(),
+        helios_vault::Order::asc(helios_vault::Sort::Captured),
+        "the library's sort is left as it was"
     );
     assert!(
         h.query_all_by_label("File name").next().is_none()
