@@ -403,12 +403,12 @@ fn a_restore_s_undo_runs_from_its_toast_and_from_the_notices_panel() {
     for _ in 0..3 {
         h.run();
     }
-    // The panel lists the newest first: this restore's row, not the
-    // first restore's (its Undo is refused, the edit having moved on).
-    h.query_all_by_label(&notice.headline)
-        .next()
-        .expect("its row in the panel")
-        .click_accesskit();
+    // The panel lists the newest first, so its last two rows are this
+    // restore's then the first restore's (whose Undo is refused, the
+    // edit having moved on): this restore's row.
+    let rows: Vec<_> = h.query_all_by_label(&notice.headline).collect();
+    assert!(rows.len() >= 2, "both restores listed");
+    rows[rows.len() - 2].click_accesskit();
     h.run();
     h.run();
     h.query_all_by_role_and_label(Role::Button, "Undo")
