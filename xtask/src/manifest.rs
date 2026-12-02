@@ -51,7 +51,7 @@ pub const USAGE: &str = "manifest check [FILE|-] [--base REF] [--head REF]  (a p
 pub const DEFAULT_BASE: &str = "origin/next";
 
 /// One job of a manifest.
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Job {
     pub name: String,
     pub params: Vec<(String, String)>,
