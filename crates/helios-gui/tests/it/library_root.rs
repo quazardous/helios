@@ -128,7 +128,9 @@ fn with_no_library_the_page_opens_first_and_create_writes_the_pointer() {
     until(&mut h, "its fields drawn", |h| {
         h.query_all_by_label("Library").next().is_some()
             && h.query_by_label("Browse…").is_some()
-            && h.query_by_label_contains("free on this disk").is_some()
+            && h.query_all_by_label_contains("free on this disk")
+                .next()
+                .is_some()
             && h.query_by_label("Continue").is_some()
     });
     assert!(h.state().library_root_asked());
@@ -384,9 +386,17 @@ fn create_warns_then_creates() {
         page_of(h, UNREACHABLE_WIZARD).is_some()
     });
     until(&mut h, "the reason drawn", |h| {
-        h.query_by_label_contains("is its disk mounted?").is_some()
+        // egui-pop's Note exposes its text twice (its Status node and
+        // its Label): any match will do.
+        h.query_all_by_label_contains("is its disk mounted?")
+            .next()
+            .is_some()
     });
-    assert!(h.query_by_label_contains("starts empty").is_none());
+    assert!(
+        h.query_all_by_label_contains("starts empty")
+            .next()
+            .is_none()
+    );
     run(
         &mut h,
         "admin.wizard.set",
@@ -394,7 +404,8 @@ fn create_warns_then_creates() {
     )
     .unwrap();
     until(&mut h, "the warning drawn", |h| {
-        h.query_by_label_contains("A new library starts empty")
+        h.query_all_by_label_contains("A new library starts empty")
+            .next()
             .is_some()
     });
     run(&mut h, "admin.wizard.finish", json!({})).unwrap();
