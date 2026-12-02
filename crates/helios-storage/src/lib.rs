@@ -30,6 +30,7 @@ pub mod health;
 pub mod levels;
 pub mod macos;
 pub mod marker;
+pub mod quorum;
 pub mod registry;
 pub mod scan;
 pub mod settings;

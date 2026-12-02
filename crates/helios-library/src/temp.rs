@@ -522,8 +522,8 @@ pub fn counted(locations: &[Location], spool: &Spool) -> Vec<Location> {
 /// Deletes the temp copies of the photos that meet their minimum
 /// elsewhere through verified copies (their rule in `strategy`, temp
 /// copies counting for nothing), with the sidecars beside them, and marks
-/// them missing. Safe by construction: no decision is asked. The photos
-/// whose temp copies were freed.
+/// them missing. The photos whose temp copies were freed. No node is
+/// offline here: [`release_with`] says which are.
 ///
 /// **Whole folders** (`strategy.keep_folders_together`, the default): a
 /// virtual folder's temp copies are freed together, once every photo of
@@ -539,11 +539,50 @@ pub fn release<S: Store>(
     volumes: &[Volume],
     strategy: &Strategy,
 ) -> Result<u64, String> {
+    release_with(
+        vault,
+        spool,
+        volumes,
+        strategy,
+        &BTreeMap::new(),
+        helios_storage::quorum::Window::default(),
+    )
+}
+
+/// [`release`], with the supports of the nodes offline now (`offline`,
+/// by volume, the node's name) and the window their copies count in.
+/// Each temp copy goes through the copy quorum the trash uses
+/// ([`crate::quorum`]): only when it is [`Verdict::Allowed`], so a photo
+/// is never taken below its minimum, and a removal that relies on an
+/// offline node's copy is never done here (offline means ask; the
+/// strategy frees without asking).
+///
+/// [`Verdict::Allowed`]: helios_storage::quorum::Verdict::Allowed
+///
+/// # Errors
+/// The vault's.
+pub fn release_with<S: Store>(
+    vault: &Vault<S>,
+    spool: &Spool,
+    volumes: &[Volume],
+    strategy: &Strategy,
+    offline: &BTreeMap<helios_storage::VolumeId, String>,
+    window: helios_storage::quorum::Window,
+) -> Result<u64, String> {
     if spool.folders.is_empty() {
         return Ok(0);
     }
     let rules = strategy.rules();
     let verified = strategy::verified(vault)?;
+    let levels = strategy::photo_levels(vault, volumes, strategy)?;
+    let quorum = crate::quorum::Quorum::of(
+        rules,
+        levels.clone(),
+        verified,
+        volumes,
+        offline.clone(),
+        window,
+    );
     let together = strategy.keep_folders_together;
     let folders = if together {
         crate::backup::folder_names(vault)?
@@ -553,7 +592,7 @@ pub fn release<S: Store>(
     // By unit (a folder, else a photo; each file alone when off): its
     // files' temp copies, and whether every one is safe.
     let mut units: BTreeMap<String, (bool, Vec<(ImageId, Location)>)> = BTreeMap::new();
-    for (id, p) in strategy::photo_levels(vault, volumes, strategy)? {
+    for (id, p) in levels {
         let temp: Vec<&Location> = p
             .locations
             .iter()
@@ -562,9 +601,24 @@ pub fn release<S: Store>(
         if temp.is_empty() {
             continue;
         }
-        let kept = counted(&p.locations, spool);
-        let copies = strategy::level_copies(&kept, volumes, verified.get(&id));
-        let safe = levels::meets(&rules[p.rule].minimum, &copies);
+        // Temp copies count for nothing: read with them out of the
+        // count, then all of them removed at once.
+        let kept: Vec<Location> = p
+            .locations
+            .iter()
+            .map(|l| {
+                if spool.holds(&l.path) {
+                    Location {
+                        presence: Presence::Missing,
+                        ..l.clone()
+                    }
+                } else {
+                    l.clone()
+                }
+            })
+            .collect();
+        let gone: Vec<&Path> = temp.iter().map(|l| l.path.as_path()).collect();
+        let safe = quorum.can_remove(&id, &kept, &gone).allowed();
         let key = match folders.get(&p.photo).or_else(|| folders.get(&id)) {
             Some(names) => format!("folder\t{}", names.join("/")),
             None if together => format!("photo\t{}", p.photo.hex()),

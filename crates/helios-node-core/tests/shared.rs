@@ -595,3 +595,41 @@ fn a_node_that_has_exchanged_cannot_join_another_library() {
     .unwrap_err();
     assert!(err.contains("already"), "{err}");
 }
+
+#[test]
+fn a_purge_reaches_the_other_node_now_or_when_it_reconnects_and_deletes_its_copy() {
+    use helios_library::photo_trash;
+    use helios_library::trash::{self, FolderBin};
+    let mut pair = Pair::new(true);
+    // Never the desktop's trash: the NAS's purge goes to a folder.
+    trash::redirect(Some(pair.dir.join("nas-bin")));
+    let ids = pair.nas_imports(&[("p.jpg", b"photo p"), ("q.jpg", b"photo q")]);
+    pair.sync().unwrap();
+    let photos = pair.dir.join("disk/Photos/2026");
+    let nas_file = |name: &str| photos.join(name);
+    let pc_bin = FolderBin(pair.dir.join("pc-bin"));
+
+    // Online: p deleted on the PC, then its trash emptied; the NAS
+    // deletes its copy at the next exchange.
+    photo_trash::trash(&pair.pc, &ids[..1], "user", 10).unwrap();
+    assert!(nas_file("p.jpg").exists(), "a delete is logical");
+    photo_trash::empty(&pair.pc, &pc_bin, "user", 11).unwrap();
+    pair.sync().unwrap();
+    assert!(!nas_file("p.jpg").exists(), "the purge reached the NAS");
+    assert!(pair.dir.join("nas-bin/p.jpg").exists(), "to its trash");
+    assert!(!pair.nas.in_library(&ids[0]).unwrap());
+    assert!(nas_file("q.jpg").exists(), "the other photo stays");
+
+    // Offline: q purged while the NAS is down; its copy stays until the
+    // NAS is reached again.
+    pair.stop();
+    photo_trash::trash(&pair.pc, &ids[1..], "user", 20).unwrap();
+    photo_trash::empty(&pair.pc, &pc_bin, "user", 21).unwrap();
+    assert!(pair.sync().is_err());
+    assert!(nas_file("q.jpg").exists());
+    pair.start();
+    pair.sync().unwrap();
+    assert!(!nas_file("q.jpg").exists(), "deleted once reconnected");
+    assert!(photo_trash::is_purged(&*pair.nas, &ids[1]).unwrap());
+    trash::redirect(None);
+}

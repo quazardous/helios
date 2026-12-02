@@ -35,7 +35,8 @@ use serde_json::{Value, json};
 use crate::{Identity, Role, Volume, VolumeId, VolumeKind, levels};
 
 /// The folder copies went to before storage places, at a volume's root:
-/// copies there are still read (and never trashed); the catalogue's
+/// copies there are still read (the trash weighs them by the copy quorum
+/// like any other, [`crate::quorum`]); the catalogue's
 /// snapshots still go there ([`catalogue_path`]).
 pub const BACKUP_FOLDER: &str = "Helios Backup";
 /// The folder archived shoots went to before storage places: copies
@@ -458,28 +459,45 @@ pub fn level_copies(
 ) -> Vec<levels::Copy> {
     locations
         .iter()
-        .filter(|l| l.presence != Presence::Missing)
-        .filter_map(|l| {
-            // A file no scan has tied to its volume yet: the volume
-            // mounted above it.
-            let held = || {
-                let v = crate::registry::holding(volumes, &l.path)?;
-                let rel = l.path.strip_prefix(v.mount.as_ref()?).ok()?;
-                Some((v.id.clone(), rel.to_path_buf()))
-            };
-            let (id, rel) = match (&l.volume, &l.rel_path) {
-                (Some(id), Some(rel)) => (id.clone(), rel.clone()),
-                (None, _) => held()?,
-                _ => return None,
-            };
-            let (id, rel) = (&id, &rel);
-            let volume = volumes.iter().find(|v| &v.id == id)?;
-            let class = levels::class_of(volume)?;
-            let checked = !is_helios_copy(rel)
-                || verified.is_some_and(|v| v.contains_key(&copy_key(id, rel)));
-            checked.then(|| levels::Copy::new(&drive_of(volume), class, volume.off_site))
-        })
+        .filter_map(|l| level_copy(l, volumes, verified))
         .collect()
+}
+
+/// One location as [`level_copies`] counts it: its copy, `None` when it
+/// does not count (missing, on no known volume, or an old `Helios
+/// Backup/` copy not verified). Each copy carries its support's node
+/// ([`levels::node_of`]) for distinct nodes.
+pub fn level_copy(
+    l: &Location,
+    volumes: &[Volume],
+    verified: Option<&BTreeMap<String, u64>>,
+) -> Option<levels::Copy> {
+    if l.presence == Presence::Missing {
+        return None;
+    }
+    let (id, rel) = located(l, volumes)?;
+    let volume = volumes.iter().find(|v| v.id == id)?;
+    let class = levels::class_of(volume)?;
+    let checked =
+        !is_helios_copy(&rel) || verified.is_some_and(|v| v.contains_key(&copy_key(&id, &rel)));
+    checked.then(|| {
+        levels::Copy::new(&drive_of(volume), class, volume.off_site).on(&levels::node_of(volume))
+    })
+}
+
+/// A location's volume and path inside it: as a scan linked it, else
+/// (a file no scan has tied to its volume yet) the volume mounted above
+/// it.
+pub fn located(l: &Location, volumes: &[Volume]) -> Option<(VolumeId, PathBuf)> {
+    match (&l.volume, &l.rel_path) {
+        (Some(id), Some(rel)) => Some((id.clone(), rel.clone())),
+        (None, _) => {
+            let v = crate::registry::holding(volumes, &l.path)?;
+            let rel = l.path.strip_prefix(v.mount.as_ref()?).ok()?;
+            Some((v.id.clone(), rel.to_path_buf()))
+        }
+        _ => None,
+    }
 }
 
 /// For each image, the index in `rules` of the first rule whose query

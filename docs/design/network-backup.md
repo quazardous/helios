@@ -133,8 +133,8 @@ The default rule's minimum, both ways:
   `[{normal: 2, distinct_nodes: 2}, {protected: 1}]`; the original's PC
   plus a second machine meet it, two disks of one PC do not.
 
-S1 (the classes and rules slice) does not have `distinct_nodes` yet: it
-is a small follow-up, S1b (section 14).
+S1 (the classes and rules slice) did not have `distinct_nodes`; S1b
+added it on 2026-12-02 (section 5, "The copy quorum").
 
 ## 4. Placement
 
@@ -211,8 +211,11 @@ places with the supports of other nodes beside the local disks:
   them per node (`stale_offline`), and names the nodes the plan relies on
   (`relies_offline`: photos whose minimum is met only through a copy on
   that node). Nothing is deleted (S4).
-- **Not yet.** `distinct_nodes` (S1b) is not in the levels yet: two disks
-  of one PC still meet `2 × normal`.
+- **Distinct nodes** (S1b, 2026-12-02). An alternative's
+  `distinct_nodes` counts the nodes of its copies (`Volume::node`; a disk
+  that moves reads as one unknown node): two disks of one PC do not meet
+  `{normal: 2, distinct_nodes: 2}`, and placement sends the copy it still
+  needs to a node holding none.
 
 **Folder affinity (S3b, as built).** Physical placement never fragments
 a virtual folder when it can help it (owner, 2026-11-29). The strategy's
@@ -269,6 +272,58 @@ elsewhere because the offline node's copy keeps the level met, is never
 done silently, even with `backup.surplus.delete = auto`. It becomes a
 pending decision (section 8). Only a copy verified within
 `backup.offline_copy.max_age_days` lets it be proposed at all.
+
+**Deleting a photo** (owner, 2026-12-02): "Deleting a photo in the
+interface is not the same as deleting a copy: it removes the photo from
+the whole system, every copy included. But the delete is logical: the
+photo goes to the trash, which has a quota. While there is room we keep
+them; the oldest leave first (unless the trash is emptied, or Helios
+needs the space for something else)." As built
+(`helios_library::photo_trash`): a photo deleted leaves the Library for
+its trash, no file touched and no quorum asked; the trash holds
+`library.trash.quota_gb` (20 GB by default), the oldest purged first
+past it, on Empty Trash, or when Helios needs room (a backup run short
+of room purges the trash, oldest first, before any surplus copy of a
+live photo, the step (a) below). A purge deletes this node's files (the
+system trash, else for good), journaled, and records the photo in
+`library/purged`, a replicated document (kind `purged`): each other node
+deletes its copies when it receives it, at once when reached, else at
+its next exchange. A copy on a volume not plugged in at the purge stays
+until a later purge of it (follow-up: a scan meeting a purged photo's
+file deletes it).
+
+**The copy quorum** (owner, 2026-12-02), for removing a copy of a photo
+that stays: "As long as the copy quorum is
+met for the storage types, and we are reasonably sure we are not
+deleting the last copy, a storage place has no particular protective
+value." Every copy has the same weight; what protects a photo is its
+quorum, never the place. One check answers for removing copies
+(`library.copies.trash`) and for the strategy's own freeing (`helios_storage::quorum::check`, through
+`helios_library::quorum`), replacing the trash's blanket refusal of
+storage places and of the old `Helios Backup/` and `Helios Archive/`
+folders:
+
+- the quorum is the photo's rule minimum (an OR of alternatives, copies
+  per class, off site, `distinct_nodes`); without a strategy, one
+  verified copy;
+- only **verified** copies count (read back by hash, or hashed when
+  seen); a copy on an offline node counts only if verified within
+  `backup.offline_copy.max_age_days`;
+- removing the **last verified copy**, or a copy whose removal breaks
+  the minimum, is **refused**, with a plain reason and the counts;
+- a removal the minimum survives only through an **offline node's copy
+  asks**, even under `auto`;
+- else it is **allowed**.
+
+Copy removal checks a photo's files in turn, the weakest copy first,
+each removal counted for the next. A refused or asked file may still go when
+the user says **"Delete anyway"** (the expendable flow,
+`backup.expendable.delete`, `ask` by default); the job's journal marks
+it. The strategy's freeing (temp copies today, surplus copies with S4)
+frees only what the check allows: never below a minimum, never on the
+strength of an offline copy. `distinct_nodes` is now part of the levels
+(S1b): a copy's node is its support's (`Volume::node`), and placement
+sends a copy a spread still needs to a node holding none.
 
 **(b) Degrade.** Keep the photo, in a lighter form:
 

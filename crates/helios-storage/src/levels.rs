@@ -32,6 +32,12 @@ pub struct Alternative {
     /// One of the copies is on a support marked off site.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub off_site: bool,
+    /// Its copies spread over at least this many distinct nodes
+    /// (`docs/design/network-backup.md`, section 3, "Distinct nodes"):
+    /// `{normal: 2, distinct_nodes: 2}` survives the loss of one whole
+    /// machine. 0 (or 1): any supports, whatever node they are on.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub distinct_nodes: u8,
     /// Verified copies asked for, per class.
     #[serde(flatten)]
     pub counts: BTreeMap<SupportClass, u8>,
@@ -42,6 +48,7 @@ impl Alternative {
     pub fn of(counts: &[(SupportClass, u8)]) -> Self {
         Self {
             off_site: false,
+            distinct_nodes: 0,
             counts: counts.iter().copied().filter(|(_, n)| *n > 0).collect(),
         }
     }
@@ -51,6 +58,25 @@ impl Alternative {
         self.off_site = true;
         self
     }
+
+    /// The same, its copies on at least `nodes` distinct nodes.
+    pub fn on_nodes(mut self, nodes: u8) -> Self {
+        self.distinct_nodes = nodes;
+        self
+    }
+
+    /// Its copies in all.
+    pub fn total(&self) -> u32 {
+        self.counts.values().map(|n| u32::from(*n)).sum()
+    }
+}
+
+#[allow(
+    clippy::trivially_copy_pass_by_ref,
+    reason = "serde's skip_serializing_if passes the field by reference"
+)]
+const fn is_zero(n: &u8) -> bool {
+    *n == 0
 }
 
 /// A level: its alternatives, read as OR.
@@ -211,6 +237,14 @@ impl Rule {
                         self.name
                     ));
                 }
+                if u32::from(alt.distinct_nodes) > alt.total() {
+                    return Err(format!(
+                        "rule {}: an alternative of its {what} asks for {} nodes but only {} copies",
+                        self.name,
+                        alt.distinct_nodes,
+                        alt.total()
+                    ));
+                }
                 for (class, said) in [
                     (SupportClass::Unsafe, "an unsafe"),
                     (SupportClass::Temporary, "a temporary"),
@@ -303,6 +337,9 @@ pub struct Copy {
     pub drive: String,
     pub class: SupportClass,
     pub off_site: bool,
+    /// The node its support belongs to ([`node_of`]); empty: not known
+    /// (a disk that moves), all such copies read as one node.
+    pub node: String,
 }
 
 impl Copy {
@@ -311,29 +348,65 @@ impl Copy {
             drive: drive.to_string(),
             class,
             off_site,
+            node: String::new(),
         }
+    }
+
+    /// The same, on `node`.
+    pub fn on(mut self, node: &str) -> Self {
+        self.node = node.to_string();
+        self
     }
 }
 
-/// What counts of `copies`: one per drive (the safest class seen there),
-/// never an unsafe or a temporary one; and whether one of them is off
-/// site.
-fn counted(copies: &[Copy]) -> (BTreeMap<SupportClass, u8>, bool) {
-    let mut by_drive: BTreeMap<&str, (SupportClass, bool)> = BTreeMap::new();
+/// The node a copy on `volume` sits on, as distinct nodes count it: the
+/// node a fixed disk belongs to; empty for one that moves (all such
+/// copies read as one node, the safe side).
+pub fn node_of(volume: &Volume) -> String {
+    volume.node.clone().unwrap_or_default()
+}
+
+/// What counts of a photo's copies: per class, one per drive (the safest
+/// class seen there), never an unsafe or a temporary one; whether one of
+/// them is off site; and the nodes holding each class.
+struct Counted<'a> {
+    counts: BTreeMap<SupportClass, u8>,
+    far: bool,
+    nodes: BTreeMap<SupportClass, BTreeSet<&'a str>>,
+}
+
+impl Counted<'_> {
+    /// The distinct nodes holding copies of the classes `alt` asks for.
+    fn nodes_for(&self, alt: &Alternative) -> usize {
+        alt.counts
+            .keys()
+            .filter_map(|c| self.nodes.get(c))
+            .flatten()
+            .collect::<BTreeSet<_>>()
+            .len()
+    }
+}
+
+fn counted(copies: &[Copy]) -> Counted<'_> {
+    let mut by_drive: BTreeMap<&str, (SupportClass, bool, &str)> = BTreeMap::new();
     for c in copies.iter().filter(|c| c.class >= SupportClass::Normal) {
         let e = by_drive
             .entry(c.drive.as_str())
-            .or_insert((c.class, c.off_site));
+            .or_insert((c.class, c.off_site, c.node.as_str()));
         e.0 = e.0.max(c.class);
         e.1 |= c.off_site;
     }
-    let mut counts = BTreeMap::new();
-    let mut off_site = false;
-    for (class, far) in by_drive.into_values() {
-        *counts.entry(class).or_insert(0u8) += 1;
-        off_site |= far;
+    let mut out = Counted {
+        counts: BTreeMap::new(),
+        far: false,
+        nodes: BTreeMap::new(),
+    };
+    for (class, far, node) in by_drive.into_values() {
+        *out.counts.entry(class).or_insert(0u8) += 1;
+        out.far |= far;
+        out.nodes.entry(class).or_default().insert(node);
     }
-    (counts, off_site)
+    out
 }
 
 /// What an alternative still needs: new copies per class, and whether
@@ -346,6 +419,9 @@ pub struct Need {
     pub missing: BTreeMap<SupportClass, u8>,
     /// One of the new copies must be on an off-site support.
     pub off_site: bool,
+    /// New copies that must go to nodes holding none of the photo's
+    /// copies yet (the alternative's `distinct_nodes`).
+    pub other_nodes: u8,
 }
 
 impl Need {
@@ -364,12 +440,8 @@ impl Need {
     }
 }
 
-fn need_of(
-    index: usize,
-    alt: &Alternative,
-    counts: &BTreeMap<SupportClass, u8>,
-    far: bool,
-) -> Need {
+fn need_of(index: usize, alt: &Alternative, have: &Counted<'_>) -> Need {
+    let (counts, far) = (&have.counts, have.far);
     let mut missing: BTreeMap<SupportClass, u8> = alt
         .counts
         .iter()
@@ -386,31 +458,43 @@ fn need_of(
             missing.insert(*class, 1);
         }
     }
+    // Spread over too few nodes: as many more copies, of the safest
+    // class it asks for, each on a node not holding one yet.
+    let nodes = u8::try_from(have.nodes_for(alt)).unwrap_or(u8::MAX);
+    let other_nodes = alt.distinct_nodes.saturating_sub(nodes);
+    let total: u32 = missing.values().map(|n| u32::from(*n)).sum();
+    if u32::from(other_nodes) > total
+        && let Some(class) = alt.counts.keys().next_back()
+    {
+        let more = u8::try_from(u32::from(other_nodes) - total).unwrap_or(u8::MAX);
+        *missing.entry(*class).or_insert(0) += more;
+    }
     Need {
         alternative: index,
         missing,
         off_site,
+        other_nodes,
     }
 }
 
 /// Whether `copies` meet `level`: one of its alternatives holds.
 pub fn meets(level: &[Alternative], copies: &[Copy]) -> bool {
-    let (counts, far) = counted(copies);
+    let have = counted(copies);
     level
         .iter()
         .enumerate()
-        .any(|(i, a)| need_of(i, a, &counts, far).total() == 0)
+        .any(|(i, a)| need_of(i, a, &have).total() == 0)
 }
 
 /// The unmet alternatives of `level` and what each needs, fewest new
 /// copies first, then the one using more protected supports (copies go to
 /// the NAS, not from it); empty when the level is met.
 pub fn needs(level: &[Alternative], copies: &[Copy]) -> Vec<Need> {
-    let (counts, far) = counted(copies);
+    let have = counted(copies);
     let all: Vec<Need> = level
         .iter()
         .enumerate()
-        .map(|(i, a)| need_of(i, a, &counts, far))
+        .map(|(i, a)| need_of(i, a, &have))
         .collect();
     if all.iter().any(|n| n.total() == 0) {
         return Vec::new();
@@ -780,5 +864,27 @@ mod tests {
         let partial: LevelContents =
             serde_json::from_value(serde_json::json!({ "minimum": "jpeg_only" })).unwrap();
         assert_eq!(partial.target, Contents::Full);
+    }
+
+    #[test]
+    fn distinct_nodes_ask_for_copies_on_other_machines() {
+        let level = vec![Alternative::of(&[(Normal, 2)]).on_nodes(2)];
+        let one_pc = [n("d1").on("pc"), n("d2").on("pc")];
+        assert!(!meets(&level, &one_pc), "two disks of one PC");
+        let need = &needs(&level, &one_pc)[0];
+        assert_eq!((need.total(), need.other_nodes), (1, 1));
+        assert!(meets(&level, &[n("d1").on("pc"), n("d2").on("nas")]));
+        // Kept and read back.
+        let json = serde_json::to_value(&level[0]).unwrap();
+        assert_eq!(
+            json,
+            serde_json::json!({ "normal": 2, "distinct_nodes": 2 })
+        );
+        let back: Alternative = serde_json::from_value(json).unwrap();
+        assert_eq!(back, level[0]);
+        // More nodes than copies: not a valid rule.
+        let mut rule = default_rule();
+        rule.minimum = vec![Alternative::of(&[(Normal, 1)]).on_nodes(2)];
+        assert!(rule.validate().is_err());
     }
 }

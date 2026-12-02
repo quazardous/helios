@@ -100,9 +100,10 @@ use crate::signed::{self, Signer};
 pub const EXCHANGE: &str = "library.exchange";
 
 use helios_vault::nodes::{ADMISSIONS, MEMBERS};
+use helios_vault::shared::PURGED_NS;
 pub use helios_vault::shared::{
-    ADMISSION, ALBUM, COPY, FIELD, MEMBER, NODE, PHOTO, RULE, STACK, SUPPORT, VERSION, VFOLDER,
-    VLINK,
+    ADMISSION, ALBUM, COPY, FIELD, MEMBER, NODE, PHOTO, PURGED, RULE, STACK, SUPPORT, VERSION,
+    VFOLDER, VLINK,
 };
 use helios_vault::stacks::STACKS;
 use helios_vault::versions::Version;
@@ -436,6 +437,9 @@ fn current<S: Store>(
     }
     for (node, doc) in tx.documents(NODE_PLACEMENT)? {
         docs.insert(doc_key(NODE, &node), (NODE.to_string(), node, doc));
+    }
+    for (image, doc) in tx.documents(PURGED_NS)? {
+        docs.insert(doc_key(PURGED, &image), (PURGED.to_string(), image, doc));
     }
     for (member, doc) in tx.documents(MEMBERS)? {
         docs.insert(doc_key(MEMBER, &member), (MEMBER.to_string(), member, doc));
@@ -1167,6 +1171,9 @@ enum After {
     /// A version of a photo's edit, added once its photo and its parents
     /// are known here.
     Version(Value),
+    /// A photo purged from the Library trash on another node: this
+    /// node's copies go too.
+    Purged(String),
 }
 
 /// The node an exchange's changes come from, as bound to its link
@@ -1602,6 +1609,7 @@ fn apply<S: Store>(
     let mut links = BTreeSet::new();
     let mut members = false;
     let mut versions = Vec::new();
+    let mut purged: Vec<String> = Vec::new();
     for effect in after {
         match effect {
             After::Photo(value) => {
@@ -1621,6 +1629,21 @@ fn apply<S: Store>(
             }
             After::Member => members = true,
             After::Version(value) => versions.push(value),
+            After::Purged(hex) => purged.push(hex),
+        }
+    }
+    // A purge another node recorded: this node's copies of the photo
+    // deleted (to the system trash, else for good), journaled.
+    let purged: Vec<ImageId> = purged
+        .iter()
+        .filter_map(|h| ImageId::from_hex(h).ok())
+        .filter(|id| vault.image(id).ok().flatten().is_some())
+        .collect();
+    if !purged.is_empty() {
+        let bin = helios_library::trash::bin();
+        helios_library::photo_trash::purge_local(vault, &purged, &*bin, "purged", now_secs())?;
+        for id in &purged {
+            vault.set_library_document(helios_library::photo_trash::TRASHED, &id.hex(), None)?;
         }
     }
     if members {
@@ -1934,6 +1957,13 @@ fn mirror<S: Store>(
             tx.set(STRATEGIES, key, Some(&doc))
         }
         NODE => tx.set(NODE_PLACEMENT, key, (!value.is_null()).then_some(value)),
+        PURGED => {
+            if value.is_null() {
+                return Ok(());
+            }
+            after.push(After::Purged(key.to_string()));
+            tx.set(PURGED_NS, key, Some(value))
+        }
         ADMISSION => {
             after.push(After::Member);
             tx.set(ADMISSIONS, key, (!value.is_null()).then_some(value))

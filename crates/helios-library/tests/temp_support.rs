@@ -541,6 +541,19 @@ fn temp_empties_by_whole_folders_unless_the_setting_is_off() {
         keep_folders_together: false,
         ..together
     };
+    // The same freeing with the NAS offline: the quorum then rests on
+    // its copy alone, so the strategy frees nothing silently (offline
+    // means ask), fresh record or stale.
+    let offline = std::collections::BTreeMap::from([(nas.id.clone(), "NAS".to_string())]);
+    for now in [60, 60 + 40 * 86_400] {
+        let window = helios_storage::quorum::Window::days(now, 30);
+        assert_eq!(
+            temp::release_with(&l.vault, &spool, &known, &apart, &offline, window).unwrap(),
+            0,
+            "only the offline NAS keeps it (now {now})"
+        );
+    }
+    assert_eq!(files_under(&l.spool).len(), 2);
     assert_eq!(temp::release(&l.vault, &spool, &known, &apart).unwrap(), 1);
     assert_eq!(files_under(&l.spool).len(), 1);
 }

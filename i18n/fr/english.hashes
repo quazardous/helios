@@ -1921,6 +1921,7 @@ gui-settings-history 32a082307a8ba077
 gui-settings-image-map ee8e6acc0ef95cde
 gui-settings-imports cfdb4501fe960455
 gui-settings-library 6d7e88ea6aaf5346
+gui-settings-library-trash 131d45009d931115
 gui-settings-node-privacy 53039be9b0ca858a
 gui-settings-nodes 9f41cd802efb09f8
 gui-settings-plugin-controls 9ad3717b7d09a1df
@@ -2071,14 +2072,11 @@ gui-template-keys-error 79b6acf6ef87110a
 gui-theme-exported bd511001e8a42de3
 gui-theme-problem 96dfd71611027a04
 gui-theme-unknown 440ee9790a2a4952
-gui-trash-detail 27e673e78166bfb3
-gui-trash-done 03963ee8732cbbc3
 gui-trash-failed c8a458e754dda468
-gui-trash-folders 66015b4bba234453
-gui-trash-nothing 71ceb16196fb5f9a
-gui-trash-refused 4c5e095436eb43c1
+gui-trash-library-detail a381abe325bce330
+gui-trash-library-done 3d59fe5d62d9d3f2
+gui-trash-quota-purged 6e08ece942f8eb1d
 gui-trash-rejected-title dbb4b4f29ba29857
-gui-trash-some-failed bc2872622cbe5f43
 gui-trash-title 74afe5f64d3a84d5
 gui-trash-verb e1b29a9a295e346b
 gui-vault-unreadable f60fd7de770903dc
@@ -2926,6 +2924,8 @@ setting-library-double-click.description 86dc3c13ac4fd444
 setting-library-double-click.label 492606fa9eed8b22
 setting-library-remote-cache-max.description 9348a385a5745ee7
 setting-library-remote-cache-max.label d45d2f13738b44c0
+setting-library-trash-quota-gb.description 9d8732ee217b72f8
+setting-library-trash-quota-gb.label 82e3e17d6644335c
 setting-nodes-private-without-grant.description 221a028fbd2d39b1
 setting-nodes-private-without-grant.label 83472a19b6151b82
 setting-notifications-jobs.description 6cba8e76fe09f324

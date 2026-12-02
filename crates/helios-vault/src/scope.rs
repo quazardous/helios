@@ -346,6 +346,18 @@ pub const SCOPES: &[Entry] = &[
         "the trash jobs, with what they moved",
     ),
     ns(
+        "library/trashed",
+        Library,
+        LIBRARY,
+        "the photos in the Library trash, with when they were trashed",
+    ),
+    ns(
+        "library/purged",
+        Library,
+        LIBRARY,
+        "the photos purged from the trash, for every node to delete its copies",
+    ),
+    ns(
         "library/import/history",
         Library,
         LIBRARY,

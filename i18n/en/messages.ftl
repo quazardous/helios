@@ -3065,6 +3065,8 @@ gui-settings-imports = Imports
 
 gui-settings-library = Library
 
+gui-settings-library-trash = Trash
+
 gui-settings-node-privacy = Nodes' private data
 
 gui-settings-nodes = Nodes
@@ -3365,21 +3367,15 @@ gui-theme-problem = theme { $name }: { $problem }
 
 gui-theme-unknown = theme { $name }: no theme `{ $name }`: { $default } is used instead
 
-gui-trash-detail = Their { $files } files in { $place } go to the system Trash, which can restore them; Undo cannot, and they leave the Library.
-
-gui-trash-done = { $count } files moved to the Trash (job { $job })
-
 gui-trash-failed = The files were not moved to the Trash: { $error }
 
-gui-trash-folders = { $count } folders
+gui-trash-library-detail = They leave the Library for its Trash, where they can be restored. Every copy stays until the Trash is emptied or runs out of room; then every copy, on every node, is deleted.
 
-gui-trash-nothing = No file can be moved to the Trash. { $why }
+gui-trash-library-done = { $count } photos moved to the Trash
 
-gui-trash-refused = { $count } files stay where they are: { $reason }
+gui-trash-quota-purged = The Trash was full: its { $count } oldest photos were deleted, every copy
 
 gui-trash-rejected-title = Delete { $count } rejected photos?
-
-gui-trash-some-failed = { $count } failed: { $error }
 
 gui-trash-title = Move { $count } photos to the Trash?
 

@@ -2136,13 +2136,10 @@ gui-library-trash = Mettre à la corbeille…
 gui-library-delete-rejected = Supprimer les rejetées…
 gui-trash-title = Mettre { $count } photos à la corbeille ?
 gui-trash-rejected-title = Supprimer { $count } photos rejetées ?
-gui-trash-detail = Leurs { $files } fichiers dans { $place } vont à la corbeille du système, qui peut les restaurer ; Annuler ne le peut pas, et elles sortent de la bibliothèque.
 gui-trash-verb = Mettre à la corbeille
-gui-trash-folders = { $count } dossiers
-gui-trash-refused = { $count } fichiers restent où ils sont : { $reason }
-gui-trash-nothing = Aucun fichier ne peut aller à la corbeille. { $why }
-gui-trash-done = { $count } fichiers mis à la corbeille (tâche { $job })
-gui-trash-some-failed = { $count } en échec : { $error }
+gui-trash-library-detail = Elles quittent la bibliothèque pour sa corbeille, d’où elles peuvent être restaurées. Toutes les copies restent jusqu’à ce que la corbeille soit vidée ou manque de place ; alors toutes les copies, sur tous les nœuds, sont supprimées.
+gui-trash-library-done = { $count } photos mises à la corbeille
+gui-trash-quota-purged = La corbeille était pleine : ses { $count } photos les plus anciennes ont été supprimées, toutes copies comprises
 gui-trash-failed = Les fichiers n’ont pas été mis à la corbeille : { $error }
 gui-library-quick-save = Enregistrer comme album…
 gui-library-quick-clear = Vider la collection rapide
@@ -3035,6 +3032,7 @@ gui-settings-health = Santé
 gui-settings-health-check = Bilan de santé
 
 gui-settings-history = Historique
+gui-settings-library-trash = Corbeille
 
 gui-settings-image-map = Carte des images
 

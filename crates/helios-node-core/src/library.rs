@@ -62,6 +62,10 @@ pub const IDS: &[&str] = &[
     VERSIONS_SWITCH,
     VERSIONS_REMOVE,
     TRASH,
+    RESTORE,
+    TRASH_LIST,
+    TRASH_EMPTY,
+    COPIES_TRASH,
     TRASH_JOBS,
     "library.fields.get",
     "library.facets",
@@ -225,12 +229,31 @@ pub const STORAGE_STRATEGY_SET: &str = "storage.strategy.set";
 /// (`helios_library::import::card_safety`).
 pub const STORAGE_CARD: &str = "storage.card.safety";
 
-/// Moves photos' files to the system trash (Lightroom's "Delete from
-/// Disk", darktable's "delete (trash)") as a journaled job: refused on
-/// cards and backup volumes, the photos taken out of the Library; `plan`
-/// only says what it would do, `job` resumes a job kept
-/// (`helios_library::trash`).
+/// Deletes photos (Lightroom's "Remove and Delete from Disk",
+/// darktable's "delete (trash)"): logical, into the Library trash
+/// (`helios_library::photo_trash`). The photos leave the Library, no file
+/// is touched, every copy stays, no copy quorum is asked; past the
+/// trash's quota (`quota_gb`, else 20 GB) the oldest trashed photos are
+/// purged, every copy on every node. `plan` only says what it would do.
 pub const TRASH: &str = "library.images.trash";
+
+/// Takes photos out of the Library trash, back in the Library.
+pub const RESTORE: &str = "library.images.restore";
+
+/// Lists the photos in the Library trash, the oldest first.
+pub const TRASH_LIST: &str = "library.trash.list";
+
+/// Empty Trash: purges every photo in the Library trash, every copy on
+/// every node.
+pub const TRASH_EMPTY: &str = "library.trash.empty";
+
+/// Removes copies of photos that stay in the Library: their files to the
+/// system trash as a journaled job, each checked against its photo's copy
+/// quorum (refused, or asked when it relies on an offline node); `plan`
+/// only says what it would do, `job` resumes a job kept, `anyway` with it
+/// sends what the quorum held back (`helios_library::trash`,
+/// `helios_library::quorum`).
+pub const COPIES_TRASH: &str = "library.copies.trash";
 
 /// Reads the trash jobs kept, or one (`job`), with each file's outcome.
 pub const TRASH_JOBS: &str = "library.trash.jobs";
@@ -437,7 +460,33 @@ pub fn specs() -> Vec<CommandSpec> {
         ])),
         library(
             TRASH,
-            "Move photos' files to the system trash, as a journaled job",
+            "Delete photos into the Library trash: no file touched until a purge",
+        )
+        .params(object(&[
+            ("images", images(), true),
+            (
+                "plan",
+                json!({ "type": "boolean",
+                        "description": "only say how many photos and bytes would go to the trash" }),
+                false,
+            ),
+            (
+                "quota_gb",
+                json!({ "type": "number",
+                        "description": "the trash's quota in GB (library.trash.quota_gb); 20 when not given" }),
+                false,
+            ),
+        ])),
+        library(RESTORE, "Put photos back from the Library trash")
+            .params(object(&[("images", images(), true)])),
+        library(TRASH_LIST, "List the photos in the Library trash, the oldest first").read_only(),
+        library(
+            TRASH_EMPTY,
+            "Empty the Library trash: every copy of its photos deleted on every node",
+        ),
+        library(
+            COPIES_TRASH,
+            "Remove copies of photos that stay in the Library, as a journaled job",
         )
         .params(object(&[
             ("images", images(), false),
@@ -451,6 +500,12 @@ pub fn specs() -> Vec<CommandSpec> {
                 "job",
                 json!({ "type": "string",
                         "description": "a job kept, to resume: its pending and failed files" }),
+                false,
+            ),
+            (
+                "anyway",
+                json!({ "type": "boolean",
+                        "description": "with `job`: \"Delete anyway\", the files the copy quorum held back go too" }),
                 false,
             ),
         ])),
@@ -1120,8 +1175,58 @@ fn now() -> u64 {
         .map_or(0, |d| d.as_secs())
 }
 
-/// `library.images.trash`: a plan, a new job worked, or a job resumed.
-fn trash<S: Store>(
+/// `library.images.trash`, `library.images.restore`, `library.trash.list`
+/// and `library.trash.empty`: the Library trash.
+fn photo_trash<S: Store>(
+    vault: &Vault<S>,
+    id: &str,
+    params: &Value,
+    origin: &str,
+) -> Result<Value, String> {
+    use helios_library::photo_trash as bin;
+    let purged = |p: &bin::Purged| {
+        json!({
+            "purged": p.images.len(),
+            "bytes": p.bytes,
+            "job": p.job.as_ref().map(|j| j.id.clone()),
+        })
+    };
+    let os = helios_library::trash::bin();
+    match id {
+        TRASH_LIST => Ok(json!({ "photos": to_json(&bin::list(vault)?) })),
+        TRASH_EMPTY => Ok(purged(&bin::empty(vault, &*os, origin, now())?)),
+        RESTORE => {
+            let ids = named(vault, params, "images")?;
+            let changes = bin::restore(vault, &ids, origin, now())?;
+            Ok(json!({ "restored": ids.len(), "changes": to_json(&changes) }))
+        }
+        _ => {
+            let ids = named(vault, params, "images")?;
+            if ids.is_empty() {
+                return Err("`images` names no photo".into());
+            }
+            if params["plan"].as_bool() == Some(true) {
+                let mut bytes = 0;
+                for id in &ids {
+                    bytes += vault.image(id)?.map_or(0, |i| i.size);
+                }
+                return Ok(json!({ "images": ids.len(), "bytes": bytes }));
+            }
+            let changes = bin::trash(vault, &ids, origin, now())?;
+            let quota = bin::quota_bytes(params["quota_gb"].as_f64());
+            let over = bin::enforce_quota(vault, quota, &*os, origin, now())?;
+            Ok(json!({
+                "trashed": ids.len(),
+                "removed": changes.images.len(),
+                "quota": purged(&over),
+                "changes": to_json(&changes),
+            }))
+        }
+    }
+}
+
+/// `library.copies.trash`: a plan, a new job worked, or a job resumed.
+fn copies<S: Store>(
     vault: &Vault<S>,
     bus: &Arc<Bus>,
     params: &Value,
@@ -1130,6 +1235,11 @@ fn trash<S: Store>(
     use helios_library::trash::{self, Outcome};
     let volumes = trash::volumes(vault)?;
     let id = if let Some(job) = params["job"].as_str() {
+        // "Delete anyway": the files the copy quorum held back go too,
+        // journaled as such.
+        if params["anyway"].as_bool() == Some(true) {
+            trash::delete_anyway(vault, job)?;
+        }
         job.to_string()
     } else {
         let ids = named(vault, params, "images")?;
@@ -1137,7 +1247,7 @@ fn trash<S: Store>(
             return Err("`images` names no photo".into());
         }
         if params["plan"].as_bool() == Some(true) {
-            let files = trash::plan(vault, &ids, &volumes)?;
+            let files = trash::plan(vault, &ids, &volumes, now())?;
             let job = trash::Job {
                 id: String::new(),
                 at: now(),
@@ -1151,11 +1261,18 @@ fn trash<S: Store>(
                 .iter()
                 .filter(|f| f.outcome == Outcome::Refused)
                 .collect();
+            let asked: Vec<_> = job
+                .files
+                .iter()
+                .filter(|f| f.outcome == Outcome::Asked)
+                .collect();
             return Ok(json!({
                 "images": ids.len(),
                 "files": job.count(Outcome::Pending),
                 "folders": job.folders(),
                 "refused": to_json(&refused),
+                "asked": to_json(&asked),
+                "held_back": job.held_back().len(),
             }));
         }
         trash::start(vault, &ids, &volumes, origin, now())?.id
@@ -1174,6 +1291,9 @@ fn trash<S: Store>(
         "trashed": job.count(Outcome::Trashed),
         "missing": job.count(Outcome::Missing),
         "refused": to_json(&of(Outcome::Refused)),
+        "asked": to_json(&of(Outcome::Asked)),
+        "held_back": job.held_back().len(),
+        "anyway": job.files.iter().filter(|f| f.anyway && f.outcome == Outcome::Trashed).count(),
         "failed": to_json(&of(Outcome::Failed)),
         "removed": worked.changes.images.len(),
     }))
@@ -1426,8 +1546,11 @@ pub fn run<S: Store>(
     params: &Value,
     origin: &str,
 ) -> Result<Value, String> {
-    if id == TRASH {
-        return trash(vault, bus, params, origin);
+    if id == COPIES_TRASH {
+        return copies(vault, bus, params, origin);
+    }
+    if matches!(id, TRASH | RESTORE | TRASH_LIST | TRASH_EMPTY) {
+        return photo_trash(vault, id, params, origin);
     }
     if crate::import_profiles::handles(id) {
         return crate::import_profiles::run(vault, bus, id, params);
@@ -2124,6 +2247,10 @@ mod tests {
             json!({ "image": "0a" }),
             json!({ "image": "0a", "version": "0b" }),
             json!({ "image": "0a", "version": "0b" }),
+            json!({ "images": ["0a"], "plan": true }),
+            json!({ "images": ["0a"] }),
+            json!({}),
+            json!({}),
             json!({ "images": ["0a"], "plan": true }),
             json!({ "job": "trash-1700000000-1" }),
             json!({ "images": ["/p/a.raf", "0a"], "fields": ["rating", "label"] }),

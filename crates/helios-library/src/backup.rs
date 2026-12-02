@@ -312,8 +312,18 @@ fn fits(file: &Photo, level: &[levels::Alternative], support: &Support) -> bool 
     let drive = strategy::drive_of(&support.volume);
     !file.copies.iter().any(|c| c.drive == drive)
         && levels::needs(level, &file.copies).iter().any(|need| {
-            need.next_class() == Some(support.class) && (!need.off_site || support.volume.off_site)
+            need.next_class() == Some(support.class)
+                && (!need.off_site || support.volume.off_site)
+                && new_node(need, &file.copies, support)
         })
+}
+
+/// Whether `support` suits `need`'s spread over nodes: a need asking for
+/// copies on other nodes (`distinct_nodes`) takes no support on a node
+/// already holding one of `copies`.
+fn new_node(need: &levels::Need, copies: &[levels::Copy], support: &Support) -> bool {
+    let node = levels::node_of(&support.volume);
+    need.other_nodes == 0 || !copies.iter().any(|c| c.node == node)
 }
 
 /// The level a placement phase aims at for `p`: the minimum, else the
@@ -456,6 +466,7 @@ impl Placer<'_> {
                     if s.class != class
                         || (s.node_placement == NodePlacement::Avoid) != avoid
                         || (need.off_site && !s.volume.off_site)
+                        || !new_node(need, &lead.copies, s)
                     {
                         return None;
                     }
@@ -915,8 +926,8 @@ pub fn plan<S: Store>(
 /// `net.max_age` of `now`. The plan says which targets are on which node
 /// and where it relies on an offline node.
 ///
-/// TODO(S1b): honour an alternative's `distinct_nodes` once levels have
-/// it: today two disks of one machine meet `2 × normal`.
+/// An alternative's `distinct_nodes` is honoured: a copy it still needs
+/// on another node goes to a support whose node holds none yet.
 ///
 /// # Errors
 /// The vault's.
@@ -1484,23 +1495,48 @@ pub fn run_across<S: Store>(
     }
     let volumes = registry::merged(vault, &mounted.volumes())?;
     if strategy.has_rules() {
-        let plan = match across {
-            Some(a) => {
-                let used = strategy::usage(vault)?;
-                let net = network(vault, &volumes, &strategy, &used, &a.own, a.max_age_days)?;
-                plan_across(vault, &volumes, &strategy, &net, now)?
-            }
-            None => plan(vault, &volumes, &strategy)?,
+        let plan_now = || -> Result<(Plan, Network), String> {
+            Ok(match across {
+                Some(a) => {
+                    let used = strategy::usage(vault)?;
+                    let net = network(vault, &volumes, &strategy, &used, &a.own, a.max_age_days)?;
+                    (plan_across(vault, &volumes, &strategy, &net, now)?, net)
+                }
+                None => (plan(vault, &volumes, &strategy)?, Network::default()),
+            })
         };
+        let (mut plan, mut net) = plan_now()?;
+        // Short of room: the Library trash is purged first, the oldest
+        // first, before any copy of a live photo is given up.
+        if plan.shortfall.bytes > 0 {
+            let bin = crate::trash::bin();
+            let purged =
+                crate::photo_trash::make_room(vault, plan.shortfall.bytes, &*bin, "space", now)?;
+            if !purged.images.is_empty() {
+                log::info!(
+                    "short of room: {} trashed photos purged, {} bytes",
+                    purged.images.len(),
+                    purged.bytes
+                );
+                (plan, net) = plan_now()?;
+            }
+        }
         let to = Targets {
             mounted,
             volumes: &volumes,
             push: across.map(|a| a.push),
         };
         let reports = run_plan(vault, jobs, &to, &plan, by_hand, now, cancel)?;
-        // What left temp for good is freed there: safe by construction.
+        // What left temp for good is freed there, through the copy
+        // quorum the trash uses: never below a minimum, never on the
+        // strength of an offline node's copy.
         let spool = crate::temp::Spool::load(vault)?;
-        let freed = crate::temp::release(vault, &spool, &volumes, &strategy)?;
+        let window = helios_storage::quorum::Window {
+            now,
+            max_age: net.max_age,
+        };
+        let freed =
+            crate::temp::release_with(vault, &spool, &volumes, &strategy, &net.offline, window)?;
         if freed > 0 {
             log::info!("temporary support: {freed} photos left this machine, their files freed");
         }

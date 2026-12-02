@@ -1425,51 +1425,12 @@ fn not_trashed(shell: &mut Shell, error: &str) {
     );
 }
 
-/// The refusals of a trash plan or job, in one line: how many, and the
-/// first reason.
-fn refusals(answer: &Value) -> Option<Message> {
-    let refused = answer["refused"].as_array().filter(|r| !r.is_empty())?;
-    let reason = refused[0]["reason"].as_str().unwrap_or_default();
-    Some(
-        Message::new(
-            "gui-trash-refused",
-            "{ $count } files stay where they are: { $reason }",
-        )
-        .with("count", refused.len())
-        .with("reason", reason),
-    )
-}
-
-/// Asks before moving files to the trash, naming how many and where;
-/// says so when nothing can go.
+/// Asks before deleting photos into the Library trash, naming how many
+/// and saying what it means: no file touched, every copy kept until the
+/// trash is emptied or needs room, restorable.
 fn ask_trash(shell: &mut Shell, ask: &crate::library::TrashAsk, plan: &Value) {
     use crate::library::{DELETE_REJECTED_COMMAND, TRASH_COMMAND};
-    let files = plan["files"].as_u64().unwrap_or(0);
-    if files == 0 {
-        let why = refusals(plan).map_or_else(String::new, |m| shell.text(m));
-        shell.notify(
-            Level::Warning,
-            Message::new(
-                "gui-trash-nothing",
-                "No file can be moved to the Trash. { $why }",
-            )
-            .with("why", why),
-        );
-        return;
-    }
-    let folders: Vec<&str> = plan["folders"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .filter_map(Value::as_str)
-        .collect();
-    let place = match folders.as_slice() {
-        [one] => (*one).to_string(),
-        many => shell.text(
-            Message::new("gui-trash-folders", "{ $count } folders").with("count", many.len()),
-        ),
-    };
-    let count = ask.images.len();
+    let count = plan["images"].as_u64().unwrap_or(ask.images.len() as u64);
     let title = if ask.rejected {
         Message::new(
             "gui-trash-rejected-title",
@@ -1479,17 +1440,10 @@ fn ask_trash(shell: &mut Shell, ask: &crate::library::TrashAsk, plan: &Value) {
         Message::new("gui-trash-title", "Move { $count } photos to the Trash?")
     }
     .with("count", count);
-    let mut detail = shell.text(
-        Message::new(
-            "gui-trash-detail",
-            "Their { $files } files in { $place } go to the system Trash, which can restore them; Undo cannot, and they leave the Library.",
-        )
-        .with("files", files)
-        .with("place", place),
-    );
-    if let Some(m) = refusals(plan) {
-        detail = format!("{detail} {}", shell.text(m));
-    }
+    let detail = shell.text(Message::new(
+        "gui-trash-library-detail",
+        "They leave the Library for its Trash, where they can be restored. Every copy stays until the Trash is emptied or runs out of room; then every copy, on every node, is deleted.",
+    ));
     let confirm = crate::dialogs::Confirm {
         title: shell.text(title),
         detail,
@@ -1963,36 +1917,27 @@ impl<S: Store + 'static> Persist<S> {
                 }
             }
             (Write::Trash(_), Ok(done)) => {
-                let trashed = done["trashed"].as_u64().unwrap_or(0);
-                let failed = done["failed"].as_array().map_or(0, Vec::len);
                 let mut line = shell.text(
                     Message::new(
-                        "gui-trash-done",
-                        "{ $count } files moved to the Trash (job { $job })",
+                        "gui-trash-library-done",
+                        "{ $count } photos moved to the Trash",
                     )
-                    .with("count", trashed)
-                    .with("job", done["job"].as_str().unwrap_or_default()),
+                    .with("count", done["trashed"].as_u64().unwrap_or(0)),
                 );
-                if let Some(m) = refusals(&done) {
-                    line = format!("{line}. {}", shell.text(m));
-                }
-                if failed > 0 {
-                    let first = done["failed"][0]["reason"].as_str().unwrap_or_default();
+                let purged = done["quota"]["purged"].as_u64().unwrap_or(0);
+                if purged > 0 {
                     line = format!(
                         "{line}. {}",
                         shell.text(
-                            Message::new("gui-trash-some-failed", "{ $count } failed: { $error }",)
-                                .with("count", failed)
-                                .with("error", first)
+                            Message::new(
+                                "gui-trash-quota-purged",
+                                "The Trash was full: its { $count } oldest photos were deleted, every copy",
+                            )
+                            .with("count", purged)
                         )
                     );
                 }
-                let level = if failed > 0 {
-                    Level::Warning
-                } else {
-                    Level::Info
-                };
-                shell.notify(level, line);
+                shell.notify(Level::Info, line);
             }
             (Write::Album(edit, at, batch), Ok(done)) => {
                 match serde_json::from_value::<helios_vault::Changes>(done["changes"].clone()) {

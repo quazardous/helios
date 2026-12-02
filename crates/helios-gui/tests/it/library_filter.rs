@@ -2236,9 +2236,9 @@ fn delete_removes_the_selection_from_the_library_and_undo_puts_it_back() {
 }
 
 #[test]
-fn move_to_trash_asks_then_trashes_through_a_journaled_job_a_backup_refused() {
+fn move_to_trash_asks_then_puts_the_photos_in_the_library_trash_every_file_kept() {
     use egui::Modifiers;
-    use helios_library::trash::{self, Outcome};
+    use helios_library::photo_trash;
     let root = temp("trash");
     let backup = root.join("backup");
     // The first two at the top, the third on a backup volume.
@@ -2256,33 +2256,18 @@ fn move_to_trash_asks_then_trashes_through_a_journaled_job_a_backup_refused() {
     for file in [root.join("a.jpg"), root.join("b.jpg"), backup.join("c.nef")] {
         std::fs::write(file, b"photo").unwrap();
     }
-    // Never the desktop's trash: a folder of the test.
-    let bin = root.join("bin");
-    trash::redirect(Some(bin.clone()));
     let (mut h, mut persist) = window(&root, &path);
-    helios_storage::registry::remember(
-        persist.vault(),
-        &Volume {
-            id: VolumeId("uuid:backup".into()),
-            identified_by: Identity::Uuid,
-            kind: VolumeKind::Removable,
-            roles: [helios_storage::Role::Storage].into(),
-            ..Volume::remote("x", "y", "BACKUP_A")
-        },
-        1,
-    )
-    .unwrap();
     let refill = |h: &mut Harness<'static, Shell>, persist: &mut Persist<SqliteStore>, at| {
         settle(h, persist, at);
         persist.ask_fill(h.state(), true);
         settle(h, persist, at + 10.0);
     };
 
-    // Ctrl+Alt+Shift+Delete on the three: the question first, naming the
-    // count, the place and the refusal; nothing moved yet.
+    // Ctrl+Alt+Shift+Delete on two: the question first, saying what the
+    // trash means; nothing moved yet.
     h.state_mut()
         .library_mut()
-        .select_ids(&[id(1).hex(), id(2).hex(), id(3).hex()]);
+        .select_ids(&[id(1).hex(), id(3).hex()]);
     run(&mut h, "helios.vault.focus", json!(null));
     h.settle();
     h.key_press_modifiers(
@@ -2292,57 +2277,35 @@ fn move_to_trash_asks_then_trashes_through_a_journaled_job_a_backup_refused() {
     settle(&mut h, &mut persist, 1.0);
     assert_eq!(
         main_dialog(&h).as_deref(),
-        Some("Move 3 photos to the Trash?")
+        Some("Move 2 photos to the Trash?")
     );
     let detail = answer(&mut h, "dialog.current", json!(null)).to_string();
-    assert!(detail.contains("Their 2 files in"), "{detail}");
-    assert!(
-        detail.contains("BACKUP_A is a storage place: its copies are kept by the strategy"),
-        "{detail}"
-    );
-    assert!(
-        root.join("a.jpg").exists(),
-        "nothing moved before the answer"
-    );
+    assert!(detail.contains("Every copy stays"), "{detail}");
 
-    // Confirmed: the files in the test trash, the backup's copy kept, the
-    // two photos out of the Library.
+    // Confirmed: the photos leave the Library for its trash, every file
+    // where it was, a storage place's as much as the others.
     run(&mut h, "dialog.answer", json!({ "answer": "primary" }));
     refill(&mut h, &mut persist, 5.0);
-    assert!(!root.join("a.jpg").exists() && bin.join("a.jpg").exists());
-    assert!(!root.join("b.jpg").exists() && bin.join("b.jpg").exists());
-    assert!(backup.join("c.nef").exists(), "a backup copy stays");
-    assert_eq!(grid(&h), ["c.nef"]);
+    assert_eq!(grid(&h), ["b.jpg"]);
+    assert!(root.join("a.jpg").exists() && backup.join("c.nef").exists());
     let vault = persist.vault();
-    assert!(!vault.in_library(&id(1)).unwrap() && vault.in_library(&id(3)).unwrap());
-    assert_eq!(
-        vault.locations(&id(1)).unwrap()[0].presence,
-        Presence::Missing
+    assert!(!vault.in_library(&id(1)).unwrap() && !vault.in_library(&id(3)).unwrap());
+    let trashed: Vec<String> = photo_trash::list(&**vault)
+        .unwrap()
+        .into_iter()
+        .map(|t| t.image)
+        .collect();
+    assert_eq!(trashed.len(), 2);
+    assert!(trashed.contains(&id(1).hex()) && trashed.contains(&id(3).hex()));
+    assert!(
+        helios_library::trash::list(&**vault).unwrap().is_empty(),
+        "no file job"
     );
 
-    // The job's journal says each file's outcome.
-    let jobs = trash::list(&**vault).unwrap();
-    assert_eq!(jobs.len(), 1);
-    let outcomes: Vec<_> = jobs[0]
-        .files
-        .iter()
-        .map(|f| {
-            (
-                f.path.file_name().unwrap().to_string_lossy().into_owned(),
-                f.outcome,
-            )
-        })
-        .collect();
-    assert_eq!(
-        outcomes,
-        [
-            ("a.jpg".to_string(), Outcome::Trashed),
-            ("b.jpg".to_string(), Outcome::Trashed),
-            ("c.nef".to_string(), Outcome::Refused),
-        ]
-    );
-    assert!(jobs[0].done);
-    trash::redirect(None);
+    // Restored: back in the Library.
+    photo_trash::restore(&**vault, &[id(1)], "test", 6).unwrap();
+    refill(&mut h, &mut persist, 20.0);
+    assert_eq!(grid(&h), ["a.jpg", "b.jpg"]);
     drop((h, persist));
     let _ = std::fs::remove_dir_all(&root);
 }
