@@ -124,6 +124,60 @@ fn a_portrait_picture_exports_upright() {
     assert_eq!((extent.width, extent.height), (H, W));
 }
 
+/// A photo turned in the library comes out of "Batch export" turned:
+/// the batch item carries the library's turns, composed with the file's
+/// own orientation; the edit is not changed.
+#[test]
+fn a_photo_turned_in_the_library_exports_turned() {
+    let one = picture("export-turned-one.jpg", Some(1));
+    let six = picture("export-turned-six.jpg", Some(6));
+    let persist = helios_gui::persist::Persist::new(
+        helios_vault::MemoryStore::default(),
+        Arc::new(Bus::new()),
+    );
+    let client = persist.node().clone();
+    let engine = Engine::new(Arc::new(Bus::new()));
+    let bundle = find("helios.batch-export");
+    let export = |source: &Path, turns: u8| {
+        let item = helios_export::batch::Item {
+            image: "0".repeat(64),
+            version: None,
+            source: source.to_path_buf(),
+            turns,
+            output: source.with_extension("out.jpg"),
+            skip: None,
+            error: None,
+        };
+        helios_gui::export::render_item(&client, &engine, &bundle, &item).unwrap()
+    };
+    let stored = export(&one, 0);
+    assert_eq!(stored.region(), Region::sized(W, H), "unturned");
+    // Turned right: portrait, its left column from the bottom row.
+    let right = export(&one, 1);
+    let r = right.region();
+    assert_eq!((r.width, r.height), (H, W), "turned right");
+    let h = i64::from(H);
+    for v in (0..i64::from(W)).step_by(7) {
+        for u in (0..h).step_by(5) {
+            let (a, b) = (right.pixel(r.x + u, r.y + v), stored.pixel(v, h - 1 - u));
+            let worst = a
+                .iter()
+                .zip(b)
+                .map(|(a, b)| (a - b).abs())
+                .fold(0.0, f32::max);
+            assert!(worst < 1e-4, "({u}, {v}): {a:?} against {b:?}");
+        }
+    }
+    // Upside down: landscape again.
+    let r = export(&one, 2).region();
+    assert_eq!((r.width, r.height), (W, H), "upside down");
+    // A camera held on its side (6) and turned left in the library:
+    // as stored.
+    let back = export(&six, 3);
+    assert_eq!(back.region().width, W, "turned back upright");
+    assert_eq!(back.region().height, H);
+}
+
 #[test]
 fn a_darktable_circle_is_placed_on_the_turned_picture_where_darktable_draws_it() {
     use std::fmt::Write as _;

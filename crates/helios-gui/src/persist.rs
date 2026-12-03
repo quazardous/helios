@@ -540,6 +540,13 @@ struct Editing {
     unsaved: bool,
     /// Why the last save failed, while it is unsaved.
     failed: Option<String>,
+    /// The orientation the image's file gives (its EXIF tag, as its
+    /// network's orientation step had it when opened), none without
+    /// such a step: what the library's turns are composed with.
+    exif: Option<u8>,
+    /// The library's quarter turns clockwise the image is shown with
+    /// (`docs/design/library.md` L9).
+    turns: u8,
 }
 
 /// How many images one window of the library's cursor holds: the rows
@@ -2623,6 +2630,10 @@ impl<S: Store + 'static> Persist<S> {
                 );
             }
         }
+        // Turned in the library: shown turned (L9), the edit unchanged.
+        let exif = crate::templates::orientation(&graph);
+        let turns = self.turns_of(image);
+        crate::templates::turn(&mut graph, turns)?;
         let modules = modules_of(&graph);
         shell.set_view_source(graph, node, port)?;
         let snapshots = self.read_snapshots(shell, image, &unedited);
@@ -2648,6 +2659,8 @@ impl<S: Store + 'static> Persist<S> {
             gesture: None,
             unsaved: false,
             failed: None,
+            exif,
+            turns,
         });
         shell.app().handle().publish(
             "helios",
@@ -2656,6 +2669,33 @@ impl<S: Store + 'static> Persist<S> {
             json!({ "image": image.hex(), "followed": followed.ran }),
         );
         Ok(head)
+    }
+
+    /// The library's quarter turns clockwise of `image` (its `rotation`),
+    /// 0 when it cannot be read.
+    fn turns_of(&self, image: ImageId) -> u8 {
+        use helios_vault::rotation::{ROTATION, quarter_turns};
+        let read = self.reader.read(
+            "library.fields.get",
+            json!({ "images": [image.hex()], "fields": [ROTATION] }),
+        );
+        read.map_or(0, |r| quarter_turns(r["rows"][0]["fields"].get(ROTATION)))
+    }
+
+    /// Follows the library's turns of the image open (a turn, its undo,
+    /// another writer's): the darkroom shows it turned again, nothing
+    /// decoded. The library's entry says them while it holds the image;
+    /// else they stay as read when it was opened.
+    fn follow_turns(&mut self, shell: &mut Shell) {
+        let Some(e) = &mut self.editing else { return };
+        let Some(exif) = e.exif else { return };
+        if let Some(entry) = shell.library().entry(&e.session.image().hex()) {
+            e.turns = entry.rotation;
+        }
+        let to = helios_vault::rotation::compose(exif, e.turns);
+        // The network built again (a workspace edit) may have dropped
+        // them: given again whenever the shown graph differs.
+        shell.viewport_mut().set_orientation(to);
     }
 
     /// An image's pinned snapshots, each with the values of its version
@@ -3088,6 +3128,7 @@ impl<S: Store + 'static> Persist<S> {
             e.session.set_meta(shell.session_meta());
         }
         self.save_edit(shell, now);
+        self.follow_turns(shell);
         self.write_sessions(shell);
         self.pin_snapshots(shell);
         self.ask_versions(shell);

@@ -1434,6 +1434,22 @@ fn an_image_copied_from_a_card_is_read_from_its_library_copy() {
     assert_eq!(vault.file_to_read(&id).unwrap(), None);
 }
 
+/// A photo turned in the library is exported turned: its batch item
+/// carries the library's quarter turns, gone once turned back.
+#[test]
+fn a_turned_image_is_exported_with_its_turns() {
+    use helios_vault::rotation::Turn;
+    let (p, vault, id, _, _) = copied_from_a_card("export-turned");
+    let out = p.join("out");
+    assert_eq!(export_source(&vault, id, &out).turns, 0);
+    vault.rotate(&[id], Turn::Right, "test", 1).unwrap();
+    assert_eq!(export_source(&vault, id, &out).turns, 1);
+    vault.rotate(&[id], Turn::Right, "test", 2).unwrap();
+    assert_eq!(export_source(&vault, id, &out).turns, 2);
+    vault.rotate(&[id], Turn::Reset, "test", 3).unwrap();
+    assert_eq!(export_source(&vault, id, &out).turns, 0);
+}
+
 /// Cull without the library copy measures the card's file, and with
 /// neither counts the photo missing.
 #[test]

@@ -171,6 +171,77 @@ fn embedded(path: &Path, bundle: &Bundle) -> Result<Built, String> {
     )
 }
 
+/// The nodes of `graph` that turn the picture by its orientation (a
+/// `flip` step: its module reads `photo.orientation`), each with the EXIF
+/// orientation tag it is given now.
+fn orientation_steps(graph: &Graph) -> Vec<(NodeId, u8)> {
+    use helios_photo::camera::fields::ORIENTATION;
+    graph
+        .ids()
+        .filter(|&id| {
+            graph
+                .manifest(id)
+                .ok()
+                .flatten()
+                .is_some_and(|m| m.context.iter().any(|c| c == ORIENTATION))
+        })
+        .filter_map(|id| {
+            let tag = graph.context(id).ok().flatten()?.get(ORIENTATION)?.as_i64();
+            Some((id, tag.and_then(|t| u8::try_from(t).ok()).unwrap_or(1)))
+        })
+        .collect()
+}
+
+/// The EXIF orientation tag the picture of `graph` is turned by now (its
+/// first orientation step's), none without such a step.
+pub fn orientation(graph: &Graph) -> Option<u8> {
+    orientation_steps(graph).first().map(|&(_, tag)| tag)
+}
+
+/// Gives every orientation step of `graph` the tag `to` (see
+/// [`orientation`]); the steps' other context is kept. Returns whether
+/// any changed: a render then shows the picture turned.
+///
+/// # Errors
+/// A node of the graph is gone.
+pub fn set_orientation(graph: &mut Graph, to: u8) -> Result<bool, String> {
+    use helios_photo::camera::fields::ORIENTATION;
+    let mut changed = false;
+    for (id, tag) in orientation_steps(graph) {
+        if tag == to {
+            continue;
+        }
+        let context = graph
+            .context(id)
+            .map_err(|e| e.to_string())?
+            .cloned()
+            .unwrap_or_default()
+            .with(ORIENTATION, helios_core::Value::Int(i64::from(to)));
+        graph.set_context(id, context).map_err(|e| e.to_string())?;
+        changed = true;
+    }
+    Ok(changed)
+}
+
+/// Turns the picture of a graph just built from its file ([`open_file`],
+/// [`develop_file`]) by the library's quarter turns clockwise (the
+/// vault's `rotation`, `docs/design/library.md` L9): its orientation
+/// steps are given the file's orientation composed with the turns
+/// ([`helios_vault::rotation::compose`]). The edit is not changed: a turn
+/// is the library's, and a `flip` the user set still wins.
+///
+/// # Errors
+/// A node of the graph is gone.
+pub fn turn(graph: &mut Graph, turns: u8) -> Result<(), String> {
+    if turns.is_multiple_of(4) {
+        return Ok(());
+    }
+    if let Some(exif) = orientation(graph) {
+        set_orientation(graph, helios_vault::rotation::compose(exif, turns))?;
+    }
+    Ok(())
+}
+
 /// What a template may name on this desktop: [`modules`], and the panels
 /// and commands given (the shell's).
 pub fn catalogue(panels: &[PanelSpec], commands: Vec<CommandSpec>) -> Catalogue {

@@ -29,6 +29,7 @@ fn item(name: &str, out: &Path) -> Item {
         image: format!("{name:0>64}"),
         version: None,
         source: PathBuf::from(format!("/photos/{name}.png")),
+        turns: 0,
         output: out.to_path_buf(),
         skip: None,
         error: None,

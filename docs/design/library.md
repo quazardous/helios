@@ -831,9 +831,13 @@ a library mark, as in Lightroom's catalogue, not an edit step.
 `library.resetRotation` on the selection, through the node's
 `library.images.rotate`, one library history step; the grid, the
 filmstrip and Compare turn their pictures at upload (a thumbnail read
-again from the cache, a head render made again). Not yet: the
-darkroom's image turned, a test snapshot of a turned cell, and the turn
-written to XMP sidecars (L14).
+again from the cache, a head render made again). The darkroom and
+exports turn the photo too (2026-12-03): the network's `flip` step at
+its default is given the file's EXIF orientation composed with the
+turns (`helios_vault::rotation::compose`), so the edit is unchanged and
+a user's own orientation still wins; an open photo follows a turn, its
+undo and redo with a render, nothing decoded. Not yet: a test snapshot
+of a turned cell, and the turn written to XMP sidecars (L14).
 
 **L10. Versions in the grid.** "Duplicate" makes a new head from the
 current or the original edit; the grid shows heads per L-C5 (badge and

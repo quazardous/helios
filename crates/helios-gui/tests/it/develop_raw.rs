@@ -213,6 +213,7 @@ fn exports_as_develop_shows(raw: &Path) {
         image: "0".repeat(64),
         version: None,
         source: raw.to_path_buf(),
+        turns: 0,
         output: raw.with_extension("jpg"),
         skip: None,
         error: None,

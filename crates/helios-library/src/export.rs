@@ -15,7 +15,7 @@ use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 
 use helios_export::batch::{BatchRequest, Clash, Item, Settings, extension};
-use helios_vault::{EditSession, ImageId, Store, Vault};
+use helios_vault::{EditSession, ImageId, Store, Vault, rotation};
 
 use crate::rename::{Naming, Pattern};
 use crate::signals::Signals;
@@ -72,6 +72,7 @@ pub fn plan<S: Store>(
                 image: image.hex(),
                 version: None,
                 source: PathBuf::new(),
+                turns: 0,
                 output: PathBuf::new(),
                 skip: None,
                 error: Some("no copy of the image is present".into()),
@@ -93,10 +94,16 @@ pub fn plan<S: Store>(
             seq: i as u64 + 1,
         });
         let (output, skip) = place(&settings.folder, &name, ext, settings.clash, &mut taken);
+        // Turned in the library: exported turned (L9).
+        let turns = vault
+            .fields_of(std::slice::from_ref(image), &[rotation::ROTATION])?
+            .first()
+            .map_or(0, |f| rotation::quarter_turns(f.get(rotation::ROTATION)));
         items.push(Item {
             image: image.hex(),
             version: head.map(|v| v.id.hex()),
             source,
+            turns,
             output,
             skip,
             error: None,

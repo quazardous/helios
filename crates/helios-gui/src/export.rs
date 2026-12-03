@@ -57,6 +57,8 @@ pub fn render_item(
     item: &Item,
 ) -> Result<Image, String> {
     let (mut graph, node) = crate::templates::develop_file(&item.source, bundle)?;
+    // Turned in the library: exported turned, as the darkroom shows it.
+    crate::templates::turn(&mut graph, item.turns)?;
     if let Some(version) = &item.version {
         let read = node_client
             .request("library.version.get", json!({ "version": version }))
