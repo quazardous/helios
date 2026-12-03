@@ -1644,11 +1644,12 @@ fn album_sets_nest_count_the_union_and_move_with_undo() {
         history.line().undo.last().unwrap().label.text,
         "Move “Trip” into a set"
     );
-    h.get_by_label("Travel, 2");
-    h.get_by_label("Inner, 2");
-    h.get_by_label("Trip, 2");
-    h.get_by_label("Show or hide Travel");
-    // A second album in the outer set: its count is the union.
+    // A set holding one member is one row with it, as Visual Studio
+    // Code's explorer compacts a folder chain: the album's count.
+    h.get_by_label("Travel / Inner / Trip, 2");
+    assert!(h.query_by_label("Show or hide Travel").is_none());
+    // A second album in the outer set: its count is the union, and it is
+    // a row of its own again.
     run(
         &mut h,
         "library.collection.move",
@@ -1656,6 +1657,7 @@ fn album_sets_nest_count_the_union_and_move_with_undo() {
     );
     settle(&mut h, &mut persist, 5.0);
     h.get_by_label("Travel, 3");
+    h.get_by_label("Inner / Trip, 2");
     h.get_by_label("Travel, 3").click();
     settle(&mut h, &mut persist, 6.0);
     assert_eq!(h.state().library().collection().as_deref(), Some("travel"));
@@ -1663,7 +1665,7 @@ fn album_sets_nest_count_the_union_and_move_with_undo() {
     // Closed: its members hidden.
     h.get_by_label("Show or hide Travel").click();
     settle(&mut h, &mut persist, 7.0);
-    assert!(h.query_by_label("Inner, 2").is_none());
+    assert!(h.query_by_label("Inner / Trip, 2").is_none());
     h.get_by_label("Show or hide Travel").click();
     settle(&mut h, &mut persist, 8.0);
 
@@ -1691,7 +1693,7 @@ fn album_sets_nest_count_the_union_and_move_with_undo() {
 
     // Undone: Home out of the set again.
     undo(&mut h, &mut persist, 10.0);
-    h.get_by_label("Travel, 2");
+    h.get_by_label("Travel / Inner / Trip, 2");
     h.get_by_label("Home, 2");
 
     // Moved out, then the set deleted: its albums move up.
@@ -1705,9 +1707,9 @@ fn album_sets_nest_count_the_union_and_move_with_undo() {
         history.line().undo.last().unwrap().label.text,
         "Move “Trip” out of its set"
     );
-    h.get_by_label("Travel, 0");
+    h.get_by_label("Travel / Inner, 0");
     undo(&mut h, &mut persist, 12.0);
-    h.get_by_label("Travel, 2");
+    h.get_by_label("Travel / Inner / Trip, 2");
     run(
         &mut h,
         "library.collection.delete",
@@ -1730,10 +1732,10 @@ fn album_sets_nest_count_the_union_and_move_with_undo() {
             ("trip".to_string(), Some("travel".to_string())),
         ]
     );
-    h.get_by_label("Travel, 2");
+    h.get_by_label("Travel / Trip, 2");
     // Undone: the nested set is back, its album in it.
     undo(&mut h, &mut persist, 14.0);
-    h.get_by_label("Inner, 2");
+    h.get_by_label("Travel / Inner / Trip, 2");
     assert_eq!(
         albums(&h),
         [
@@ -3386,7 +3388,13 @@ fn the_sources_fold_by_keyboard_and_keep_one_choice_per_section() {
     {
         let mut store = SqliteStore::open(&path).unwrap();
         store
-            .set_field(&id(1), "tags", Some(&json!(["Animals|Dog", "sea"])))
+            .set_field(
+                &id(1),
+                "tags",
+                // Two branches under Animals keep it a row of its own: one
+                // holding a single branch is compacted with it.
+                Some(&json!(["Animals|Dog", "Animals|Cat", "sea"])),
+            )
             .unwrap();
     }
     let (mut h, mut persist) = window(&root, &path);
@@ -6002,6 +6010,146 @@ fn drag_sources_carry_their_declared_ghost_and_targets_give_their_verdict() {
     assert_eq!(s.verdict, Some(Verdict::Takes(Some(Action::Link))));
     cancel_drag(&mut h, to);
     drop(results);
+    drop((h, persist));
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+/// Explore's Keywords on the shared tree: a `|` path whose levels each
+/// hold one branch and no photo of their own is one row, its levels
+/// joined by ` / ` as in Visual Studio Code's explorer, counted, and a
+/// click on it scopes the grid to its last branch.
+#[test]
+fn the_keyword_tree_compacts_a_lone_branch_into_one_counted_row() {
+    let root = temp("keywords-compact");
+    let path = vault_file(&root);
+    {
+        let mut store = SqliteStore::open(&path).unwrap();
+        store
+            .set_field(&id(1), "tags", Some(&json!(["Places|France|Paris"])))
+            .unwrap();
+        store
+            .set_field(&id(2), "tags", Some(&json!(["Places|France|Paris", "sea"])))
+            .unwrap();
+    }
+    let (mut h, mut persist) = window(&root, &path);
+    h.get_by_label("Keywords").click();
+    settle(&mut h, &mut persist, 1.0);
+    h.get_by_label("sea, 1");
+    assert!(h.query_by_label("Places, 2").is_none(), "no row of its own");
+    h.get_by_label("Places / France / Paris, 2").click();
+    settle(&mut h, &mut persist, 2.0);
+    assert_eq!(
+        h.state().library().keyword().as_deref(),
+        Some("Places|France|Paris")
+    );
+    assert_eq!(grid(&h), ["a.jpg", "b.jpg"]);
+    drop((h, persist));
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+/// Explore's Albums on the shared tree: a set holding one album is one
+/// row with it (`Travel / Japan`), the album's count, a click on it
+/// scoping the grid to the album.
+#[test]
+fn the_album_tree_compacts_a_set_holding_one_album() {
+    let root = temp("albums-compact");
+    let path = vault_file(&root);
+    let (mut h, mut persist) = window(&root, &path);
+    h.get_by_label("Albums").click();
+    settle(&mut h, &mut persist, 1.0);
+    run(
+        &mut h,
+        "library.collection.create",
+        json!({ "name": "Japan", "images": [id(1).hex(), id(2).hex()] }),
+    );
+    run(
+        &mut h,
+        "library.collection.create",
+        json!({ "kind": "set", "name": "Travel" }),
+    );
+    settle(&mut h, &mut persist, 2.0);
+    run(
+        &mut h,
+        "library.collection.move",
+        json!({ "id": "japan", "set": "travel" }),
+    );
+    settle(&mut h, &mut persist, 3.0);
+    assert!(h.query_by_label("Travel, 2").is_none(), "no row of its own");
+    h.get_by_label("Travel / Japan, 2").click();
+    settle(&mut h, &mut persist, 4.0);
+    assert_eq!(h.state().library().collection().as_deref(), Some("japan"));
+    assert_eq!(grid(&h), ["a.jpg", "b.jpg"]);
+    drop((h, persist));
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+/// Explore's Dates on the shared tree, not compacted: a year holding a
+/// single month keeps the year, the month and the day as rows of their
+/// own, each counted.
+#[test]
+fn the_dates_tree_keeps_year_month_and_day_rows() {
+    let root = temp("dates-levels");
+    let path = vault_file(&root);
+    let (mut h, mut persist) = window(&root, &path);
+    h.get_by_label("Dates").click();
+    settle(&mut h, &mut persist, 1.0);
+    let days: Vec<String> = {
+        let library = h.state().library();
+        library
+            .shown()
+            .iter()
+            .filter_map(|id| library.entry(id).unwrap().day.clone())
+            .collect()
+    };
+    let in_ = |prefix: &str| days.iter().filter(|d| d.starts_with(prefix)).count();
+    let (year, month, day) = (&days[0][..4], &days[0][..7], &days[0][..10]);
+    h.get_by_label(&format!("{year}, {}", in_(year)));
+    h.get_by_label(&format!("Show or hide {year}")).click();
+    settle(&mut h, &mut persist, 2.0);
+    h.get_by_label(&format!("{month}, {}", in_(month)));
+    h.get_by_label(&format!("Show or hide {month}")).click();
+    settle(&mut h, &mut persist, 3.0);
+    h.get_by_label(&format!("{day}, {}", in_(day))).click();
+    settle(&mut h, &mut persist, 4.0);
+    assert_eq!(h.state().library().date().as_deref(), Some(day));
+    drop((h, persist));
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+/// Explore's Imports on the shared tree: the sessions grouped by source,
+/// then by day, newest first, each group counted; a source of one day of
+/// one session is one row, and a click on it scopes the grid to the
+/// session.
+#[test]
+fn the_import_tree_groups_by_source_then_day_and_compacts_a_lone_session() {
+    use helios_gui::library::ImportSession;
+    let root = temp("imports-tree");
+    let path = vault_file(&root);
+    let (mut h, mut persist) = window(&root, &path);
+    h.get_by_label("Imports").click();
+    settle(&mut h, &mut persist, 1.0);
+    // Noon UTC: one day in the box's time zone.
+    let noon = 1_764_590_400;
+    let session = |id: &str, source: &str, when: u64, count: u64| ImportSession {
+        id: id.into(),
+        when,
+        source: source.into(),
+        count,
+    };
+    let sessions = vec![
+        session("s1", "card", noon, 3),
+        session("s2", "card", noon + 600, 2),
+        session("s4", "Google Photos", noon + 86_400, 7),
+    ];
+    let (day, google) = (sessions[0].day(), sessions[2].clone());
+    h.state_mut().library_mut().set_imports(sessions);
+    settle(&mut h, &mut persist, 2.0);
+    // The card: one day of two sessions, compacted with that day.
+    h.get_by_label(&format!("card / {day}, 5"));
+    let lone = format!("Google Photos / {} / {}, 7", google.day(), google.time());
+    h.get_by_label(&lone).click();
+    settle(&mut h, &mut persist, 3.0);
+    assert_eq!(h.state().library().import_session().as_deref(), Some("s4"));
     drop((h, persist));
     let _ = std::fs::remove_dir_all(&root);
 }

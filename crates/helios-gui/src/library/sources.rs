@@ -29,14 +29,13 @@ use helios_vault::collections::{Album, QUICK, QuickCollection};
 use helios_vault::keywords;
 
 use super::explorer::{DateNode, DraggedVFolder, Explorer, VFolderRow, move_refusal};
-use super::keywords::{
-    DraggedKeyword, KEYWORD_COMMAND, KEYWORD_MERGE_COMMAND, children, keyword_menu,
-};
+use super::keywords::{DraggedKeyword, KEYWORD_COMMAND, KEYWORD_MERGE_COMMAND, keyword_menu};
 use super::path_tree;
 use super::{
     AlbumTree, COLLECTION_COMMAND, COLLECTION_CREATE_COMMAND, DropOn, FOLDER_COMMAND, FolderCounts,
-    FolderNode, IMPORT_SESSION_COMMAND, Library, NodeTree, QUICK_CREATE_COMMAND, VolumeNode,
-    album_menu, day_text, drop_refusal, drop_target, folder_menu, quick_label, quick_menu,
+    FolderNode, IMPORT_SESSION_COMMAND, ImportSession, Library, NodeTree, QUICK_CREATE_COMMAND,
+    VolumeNode, album_menu, day_text, drop_refusal, drop_target, folder_menu, quick_label,
+    quick_menu,
 };
 
 /// The sections' ids.
@@ -527,29 +526,52 @@ impl Library {
         }
         if let Some(albums) = self.albums.as_deref() {
             let tree = AlbumTree::of(albums);
-            for item in self.album_items(ctx, &tree, None, &mut out.rows) {
+            for item in self.album_items(ctx, &tree, albums, &mut out.rows) {
                 section = section.item(item);
             }
         }
         out.sections.push(section);
     }
 
-    /// The items of the collections in the set `parent` (none: the top), a
-    /// set holding its members, open at first.
+    /// The items of the collections, on the shared tree model
+    /// ([`album_tree`]): a set holding its members, open at first, a set
+    /// holding one member compacted with it into one row
+    /// (`Travel / Japan`), as Visual Studio Code's explorer.
     fn album_items(
         &self,
         ctx: &egui::Context,
         tree: &AlbumTree<'_>,
-        parent: Option<&str>,
+        albums: &[Album],
+        rows: &mut HashMap<String, Row>,
+    ) -> Vec<PlaceItem> {
+        let shapes = album_tree(albums, |a| self.album_count(a) as u64);
+        let by_id: HashMap<&str, &Album> = albums.iter().map(|a| (a.id.as_str(), a)).collect();
+        self.album_nodes(ctx, tree, &shapes.children, &by_id, rows)
+    }
+
+    /// The items of [`Library::album_items`]'s rows.
+    fn album_nodes(
+        &self,
+        ctx: &egui::Context,
+        tree: &AlbumTree<'_>,
+        nodes: &[path_tree::PathNode<String>],
+        by_id: &HashMap<&str, &Album>,
         rows: &mut HashMap<String, Row>,
     ) -> Vec<PlaceItem> {
         let word = |m: Message| crate::i18n::text(ctx, m);
         let mut items = Vec::new();
-        for album in tree.members(parent) {
+        for n in nodes {
+            let Some(album) = n.item().and_then(|id| by_id.get(id.as_str())) else {
+                continue;
+            };
             let id = format!("album:{}", album.id);
-            let mark = if album.is_smart() { "⚙ " } else { "" };
-            let mut item = PlaceItem::new(id.clone(), format!("{mark}{}", album.name))
-                .badge(count(self.album_count(album)));
+            let label = n.label_by(|l| {
+                l.item
+                    .as_deref()
+                    .and_then(|id| by_id.get(id))
+                    .map_or_else(|| l.name.clone(), |a| album_name(a))
+            });
+            let mut item = PlaceItem::new(id.clone(), label).badge(count(self.album_count(album)));
             if album.is_smart() {
                 item = item.detail(word(Message::new(
                     "gui-library-album-smart-tip",
@@ -562,13 +584,13 @@ impl Library {
                         "gui-library-set-tip",
                         "Album set: its albums' photos together",
                     )))
-                    .children(self.album_items(ctx, tree, Some(&album.id), rows))
+                    .children(self.album_nodes(ctx, tree, &n.children, by_id, rows))
                     .open_at_first(true);
             }
             rows.insert(
                 id,
                 Row::Album {
-                    album: album.clone(),
+                    album: (*album).clone(),
                     movable: tree.has_sets_for(album),
                 },
             );
@@ -599,7 +621,7 @@ impl Library {
                 "gui-library-keywords-none",
                 "No keyword yet: write levels with | (Animals|Dog)",
             )))
-            .items(keyword_items(&counts, None, &detail, &mut out.rows));
+            .items(keyword_items(&counts, &detail, &mut out.rows));
         out.sections.push(section);
     }
 
@@ -660,15 +682,12 @@ impl Library {
 
     fn import_section(&self, ctx: &egui::Context, out: &mut Sources) {
         let word = |m: Message| crate::i18n::text(ctx, m);
-        let mut section = PlaceSection::new(IMPORTS, String::new()).empty(word(Message::new(
-            "gui-library-imports-none",
-            "No import yet",
-        )));
-        for session in &self.imports {
-            let id = format!("import:{}", session.id);
-            section = section.item(PlaceItem::new(id.clone(), session.line()));
-            out.rows.insert(id, Row::Import(session.id.clone()));
-        }
+        let section = PlaceSection::new(IMPORTS, String::new())
+            .empty(word(Message::new(
+                "gui-library-imports-none",
+                "No import yet",
+            )))
+            .items(import_items(&self.imports, &mut out.rows));
         out.sections.push(section);
     }
 }
@@ -955,6 +974,40 @@ fn vfolder_root(
 /// The virtual tree's root's row id.
 const VROOT: &str = "vfolder-root";
 
+/// The dates' tree on the shared model ([`path_tree`]): a year holds
+/// its months, a month its days, the newest year first, each year's
+/// months and each month's days in their order.
+///
+/// Not compacted: each level is its own unit, so years, months and days
+/// keep their own indent, and a day's row already says its whole date
+/// (`2024-06-01`); a chain drawn as one row would repeat it
+/// (`2024 / 2024-06 / 2024-06-01`).
+fn date_path_tree(nodes: &[DateNode]) -> path_tree::PathTree<String> {
+    fn entries(nodes: &[DateNode], out: &mut Vec<path_tree::PathEntry<String>>) {
+        for n in nodes {
+            out.push(path_tree::PathEntry {
+                segments: n.key.split('-').map(String::from).collect(),
+                form: 0,
+                total: n.count,
+                item: n.key.clone(),
+            });
+            entries(&n.children, out);
+        }
+    }
+    let mut list = Vec::new();
+    entries(nodes, &mut list);
+    let mut tree = path_tree::build(list, false);
+    tree.sort_by(|a, b| {
+        let order = a.level().name.cmp(&b.level().name);
+        if a.depth() == 1 {
+            order.reverse()
+        } else {
+            order
+        }
+    });
+    tree
+}
+
 /// The dates' items: a year holds its months, a month its days; each
 /// counted after the filters when `passing` holds the photos passing
 /// them, by date.
@@ -964,18 +1017,45 @@ fn date_items(
     passing: Option<&HashMap<String, u64>>,
     out: &mut HashMap<String, Row>,
 ) -> Vec<PlaceItem> {
+    let mut names = HashMap::new();
+    let mut stack: Vec<&DateNode> = nodes.iter().collect();
+    while let Some(n) = stack.pop() {
+        names.insert(n.key.as_str(), n.name.as_str());
+        stack.extend(n.children.iter());
+    }
+    date_nodes(ctx, &date_path_tree(nodes).children, &names, passing, out)
+}
+
+/// The items of [`date_items`]'s rows.
+fn date_nodes(
+    ctx: &egui::Context,
+    nodes: &[path_tree::PathNode<String>],
+    names: &HashMap<&str, &str>,
+    passing: Option<&HashMap<String, u64>>,
+    out: &mut HashMap<String, Row>,
+) -> Vec<PlaceItem> {
     nodes
         .iter()
-        .map(|n| {
-            let id = format!("date:{}", n.key);
-            out.insert(id.clone(), Row::Date(n.key.clone()));
-            let shown = passing.map(|p| p.get(&n.key).copied().unwrap_or(0));
-            counted(ctx, PlaceItem::new(id, n.name.clone()), n.count, shown).children(date_items(
-                ctx,
-                &n.children,
-                passing,
-                out,
-            ))
+        .filter_map(|n| {
+            let key = n.item()?;
+            let id = format!("date:{key}");
+            out.insert(id.clone(), Row::Date(key.clone()));
+            let shown = passing.map(|p| p.get(key).copied().unwrap_or(0));
+            let label = n.label_by(|l| {
+                l.item
+                    .as_deref()
+                    .and_then(|k| names.get(k))
+                    .map_or_else(|| l.name.clone(), |s| (*s).to_string())
+            });
+            Some(
+                counted(ctx, PlaceItem::new(id, label), n.total, shown).children(date_nodes(
+                    ctx,
+                    &n.children,
+                    names,
+                    passing,
+                    out,
+                )),
+            )
         })
         .collect()
 }
@@ -1033,23 +1113,176 @@ impl Counts<'_> {
     }
 }
 
-/// The keyword branches below `parent` (none: the top), each with its
-/// count and the branches below it.
+/// An album's name as its row says it: a smart album marked ⚙.
+fn album_name(album: &Album) -> String {
+    let mark = if album.is_smart() { "⚙ " } else { "" };
+    format!("{mark}{}", album.name)
+}
+
+/// The albums' tree on the shared model ([`path_tree`]): each album
+/// under the sets that hold it (by id: two albums may share a name), a
+/// set holding one member and nothing of its own compacted with it; the
+/// sets first, then the albums, each kind in the vault's order (by
+/// name). An album in no set, or in one that is no set, is at the top.
+fn album_tree(albums: &[Album], count: impl Fn(&Album) -> u64) -> path_tree::PathTree<String> {
+    let by_id: HashMap<&str, &Album> = albums.iter().map(|a| (a.id.as_str(), a)).collect();
+    let rank: HashMap<&str, (bool, usize)> = albums
+        .iter()
+        .enumerate()
+        .map(|(i, a)| (a.id.as_str(), (!a.is_set(), i)))
+        .collect();
+    let entries = albums.iter().map(|a| {
+        // Its sets from the top; a loop (never written) stops the walk.
+        let mut segments = vec![a.id.clone()];
+        let mut at = a;
+        while let Some(set) = at
+            .set
+            .as_deref()
+            .and_then(|s| by_id.get(s))
+            .filter(|s| s.is_set())
+        {
+            if segments.iter().any(|s| *s == set.id) {
+                break;
+            }
+            segments.insert(0, set.id.clone());
+            at = set;
+        }
+        path_tree::PathEntry {
+            segments,
+            form: 0,
+            total: count(a),
+            item: a.id.clone(),
+        }
+    });
+    let mut tree = path_tree::build(entries, true);
+    let key = |n: &path_tree::PathNode<String>| {
+        n.chain
+            .first()
+            .and_then(|l| rank.get(l.name.as_str()))
+            .copied()
+            .unwrap_or((true, usize::MAX))
+    };
+    tree.sort_by(|a, b| key(a).cmp(&key(b)));
+    tree
+}
+
+/// The import sessions' tree on the shared model ([`path_tree`]): by
+/// source, then by day, then each session (its id), the sources by name,
+/// the newest day and session first. A source of one day, or a day of
+/// one session, is compacted with it into one row
+/// (`card / 2026-12-01 / 14:32`), as Visual Studio Code's explorer.
+fn import_tree(sessions: &[ImportSession]) -> path_tree::PathTree<String> {
+    let mut tree = path_tree::build(
+        sessions.iter().map(|s| path_tree::PathEntry {
+            // The session's level sorts by when it ran.
+            segments: vec![
+                s.source.clone(),
+                s.day(),
+                format!("{:020}:{}", s.when, s.id),
+            ],
+            form: 0,
+            total: s.count,
+            item: s.id.clone(),
+        }),
+        true,
+    );
+    tree.sort_by(|a, b| {
+        let order = a.chain[0].name.cmp(&b.chain[0].name);
+        if a.depth() == 1 {
+            order
+        } else {
+            order.reverse()
+        }
+    });
+    tree
+}
+
+/// The import sessions' items: a source holds its days, a day its
+/// sessions, each counted (a group, its sessions' photos); a session
+/// names its time, its whole line on hover; a click on it scopes the
+/// grid to its photos.
+fn import_items(sessions: &[ImportSession], rows: &mut HashMap<String, Row>) -> Vec<PlaceItem> {
+    let by_id: HashMap<&str, &ImportSession> =
+        sessions.iter().map(|s| (s.id.as_str(), s)).collect();
+    import_nodes(&import_tree(sessions).children, &by_id, rows)
+}
+
+/// The items of [`import_items`]'s rows.
+fn import_nodes(
+    nodes: &[path_tree::PathNode<String>],
+    by_id: &HashMap<&str, &ImportSession>,
+    rows: &mut HashMap<String, Row>,
+) -> Vec<PlaceItem> {
+    nodes
+        .iter()
+        .map(|n| {
+            let label = n.label_by(|l| match l.item.as_deref().and_then(|id| by_id.get(id)) {
+                Some(s) => s.time(),
+                None => l.name.clone(),
+            });
+            let session = n.item().and_then(|id| by_id.get(id.as_str()));
+            let item = match session {
+                Some(s) => {
+                    let id = format!("import:{}", s.id);
+                    rows.insert(id.clone(), Row::Import(s.id.clone()));
+                    PlaceItem::new(id, label).detail(s.line())
+                }
+                // A source or a day: a group, chosen by none of its own.
+                None => PlaceItem::new(format!("import-group:{}", n.segments().join("/")), label)
+                    .detail(n.segments().join(path_tree::SEPARATOR)),
+            };
+            item.badge(count(n.total))
+                .children(import_nodes(&n.children, by_id, rows))
+        })
+        .collect()
+}
+
+/// The keyword tree on the shared model ([`path_tree`]): each `|` path
+/// split into its levels, the branches merged by their common levels, a
+/// branch holding one branch and no photo of its own compacted with it
+/// into one row (`Animals / Dog`), as Visual Studio Code's explorer.
+fn keyword_tree(counts: &BTreeMap<String, u64>) -> path_tree::PathTree<String> {
+    path_tree::build(
+        counts.iter().map(|(path, n)| path_tree::PathEntry {
+            segments: path.split(keywords::SEPARATOR).map(String::from).collect(),
+            form: 0,
+            total: *n,
+            item: path.clone(),
+        }),
+        true,
+    )
+}
+
+/// The keyword branches, each with its count (a photo once however many
+/// keywords of the branch it carries), its whole path and other names
+/// on hover, and the branches below it.
 fn keyword_items(
     counts: &BTreeMap<String, u64>,
-    parent: Option<&str>,
     detail: &dyn Fn(&str) -> String,
     rows: &mut HashMap<String, Row>,
 ) -> Vec<PlaceItem> {
-    children(counts, parent)
-        .into_iter()
-        .map(|(path, n)| {
+    keyword_nodes(&keyword_tree(counts).children, detail, rows)
+}
+
+/// The items of [`keyword_items`]'s rows.
+fn keyword_nodes(
+    nodes: &[path_tree::PathNode<String>],
+    detail: &dyn Fn(&str) -> String,
+    rows: &mut HashMap<String, Row>,
+) -> Vec<PlaceItem> {
+    nodes
+        .iter()
+        .filter_map(|n| {
+            // Every branch is counted: each level is named.
+            let path = n.item()?;
             let id = format!("keyword:{path}");
-            rows.insert(id.clone(), Row::Keyword(path.to_string()));
-            PlaceItem::new(id, keywords::leaf(path))
-                .badge(count(n))
-                .detail(detail(path))
-                .children(keyword_items(counts, Some(path), detail, rows))
+            rows.insert(id.clone(), Row::Keyword(path.clone()));
+            Some(
+                PlaceItem::new(id, n.label())
+                    .badge(count(n.total))
+                    .detail(detail(path))
+                    .children(keyword_nodes(&n.children, detail, rows)),
+            )
         })
         .collect()
 }
@@ -1300,6 +1533,185 @@ mod tests {
             recursive: 1,
             photos: Vec::new(),
         }
+    }
+
+    fn labels<T>(nodes: &[path_tree::PathNode<T>]) -> Vec<(String, u64)> {
+        nodes.iter().map(|n| (n.label(), n.total)).collect()
+    }
+
+    fn pair(label: &str, n: u64) -> (String, u64) {
+        (label.to_string(), n)
+    }
+
+    #[test]
+    fn path_tree_keywords_merge_their_levels_and_compact_a_lone_branch() {
+        let photos: Vec<Vec<String>> = [
+            &["Animals|Dog|Puppy", "Places|France|Paris|Louvre"][..],
+            &["Animals|Dog", "Animals|Cat"],
+            &["Animals|Dog|Puppy"],
+            &["sea"],
+        ]
+        .iter()
+        .map(|t| t.iter().map(|s| (*s).to_string()).collect())
+        .collect();
+        let counts = keywords::counts(photos.iter().map(Vec::as_slice));
+        let tree = keyword_tree(&counts);
+        assert_eq!(
+            labels(&tree.children),
+            [
+                pair("Animals", 3),
+                pair("Places / France / Paris / Louvre", 1),
+                pair("sea", 1)
+            ],
+            "one Animals for every photo carrying it, counted once each"
+        );
+        let places = &tree.children[1];
+        assert_eq!(
+            places.item().map(String::as_str),
+            Some("Places|France|Paris|Louvre"),
+            "a click on the chain scopes to its last branch"
+        );
+        let animals = &tree.children[0];
+        // Dog has photos of its own (photo 2): its chain stops there.
+        assert_eq!(labels(&animals.children), [pair("Cat", 1), pair("Dog", 3)]);
+        assert_eq!(labels(&animals.children[1].children), [pair("Puppy", 2)]);
+    }
+
+    #[test]
+    fn path_tree_dates_keep_year_month_and_day_newest_year_first() {
+        let nodes = super::super::explorer::date_tree([
+            "2023-03-04",
+            "2024-06-01",
+            "2024-06-01",
+            "2024-06-15",
+            "2024-07-02",
+        ]);
+        let tree = date_path_tree(&nodes);
+        assert_eq!(labels(&tree.children), [pair("2024", 4), pair("2023", 1)]);
+        // 2023 holds one month of one day: still three rows, not one.
+        let y2023 = &tree.children[1];
+        assert_eq!(y2023.item().map(String::as_str), Some("2023"));
+        assert_eq!(labels(&y2023.children), [pair("03", 1)]);
+        assert_eq!(
+            y2023.children[0].children[0].item().map(String::as_str),
+            Some("2023-03-04")
+        );
+        let y2024 = &tree.children[0];
+        assert_eq!(labels(&y2024.children), [pair("06", 3), pair("07", 1)]);
+        assert_eq!(
+            labels(&y2024.children[0].children),
+            [pair("01", 2), pair("15", 1)]
+        );
+    }
+
+    fn session(id: &str, source: &str, when: u64, count: u64) -> ImportSession {
+        ImportSession {
+            id: id.into(),
+            when,
+            source: source.into(),
+            count,
+        }
+    }
+
+    #[test]
+    fn path_tree_imports_group_by_source_then_day_newest_first() {
+        // Noon UTC: the same day in every time zone the box runs in.
+        let day = |d: u64| 1_764_590_400 + d * 86_400;
+        let sessions = [
+            session("s1", "card", day(0), 3),
+            session("s2", "card", day(0) + 600, 2),
+            session("s3", "card", day(1), 4),
+            session("s4", "Google Photos", day(1), 7),
+        ];
+        let tree = import_tree(&sessions);
+        let by_id: HashMap<&str, &ImportSession> =
+            sessions.iter().map(|s| (s.id.as_str(), s)).collect();
+        let shown = |n: &path_tree::PathNode<String>| {
+            n.label_by(|l| match l.item.as_deref().and_then(|id| by_id.get(id)) {
+                Some(s) => s.time(),
+                None => l.name.clone(),
+            })
+        };
+        // Google Photos: one day of one session, one row.
+        let google = &tree.children[0];
+        assert_eq!(
+            shown(google),
+            format!(
+                "Google Photos / {} / {}",
+                sessions[3].day(),
+                sessions[3].time()
+            )
+        );
+        assert_eq!(google.total, 7);
+        assert_eq!(google.item().map(String::as_str), Some("s4"));
+        // The card: its photos of every session, the newest day first, a
+        // day of one session compacted with it.
+        let card = &tree.children[1];
+        assert_eq!(shown(card), "card");
+        assert_eq!(card.total, 9);
+        let days: Vec<(String, u64)> = card.children.iter().map(|n| (shown(n), n.total)).collect();
+        assert_eq!(
+            days,
+            [
+                (format!("{} / {}", sessions[2].day(), sessions[2].time()), 4),
+                (sessions[0].day(), 5)
+            ]
+        );
+        let first: Vec<String> = card.children[1].children.iter().map(shown).collect();
+        assert_eq!(
+            first,
+            [sessions[1].time(), sessions[0].time()],
+            "newest first"
+        );
+    }
+
+    fn album(id: &str, kind: &'static str, set: Option<&str>) -> Album {
+        Album {
+            kind,
+            id: id.into(),
+            name: id.to_uppercase(),
+            images: Vec::new(),
+            rules: None,
+            set: set.map(String::from),
+            count: None,
+        }
+    }
+
+    #[test]
+    fn path_tree_albums_nest_in_their_sets_a_lone_member_compacted() {
+        use helios_vault::collections::{ALBUM, SET};
+        let albums = [
+            album("best", ALBUM, None),
+            album("inner", SET, Some("travel")),
+            album("japan", ALBUM, Some("inner")),
+            album("lone", SET, None),
+            album("kyoto", ALBUM, Some("lone")),
+            album("travel", SET, None),
+            album("home", ALBUM, Some("travel")),
+            album("stray", ALBUM, Some("best")),
+        ];
+        let tree = album_tree(&albums, |a| match a.id.as_str() {
+            "japan" | "inner" | "kyoto" | "lone" => 2,
+            "travel" => 3,
+            _ => 1,
+        });
+        // The sets first, then the albums, in the vault's order; an album
+        // in no set (stray: best is no set) at the top.
+        assert_eq!(
+            labels(&tree.children),
+            [
+                pair("lone / kyoto", 2),
+                pair("travel", 3),
+                pair("best", 1),
+                pair("stray", 1)
+            ]
+        );
+        let travel = &tree.children[1];
+        assert_eq!(
+            labels(&travel.children),
+            [pair("inner / japan", 2), pair("home", 1)]
+        );
+        assert_eq!(travel.children[0].item().map(String::as_str), Some("japan"));
     }
 
     #[test]

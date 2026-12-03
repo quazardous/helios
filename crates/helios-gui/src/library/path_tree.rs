@@ -86,6 +86,22 @@ impl<T> PathNode<T> {
     pub fn item(&self) -> Option<&T> {
         self.level().item.as_ref()
     }
+
+    /// What its row says when a view names its levels itself (an album
+    /// by its name, not its id): each level's name by `name`, joined as
+    /// [`PathNode::label`] joins them.
+    pub fn label_by(&self, name: impl Fn(&PathLevel<T>) -> String) -> String {
+        self.chain
+            .iter()
+            .map(name)
+            .collect::<Vec<_>>()
+            .join(SEPARATOR)
+    }
+
+    /// How deep its first level lies: 1 for a row right under the root.
+    pub fn depth(&self) -> usize {
+        self.chain.first().map_or(0, |l| l.segments.len())
+    }
 }
 
 /// Between a compacted chain's segments.
@@ -99,6 +115,28 @@ pub struct PathTree<T> {
     /// The root's own item, when an entry named it.
     pub item: Option<T>,
     pub children: Vec<PathNode<T>>,
+}
+
+impl<T> PathTree<T> {
+    /// Its rows, at every depth, in the order of `cmp` in place of the
+    /// segments' (the newest year first, the album sets before the
+    /// albums).
+    pub fn sort_by(
+        &mut self,
+        mut cmp: impl FnMut(&PathNode<T>, &PathNode<T>) -> std::cmp::Ordering,
+    ) {
+        sort_nodes(&mut self.children, &mut cmp);
+    }
+}
+
+fn sort_nodes<T>(
+    nodes: &mut [PathNode<T>],
+    cmp: &mut impl FnMut(&PathNode<T>, &PathNode<T>) -> std::cmp::Ordering,
+) {
+    nodes.sort_by(|a, b| cmp(a, b));
+    for n in nodes {
+        sort_nodes(&mut n.children, cmp);
+    }
 }
 
 /// A level while the tree is built.
