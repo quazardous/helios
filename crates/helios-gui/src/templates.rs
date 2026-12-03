@@ -233,7 +233,7 @@ pub fn set_orientation(graph: &mut Graph, to: u8) -> Result<bool, String> {
 /// # Errors
 /// A node of the graph is gone.
 pub fn turn(graph: &mut Graph, turns: u8) -> Result<(), String> {
-    if turns % 4 == 0 {
+    if turns.is_multiple_of(4) {
         return Ok(());
     }
     if let Some(exif) = orientation(graph) {
