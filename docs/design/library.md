@@ -837,7 +837,7 @@ its default is given the file's EXIF orientation composed with the
 turns (`helios_vault::rotation::compose`), so the edit is unchanged and
 a user's own orientation still wins; an open photo follows a turn, its
 undo and redo with a render, nothing decoded. Not yet: a test snapshot
-of a turned cell, and the turn written to XMP sidecars (L14).
+of a turned cell. The turn is written to XMP sidecars by L14.
 
 **L10. Versions in the grid.** "Duplicate" makes a new head from the
 current or the original edit; the grid shows heads per L-C5 (badge and
@@ -960,6 +960,18 @@ writer in `helios-xmp`, conflicts with files changed outside shown with
 the existing badge, a read-back test against darktable's parser
 behaviour (darktable still opens its own sidecar). Test: round trip on
 fixtures; a sidecar darktable wrote stays readable by Helios's importer.
+Done (2026-12-03): the file is darktable's `photo.ext.xmp`, merged
+(option B, owner 2026-12-03), created when absent; `helios_xmp::metadata`
+replaces only the properties Helios owns (`xmp:Rating`, `xmp:Label`,
+`darktable:colorlabels`, `dc:title`, `dc:description`, `dc:creator`,
+`dc:rights`, `dc:subject`, `lr:hierarchicalSubject`, `tiff:Orientation`,
+the L9 turn composed with the file's EXIF orientation); the corpus of
+darktable sidecars keeps its history and import byte for byte.
+`library.metadata.save` (Ctrl+S) runs the node's
+`library.sidecars.write`, a journaled job; a sidecar changed since
+Helios wrote it is held back and its photo marked changed outside.
+Left: synonyms in `dc:subject` (with L12), the Decisions panel's
+"Overwrite" / "Read theirs" for those held back, the automatic mode.
 
 **L15. Rename, move, relocate.** Rename by the import's patterns
 (`helios_library::rename`), move to a folder, sidecars along, journaled

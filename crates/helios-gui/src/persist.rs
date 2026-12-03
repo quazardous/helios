@@ -247,6 +247,9 @@ enum Write {
     /// Photos duplicated (`library.images.duplicate`): a new version of
     /// each, from its current edit or the original.
     Duplicate(Vec<String>, helios_vault::versions::DuplicateFrom),
+    /// Photos' metadata saved to their XMP sidecars
+    /// (`library.sidecars.write`): a journaled job, not a history step.
+    SaveMetadata(Vec<String>),
     /// Photos deleted into the Library trash, confirmed
     /// (`library.images.trash`), with the trash's quota in GB the
     /// settings say (`library.trash.quota_gb`): not a history step.
@@ -339,6 +342,10 @@ impl Write {
                     helios_vault::versions::DuplicateFrom::Current => "current",
                     helios_vault::versions::DuplicateFrom::Original => "original",
                 } }),
+            ),
+            Self::SaveMetadata(images) => (
+                helios_node_core::library::SIDECARS_WRITE,
+                json!({ "images": images }),
             ),
             Self::Trash(images, quota_gb) => (
                 helios_node_core::library::TRASH,
@@ -448,6 +455,7 @@ impl Write {
             | Self::Rotate(..)
             | Self::Duplicate(..)
             | Self::Trash(..)
+            | Self::SaveMetadata(_)
             | Self::Restore(_)
             | Self::EmptyTrash
             | Self::SwitchVersion(..)
@@ -1395,6 +1403,7 @@ fn write_asked(
         W::Remove(images, batch) => Write::Remove(images, now, batch),
         W::Rotate(images, turn, batch) => Write::Rotate(images, turn, now, batch),
         W::Duplicate(images, from) => Write::Duplicate(images, from),
+        W::SaveMetadata(images) => Write::SaveMetadata(images),
         W::Trash(ask) if ask.confirmed => {
             Write::Trash(ask.images, crate::library::trash_view::quota_gb())
         }
@@ -1478,6 +1487,49 @@ fn ask_remove_version(library: &crate::library::Library, image: &str, version: &
 }
 
 /// Says the files were not moved to the trash, and why.
+/// Says in the bell what "Save Metadata to Files" did: the files
+/// written, then those held back because they changed outside Helios,
+/// refused or failed, as a warning.
+fn metadata_saved(shell: &mut Shell, done: &Value) {
+    let count = |key: &str| {
+        done[key]
+            .as_array()
+            .map_or_else(|| done[key].as_u64().unwrap_or(0), |a| a.len() as u64)
+    };
+    let mut line = shell.text(
+        Message::new("gui-metadata-saved", "Metadata saved to { $count } files")
+            .with("count", count("written")),
+    );
+    let mut level = Level::Info;
+    for (key, message) in [
+        (
+            "conflicts",
+            Message::new(
+                "gui-metadata-conflicts",
+                "{ $count } changed outside Helios since the last save, not overwritten",
+            ),
+        ),
+        (
+            "refused",
+            Message::new(
+                "gui-metadata-refused",
+                "{ $count } refused (card or offline)",
+            ),
+        ),
+        (
+            "failed",
+            Message::new("gui-metadata-failed", "{ $count } not written"),
+        ),
+    ] {
+        let n = count(key);
+        if n > 0 {
+            level = Level::Warning;
+            line = format!("{line}. {}", shell.text(message.with("count", n)));
+        }
+    }
+    shell.notify(level, line);
+}
+
 fn not_trashed(shell: &mut Shell, error: &str) {
     shell.notify(
         Level::Warning,
@@ -2062,6 +2114,15 @@ impl<S: Store + 'static> Persist<S> {
                 Message::new(
                     "gui-trash-not-changed",
                     "The Trash was not changed: { $error }",
+                )
+                .with("error", e.message),
+            ),
+            (Write::SaveMetadata(_), Ok(done)) => metadata_saved(shell, &done),
+            (Write::SaveMetadata(_), Err(e)) => shell.notify(
+                Level::Error,
+                Message::new(
+                    "gui-metadata-not-saved",
+                    "The metadata was not saved to the files: { $error }",
                 )
                 .with("error", e.message),
             ),

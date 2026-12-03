@@ -61,6 +61,7 @@ pub mod photo_trash;
 pub mod quorum;
 pub mod rename;
 pub mod settings;
+pub mod sidecars;
 pub mod signals;
 pub mod stacks;
 pub mod temp;

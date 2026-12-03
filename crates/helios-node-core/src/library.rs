@@ -67,6 +67,8 @@ pub const IDS: &[&str] = &[
     TRASH_EMPTY,
     COPIES_TRASH,
     TRASH_JOBS,
+    SIDECARS_WRITE,
+    SIDECARS_JOBS,
     "library.fields.get",
     "library.facets",
     helios_library::aggregate::COMMAND,
@@ -268,6 +270,18 @@ pub const COPIES_TRASH: &str = "library.copies.trash";
 
 /// Reads the trash jobs kept, or one (`job`), with each file's outcome.
 pub const TRASH_JOBS: &str = "library.trash.jobs";
+
+/// "Save Metadata to Files": the Library's metadata (rating, labels,
+/// keywords, title, description, creator, copyright, the photo's turn)
+/// merged into each copy's XMP sidecar (`photo.ext.xmp`, darktable's),
+/// as a journaled job; darktable's history and every property Helios does
+/// not own stay as they were. A sidecar changed outside Helios since its
+/// last save is not overwritten: its photo is marked changed outside;
+/// `job` with `overwrite` writes those anyway (`helios_library::sidecars`).
+pub const SIDECARS_WRITE: &str = "library.sidecars.write";
+
+/// Reads the sidecar jobs kept, or one (`job`), with each file's outcome.
+pub const SIDECARS_JOBS: &str = "library.sidecars.jobs";
 
 /// Lists the import history (`helios_library::import_history`).
 pub const HISTORY_LIST: &str = "import.history.list";
@@ -532,6 +546,28 @@ pub fn specs() -> Vec<CommandSpec> {
             ),
         ])),
         library(TRASH_JOBS, "Read the trash jobs and each file's outcome")
+            .params(object(&[("job", string(), false)]))
+            .read_only(),
+        library(
+            SIDECARS_WRITE,
+            "Save photos' metadata to their XMP sidecars, as a journaled job",
+        )
+        .params(object(&[
+            ("images", images(), false),
+            (
+                "job",
+                json!({ "type": "string",
+                        "description": "a job kept, to resume: its pending and failed files" }),
+                false,
+            ),
+            (
+                "overwrite",
+                json!({ "type": "boolean",
+                        "description": "with `job`: the sidecars changed outside Helios are written too" }),
+                false,
+            ),
+        ])),
+        library(SIDECARS_JOBS, "Read the sidecar jobs and each file's outcome")
             .params(object(&[("job", string(), false)]))
             .read_only(),
         library("library.fields.get", "Read photos' fields")
@@ -1285,6 +1321,45 @@ fn photo_trash<S: Store>(
     }
 }
 
+/// `library.sidecars.write`: a new job worked, or a job resumed.
+fn sidecars<S: Store>(
+    vault: &Vault<S>,
+    bus: &Arc<Bus>,
+    params: &Value,
+    origin: &str,
+) -> Result<Value, String> {
+    use helios_library::sidecars::{self, Outcome};
+    let id = if let Some(job) = params["job"].as_str() {
+        if params["overwrite"].as_bool() == Some(true) {
+            sidecars::overwrite(vault, job)?;
+        }
+        job.to_string()
+    } else {
+        let ids = named(vault, params, "images")?;
+        if ids.is_empty() {
+            return Err("`images` names no photo".into());
+        }
+        let volumes = helios_library::trash::volumes(vault)?;
+        sidecars::start(vault, &ids, &volumes, origin, now())?.id
+    };
+    let jobs = helios_core::jobs::Jobs::new(Arc::clone(bus));
+    let job = sidecars::work(vault, &id, Some(&jobs), now())?;
+    let of = |outcome: Outcome| {
+        job.files
+            .iter()
+            .filter(|f| f.outcome == outcome)
+            .collect::<Vec<_>>()
+    };
+    Ok(json!({
+        "job": job.id,
+        "written": job.count(Outcome::Written),
+        "missing": job.count(Outcome::Missing),
+        "conflicts": to_json(&of(Outcome::Conflict)),
+        "refused": to_json(&of(Outcome::Refused)),
+        "failed": to_json(&of(Outcome::Failed)),
+    }))
+}
+
 /// `library.copies.trash`: a plan, a new job worked, or a job resumed.
 fn copies<S: Store>(
     vault: &Vault<S>,
@@ -1609,6 +1684,9 @@ pub fn run<S: Store>(
     if id == COPIES_TRASH {
         return copies(vault, bus, params, origin);
     }
+    if id == SIDECARS_WRITE {
+        return sidecars(vault, bus, params, origin);
+    }
     if matches!(id, TRASH | RESTORE | TRASH_LIST | TRASH_EMPTY) {
         return photo_trash(vault, id, params, origin);
     }
@@ -1880,6 +1958,14 @@ pub fn run<S: Store>(
                 )
             }
         }
+        SIDECARS_JOBS => match params["job"].as_str() {
+            Some(job) => helios_library::sidecars::get(vault, job)?
+                .map(|job| json!({ "job": to_json(&job) }))
+                .ok_or_else(|| format!("no sidecar job {job}")),
+            None => {
+                helios_library::sidecars::list(vault).map(|jobs| json!({ "jobs": to_json(&jobs) }))
+            }
+        },
         TRASH_JOBS => match params["job"].as_str() {
             Some(job) => helios_library::trash::get(vault, job)?
                 .map(|job| json!({ "job": to_json(&job) }))
@@ -2367,6 +2453,8 @@ mod tests {
             json!({}),
             json!({ "images": ["0a"], "plan": true }),
             json!({ "job": "trash-1700000000-1" }),
+            json!({ "images": ["0a"] }),
+            json!({ "job": "sidecars-1700000000-1" }),
             json!({ "images": ["/p/a.raf", "0a"], "fields": ["rating", "label"] }),
             json!({ "query": {} }),
             json!({ "query": "rating:>=3", "measure": "focus", "op": "max", "by": "stack" }),
