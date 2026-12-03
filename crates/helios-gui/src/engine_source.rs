@@ -183,12 +183,15 @@ enum Job {
 }
 
 /// A [`TileSource`] over Helios's engine: a node's output, rendered on a
-/// thread of its own (which ends with the source).
+/// thread of its own, which ends with the source: dropped, the source
+/// waits for the render in flight, so no render (a GPU driver compiling a
+/// shader, say) outlives its viewport or runs on into the process's exit.
 pub struct EngineSource {
     shown: Arc<Mutex<Option<Shown>>>,
     jobs: Sender<Job>,
     sink: TileSink,
     stats: Arc<Stats>,
+    worker: Option<std::thread::JoinHandle<()>>,
 }
 
 impl EngineSource {
@@ -211,7 +214,7 @@ impl EngineSource {
         let shown: Arc<Mutex<Option<Shown>>> = Arc::default();
         let (jobs, rx) = channel();
         let (s, sk, st) = (shown.clone(), sink.clone(), stats.clone());
-        std::thread::Builder::new()
+        let worker = std::thread::Builder::new()
             .name(name.into())
             .spawn(move || work(&engine, &gpu, &rx, &s, &sk, &st))
             .expect("a thread for the viewport");
@@ -220,6 +223,7 @@ impl EngineSource {
             jobs,
             sink,
             stats,
+            worker: Some(worker),
         }
     }
 
@@ -244,6 +248,17 @@ impl EngineSource {
         if self.jobs.send(job).is_err() {
             // The render thread is gone: nothing will answer it.
             self.stats.done(1);
+        }
+    }
+}
+
+impl Drop for EngineSource {
+    fn drop(&mut self) {
+        // The jobs' channel closed (its only sender replaced), the thread
+        // ends once the batch in hand is rendered.
+        self.jobs = channel().0;
+        if let Some(worker) = self.worker.take() {
+            let _ = worker.join();
         }
     }
 }

@@ -204,3 +204,30 @@ fn a_turned_image_displays_upright_from_its_extent_s_corner() {
         assert!((v - want[i]).abs() < 1e-6, "{r:?} vs {want:?}");
     }
 }
+
+/// A source dropped waits for its render thread: the render in flight
+/// ends before the drop returns, so none runs on into the process's exit
+/// (a GPU driver torn down under a render once crashed a test's process
+/// as it exited). The thread's hold on the engine is the witness.
+#[test]
+fn a_source_dropped_waits_for_its_render_thread() {
+    use egui_pop::viewport::source::TileSource as _;
+
+    for _ in 0..20 {
+        let state = ViewportState::new();
+        let stats = Arc::<Stats>::default();
+        let engine = Arc::new(Engine::new(Arc::new(Bus::new())));
+        let source =
+            EngineSource::new("test-viewport", engine.clone(), state.sink(), stats.clone());
+        let g = ramp(1.0);
+        let node = g.find("source").unwrap();
+        source.show(Shown::new(g, node, "image").unwrap());
+        source.readout([600, 450]);
+        drop(source);
+        assert_eq!(
+            Arc::strong_count(&engine),
+            1,
+            "the render thread outlived its source"
+        );
+    }
+}
