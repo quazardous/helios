@@ -27,6 +27,9 @@ done
 getent passwd helios >/dev/null || fail "no helios user"
 [ "$(stat -c '%U:%G %a' /etc/helios/node.toml)" = "root:helios 640" ] ||
   fail "/etc/helios/node.toml is $(stat -c '%U:%G %a' /etc/helios/node.toml), not root:helios 640"
+# The folder too: rpm resets both to root:root on an upgrade.
+[ "$(stat -c '%U:%G %a' /etc/helios)" = "root:helios 750" ] ||
+  fail "/etc/helios is $(stat -c '%U:%G %a' /etc/helios), not root:helios 750"
 [ "$(stat -c '%U:%G' /var/lib/helios)" = "helios:helios" ] || fail "/var/lib/helios is not the helios user's"
 if ls /etc/systemd/system/*.wants/helios-node.service >/dev/null 2>&1; then
   fail "the service was enabled by the install"
