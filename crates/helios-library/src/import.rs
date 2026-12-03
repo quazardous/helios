@@ -262,6 +262,10 @@ pub struct Listed {
     pub by: String,
     /// By absolute path, as the import reads the file.
     pub files: BTreeMap<PathBuf, Metadata>,
+    /// The other names of the keywords the files carry, by keyword path:
+    /// added to those the library has ([`Vault::add_keyword_synonyms`]),
+    /// none removed.
+    pub synonyms: BTreeMap<String, Vec<String>>,
 }
 
 /// How an import runs.
@@ -1967,6 +1971,18 @@ fn run_import<S: Store>(
     // back.
     run.report.changes = run.changes();
     run.report.changes.documents.extend(documents);
+    // The keywords' synonyms the importer brought, in the same step.
+    if let Some(listed) = options.listed.as_ref().filter(|l| !l.synonyms.is_empty()) {
+        match vault.add_keyword_synonyms(&listed.synonyms) {
+            Ok((changes, left_out)) => {
+                for l in left_out {
+                    job.log(format!("synonym left out: {l}"));
+                }
+                run.report.changes.documents.extend(changes.documents);
+            }
+            Err(e) => job.log(format!("keyword synonyms: {e}")),
+        }
+    }
     // Each photo in the virtual folder mirroring the one it came from,
     // in the same step: its undo unlinks them.
     for (names, photos) in &placed {

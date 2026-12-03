@@ -740,7 +740,9 @@ commas: its photos are then found under them too (`tag:hound`,
 `keyword:hound` or the word `hound` finds the photos tagged
 `Animals|Dog` once `hound` is one of its synonyms), and the row's tip
 lists them. They are kept beside the keywords, not on the photos, follow
-a rename or a merge, and Undo takes a change back. Not yet: writing them
+a rename or a merge, and Undo takes a change back. The darktable library
+and Lightroom catalogue importers bring each keyword's synonyms along,
+added to those it has (none removed, none twice). Not yet: writing them
 to XMP sidecars.
 
 **Metadata** (2026-11-15): the Metadata section of the Library (the

@@ -215,5 +215,33 @@ fn a_darktable_library_imports_with_its_marks() {
     assert_eq!(sorted(&fields[1]["labels"]), ["green"]);
     assert_eq!(fields[1]["description"], json!("Rocks"));
     assert_eq!(fields[2]["rating"], json!(0));
+    // The tags' synonyms, one of each; darktable's own tags give none.
+    let expected: helios_vault::keywords::Synonyms = [(
+        "places|France|Lyon".to_string(),
+        vec!["Lugdunum".to_string(), "Lyons".to_string()],
+    )]
+    .into();
+    assert_eq!(vault.keyword_synonyms().unwrap(), expected);
+    // Imported again: none duplicated, none added.
+    let again = importers::run(
+        &broker,
+        &jobs,
+        &args,
+        &mut |_: &Value| {},
+        |files, options, emit| {
+            helios_library::import::import(&vault, &jobs, files, options, 2, emit)
+        },
+    )
+    .unwrap();
+    assert!(
+        again
+            .changes
+            .documents
+            .iter()
+            .all(|d| d.ns != helios_vault::keywords::SYNONYMS_NS),
+        "{:?}",
+        again.changes.documents
+    );
+    assert_eq!(vault.keyword_synonyms().unwrap(), expected);
     let _ = std::fs::remove_dir_all(&dir);
 }

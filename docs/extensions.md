@@ -595,6 +595,16 @@ without starting anything.
 | `tags` | non-empty texts | each added |
 | `title`, `description` | text | set where the photo has none |
 
+The answer may also carry `synonyms`, the other names of the keywords
+its images carry, each keyword path to a list of texts:
+`"synonyms": {"Animals|Dog": ["hound"]}`. Helios keeps those of a
+keyword an image it imports carries, adds them to the synonyms the
+keyword has (nothing removed, one of each whatever its case, so an
+import made again adds none), and drops with a warning a value that is
+not a text; a synonym holding `|`, or equal to the keyword's own name,
+is left out and said in the import's log. They are part of the import's
+step: its undo takes them back.
+
 Other keys are ignored, so a later version can add some. Helios checks
 every image before importing anything:
 
@@ -658,7 +668,7 @@ scan's progress token, in order, before its answer:
 
 then answers with the count of pages sent (and `total` when known):
 `{"pages": 200, "total": 100000, "warnings": [ … ]}`. An answer may also
-carry a last `images` list. Helios checks that every page announced
+carry a last `images` list, and `synonyms` (as in version 1). Helios checks that every page announced
 came, checks each image as in version 1 (a path listed twice is refused
 across pages too), and shows each page's `done`/`total` as the scan's
 progress. The plugin looks for `$/cancelRequest` before each page, so a
