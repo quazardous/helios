@@ -345,6 +345,9 @@ impl VaultNode {
         );
         runner.report_to(jobs.clone());
         let health = Health::adopted_by(runner, &link, options.clock);
+        // What this node says it is, in `nodes.hello` (`status`).
+        helios_node_core::status::set_kind(helios_node_core::status::Kind::Headless);
+        helios_node_core::status::follow_jobs(jobs.clone());
         // Every job of the node's (backups, the health check, imports not
         // started by a promise…) is a promise of its own, seen by
         // `promises.list` and the desktops that connect; an import by rule

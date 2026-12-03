@@ -142,6 +142,21 @@ fn a_scan_lists_each_file_with_darktable_s_marks_in_both_schemas() {
         // whole tag path, darktable's own tags left out.
         assert_eq!(a.labels, ["red", "blue"], "{schema:?}");
         assert_eq!(a.tags, ["people|Ann", "places|France|Lyon"], "{schema:?}");
+        // The synonyms of the tags carried, split as darktable writes
+        // them; none for darktable's own tags or an empty text.
+        assert_eq!(
+            scan.synonyms,
+            [(
+                "places|France|Lyon".to_string(),
+                vec![
+                    "Lugdunum".to_string(),
+                    "Lyons".to_string(),
+                    "lugdunum".to_string()
+                ]
+            )]
+            .into(),
+            "{schema:?}"
+        );
         let b_jpg = &scan.images[1];
         assert_eq!(
             (b_jpg.rating, b_jpg.rejected, b_jpg.description.as_deref()),

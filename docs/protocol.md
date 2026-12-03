@@ -1114,6 +1114,53 @@ or its recorded `last_seen` is over an hour old: an idle node's pings
 write nothing, and `last_seen` is the sighting recorded, up to an hour
 old.
 
+### A node's status record
+
+`nodes.hello` answers, beside the vault id and version, what the node
+is (`status`), and `nodes.ping` and `nodes.add` pass it on: the node
+that pings keeps the latest in memory (recorded with the known node's
+next write, so pings still write nothing), shows it in `nodes.list`
+(`status`), and publishes it on its bus as the fact `helios.nodes.status`
+(`{id, vault_id, latency_ms, status}`). A node older than the record
+sends none: `nodes.list` says `status: null`, shown as unknown.
+
+```json
+{
+  "format": 1,
+  "kind": "headless",
+  "version": "0.92.0",
+  "os": { "name": "linux", "version": "Fedora Linux 42", "arch": "x86_64" },
+  "uptime_s": 7200,
+  "at": 1764770000000,
+  "folders": [{
+    "id": "uuid:…", "name": "photos", "used": 500000000000,
+    "free": 1000000000000, "capacity": 4000000000000,
+    "quota": 2000000000000, "class": "protected", "preferred": true
+  }],
+  "health": { "ran": true, "level": "warning", "attention": 2,
+              "last_run": 1764769000000, "running": false },
+  "jobs": { "running": 1, "ids": ["folder-scan-1"] }
+}
+```
+
+- `kind`: `headless` (`helios-node`) or `desktop`; `null` when unsaid.
+- `version`: its Helios; `os`: its system, release (Linux's
+  `os-release`, else `null`) and architecture; `uptime_s`: since its
+  node started; `at`: when the record was made (ms since the epoch).
+- `folders`: its safe folders, the volumes with support terms seen on
+  that machine: the bytes of Helios's copies there (`used`), free space
+  and size as last seen, `quota` (`null`: none), `class` (`protected`
+  is redundant: ZFS, RAID) and `preferred`.
+- `health`: the health check's last run (`ran`, the worst `level`
+  shown, `attention` findings to look at, `last_run`, `running`);
+  `null` when the node runs none.
+- `jobs`: how many jobs run now (scans, backups, imports), and their ids
+  (10 at most).
+
+A field added keeps `format`; a field changed or removed bumps it. Last
+seen and the round trip's latency are measured by the node that pings
+(`last_seen`, `latency_ms` on the known node's record).
+
 A node that stops (SIGTERM, SIGINT, its machine powering off) tells
 every known node it last saw online that it is going away
 (`nodes.goodbye`, `token` and its `vault_id`, on the control channel

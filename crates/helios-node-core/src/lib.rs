@@ -49,6 +49,7 @@ pub mod reset;
 pub mod settings;
 pub mod shared;
 pub mod signed;
+pub mod status;
 pub mod tls;
 pub mod volumes;
 pub mod warm;
@@ -75,6 +76,10 @@ pub const FACTS: &[helios_core::FactDecl] = {
         .relayable(),
         FactDecl::of::<node_quit::QuitEnded>(
             "The node's quit ended: each listener finished, late (cut or not) or failed",
+        )
+        .relayable(),
+        FactDecl::of::<status::StatusLearned>(
+            "A known node's status record was learned: its kind, version, system, space and health",
         )
         .relayable(),
         FactDecl::of::<nodes::ThumbsArrived>(

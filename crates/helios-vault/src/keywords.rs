@@ -485,6 +485,64 @@ impl<S: Store> Vault<S> {
         })?;
         Ok((list, changes))
     }
+
+    /// Adds synonyms to keywords, as an import brings them: each
+    /// keyword keeps those it has and takes the new ones after them, one
+    /// of each whatever its case ([`clean_synonyms`]); nothing is
+    /// removed. A synonym that cannot be one (it holds the separator, or
+    /// it is the keyword's own name) and a keyword that is no path are
+    /// left out and said. Answers the step [`Vault::revert`] undoes
+    /// (empty when every keyword had them all already) and what was left
+    /// out.
+    pub fn add_keyword_synonyms(&self, added: &Synonyms) -> Result<(Changes, Vec<String>), String> {
+        let mut left_out = Vec::new();
+        let mut wanted: Vec<(String, Vec<String>)> = Vec::new();
+        for (keyword, list) in added {
+            let Ok(keyword) = path(keyword) else {
+                left_out.push(format!("“{keyword}” is not a keyword"));
+                continue;
+            };
+            let own = fields::fold_case(leaf(&keyword));
+            let mut kept = Vec::new();
+            for s in list.iter().map(|s| s.trim()).filter(|s| !s.is_empty()) {
+                if s.contains(SEPARATOR) {
+                    left_out.push(format!("{keyword}: “{s}” holds a “{SEPARATOR}”"));
+                } else if fields::fold_case(s) == own {
+                    left_out.push(format!("{keyword}: “{s}” is its own name"));
+                } else {
+                    kept.push(s.to_string());
+                }
+            }
+            if !kept.is_empty() {
+                wanted.push((keyword, kept));
+            }
+        }
+        let changes = self.transaction(|store| {
+            let mut documents = Vec::new();
+            for (keyword, new) in &wanted {
+                let before = store.document(SYNONYMS_NS, keyword)?;
+                let mut list = before.as_ref().map(synonyms_in).unwrap_or_default();
+                list.extend(new.iter().cloned());
+                let list = clean_synonyms(list.iter().map(String::as_str))?;
+                let after = synonyms_doc(&list);
+                if before == after {
+                    continue;
+                }
+                store.set_document(SYNONYMS_NS, keyword, after.as_ref())?;
+                documents.push(DocumentChange {
+                    ns: SYNONYMS_NS.into(),
+                    key: keyword.clone(),
+                    before,
+                    after,
+                });
+            }
+            Ok(Changes {
+                documents,
+                ..Changes::default()
+            })
+        })?;
+        Ok((changes, left_out))
+    }
 }
 
 /// Moves the synonyms of the branch `from` to `to` with its keywords
@@ -734,5 +792,48 @@ mod tests {
         assert_eq!(counts["Animals|Cat"], 1);
         assert_eq!(counts["Été"], 1);
         assert_eq!(counts.len(), 4);
+    }
+
+    #[test]
+    fn imported_synonyms_are_added_once_and_undone() {
+        let v = Vault::new(crate::MemoryStore::default());
+        v.set_keyword_synonyms("Animals|Dog", &["hound".into()])
+            .unwrap();
+        let brought: Synonyms = [
+            (
+                "Animals|Dog".to_string(),
+                vec![
+                    "Hound".to_string(),
+                    "doggy".to_string(),
+                    "dog".to_string(),
+                    "a|b".to_string(),
+                ],
+            ),
+            ("Places|Lyon".to_string(), vec!["Lugdunum".to_string()]),
+            ("Bad||Path".to_string(), vec!["x".to_string()]),
+        ]
+        .into();
+        let (step, left_out) = v.add_keyword_synonyms(&brought).unwrap();
+        assert_eq!(left_out.len(), 3, "{left_out:?}");
+        let expected: Synonyms = [
+            (
+                "Animals|Dog".to_string(),
+                vec!["hound".to_string(), "doggy".to_string()],
+            ),
+            ("Places|Lyon".to_string(), vec!["Lugdunum".to_string()]),
+        ]
+        .into();
+        assert_eq!(v.keyword_synonyms().unwrap(), expected, "kept, then added");
+
+        let (again, _) = v.add_keyword_synonyms(&brought).unwrap();
+        assert!(again.is_empty(), "a second import adds nothing");
+        assert_eq!(v.keyword_synonyms().unwrap(), expected, "no duplicate");
+
+        v.revert(&step).unwrap();
+        assert_eq!(
+            v.keyword_synonyms().unwrap(),
+            [("Animals|Dog".to_string(), vec!["hound".to_string()])].into(),
+            "the undo keeps what was set before"
+        );
     }
 }

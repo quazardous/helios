@@ -8,9 +8,10 @@
 //! film roll; a second film roll names a folder that does not exist (a
 //! drive not plugged in). The marks, by file name:
 //!
-//! - `a.jpg`: 3 stars, red, tags `places|France|Lyon` and
-//!   `darktable|format|jpg`, title "Low tide", creator "Ann"; a duplicate
-//!   (version 1) with 5 stars, blue and `people|Ann`;
+//! - `a.jpg`: 3 stars, red, tags `places|France|Lyon` (synonyms
+//!   `Lugdunum, Lyons,, lugdunum`) and `darktable|format|jpg` (synonym
+//!   `jpeg`), title "Low tide", creator "Ann"; a duplicate (version 1)
+//!   with 5 stars, blue and `people|Ann` (synonyms empty);
 //! - `b.jpg`: rejected with its 2 stars kept, green, description "Rocks";
 //! - `c.jpg`: no star (0), nothing else;
 //! - any other file: 1 star;
@@ -194,6 +195,17 @@ pub fn build(out: &Path, schema: Schema, photos: &Path, options: &Options) -> ru
         }
     }
     image(2, "gone.cr2", 4 | RAW, 0)?;
+    // Synonyms, as darktable keeps them: one text, comma separated.
+    for (name, synonyms) in [
+        ("places|France|Lyon", "Lugdunum, Lyons,, lugdunum"),
+        ("darktable|format|jpg", "jpeg"),
+        ("people|Ann", ""),
+    ] {
+        con.execute(
+            "UPDATE data.tags SET synonyms = ?2 WHERE name = ?1",
+            params![name, synonyms],
+        )?;
+    }
     drop(con);
     if options.no_data {
         std::fs::remove_file(out.join("data.db")).expect("remove data.db");

@@ -40,7 +40,9 @@
 //!   in the catalogue's label set (`Red`, `Yellow`, `Green`, `Blue`,
 //!   `Purple` in the default English set);
 //! - `AgLibraryKeyword (id_local, name, parent)`, the root keyword's name
-//!   NULL; `AgLibraryKeywordImage (image, tag)`;
+//!   NULL; `AgLibraryKeywordImage (image, tag)`; and, read when present,
+//!   `AgLibraryKeywordSynonym (id_local, keyword, name)`, one row per
+//!   synonym of a keyword;
 //! - `AgLibraryCollection (id_local, name, parent, creationId,
 //!   systemOnly)`, `creationId` telling collections
 //!   (`com.adobe.ag.library.collection`), collection sets
@@ -505,6 +507,7 @@ fn read(
         keywords.insert(id, (name, parent));
     }
     let keywords = tree_paths(&keywords);
+    let synonyms = keyword_synonyms(con, &keywords)?;
     let keywords = memberships(
         con,
         "SELECT image, tag FROM main.AgLibraryKeywordImage",
@@ -572,6 +575,8 @@ fn read(
     }
     let total = files.len();
     let mut images = Vec::new();
+    // The keywords the photos listed carry: only their synonyms are sent.
+    let mut used: BTreeSet<&str> = BTreeSet::new();
     let (mut missing, mut missing_folders) = (0, BTreeSet::new());
     let (mut differing, mut picked, mut copies) = (Vec::new(), 0usize, 0usize);
     let mut unknown_labels: BTreeMap<String, usize> = BTreeMap::new();
@@ -640,6 +645,7 @@ fn read(
             .flatten()
             .collect();
         if !tags.is_empty() {
+            used.extend(tags.iter().map(|t| t.as_str()));
             entry["tags"] = json!(tags);
         }
         if let Some((from, settings)) = develop_settings(base, develop_texts.get(&base.id)) {
@@ -740,14 +746,55 @@ fn read(
             if smart == 1 { "it holds" } else { "they hold" },
         ));
     }
+    let synonyms: BTreeMap<&String, &Vec<String>> = synonyms
+        .iter()
+        .filter(|(keyword, _)| used.contains(keyword.as_str()))
+        .collect();
     if let Some((_, send)) = &mut pager {
         if !images.is_empty() {
             send(images, total, total);
             pages += 1;
         }
-        return Ok(json!({ "pages": pages, "total": total, "warnings": warnings }));
+        return Ok(json!({
+            "pages": pages,
+            "total": total,
+            "warnings": warnings,
+            "synonyms": synonyms,
+        }));
     }
-    Ok(json!({ "images": images, "warnings": warnings }))
+    Ok(json!({ "images": images, "warnings": warnings, "synonyms": synonyms }))
+}
+
+/// Each keyword's synonyms (`AgLibraryKeywordSynonym (keyword, name)`,
+/// one row per synonym), by keyword path; none when the catalogue has no
+/// such table.
+fn keyword_synonyms(
+    con: &Connection,
+    paths: &HashMap<i64, String>,
+) -> Result<BTreeMap<String, Vec<String>>, ScanError> {
+    let mut out: BTreeMap<String, Vec<String>> = BTreeMap::new();
+    if !has_columns(
+        con,
+        "AgLibraryKeywordSynonym",
+        &["id_local", "keyword", "name"],
+    )? {
+        return Ok(out);
+    }
+    let mut stmt =
+        con.prepare("SELECT keyword, name FROM main.AgLibraryKeywordSynonym ORDER BY id_local")?;
+    for r in stmt.query_map([], |r| {
+        Ok((r.get::<_, Option<i64>>(0)?, text(r.get_ref(1)?)))
+    })? {
+        if let (Some(keyword), Some(name)) = r?
+            && let Some(path) = paths.get(&keyword)
+        {
+            let name = name.trim();
+            if !name.is_empty() {
+                out.entry(path.clone()).or_default().push(name.to_string());
+            }
+        }
+    }
+    Ok(out)
 }
 
 /// A master photo's develop settings and where they come from: the

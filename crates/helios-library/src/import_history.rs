@@ -739,6 +739,7 @@ mod tests {
             listed: Some(Listed {
                 by: "lightroom".into(),
                 files: std::collections::BTreeMap::default(),
+                synonyms: std::collections::BTreeMap::default(),
             }),
             ..Options::default()
         };
