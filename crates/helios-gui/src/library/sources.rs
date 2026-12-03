@@ -1141,7 +1141,7 @@ fn album_tree(albums: &[Album], count: impl Fn(&Album) -> u64) -> path_tree::Pat
             .and_then(|s| by_id.get(s))
             .filter(|s| s.is_set())
         {
-            if segments.iter().any(|s| *s == set.id) {
+            if segments.contains(&set.id) {
                 break;
             }
             segments.insert(0, set.id.clone());
