@@ -979,7 +979,7 @@ fn a_node_added_through_the_form_shows_in_the_list() {
         h.query_all_by_role(egui::accesskit::Role::Dialog).count(),
         1
     );
-    assert!(egui_pop::api::admin::is_open(&h.state().handle()));
+    assert!(egui_pop::api::admin::is_open(h.state().handle()));
     h.get_by_label("Next").click();
     settle_reads(&mut h);
     h.get_by_label("Add").click();
