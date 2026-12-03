@@ -2937,7 +2937,8 @@ mod tests {
             json!({ "images": [ids[0], ids[1]], "labels": { "add": ["blue"] } }),
         )
         .unwrap();
-        assert_eq!(marks(0).3, json!(["red", "blue"]));
+        // Labels are kept sorted (`fields::normalize`).
+        assert_eq!(marks(0).3, json!(["blue", "red"]));
         assert_eq!(marks(1).3, json!(["blue"]));
 
         // Each undone in turn: each photo its own marks back.
