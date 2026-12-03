@@ -26,7 +26,7 @@ jobs:
     if: vars.UBUNTU_ARCHIVE_DOWN != 'true'
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
       # darktable's own packages (openSUSE Build Service), as recent as the
       # release Helios's params layouts come from.
@@ -49,7 +49,7 @@ jobs:
           dnf install -yq git make clang glslang vulkan-headers vulkan-loader-devel \
             mesa-vulkan-drivers libjpeg-turbo-devel zlib-devel pkgconf-pkg-config \
             rust cargo gcc
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       # vkdt's command line, built at the commit the manifest round trip was
       # checked on, without its optional inputs (raw, video, JXL). It runs on
       # lavapipe, Mesa's software Vulkan.

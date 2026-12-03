@@ -77,7 +77,7 @@ jobs:
           fi
           echo "commit=$(jq -r .commit ci-run/ci-run.json)" >> "$GITHUB_OUTPUT"
           echo "mode=$(jq -r .mode ci-run/ci-run.json)" >> "$GITHUB_OUTPUT"
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         if: steps.run.outputs.commit != ''
         with:
           ref: ${{ steps.run.outputs.commit }}

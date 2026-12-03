@@ -44,7 +44,7 @@ jobs:
     outputs:
       version: ${{ steps.version.outputs.version }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           # Publishing builds the tag itself; a dry run builds the branch
           # the workflow was started from.
@@ -136,7 +136,7 @@ jobs:
             exit 1
           fi
           cat dist/release-notes.md
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: helios-${{ steps.version.outputs.version }}-linux-x86_64
           path: dist/
@@ -153,10 +153,10 @@ jobs:
     env:
       VERSION: ${{ needs.build-linux.outputs.version }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           ref: ${{ env.PUBLISH == 'true' && env.TAG || '' }}
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v8
         with:
           name: helios-${{ needs.build-linux.outputs.version }}-linux-x86_64
           path: dist
@@ -208,7 +208,7 @@ jobs:
     outputs:
       version: ${{ steps.version.outputs.version }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           ref: ${{ env.PUBLISH == 'true' && env.TAG || '' }}
       - name: version
@@ -263,7 +263,7 @@ jobs:
           packaging/node/smoke-musl.sh "dist/helios-node-$VERSION-linux-x86_64-musl.tar.gz" "${pictures[@]}"
           SMOKE_PLATFORM=linux/arm64 \
             packaging/node/smoke-musl.sh "dist/helios-node-$VERSION-linux-aarch64-musl.tar.gz" "${pictures[@]}"
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: helios-${{ steps.version.outputs.version }}-node-musl
           path: dist/
@@ -288,10 +288,10 @@ jobs:
     env:
       VERSION: ${{ needs.node-musl.outputs.version }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           ref: ${{ env.PUBLISH == 'true' && env.TAG || '' }}
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v8
         with:
           name: helios-${{ needs.node-musl.outputs.version }}-node-musl
           path: dist
@@ -347,7 +347,7 @@ jobs:
     outputs:
       version: ${{ steps.version.outputs.version }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           ref: ${{ env.PUBLISH == 'true' && env.TAG || '' }}
       - name: version
@@ -384,7 +384,7 @@ jobs:
           dbus-run-session -- bash packaging/flatpak/smoke.sh \
             "dist/io.github.quazardous.Helios-$VERSION-x86_64.flatpak" \
             crates/helios-plugin/tests/fixtures/rated-photos/a.jpg
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: helios-${{ steps.version.outputs.version }}-flatpak-x86_64
           path: dist/
@@ -402,7 +402,7 @@ jobs:
     steps:
       # Checked out as committed (LF): the data compiled in stays the same.
       - run: git config --global core.autocrlf false
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           ref: ${{ env.PUBLISH == 'true' && env.TAG || '' }}
       - name: version
@@ -437,7 +437,7 @@ jobs:
       - name: package
         shell: pwsh
         run: ./packaging/windows/release.ps1 "${{ steps.version.outputs.version }}" target/release dist
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: helios-${{ steps.version.outputs.version }}-windows-x86_64
           path: dist/
@@ -454,10 +454,10 @@ jobs:
       VERSION: ${{ needs.build-windows.outputs.version }}
     steps:
       - run: git config --global core.autocrlf false
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           ref: ${{ env.PUBLISH == 'true' && env.TAG || '' }}
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v8
         with:
           name: helios-${{ needs.build-windows.outputs.version }}-windows-x86_64
           path: dist
@@ -493,7 +493,7 @@ jobs:
       HAS_MACOS_CERTIFICATE: ${{ secrets.MACOS_CERTIFICATE_P12 != '' }}
       HAS_NOTARY_KEY: ${{ secrets.APPLE_NOTARY_KEY_P8 != '' }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           ref: ${{ env.PUBLISH == 'true' && env.TAG || '' }}
       - name: version
@@ -567,7 +567,7 @@ jobs:
           (cd dist && shasum -a 256 -c SHA256SUMS-macos)
           packaging/macos/smoke.sh "dist/helios-$VERSION-macos-arm64.dmg" \
             crates/helios-plugin/tests/fixtures/rated-photos/a.jpg
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: helios-${{ steps.version.outputs.version }}-macos-arm64
           path: dist/
@@ -594,24 +594,24 @@ jobs:
     env:
       VERSION: ${{ needs.build-linux.outputs.version }}
     steps:
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v8
         with:
           name: helios-${{ needs.build-linux.outputs.version }}-linux-x86_64
           path: dist
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v8
         with:
           name: helios-${{ needs.build-windows.outputs.version }}-windows-x86_64
           path: dist-windows
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v8
         with:
           name: helios-${{ needs.flatpak.outputs.version }}-flatpak-x86_64
           path: dist-flatpak
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v8
         if: needs.macos.result == 'success'
         with:
           name: helios-${{ needs.build-linux.outputs.version }}-macos-arm64
           path: dist-macos
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v8
         if: needs.node-musl.result == 'success'
         with:
           name: helios-${{ needs.build-linux.outputs.version }}-node-musl

@@ -120,14 +120,18 @@ skip = [
 wildcards = "allow"
 
 [sources]
-# crates.io, plus git for the quazardous organisation's crates only:
-# Helios `next` builds on egui-pop and egui_hud `next` by git revision
-# (Cargo.toml's [patch.crates-io], moved by `cargo xtask pin-bump`); a
-# release takes their published versions (`cargo xtask pins --release`
-# refuses a git source; docs/releases.md). Any other git source is denied.
+# crates.io only: every dependency, egui-pop and egui_hud included, comes
+# from its published version, and any git source is denied. Should `next`
+# build on their `next` by git revision again (Cargo.toml's
+# [patch.crates-io], moved by `cargo xtask pin-bump`), allow the
+# organisation's git crates back here:
+#
+#   [sources.allow-org]
+#   github = ["quazardous"]
+#
+# (cargo-deny warns `unmatched-organization` while no crate uses it.) A
+# release takes the published versions anyway: `cargo xtask pins --release`
+# refuses a git source (docs/releases.md).
 unknown-registry = "deny"
 unknown-git = "deny"
 allow-registry = ["https://github.com/rust-lang/crates.io-index"]
-
-[sources.allow-org]
-github = ["quazardous"]
