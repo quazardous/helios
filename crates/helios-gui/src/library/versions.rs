@@ -66,15 +66,16 @@ pub enum VersionAsk {
     },
 }
 
-/// How many photos' heads are held for the versions strips.
-const VERSIONS_HELD: usize = 8;
+/// How many photos' heads are held for the versions strips and the
+/// grid's version cells.
+const VERSIONS_HELD: usize = 256;
 
 /// The height of a head's picture in the strip, in points.
 const STRIP_PICTURE: f32 = 32.0;
 
 /// How many renders of versions are held at most: the oldest received
 /// go first.
-const RENDERS_HELD: usize = 64;
+const RENDERS_HELD: usize = 128;
 
 /// An image and one of its versions (hex ids).
 type VersionOf = (String, String);
@@ -108,6 +109,9 @@ pub(super) struct VersionRenders {
     pending: HashSet<VersionOf>,
     /// Failed: not asked again until the network changes.
     failed: HashSet<VersionOf>,
+    /// The longest side each was last asked at: a larger ask (a grid
+    /// cell after the strip) renders it again.
+    sizes: HashMap<VersionOf, u32>,
     /// What the host is to render: (image, version, longest side).
     wanted: Vec<(String, String, u32)>,
     sender: Sender<VersionRender>,
@@ -122,6 +126,7 @@ impl Default for VersionRenders {
             order: Vec::new(),
             pending: HashSet::new(),
             failed: HashSet::new(),
+            sizes: HashMap::new(),
             wanted: Vec::new(),
             sender,
             receiver,
@@ -130,12 +135,18 @@ impl Default for VersionRenders {
 }
 
 impl VersionRenders {
+    /// The render of `version`, one of `image`'s heads, when it is held.
+    pub(super) fn texture(&self, image: &str, version: &str) -> Option<&TextureHandle> {
+        self.textures.get(&(image.to_string(), version.to_string()))
+    }
+
     /// Drops the renders of `image` whose version `keep` refuses.
     fn drop_of(&mut self, image: &str, keep: impl Fn(&str) -> bool) {
         let gone = |(id, version): &VersionOf| id == image && !keep(version);
         self.textures.retain(|k, _| !gone(k));
         self.order.retain(|k| !gone(k));
         self.failed.retain(|k| !gone(k));
+        self.sizes.retain(|k, _| !gone(k));
     }
 }
 
@@ -182,13 +193,16 @@ impl Library {
     }
 
     /// Asks a render of `version` (one of `image`'s heads) at `size`,
-    /// unless one is held, on its way, or failed.
-    fn ask_version_render(&mut self, image: &str, version: &str, size: u32) {
+    /// unless one as large is held (or one of no known size, received
+    /// without an ask), or one is on its way, or failed.
+    pub(super) fn ask_version_render(&mut self, image: &str, version: &str, size: u32) {
         let key = (image.to_string(), version.to_string());
         let r = &mut self.version_renders;
-        if r.textures.contains_key(&key) || r.pending.contains(&key) || r.failed.contains(&key) {
+        let held = r.textures.contains_key(&key) && r.sizes.get(&key).is_none_or(|s| *s >= size);
+        if held || r.pending.contains(&key) || r.failed.contains(&key) {
             return;
         }
+        r.sizes.insert(key.clone(), size);
         r.pending.insert(key);
         r.wanted
             .push((image.to_string(), version.to_string(), size));
@@ -245,6 +259,7 @@ impl Library {
             renders.textures.clear();
             renders.order.clear();
             renders.failed.clear();
+            renders.sizes.clear();
         }
     }
 

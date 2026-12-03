@@ -695,8 +695,19 @@ context menu) asks first, then removes that copy and the edits only it
 holds (`library.versions.remove`); the history it shares with the other
 versions stays, and a photo keeps one version. Both are steps of the
 Library's history: Ctrl+Z picks the version before or brings the copy
-back. Not yet: versions as cells (a view option), and a render of each
-version in the strip (it shows the photo's thumbnail).
+back. Each version in the strip shows a render of its own edit.
+
+**Versions as cells** (2026-12-03): "Show Versions as Cells", beside the
+Results' "View as", shows a photo with more than one version as one
+cell per version, side by side, each drawn from its own edit's render
+with its number on a badge ("v2"); screen readers name it "IMG_0012.jpg,
+version 2". The "2 versions" badge is then left out. The option is each
+pane's, kept with it in the layout (`library.view.set` with `versions`:
+`badge`, the default, or `cells`). Marks stay the photo's: rating or
+labelling one version's cell marks the photo, so its other cells show
+the same marks, and commands act on the photos selected. Opening a cell
+(Enter, a double click) makes its version current
+(`library.versions.switch`, one step of the history), then opens it.
 
 `vault.autoAdvance` (or the Auto-advance box) moves the cursor to the
 next image after each mark, as Lightroom's Caps Lock mode. The grid's

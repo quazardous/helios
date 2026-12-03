@@ -2089,9 +2089,13 @@ gui-library-unreachable-retry = Try again
 
 gui-library-unreachable-why = Why
 
+gui-library-version-cell = { $name }, version { $number }
+
 gui-library-version-copy = Copy
 
 gui-library-version-not-changed = The photo's versions were not changed: { $error }
+
+gui-library-versions-as-cells = Show Versions as Cells
 
 gui-library-versions-strip = Versions
 

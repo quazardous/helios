@@ -60,5 +60,5 @@ pub use catalogue::Catalogue;
 pub use format::{
     CompositeFile, CompositeRef, ExportDesc, FORMAT, ImportDesc, LibraryDesc, Measure, Parameter,
     ParameterKind, QueryDesc, ResultsColumn, ResultsDesc, ResultsMode, SortDesc, SourceKind,
-    SubWorkspace, Target, Template, ViewDesc, Workshop,
+    SubWorkspace, Target, Template, VersionsShown, ViewDesc, Workshop,
 };

@@ -860,8 +860,7 @@ version as the photo's `current_version` field (the head an edit opens;
 the newest head once the picked one is continued), and "Remove
 Version…" (`library.removeVersion`, asked first) through
 `library.versions.remove`: the head and the versions only it leads to,
-never the last; both are steps of the library history. Not yet: "Show
-versions as cells" (L-C5 option C).
+never the last; both are steps of the library history.
 
 Part 3 built (2026-12-03): each head in the strip shows a render of its
 own edit, not the photo's thumbnail. The strip asks one per (photo,
@@ -873,6 +872,14 @@ The thumbnail shows until the render lands. A version is never edited
 in place, so a head edited drops its old version's render only; a
 network change drops them all. Snapshots: the grid cell with its
 versions badge, and the strip of three heads.
+
+Part 4 built (2026-12-03): "Show versions as cells" (L-C5 option C), a
+pane's option (`library.view.set` `versions: cells`). A photo with
+several heads shows a cell per head, keyed `<photo>#v<number>` in a grid
+state of the gallery's own, whose selection is mapped back to photos:
+marks and commands stay per photo. A cell draws its head's render with a
+"v<n>" badge; the heads badge is hidden. Opening a cell switches to its
+head, then opens the photo once the node made it current.
 
 **L11. Manual stacks and pairs.** Group the selection (Ctrl+G), ungroup
 (Ctrl+Shift+G), set the top; RAW+JPEG pairs stacked at import (L-C6).

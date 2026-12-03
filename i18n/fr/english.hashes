@@ -302,7 +302,7 @@ command-library-view-close.title f42b8c4fbf8a72bd
 command-library-view-link.title 82b5d5930d8c4075
 command-library-view-open.title c27e7253cb02cc3f
 command-library-view-selection.title 2e613237f1fcb553
-command-library-view-set.title 2fd3cf1e1eded9e2
+command-library-view-set.title 9b835b51a3fcad12
 command-library-window.title 6d7e88ea6aaf5346
 command-macro-dissolve.title e472cc526f105a70
 command-macro-fold.title 33ae65c670fa307a
@@ -1438,8 +1438,10 @@ gui-library-unreachable-new-empty aed23c19005cf826
 gui-library-unreachable-or df942c2a9549a9b2
 gui-library-unreachable-retry 929eca5ebad2e7c8
 gui-library-unreachable-why b548901a66fbd4b1
+gui-library-version-cell d3eec4d280f6149d
 gui-library-version-copy 424486452ba52062
 gui-library-version-not-changed 5e359e73ab5dd059
+gui-library-versions-as-cells 58ae039ac9bf9788
 gui-library-versions-strip e2b7a3b085ebe75a
 gui-library-vfolder-drop-into-itself 7f44810a1872ebbc
 gui-library-vfolder-drop-move b50e1aae421d9e1c

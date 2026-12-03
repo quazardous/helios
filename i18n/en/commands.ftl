@@ -677,7 +677,7 @@ command-library-view-selection =
     .title = Say a Library view's selection and cursor (`view`: its id or main; none: every view), as kept with the layout
 
 command-library-view-set =
-    .title = Show a pane of the Library as thumbnails, a list or details in columns, and sort it (`pane`, or `view`: its id or main; none: the one in use; `mode`: thumbnails, list or details; `sort`: name, -name for descending, or by and descending), each kept with that pane alone
+    .title = Show a pane of the Library as thumbnails, a list or details in columns, and sort it (`pane`, or `view`: its id or main; none: the one in use; `mode`: thumbnails, list or details; `sort`: name, -name for descending, or by and descending; `versions`: badge or cells, a photo's versions counted on its cell or each a cell of its own), each kept with that pane alone
 
 command-library-window =
     .title = Library

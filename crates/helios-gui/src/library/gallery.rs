@@ -424,6 +424,11 @@ pub struct Gallery {
     /// How the Results show the photos: thumbnails (their size is
     /// `state`'s) or a list.
     pub(super) mode: ResultsMode,
+    /// How a photo's versions show: a badge, or a cell each.
+    pub(super) versions: helios_template::VersionsShown,
+    /// The grid's state while it shows versions as cells: its keys are
+    /// the cells' (`super::cells`), its selection mapped to `state`'s.
+    pub(super) cells: LibraryState<String>,
     /// The list's state, in list mode (its selection follows `state`'s).
     pub(super) list: ListState<String>,
     /// The details' columns as the user set them (order, widths); the
@@ -468,6 +473,8 @@ impl Gallery {
             meta: super::metadata::MetaDrafts::default(),
             auto_advance: false,
             mode: ResultsMode::Thumbnails,
+            versions: helios_template::VersionsShown::Badge,
+            cells: LibraryState::new(id),
             list: ListState::new(),
             columns: Vec::new(),
             table: TableState::new(),
@@ -496,6 +503,7 @@ impl Gallery {
             per_row,
             size,
             columns: self.columns.clone(),
+            versions: self.versions,
         }
     }
 
@@ -507,6 +515,7 @@ impl Gallery {
     /// (an undo step nobody made) until the user zooms.
     pub fn set_results(&mut self, results: &ResultsDesc) {
         self.mode = results.mode;
+        self.versions = results.versions;
         if self.columns != results.columns {
             self.columns.clone_from(&results.columns);
             self.table_store = None;
