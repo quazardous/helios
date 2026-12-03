@@ -1943,8 +1943,10 @@ impl<S: Store + 'static> Persist<S> {
             (Write::Keyword(ask, at, batch), Ok(answer)) => {
                 // The step the node made, recorded so Ctrl+Z moves the
                 // branch back; the vault's events show the photos' tags.
-                // The synonyms are read again: a move carries them along.
-                shell.library_mut().ask_synonyms();
+                // What names keywords besides the photos is read again:
+                // a move rewrote the synonyms, smart albums, templates
+                // and saved filters along.
+                shell.library_mut().ask_keyword_references();
                 match serde_json::from_value::<helios_vault::Changes>(answer["changes"].clone()) {
                     Ok(changes) if changes.is_empty() => {}
                     Ok(changes) => {

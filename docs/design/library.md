@@ -928,6 +928,18 @@ history), carried by a rename or a merge, edited from a branch's menu
 metadata write-back (L14), and the importers' synonyms (darktable's
 `tags.synonyms`, Lightroom's keyword synonyms).
 
+Identity through a rename built (2026-12-03, L-C7 C kept, no keyword
+entity): a keyword stays its path, and a rename or a merge rewrites, in
+the same step as the photos, every library document naming the branch:
+the synonyms, the smart albums' `tag` and `keyword` conditions (nested
+groups too), the metadata templates' keywords (`library/meta`) and the
+pinned and recent filters (`library/filters`: their tags and search
+text). Undo takes them all back; the desktop reads them again after the
+step. An older library needs no migration: the move rewrites what it
+finds. Not yet: a saved import source's Apply keywords (a person's
+document on the node, outside the library's history), and the rename
+dialog saying what else it updates.
+
 **L13. Metadata panel.** EXIF read-only (from L2 and the loader),
 editable title, description, creator, copyright, keywords; templates
 (Photo Mechanic's stamp) applied on the selection and at import. Test:

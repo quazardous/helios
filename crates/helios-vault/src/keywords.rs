@@ -19,6 +19,14 @@
 //! [`Vault::set_keyword_synonyms`] is one step [`Vault::revert`] undoes,
 //! and a rename or a merge carries a branch's synonyms along.
 //!
+//! **References follow a move** (L12, a keyword keeps its identity
+//! through a rename): a keyword stays a path, and a rename or a merge
+//! rewrites, in the same step, every place the Library names the branch
+//! besides the photos ([`move_references`]): the synonyms, the smart
+//! albums' `tag` and `keyword` conditions (nested groups too), the
+//! metadata templates' keywords and the pinned and recent filters
+//! ([`FILTERS_NS`]). Undo puts them all back.
+//!
 //! Not yet: writing the synonyms to XMP sidecars (flat in `dc:subject`,
 //! never in `lr:hierarchicalSubject`, as Lightroom does). It comes with
 //! the metadata write-back; [`Vault::keyword_synonyms`] is what that
@@ -413,7 +421,8 @@ impl<S: Store> Vault<S> {
                 });
             }
             let photos = images.len();
-            let documents = move_synonyms(store, &from, &to)?;
+            let mut documents = move_synonyms(store, &from, &to)?;
+            documents.extend(move_references(store, &from, &to)?);
             Ok((
                 Moved {
                     changes: Changes { images, documents },
@@ -514,6 +523,154 @@ fn move_synonyms<S: Store>(
     Ok(changes)
 }
 
+/// The namespace and key of the Library's pinned and recent filters
+/// (the desktop's `recent_filters`): `{ "recent": [..], "pinned": [..] }`,
+/// each filter's `tags` and `text` (the search field's grammar) naming
+/// keywords.
+pub const FILTERS_NS: &str = "library/filters";
+pub const FILTERS_KEY: &str = "history";
+
+/// A rule tree with each `tag` and `keyword` condition naming a keyword
+/// of the branch `from` moved to `to`; the same tree when none does.
+pub fn moved_rule(rule: &Rule, from: &str, to: &str) -> Rule {
+    match rule {
+        Rule::Group { mode, rules } => Rule::Group {
+            mode: *mode,
+            rules: rules.iter().map(|r| moved_rule(r, from, to)).collect(),
+        },
+        Rule::Condition(c) => {
+            let names_keyword = c.field.kind == RuleKind::Keyword
+                || (c.field.kind == RuleKind::Set && c.field.name == "tag");
+            match c.value.as_str().filter(|_| names_keyword) {
+                Some(value) => match moved(value, from, to) {
+                    Some(new) => {
+                        let mut c = c.clone();
+                        c.value = Value::from(new);
+                        Rule::Condition(c)
+                    }
+                    None => rule.clone(),
+                },
+                None => rule.clone(),
+            }
+        }
+    }
+}
+
+/// A list of keywords (JSON texts) with those of the branch `from`
+/// moved to `to`, one of each kept; whether it changed.
+fn move_list(list: &mut Vec<Value>, from: &str, to: &str) -> bool {
+    let mut changed = false;
+    let mut out: Vec<Value> = Vec::with_capacity(list.len());
+    for v in list.drain(..) {
+        let v = match v.as_str().and_then(|t| path(t).ok()) {
+            Some(p) => match moved(&p, from, to) {
+                Some(new) => {
+                    changed = true;
+                    Value::from(new)
+                }
+                None => v,
+            },
+            None => v,
+        };
+        if !out.contains(&v) {
+            out.push(v);
+        }
+    }
+    *list = out;
+    changed
+}
+
+/// A filter's search text with its `tag:` and `keyword:` terms of the
+/// branch `from` moved to `to`; none when it names none (or is not the
+/// search field's grammar).
+fn moved_text(text: &str, from: &str, to: &str) -> Option<String> {
+    let rule = crate::rules::parse_text(text).ok()?;
+    let new = moved_rule(&rule, from, to);
+    (new != rule).then(|| crate::rules::to_text(&new))
+}
+
+/// Rewrites every reference to the branch `from` outside the photos and
+/// the synonyms so it names `to` ([`moved`]): the smart albums' rules,
+/// the metadata templates' keywords, the pinned and recent filters'
+/// tags and search text. The document changes, for the step; documents
+/// it cannot read are left as they are.
+pub fn move_references<S: Store>(
+    store: &mut S,
+    from: &str,
+    to: &str,
+) -> Result<Vec<DocumentChange>, String> {
+    use crate::collections::COLLECTIONS;
+    use crate::meta::{TEMPLATES_KEY, TEMPLATES_NS};
+    let mut changes = Vec::new();
+    let mut put = |store: &mut S, ns: &str, key: &str, before: Value, after: Value| {
+        if before == after {
+            return Ok::<(), String>(());
+        }
+        store.set_document(ns, key, Some(&after))?;
+        changes.push(DocumentChange {
+            ns: ns.into(),
+            key: key.into(),
+            before: Some(before),
+            after: Some(after),
+        });
+        Ok(())
+    };
+
+    // The smart albums' rules.
+    for (key, doc) in store.documents(COLLECTIONS)? {
+        let Some(rule) = doc.get("rules").and_then(|r| Rule::parse(r).ok()) else {
+            continue;
+        };
+        let new = moved_rule(&rule, from, to);
+        if new == rule {
+            continue;
+        }
+        let mut after = doc.clone();
+        after["rules"] = new.to_json();
+        put(store, COLLECTIONS, &key, doc, after)?;
+    }
+
+    // The metadata templates' keywords.
+    let templates = format!("library/{TEMPLATES_NS}");
+    if let Some(doc) = store.document(&templates, TEMPLATES_KEY)? {
+        let mut after = doc.clone();
+        for t in after
+            .get_mut("templates")
+            .and_then(Value::as_array_mut)
+            .into_iter()
+            .flatten()
+        {
+            if let Some(list) = t.get_mut("keywords").and_then(Value::as_array_mut) {
+                move_list(list, from, to);
+            }
+        }
+        put(store, &templates, TEMPLATES_KEY, doc, after)?;
+    }
+
+    // The pinned and recent filters.
+    if let Some(doc) = store.document(FILTERS_NS, FILTERS_KEY)? {
+        let mut after = doc.clone();
+        for part in ["recent", "pinned"] {
+            for filter in after
+                .get_mut(part)
+                .and_then(Value::as_array_mut)
+                .into_iter()
+                .flatten()
+            {
+                if let Some(list) = filter.get_mut("tags").and_then(Value::as_array_mut) {
+                    move_list(list, from, to);
+                }
+                let text = filter.get("text").and_then(Value::as_str);
+                if let Some(new) = text.and_then(|t| moved_text(t, from, to)) {
+                    filter["text"] = Value::from(new);
+                }
+            }
+        }
+        put(store, FILTERS_NS, FILTERS_KEY, doc, after)?;
+    }
+    Ok(changes)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -532,6 +689,39 @@ mod tests {
         assert_eq!(parent("Animals|Dog"), Some("Animals"));
         assert_eq!(parent("Animals"), None);
         assert_eq!(leaf("Animals|Dog"), "Dog");
+    }
+
+    #[test]
+    fn rules_lists_and_texts_follow_a_move() {
+        let rule = Rule::parse(&serde_json::json!({ "match": "all", "rules": [
+            { "field": "tag", "op": "has", "value": "Animals|Dog" },
+            { "match": "any", "rules": [
+                { "field": "keyword", "op": "lacks", "value": "Animals" },
+                { "field": "label", "op": "has", "value": "red" },
+            ] },
+            { "field": "tag", "op": "has", "value": "Animalsx" },
+        ] }))
+        .unwrap();
+        let moved = moved_rule(&rule, "Animals", "Fauna").to_json();
+        assert_eq!(moved["rules"][0]["value"], "Fauna|Dog");
+        assert_eq!(moved["rules"][1]["rules"][0]["value"], "Fauna", "nested");
+        assert_eq!(moved["rules"][1]["rules"][1]["value"], "red");
+        assert_eq!(moved["rules"][2]["value"], "Animalsx", "a whole level only");
+        assert_eq!(moved_rule(&rule, "Places", "Spots"), rule);
+
+        let mut list = vec![
+            Value::from("Animals|Dog"),
+            Value::from("Fauna|Dog"),
+            Value::from("sea"),
+        ];
+        assert!(move_list(&mut list, "Animals", "Fauna"));
+        assert_eq!(list, vec![Value::from("Fauna|Dog"), Value::from("sea")]);
+        assert!(!move_list(&mut list, "Animals", "Fauna"));
+
+        let text = moved_text("rating:>=3 tag:\"Animals|Dog\"", "Animals", "Fauna").unwrap();
+        assert!(text.contains("Fauna|Dog"), "{text}");
+        assert!(!text.contains("Animals"), "{text}");
+        assert_eq!(moved_text("sea rating:>=3", "Animals", "Fauna"), None);
     }
 
     #[test]

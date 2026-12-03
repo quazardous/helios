@@ -385,7 +385,11 @@ branch on every photo of the Library that carries a keyword of it, the
 keywords below it along (`Animals|Dog` becomes `Fauna|Dog`); a `to`
 that photos carry already is refused (a merge). `library.keywords.merge`
 (`from`, `into`) moves a branch into one photos carry, what both had
-becoming one keyword. A branch never goes inside itself. Both set each
+becoming one keyword. A branch never goes inside itself. Both carry
+every reference to the branch in the same step: its synonyms, the smart
+albums' `tag` and `keyword` conditions, the metadata templates'
+keywords and the pinned and recent filters name the new path after it.
+Both set each
 photo's `tags` by the call's origin with its audit row, answer how many
 `photos` changed and `changes`, the step the vault's revert undoes (the
 desktop's Ctrl+Z), and announce each photo as `helios.vault.field_changed`:
