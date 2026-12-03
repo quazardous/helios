@@ -19,10 +19,11 @@
 //! The name `PanelRole` keeps clear of egui-pop's `PanelKind`, which says
 //! whether a panel edits the photo, not where it stands in a network.
 //!
-//! The contracts and drop declarations are declarations only for now:
-//! the panels still link and take drops as they did (the contracts
-//! become bus points, and the drops one declared mechanism, in later
-//! steps of the design).
+//! The contracts are live for the Library's displays: each publishes
+//! its `photo-in-view`, and a Library view's link follows one through
+//! [`crate::panel_contracts`]. The other consumers, and the drop
+//! declarations, still link and take drops as they did (later steps of
+//! the design).
 
 use egui_pop::model::panels::{Area, PanelKind};
 

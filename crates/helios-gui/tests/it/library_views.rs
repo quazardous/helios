@@ -292,7 +292,10 @@ fn a_linked_view_follows_the_main_selection_and_an_unlinked_one_does_not() {
         json!({ "view": linked, "linked": true }),
     )
     .unwrap();
-    assert_eq!(out, json!({ "view": linked, "linked": true }));
+    assert_eq!(
+        out,
+        json!({ "view": linked, "linked": true, "provider": "main" })
+    );
     assert_eq!(payload(&h, &linked)["link"], "main");
 
     h.state().library_mut().with_gallery("main", |l| {
@@ -310,12 +313,11 @@ fn a_linked_view_follows_the_main_selection_and_an_unlinked_one_does_not() {
         "unlinked: its own"
     );
 
-    // Unlinked from its toggle (by its accesskit name), it keeps what it has.
-    let toggles: Vec<_> = h
-        .query_all_by_label("Follow the main view's selection")
-        .collect();
-    assert_eq!(toggles.len(), 2, "one toggle per view");
-    drop(toggles);
+    // Unlinked, it keeps what it has. Each view's link is shown in its
+    // bar, a drop-down named for screen readers.
+    let pickers: Vec<_> = h.query_all_by_label("Selection followed").collect();
+    assert_eq!(pickers.len(), 2, "one link per view");
+    drop(pickers);
     answer(&mut h, LINK_COMMAND, json!({ "view": linked })).unwrap();
     assert_eq!(payload(&h, &linked).get("link"), None);
     h.state()
@@ -324,17 +326,19 @@ fn a_linked_view_follows_the_main_selection_and_an_unlinked_one_does_not() {
     h.run_steps(3);
     assert_eq!(read(&mut h, &linked)["selection"], json!(["c", "e"]));
 
-    // Linked again from the toggle: kept through a restart.
-    h.get_all_by_label("Follow the main view's selection")
-        .next()
-        .unwrap()
-        .click();
+    // Linked again, pinned to the main view: kept through a restart.
+    answer(
+        &mut h,
+        LINK_COMMAND,
+        json!({ "view": linked, "provider": "main" }),
+    )
+    .unwrap();
     h.run_steps(3);
     let first_linked = open_views(h.state().app().handle())
         .into_iter()
         .filter(|v| payload(&h, v)["link"] == "main")
         .count();
-    assert_eq!(first_linked, 1, "the toggle linked one view");
+    assert_eq!(first_linked, 1, "one view linked");
     let saved = h.state().app().handle().layout().to_json();
     drop(h);
     let mut h = harness(Some(Layout::from_json(&saved).unwrap()));
@@ -426,4 +430,119 @@ fn the_culling_strip_follows_the_main_view_its_arrows_move_and_space_edits_compa
         "Culling strip"
     );
     assert!(tabs(&h).iter().any(|t| t == "Culling strip"));
+}
+
+/// Principle 8's pinned link between Library views: a view pinned to
+/// another view (not the main one) takes that view's selection through
+/// the `photo-in-view` contract, whatever has the focus; when that view
+/// closes, it falls back to following the focus, and says so on the bus
+/// (`helios.panels.links`) and in its link drop-down.
+#[test]
+fn a_view_pinned_to_another_follows_it_then_falls_back_to_the_focus_when_it_closes() {
+    let mut h = harness(None);
+    for place in ["center", "end_side"] {
+        run(
+            &mut h,
+            OPEN_COMMAND,
+            json!({ "place": place }),
+            Origin::Agent("test".into()),
+        );
+    }
+    let views = open_views(h.state().app().handle());
+    let (source, pinned) = (views[0].clone(), views[1].clone());
+    let out = answer(
+        &mut h,
+        LINK_COMMAND,
+        json!({ "view": pinned, "provider": source }),
+    )
+    .unwrap();
+    assert_eq!(out["provider"], json!(source));
+    assert_eq!(
+        answer(
+            &mut h,
+            LINK_COMMAND,
+            json!({ "view": pinned, "provider": pinned })
+        )
+        .err(),
+        Some(format!("`provider`: `{pinned}` cannot follow itself"))
+    );
+
+    h.state().library_mut().with_gallery(&source, |l| {
+        l.select_kept(&["b".into(), "d".into()], Some("d"))
+    });
+    // The main view moves too: the pinned view stays on its provider.
+    h.state()
+        .library_mut()
+        .with_gallery("main", |l| l.select_ids(&["a".to_string()]));
+    h.run_steps(4);
+    let read = |h: &mut Harness<'static, Shell>, v: &str| {
+        answer(h, SELECTION_COMMAND, json!({ "view": v })).unwrap()
+    };
+    assert_eq!(read(&mut h, &pinned)["selection"], json!(["b", "d"]));
+    let links = h.state().panel_links();
+    let link = links["links"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|l| l["consumer"] == json!(pinned))
+        .cloned()
+        .expect("the pinned view's link on the bus");
+    assert_eq!(link["provider"], json!(source));
+    assert_eq!(link["pinned"], true);
+
+    // Its provider closes: it follows the focus, and says so.
+    close_command(h.state().app().handle(), &json!({ "view": source })).unwrap();
+    h.run_steps(4);
+    let links = h.state().panel_links();
+    let link = links["links"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|l| l["consumer"] == json!(pinned))
+        .cloned()
+        .expect("still a consumer");
+    assert_eq!(link["pinned"], false);
+    assert_eq!(link["fell_back"], true);
+    assert!(
+        h.query_by_label("Selection followed").is_some(),
+        "its link still shown in its bar"
+    );
+}
+
+/// The names of what is drawn inside the Filters panel, in order.
+fn drawn_in_filters(h: &Harness<'_, Shell>) -> Vec<String> {
+    let rect = h
+        .state()
+        .target_rect(helios_gui::library::FILTERS_PANEL)
+        .expect("the Filters drawn");
+    h.root()
+        .children_recursive()
+        .filter(|n| rect.contains(n.rect().center()))
+        .filter_map(|n| n.accesskit_node().label())
+        .filter(|l| !l.is_empty())
+        .collect()
+}
+
+/// What the Filters draw is theirs alone: the Results panel open or
+/// closed, they draw the same (principle 8: panels link through
+/// contracts, never by what else is open).
+#[test]
+fn the_filters_draw_the_same_with_or_without_the_results_open() {
+    let mut h = harness(None);
+    h.run_steps(3);
+    let with = drawn_in_filters(&h);
+    assert!(!with.is_empty(), "the Filters draw something");
+    let results = PanelId::new(helios_gui::library::RESULTS_PANEL).unwrap();
+    let mut layout = h.state().layout().clone();
+    assert!(layout.remove(&results), "the Results were open");
+    layout.hidden.push(results);
+    h.state_mut().set_layout(layout);
+    h.run_steps(4);
+    assert!(
+        h.state()
+            .target_rect(helios_gui::library::RESULTS_PANEL)
+            .is_err(),
+        "the Results closed"
+    );
+    assert_eq!(drawn_in_filters(&h), with);
 }

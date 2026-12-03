@@ -105,8 +105,8 @@ pub type Batch = Option<crate::library_history::Group>;
 pub use batch::{
     CopiedMarks, DELETE_REJECTED_COMMAND, MARK_KINDS, MARKS_COPY_COMMAND, MARKS_PASTE_COMMAND,
     PasteMode, REMOVE_COMMAND, RESET_ROTATION_COMMAND, ROTATE_LEFT_COMMAND, ROTATE_RIGHT_COMMAND,
-    SELECT_INVERT_COMMAND, SELECT_NONE_COMMAND, SELECT_SIMILAR_COMMAND, Similar, TRASH_COMMAND,
-    TrashAsk, Turn,
+    SELECT_COMMAND, SELECT_INVERT_COMMAND, SELECT_NONE_COMMAND, SELECT_SIMILAR_COMMAND, Similar,
+    TRASH_COMMAND, TrashAsk, Turn,
 };
 pub use batch::{DUPLICATE_COMMAND, DUPLICATE_ORIGINAL_COMMAND};
 pub use batch::{
@@ -5985,10 +5985,11 @@ impl Library {
     /// gallery's mode switch and the mode's tree, the whole panel's
     /// height, scrolled. A click scopes the grid through a command
     /// ([`BROWSE_COMMAND`] and the scope commands). Its counts follow
-    /// the filters ("2 of 3"); while the Filters panel is closed
-    /// (`filters_open` false) and filters still narrow the grid, a chip
-    /// says them, removed to drop them ([`scope::FILTER_CLEAR_COMMAND`]).
-    pub fn explore(&mut self, ui: &mut Ui, filters_open: bool) {
+    /// the filters ("2 of 3"); while filters narrow the grid, a chip
+    /// says them, removed to drop them ([`scope::FILTER_CLEAR_COMMAND`]),
+    /// whether the Filters panel is open or not: what Explore draws
+    /// depends on its photo set alone, never on the other panels.
+    pub fn explore(&mut self, ui: &mut Ui) {
         self.show_part(ui, |library, ui| {
             if !library.explorable() {
                 let text = crate::i18n::text(
@@ -5999,7 +6000,7 @@ impl Library {
                 return;
             }
             library.explorer_switch(ui);
-            if !filters_open && library.has_filters() {
+            if library.has_filters() {
                 let said = crate::i18n::text(
                     ui.ctx(),
                     Message::new("gui-library-explore-filtered", "Filtered: { $filters }")

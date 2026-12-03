@@ -184,6 +184,57 @@ impl Shell {
         }
     }
 
+    /// Whom each consumer of the main window's Library follows, as the
+    /// bus last heard it (`helios.panels.links`), for tests and agents.
+    pub fn panel_links(&self) -> Value {
+        self.contracts.borrow().to_json()
+    }
+
+    /// Each frame of the main window, before the panels are drawn: the
+    /// Library's displays open (the main Results and each Library view)
+    /// publish their photo in view, said on the bus when it changed
+    /// (`helios.contract.photo-in-view`); the panel focused is the last
+    /// focused provider; the links are said when they changed.
+    pub(super) fn panel_contracts_frame(&mut self) {
+        use crate::panel_contracts::{PHOTO_IN_VIEW, PHOTO_IN_VIEW_FACT};
+        let handle = self.core.app.handle().clone();
+        let mut providers: Vec<String> = Vec::new();
+        if crate::workbench::is_open(&handle, crate::library::RESULTS_PANEL) {
+            providers.push(crate::library::RESULTS_PANEL.to_string());
+        }
+        providers.extend(crate::library_views::open_views(&handle));
+        let mut board = self.contracts.borrow_mut();
+        board.set_open(providers.clone());
+        if let Some(focused) = handle.focused_panel() {
+            board.focus(focused.as_str());
+        }
+        let mut said = Vec::new();
+        if let Ok(mut library) = self.focus.library.try_borrow_mut() {
+            for provider in &providers {
+                let gallery = crate::library_views::gallery_of(provider);
+                if !library.has_gallery(gallery) {
+                    continue;
+                }
+                let value = crate::library_views::photo_in_view(&mut library, gallery);
+                if board.publish(provider, PHOTO_IN_VIEW, value.clone()) {
+                    said.push(json!({
+                        "provider": provider,
+                        "photo": value["photo"],
+                        "selection": value["selection"],
+                    }));
+                }
+            }
+        }
+        let links = board.news();
+        drop(board);
+        for data in said {
+            handle.publish("helios", None, PHOTO_IN_VIEW_FACT, data);
+        }
+        if let Some(data) = links {
+            handle.publish("helios", None, crate::panel_contracts::LINKS, data);
+        }
+    }
+
     /// Each frame of the main window: the focus's OS window opened or
     /// closed as the focus is.
     pub(super) fn library_window_frame(&mut self, ctx: &Egui) {

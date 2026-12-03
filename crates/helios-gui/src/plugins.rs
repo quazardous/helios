@@ -200,6 +200,7 @@ pub const COMMAND_ICONS: &[(&str, &str)] = &[
     ("library.rotateRight", "phosphor:arrow-clockwise"),
     ("library.runWorkshop", "phosphor:play"),
     ("library.scanFolder", "phosphor:arrows-clockwise"),
+    ("library.select", "phosphor:selection"),
     ("library.select.invert", "phosphor:selection-inverse"),
     ("library.select.none", "phosphor:selection-slash"),
     ("library.select.similar", "phosphor:selection-plus"),

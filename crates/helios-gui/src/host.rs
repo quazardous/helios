@@ -434,9 +434,10 @@ impl Host for HeliosHost {
         // agents, the log's trace and bug reports read.
         let data = crate::privacy::redact(name, data);
         // The desktop's own facts said through egui-pop's handle (the
-        // panel networks) go under their declared kind.
+        // panel networks, the contracts) go under their declared kind.
         let own = crate::panel_networks::FACTS
             .iter()
+            .chain(crate::panel_contracts::FACTS)
             .find(|f| f.kind == name)
             .map(|f| f.kind);
         Some(
