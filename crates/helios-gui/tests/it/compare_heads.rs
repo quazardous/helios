@@ -80,6 +80,7 @@ fn a_raw_s_head_version_renders_developed_pixels_not_its_preview() {
         &bundle,
         &path,
         &image.hex(),
+        None,
         256,
     )
     .unwrap();
@@ -106,8 +107,16 @@ fn a_raw_s_head_version_renders_developed_pixels_not_its_preview() {
     // A reader of its own: the first one's cache may not have heard of
     // the save yet.
     let fresh = Persist::on(vault.clone(), bus);
-    let (version, brighter) =
-        head_render::render(&fresh.reader(), &engine, &bundle, &path, &image.hex(), 256).unwrap();
+    let (version, brighter) = head_render::render(
+        &fresh.reader(),
+        &engine,
+        &bundle,
+        &path,
+        &image.hex(),
+        None,
+        256,
+    )
+    .unwrap();
     assert_eq!(version, Some(saved.id.hex()));
     assert!(mean(&brighter) > mean(&developed) * 1.1);
 }

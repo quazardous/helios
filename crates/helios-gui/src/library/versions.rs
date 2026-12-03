@@ -5,14 +5,22 @@
 //! highlighted; a click makes it current. "Remove Version…" removes a
 //! copy after a question. Both go through the node
 //! (`library.versions.switch`, `library.versions.remove`) and are steps
-//! of the library's history.
+//! of the library's history. Each head shows a small render of its own
+//! edit ([`crate::head_render::spawn_versions`]), the photo's thumbnail
+//! until it lands.
 
-use egui::Ui;
+use std::collections::{HashMap, HashSet};
+use std::sync::Arc;
+use std::sync::atomic::Ordering;
+use std::sync::mpsc::{Receiver, Sender, channel};
+
+use egui::{TextureHandle, Ui};
 use egui_pop::core::ui::{TextRole, UiPop as _};
 use egui_pop::core::widgets::SelectableRow;
 use helios_core::Message;
 
-use super::Library;
+use super::{Library, Wake, rgb_image, turned};
+use crate::head_render::VersionRender;
 use crate::library_write::WriteAsk;
 
 /// Removes one of a photo's versions, a copy, with the edits only it
@@ -61,10 +69,84 @@ pub enum VersionAsk {
 /// How many photos' heads are held for the versions strips.
 const VERSIONS_HELD: usize = 8;
 
+/// The height of a head's picture in the strip, in points.
+const STRIP_PICTURE: f32 = 32.0;
+
+/// How many renders of versions are held at most: the oldest received
+/// go first.
+const RENDERS_HELD: usize = 64;
+
+/// An image and one of its versions (hex ids).
+type VersionOf = (String, String);
+
+/// Where renders of versions are sent, from any thread (see
+/// [`crate::head_render::spawn_versions`]): each wakes the window as a
+/// thumbnail does.
+#[derive(Clone)]
+pub struct VersionSink {
+    sender: Sender<VersionRender>,
+    wake: Arc<Wake>,
+}
+
+impl VersionSink {
+    /// Sends a render; ignored once the library is gone.
+    pub fn send(&self, render: VersionRender) {
+        if self.sender.send(render).is_ok() && !self.wake.pending.swap(true, Ordering::SeqCst) {
+            self.wake.wake();
+        }
+    }
+}
+
+/// The renders of photos' versions the strips show, by (image, version):
+/// a version is never edited in place (an edit makes a new one), so a
+/// render stays true to its version until the network changes.
+pub(super) struct VersionRenders {
+    textures: HashMap<VersionOf, TextureHandle>,
+    /// The order they came in, the oldest first.
+    order: Vec<VersionOf>,
+    /// Asked and not back yet.
+    pending: HashSet<VersionOf>,
+    /// Failed: not asked again until the network changes.
+    failed: HashSet<VersionOf>,
+    /// What the host is to render: (image, version, longest side).
+    wanted: Vec<(String, String, u32)>,
+    sender: Sender<VersionRender>,
+    receiver: Receiver<VersionRender>,
+}
+
+impl Default for VersionRenders {
+    fn default() -> Self {
+        let (sender, receiver) = channel();
+        VersionRenders {
+            textures: HashMap::new(),
+            order: Vec::new(),
+            pending: HashSet::new(),
+            failed: HashSet::new(),
+            wanted: Vec::new(),
+            sender,
+            receiver,
+        }
+    }
+}
+
+impl VersionRenders {
+    /// Drops the renders of `image` whose version `keep` refuses.
+    fn drop_of(&mut self, image: &str, keep: impl Fn(&str) -> bool) {
+        let gone = |(id, version): &VersionOf| id == image && !keep(version);
+        self.textures.retain(|k, _| !gone(k));
+        self.order.retain(|k| !gone(k));
+        self.failed.retain(|k| !gone(k));
+    }
+}
+
 impl Library {
     /// A photo's heads as the node listed them: the strip shows them.
     pub fn set_versions(&mut self, image: String, heads: Vec<VersionHead>) {
         self.shown_changed();
+        // A head edited is a new version: the old one's render goes, the
+        // others stay.
+        self.version_renders
+            .drop_of(&image, |v| heads.iter().any(|h| h.version == v));
         self.versions_asked.retain(|id| *id != image);
         self.versions.retain(|(id, _)| *id != image);
         self.versions.push((image, heads));
@@ -81,6 +163,89 @@ impl Library {
             .iter()
             .find(|(id, _)| id == image)
             .map(|(_, heads)| heads.as_slice())
+    }
+
+    /// Where the host sends renders of versions
+    /// ([`crate::head_render::spawn_versions`]).
+    pub fn version_sink(&self) -> VersionSink {
+        VersionSink {
+            sender: self.version_renders.sender.clone(),
+            wake: self.sink.wake.clone(),
+        }
+    }
+
+    /// The renders of versions the strips want since the last call:
+    /// (image, version, longest side), for the host to run off the
+    /// window's thread and send to [`Library::version_sink`].
+    pub fn take_version_requests(&mut self) -> Vec<(String, String, u32)> {
+        std::mem::take(&mut self.version_renders.wanted)
+    }
+
+    /// Asks a render of `version` (one of `image`'s heads) at `size`,
+    /// unless one is held, on its way, or failed.
+    fn ask_version_render(&mut self, image: &str, version: &str, size: u32) {
+        let key = (image.to_string(), version.to_string());
+        let r = &mut self.version_renders;
+        if r.textures.contains_key(&key) || r.pending.contains(&key) || r.failed.contains(&key) {
+            return;
+        }
+        r.pending.insert(key);
+        r.wanted
+            .push((image.to_string(), version.to_string(), size));
+    }
+
+    /// Takes the renders of versions that landed; whether any did.
+    pub(super) fn receive_version_renders(&mut self, ctx: &egui::Context) -> bool {
+        let mut any = false;
+        while let Ok(r) = self.version_renders.receiver.try_recv() {
+            any = true;
+            let key = (r.id.clone(), r.version.clone());
+            self.version_renders.pending.remove(&key);
+            match r.picture {
+                Ok(picture) => {
+                    let texture = ctx.load_texture(
+                        format!("helios.library.version.{}.{}", r.id, r.version),
+                        turned(rgb_image(&picture), self.turns(&r.id)),
+                        egui::TextureOptions::LINEAR,
+                    );
+                    let renders = &mut self.version_renders;
+                    renders.order.retain(|k| *k != key);
+                    renders.order.push(key.clone());
+                    renders.textures.insert(key, texture);
+                    if renders.order.len() > RENDERS_HELD {
+                        let oldest = renders.order.remove(0);
+                        renders.textures.remove(&oldest);
+                    }
+                }
+                Err(e) => {
+                    self.notes.push(e);
+                    self.version_renders.failed.insert(key);
+                }
+            }
+        }
+        any
+    }
+
+    /// The render of `version`, one of `image`'s heads, when it is held:
+    /// its size in pixels.
+    pub fn version_render(&self, image: &str, version: &str) -> Option<[usize; 2]> {
+        self.version_renders
+            .textures
+            .get(&(image.to_string(), version.to_string()))
+            .map(TextureHandle::size)
+    }
+
+    /// Drops every render of versions: the network changed, or (for
+    /// `image` alone) its pictures did, as a rotation turns them.
+    pub(super) fn forget_version_renders(&mut self, image: Option<&str>) {
+        if let Some(image) = image {
+            self.version_renders.drop_of(image, |_| false);
+        } else {
+            let renders = &mut self.version_renders;
+            renders.textures.clear();
+            renders.order.clear();
+            renders.failed.clear();
+        }
     }
 
     /// Forgets the heads listed: read again when the strip shows.
@@ -175,11 +340,25 @@ impl Library {
             Message::new("gui-library-versions-strip", "Versions"),
         );
         let copy = crate::i18n::text(ui.ctx(), Message::new("gui-library-version-copy", "Copy"));
-        let texture = self.textures.get(image).map(|t| (t.id(), t.size_vec2()));
+        let thumbnail = self.textures.get(image).map(|t| (t.id(), t.size_vec2()));
+        // Each head's own render, the photo's thumbnail until it lands.
+        let size = (STRIP_PICTURE * ui.ctx().pixels_per_point()).ceil() as u32;
+        let pictures: Vec<_> = heads
+            .iter()
+            .map(|head| {
+                let key = (image.to_string(), head.version.clone());
+                if let Some(t) = self.version_renders.textures.get(&key) {
+                    Some((t.id(), t.size_vec2()))
+                } else {
+                    self.ask_version_render(image, &head.version, size.clamp(16, 256));
+                    thumbnail
+                }
+            })
+            .collect();
         let mut picked = None;
         ui.horizontal_wrapped(|ui| {
             ui.text_role(TextRole::Body, title);
-            for head in &heads {
+            for (head, texture) in heads.iter().zip(pictures) {
                 let name = format!(
                     "{} {}",
                     head.number,
@@ -192,10 +371,10 @@ impl Library {
                     })
                 );
                 // The kit's selectable row, the current head selected;
-                // the photo's thumbnail before its number and name.
+                // its render before its number and name.
                 let button = match texture {
                     Some((id, size)) => {
-                        let scale = 32.0 / size.x.max(size.y).max(1.0);
+                        let scale = STRIP_PICTURE / size.x.max(size.y).max(1.0);
                         SelectableRow::new(
                             head.current,
                             (
@@ -239,6 +418,44 @@ mod tests {
                 current: true,
             },
         ]
+    }
+
+    #[test]
+    fn a_head_edited_drops_its_own_render_only() {
+        let ctx = egui::Context::default();
+        let mut lib = Library::default();
+        lib.set_versions("b".into(), heads());
+        let sink = lib.version_sink();
+        for v in ["v1", "v2"] {
+            sink.send(VersionRender {
+                id: "b".into(),
+                version: v.into(),
+                picture: Ok(helios_thumbs::Rgb8 {
+                    width: 2,
+                    height: 1,
+                    pixels: vec![9; 6],
+                }),
+            });
+        }
+        assert!(lib.receive_version_renders(&ctx));
+        assert_eq!(lib.version_render("b", "v1"), Some([2, 1]));
+        // Head 2 edited: a new version in its place.
+        let mut edited = heads();
+        edited[1].version = "v2b".into();
+        lib.set_versions("b".into(), edited);
+        assert_eq!(lib.version_render("b", "v1"), Some([2, 1]), "kept");
+        assert_eq!(lib.version_render("b", "v2"), None, "dropped");
+        // Asked once, not again while on its way.
+        lib.ask_version_render("b", "v2b", 64);
+        lib.ask_version_render("b", "v2b", 64);
+        lib.ask_version_render("b", "v1", 64);
+        assert_eq!(
+            lib.take_version_requests(),
+            [("b".to_string(), "v2b".to_string(), 64)]
+        );
+        // The network changed: every render goes.
+        lib.network_changed();
+        assert_eq!(lib.version_render("b", "v1"), None);
     }
 
     #[test]

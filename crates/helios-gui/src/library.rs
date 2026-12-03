@@ -123,7 +123,7 @@ pub use metadata::{
 pub use pairing::{PAIR_COMMAND, PairAsk, UNPAIR_COMMAND};
 pub use search_keys::{SearchKey, SearchKeys, Term as KeyTerm, ValueText, Values as KeyValues};
 pub use trash_view::{EMPTY_TRASH_COMMAND, RESTORE_COMMAND};
-pub use versions::{REMOVE_VERSION_COMMAND, VersionAsk, VersionHead};
+pub use versions::{REMOVE_VERSION_COMMAND, VersionAsk, VersionHead, VersionSink};
 
 /// The library's name in egui-pop's steps and commands (`library` in
 /// their arguments).
@@ -2252,6 +2252,8 @@ pub struct Library {
     /// How long a frame may spend reading the cache for those cells.
     warm_budget: std::time::Duration,
     heads: Heads,
+    /// The renders of photos' versions the versions strips show.
+    version_renders: versions::VersionRenders,
     /// Where each image's file is, by id: what a copy of images names.
     files: HashMap<String, PathBuf>,
     /// The volumes the vault knows, by id: what an offline photo names.
@@ -2476,6 +2478,7 @@ impl Default for Library {
             warm: None,
             warm_budget: WARM_FRAME_BUDGET,
             heads: Heads::default(),
+            version_renders: versions::VersionRenders::default(),
             files: HashMap::new(),
             volumes: HashMap::new(),
             nodes: HashMap::new(),
@@ -3335,6 +3338,9 @@ impl Library {
         };
         if before != Some(heads).filter(|n| *n > 1) {
             self.revision += 1;
+            // Its strip lists its heads again: one came or went.
+            self.versions.retain(|(id, _)| id != image);
+            self.versions_asked.retain(|id| id != image);
         }
     }
 
@@ -4280,6 +4286,7 @@ impl Library {
     /// The workspace's network changed: every render is made again.
     pub fn network_changed(&mut self) {
         self.shown_changed();
+        self.forget_version_renders(None);
         let ids: Vec<String> = self
             .heads
             .renders
@@ -4845,6 +4852,7 @@ impl Library {
         self.textures.forget(id);
         self.large_textures.remove(id);
         self.large_asked.remove(id);
+        self.forget_version_renders(Some(id));
         if self.heads.renders.remove(id).is_some() {
             let generation = self.heads.generations.entry(id.to_string()).or_default();
             *generation += 1;
@@ -4926,6 +4934,7 @@ impl Library {
             any = true;
         }
         any |= self.receive_heads(ctx);
+        any |= self.receive_version_renders(ctx);
         if any {
             self.shown_changed();
             ctx.request_repaint();

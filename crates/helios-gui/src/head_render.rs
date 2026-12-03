@@ -7,6 +7,12 @@
 //! A render runs on a thread of its own ([`spawn`]), through an engine
 //! and its cache; the library keeps each one with the version it shows
 //! and drops it when the edit changes.
+//!
+//! The versions strip (L10) shows a small render of each head of a
+//! photo, not only its current one: [`spawn_versions`] renders those on
+//! one background thread, one after the other, each kept in the
+//! thumbnails' cache under its version's id ([`version_key`]), so a
+//! restart reads it again rather than rendering it.
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -51,7 +57,8 @@ pub fn plan(extent: Region, size: u32) -> (f64, Region) {
 }
 
 /// Renders `image` (its file at `path`) through `bundle`'s network with
-/// its head version's edit, its longest side at most `size` pixels: the
+/// its head version's edit (`version`, one of its heads by id, else its
+/// current one), its longest side at most `size` pixels: the
 /// version rendered, and the render. A raw goes through its sensor data,
 /// never its embedded preview (see [`crate::templates::develop_file`]); a
 /// part of the edit the network has no place for is left out, as the
@@ -63,10 +70,15 @@ pub fn render(
     bundle: &Bundle,
     path: &Path,
     image: &str,
+    version: Option<&str>,
     size: u32,
 ) -> Result<(Option<String>, Image), String> {
     let (mut graph, node) = crate::templates::develop_file(path, bundle)?;
-    let read = reader.read("library.edit.head", json!({ "image": image }))?;
+    let params = match version {
+        Some(version) => json!({ "image": image, "version": version }),
+        None => json!({ "image": image }),
+    };
+    let read = reader.read("library.edit.head", params)?;
     let head: Option<Version> = match &read["head"] {
         Value::Null => None,
         row => Some(serde_json::from_value(row.clone()).map_err(|e| e.to_string())?),
@@ -99,7 +111,7 @@ pub fn spawn(
     std::thread::Builder::new()
         .name("helios-head-render".into())
         .spawn(move || {
-            let rendered = render(&reader, &engine, &bundle, &path, &id, size);
+            let rendered = render(&reader, &engine, &bundle, &path, &id, None, size);
             let (version, image) = match rendered {
                 Ok((version, image)) => (version, Ok(image)),
                 Err(e) => (None, Err(e)),
@@ -115,6 +127,101 @@ pub fn spawn(
         .map_err(|e| format!("no thread to render the image: {e}"))
 }
 
+/// A small render of one of an image's versions, for the versions
+/// strip: sRGB, as the thumbnails' cache keeps it.
+#[derive(Clone, Debug)]
+pub struct VersionRender {
+    /// The image's id (hex).
+    pub id: String,
+    /// The version rendered (hex).
+    pub version: String,
+    /// The render; or why there is none.
+    pub picture: Result<helios_thumbs::Rgb8, String>,
+}
+
+/// What the strip asks rendered: an image, one of its versions, the
+/// file it is read from, and the render's longest side.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct VersionJob {
+    pub id: String,
+    pub version: String,
+    pub path: PathBuf,
+    pub size: u32,
+}
+
+/// The thumbnails' cache key of `version`'s render (one of `image`'s
+/// versions) through `bundle`'s network: another version, or another
+/// network, is another entry.
+pub fn version_key(bundle: &Bundle, image: &str, version: &str) -> helios_thumbs::Key {
+    let network = serde_json::to_vec(&bundle.template.network).unwrap_or_default();
+    helios_thumbs::Key::rendered(image, version, &network)
+}
+
+/// An image in the working space as the cache keeps a picture: 8-bit
+/// sRGB, three bytes a pixel.
+pub fn rgb8(image: &Image) -> helios_thumbs::Rgb8 {
+    let picture = crate::library::srgb(image);
+    let [w, h] = picture.size;
+    helios_thumbs::Rgb8 {
+        width: u32::try_from(w).unwrap_or(0),
+        height: u32::try_from(h).unwrap_or(0),
+        pixels: picture
+            .pixels
+            .iter()
+            .flat_map(|p| [p.r(), p.g(), p.b()])
+            .collect(),
+    }
+}
+
+/// Renders the versions in `jobs` on one background thread, one after
+/// the other, and hands each to `send`: read from `cache` when it holds
+/// the render, else rendered and kept there. An error when no thread
+/// could be started.
+pub fn spawn_versions(
+    reader: Reader,
+    engine: Arc<Engine>,
+    bundle: Bundle,
+    cache: Option<Arc<helios_thumbs::ThumbCache>>,
+    jobs: Vec<VersionJob>,
+    send: impl Fn(VersionRender) + Send + 'static,
+) -> Result<(), String> {
+    std::thread::Builder::new()
+        .name("helios-version-render".into())
+        .spawn(move || {
+            for job in jobs {
+                let key = version_key(&bundle, &job.id, &job.version);
+                let kept = cache.as_ref().and_then(|c| c.get(&key, job.size));
+                let picture = match kept {
+                    Some(picture) => Ok(picture),
+                    None => render(
+                        &reader,
+                        &engine,
+                        &bundle,
+                        &job.path,
+                        &job.id,
+                        Some(&job.version),
+                        job.size,
+                    )
+                    .map(|(_, image)| {
+                        let picture = rgb8(&image);
+                        if let Some(cache) = &cache {
+                            // A render not kept is made again next time.
+                            let _ = cache.put(&key, job.size, &picture);
+                        }
+                        picture
+                    }),
+                };
+                send(VersionRender {
+                    id: job.id,
+                    version: job.version,
+                    picture,
+                });
+            }
+        })
+        .map(|_| ())
+        .map_err(|e| format!("no thread to render the versions: {e}"))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -127,5 +234,17 @@ mod tests {
         let (scale, r) = plan(Region::sized(100, 40), 1500);
         assert!((scale - 1.0).abs() < f64::EPSILON);
         assert_eq!((r.width, r.height), (100, 40));
+    }
+
+    #[test]
+    fn a_version_render_is_keyed_by_its_version_and_the_network() {
+        let bundle = helios_template::workspace::blank();
+        let one = version_key(&bundle, "aa", "v1");
+        assert_eq!(one, version_key(&bundle, "aa", "v1"), "found again");
+        assert_ne!(one, version_key(&bundle, "aa", "v2"), "another version");
+        assert_ne!(one, helios_thumbs::Key::preview("aa"), "not the preview");
+        let mut other = bundle.clone();
+        other.template.network.sources.push("another".into());
+        assert_ne!(one, version_key(&other, "aa", "v1"), "another network");
     }
 }

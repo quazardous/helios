@@ -333,9 +333,20 @@ pub fn specs() -> Vec<CommandSpec> {
             ("exact", json!({ "type": "boolean" }), false),
             ("base", json!({ "type": "boolean" }), false),
         ])),
-        library("library.edit.head", "Read an image's newest edit")
-            .params(object(&[("image", string(), true)]))
-            .read_only(),
+        library(
+            "library.edit.head",
+            "Read an image's newest edit, or one of its versions by id",
+        )
+        .params(object(&[
+            ("image", string(), true),
+            (
+                "version",
+                json!({ "type": "string",
+                        "description": "one of the image's versions (hex), else its current head" }),
+                false,
+            ),
+        ]))
+        .read_only(),
         library(EDIT_HISTORY, "Read an image's undo history, rebuilt from its versions")
             .params(object(&[("image", string(), true)]))
             .read_only(),
@@ -1634,7 +1645,19 @@ pub fn run<S: Store>(
         }
         "library.edit.head" => {
             let id = image(vault, text(params, "image"))?;
-            let (_, head) = helios_vault::EditSession::open(vault, id)?;
+            let head = match params["version"].as_str() {
+                // A version named, as the versions strip renders each
+                // head: one of this image's only.
+                Some(version) => {
+                    let version = helios_vault::VersionId::from_hex(version)
+                        .map_err(|e| format!("`version`: {e}"))?;
+                    let found = vault.version(&version)?.filter(|v| v.image == id);
+                    Some(found.ok_or_else(|| {
+                        format!("{} is not a version of image {}", version.hex(), id.hex())
+                    })?)
+                }
+                None => helios_vault::EditSession::open(vault, id)?.1,
+            };
             Ok(json!({
                 "image": id.hex(),
                 // The whole version, its id also as `version`.
@@ -2428,6 +2451,21 @@ mod tests {
         assert_eq!(head["version"], second.id.hex());
         let read: Version = serde_json::from_value(head).unwrap();
         assert_eq!(read, second);
+        // One of its versions by id, as the versions strip renders it.
+        let named = call(
+            "library.edit.head",
+            json!({ "image": hex, "version": first.id.hex() }),
+        )["head"]
+            .clone();
+        assert_eq!(named["version"], first.id.hex());
+        let unknown = run(
+            &vault,
+            &bus,
+            "library.edit.head",
+            &json!({ "image": hex, "version": "00".repeat(32) }),
+            "user",
+        );
+        assert!(unknown.is_err(), "not a version of the image: {unknown:?}");
         // A step whose parent is not written is refused.
         let mut stray = EditSession::resume(image, Some(&second));
         stray

@@ -484,7 +484,15 @@ fn decode(files: &[PathBuf], renders: usize, cache_dir: &Path) -> Vec<Value> {
         if i < renders {
             let t = Instant::now();
             let r = vault.import_file(path, 0).and_then(|image| {
-                helios_gui::head_render::render(&reader, &engine, &bundle, path, &image.hex(), 256)
+                helios_gui::head_render::render(
+                    &reader,
+                    &engine,
+                    &bundle,
+                    path,
+                    &image.hex(),
+                    None,
+                    256,
+                )
             });
             let d = t.elapsed();
             render = Some(match r {

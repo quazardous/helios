@@ -1428,6 +1428,54 @@ impl App {
         }
     }
 
+    /// Renders the versions the versions strips asked for, on one
+    /// background thread through the viewport's engine, each kept in the
+    /// thumbnails' cache, sent back to the library.
+    fn render_versions(&mut self) {
+        let asked = self.shell.library_mut().take_version_requests();
+        if asked.is_empty() {
+            return;
+        }
+        let sink = self.shell.library().version_sink();
+        let Some(persist) = &self.persist else {
+            return;
+        };
+        let mut jobs = Vec::new();
+        for (id, version, size) in asked {
+            match self.shell.library().file(&id).map(Path::to_path_buf) {
+                Some(path) => jobs.push(helios_gui::head_render::VersionJob {
+                    id,
+                    version,
+                    path,
+                    size,
+                }),
+                None => sink.send(helios_gui::head_render::VersionRender {
+                    picture: Err(format!("no copy of image {id} is present")),
+                    id,
+                    version,
+                }),
+            }
+        }
+        let to = sink.clone();
+        let spawned = helios_gui::head_render::spawn_versions(
+            persist.reader(),
+            self.shell.render_engine(),
+            self.bundle(),
+            THUMB_CACHE.get().cloned().flatten(),
+            jobs.clone(),
+            move |r| to.send(r),
+        );
+        if let Err(e) = spawned {
+            for job in jobs {
+                sink.send(helios_gui::head_render::VersionRender {
+                    id: job.id,
+                    version: job.version,
+                    picture: Err(e.clone()),
+                });
+            }
+        }
+    }
+
     /// Opens what the viewport shows again, through the workspace's
     /// network as it is now.
     fn reopen(&mut self) -> Result<(), String> {
@@ -1922,6 +1970,7 @@ impl eframe::App for App {
             );
         }
         self.render_heads();
+        self.render_versions();
         self.follow_fetch(ui.ctx());
         self.follow_photos(ui.ctx());
         // A photo opened in a gallery goes through `photo.show`, where
