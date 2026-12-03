@@ -405,8 +405,11 @@ pub fn nodes_section(s: &mut SectionBuilder<'_>, t: &dyn Fn(Message) -> String) 
         "Other computers running Helios, such as a NAS, that keep or back up the library's photos.",
     )));
     s.list(
+        // No add ran: no row, and no words either (the framework's
+        // "Nothing here yet." would show above the node list).
         Records::command("added", "", NODES, "/added", "state")
             .titles("text", Some("subtitle"))
+            .empty("", None)
             .tone("tone")
             .row_action(
                 Action::command(DELETE_FILE)
@@ -437,6 +440,22 @@ pub fn nodes_section(s: &mut SectionBuilder<'_>, t: &dyn Fn(Message) -> String) 
                 "stateIcon",
                 &t(Message::new("gui-nodes-state", "State")),
                 None,
+            )
+            .icon("kindIcon", &t(Message::new("gui-nodes-kind", "Kind")), None)
+            .icon(
+                "versionIcon",
+                &t(Message::new("gui-nodes-version", "Version")),
+                None,
+            )
+            .icon(
+                "healthIcon",
+                &t(Message::new("gui-nodes-health", "Health")),
+                None,
+            )
+            .meter(
+                "space",
+                &t(Message::new("gui-nodes-space", "Space")),
+                "spaceText",
             )
             .column(
                 "listenText",

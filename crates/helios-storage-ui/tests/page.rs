@@ -815,10 +815,24 @@ fn the_nodes_list_says_each_state_and_role() {
             "supports": [],
         })
     };
-    world
-        .vault
-        .set_known_node("node-nas", Some(&node("NAS", "online", true)))
-        .unwrap();
+    // The NAS says what it is (`nodes.hello`'s status record): headless,
+    // an older Helios, two health warnings, one safe folder.
+    let mut nas = node("NAS", "online", true);
+    nas["status"] = json!({
+        "format": 1,
+        "kind": "headless",
+        "version": "0.1.0-old",
+        "os": { "name": "linux", "version": "Fedora Linux 42", "arch": "x86_64" },
+        "uptime_s": 7200,
+        "folders": [{
+            "id": "uuid:photos", "name": "photos", "used": 500_000_000_000_u64,
+            "free": 1_000_000_000_000_u64, "capacity": 4_000_000_000_000_u64,
+            "quota": 2_000_000_000_000_u64, "class": "protected", "preferred": true,
+        }],
+        "health": { "ran": true, "level": "warning", "attention": 2, "last_run": null, "running": false },
+        "jobs": { "running": 0, "ids": [] },
+    });
+    world.vault.set_known_node("node-nas", Some(&nas)).unwrap();
     world
         .vault
         .set_known_node("node-attic", Some(&node("Attic", "offline", false)))
@@ -848,6 +862,60 @@ fn the_nodes_list_says_each_state_and_role() {
         "the attic's state is an icon"
     );
     assert!(h.query_by_label("Add a node…").is_some());
+    // What the NAS is, each a symbol named by its plain words.
+    for (label, what) in [
+        ("Headless node (a server, a NAS)", "its kind"),
+        (
+            "Helios 0.1.0-old: this computer runs",
+            "its version, warned",
+        ),
+        ("Health: 2 warnings", "its health"),
+    ] {
+        let cell = h
+            .query_by_label_contains(label)
+            .unwrap_or_else(|| panic!("the NAS shows {what}"));
+        assert_eq!(
+            cell.accesskit_node().role(),
+            egui::accesskit::Role::Image,
+            "{what} is an icon"
+        );
+    }
+    assert!(
+        h.query_by_label_contains("photos: 500 GB used of a 2000 GB quota")
+            .is_some(),
+        "the NAS's safe folder shows its space"
+    );
+    // The attic sends no record: its kind, version and health are
+    // unknown, not guessed.
+    assert_eq!(
+        h.query_all_by_label_contains("Unknown: this node does not say")
+            .count(),
+        3,
+        "the attic's kind, version and health are unknown"
+    );
+    // Nodes are listed: no empty state above them.
+    assert!(
+        h.query_by_label_contains("Nothing here yet").is_none(),
+        "no empty state above a non-empty list"
+    );
+}
+
+/// With no node known, the node table says so, once, with its own words.
+#[test]
+fn the_empty_state_shows_only_for_an_empty_node_list() {
+    let (world, mut h) = World::new("nodes-empty", vec2(1600.0, 900.0));
+    world.link.refresh();
+    world.settle(&mut h);
+    run(&mut h, "admin.open", json!({ "path": "storage/nodes" })).unwrap();
+    until(&mut h, "the empty node table", |h| {
+        h.query_by_label_contains("No other node known yet")
+            .is_some()
+    });
+    settle_reads(&mut h);
+    assert!(
+        h.query_by_label_contains("Nothing here yet").is_none(),
+        "the last add's list says nothing when no add ran"
+    );
 }
 
 /// The form reads the file as it is chosen: a bad one is refused under

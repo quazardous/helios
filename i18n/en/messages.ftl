@@ -2539,6 +2539,14 @@ gui-nodes-added = { $node } added
 
 gui-nodes-adding-step = Adding { $node }: { $step }…
 
+gui-nodes-ago-days = { $n } d ago
+
+gui-nodes-ago-hours = { $n } h ago
+
+gui-nodes-ago-minutes = { $n } min ago
+
+gui-nodes-ago-now = just now
+
 gui-nodes-asleep = Asleep since { $day }
 
 gui-nodes-delete-file = Delete the enrolment file
@@ -2563,9 +2571,41 @@ gui-nodes-file-unreadable = This file cannot be read: { $error }
 
 gui-nodes-file-version = This enrolment file's format version { $version } is unknown to this Helios: update Helios, or make the file with the same version
 
+gui-nodes-folder-free = { $free } free of { $capacity }
+
+gui-nodes-folder-preferred = preferred
+
+gui-nodes-folder-quota = { $used } used of a { $quota } quota
+
+gui-nodes-folder-redundant = redundant
+
+gui-nodes-folder-unknown = space unknown
+
+gui-nodes-health = Health
+
+gui-nodes-health-checked = checked { $ago }
+
+gui-nodes-health-ok = Health: all good; { $checked }
+
+gui-nodes-health-pending = Health: not checked yet
+
+gui-nodes-health-problem = Health: { $n } to look at, a problem among them; { $checked }
+
+gui-nodes-health-warning = Health: { $n } warnings; { $checked }
+
 gui-nodes-intro = Other computers running Helios, such as a NAS, that keep or back up the library's photos.
 
+gui-nodes-jobs = { $n } jobs running (scans, backups, imports)
+
 gui-nodes-joining = Joining: { $step }
+
+gui-nodes-kind = Kind
+
+gui-nodes-kind-desktop = Desktop
+
+gui-nodes-kind-headless = Headless node (a server, a NAS)
+
+gui-nodes-latency = Answers in { $ms } ms
 
 gui-nodes-listen = Listen role
 
@@ -2603,6 +2643,8 @@ gui-nodes-name = Name
 
 gui-nodes-never = Not reached yet
 
+gui-nodes-no-folders = No safe folder
+
 gui-nodes-none = No other node known yet: add one with its enrolment file.
 
 gui-nodes-not-linked = Not linked yet ({ $step }): { $reason }
@@ -2615,7 +2657,11 @@ gui-nodes-refused = Refused the link: it may have been set up again
 
 gui-nodes-resume-add = Finish adding
 
+gui-nodes-space = Space
+
 gui-nodes-state = State
+
+gui-nodes-status-unknown = Unknown: this node does not say (an older Helios, or not reached yet)
 
 gui-nodes-step-enrolling = Enrolling
 
@@ -2624,6 +2670,16 @@ gui-nodes-step-exchanging = First exchange
 gui-nodes-step-joining = Joining the library
 
 gui-nodes-step-linking = Linked
+
+gui-nodes-system = System: { $system } ({ $arch })
+
+gui-nodes-uptime = Running for { $hours } h
+
+gui-nodes-version = Version
+
+gui-nodes-version-differs = Helios { $version }: this computer runs { $own }
+
+gui-nodes-version-same = Helios { $version }, as this computer
 
 gui-notice-command-hint = Copy the details into a bug report if it keeps failing; the Log panel says what led to it.
 

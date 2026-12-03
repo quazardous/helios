@@ -2875,6 +2875,9 @@ fn main() -> Result<(), String> {
                 health_accounts.as_ref(),
             );
             runner.report_to(shell.jobs());
+            // What this node says it is, in `nodes.hello` (`status`).
+            helios_node_core::status::set_kind(helios_node_core::status::Kind::Desktop);
+            helios_node_core::status::follow_jobs(shell.jobs());
             if let Some(link) = &node_link {
                 helios_gui::node_jobs::Health::adopted_by(
                     runner.clone(),
