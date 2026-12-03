@@ -172,7 +172,7 @@ the holds on, so a forgotten one can be found and released.
 
 **Palettes (2026-10-13; floating by default 2026-10-28).** The Masks
 panel, the Scopes and the Navigator are egui-pop's palettes
-(`PanelSpec::palette`, `helios_gui::FLOATABLE`): a new layout opens the
+(`PanelSpec::palette`, `helios_gui::floatable`): a new layout opens the
 open ones floating, stacked in one group against the image's end edge,
 at the top, beside the end side bar (`helios_gui::gather_palettes`,
 then `beside_the_end_side` once the areas are drawn): out of the
@@ -210,7 +210,7 @@ from there.
   grid (library), an image (culling) and a graph (network), the module
   bypass a power sign. egui-pop's own Edit commands (cut, copy, paste,
   paste special) are declared by egui-pop, which gives them no icon yet.
-- **Panels** (`PANEL_ICONS`, `helios-gui/src/lib.rs`, given to egui-pop
+- **Panels** (`panel_registry::PANELS`, `helios-gui/src/panel_registry.rs`, given to egui-pop
   as `PanelSpec::icon`): what the activity bar and the folded side bars
   show instead of the title's first letter.
 

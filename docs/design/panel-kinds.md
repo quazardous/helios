@@ -3,7 +3,7 @@
 Status: option B chosen by the owner (2026-11-17) and built: egui-pop's
 `PanelSpec::kind` and area registry, egui_hud's `render::handle`, and
 Helios's declarations (2026-11-19): each panel's kind in
-`helios_gui::PANEL_KINDS`; edit areas for the parameters' controls, the
+`helios_gui::panel_registry::PANELS`; edit areas for the parameters' controls, the
 Modules' Bypass, the histogram's drag (named "Exposure") and the selected
 shape's handles on the image (each named with its parameter and value);
 navigate areas for the image, the Modules' rows and the scopes' modes;

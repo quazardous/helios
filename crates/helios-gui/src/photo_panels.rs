@@ -1,4 +1,4 @@
-//! The panels that follow the photo shown ([`crate::FOLLOWS_PHOTO`]: the
+//! The panels that follow the photo shown ([`crate::follows_photo`]: the
 //! scopes, the navigator) say when what they show is not current, on the
 //! bus (egui-pop's `panel.state`); egui-pop's chrome shows it, the content
 //! dimmed with a busy mark, and the panels draw none of it.
@@ -49,7 +49,7 @@ impl PhotoPanels {
         if self.asked.as_ref() == Some(&now) {
             return;
         }
-        for panel in crate::FOLLOWS_PHOTO {
+        for panel in crate::follows_photo() {
             app.request_panel_state(PanelStateAsk::new(panel, now.clone(), OWNER));
         }
         self.asked = Some(now);

@@ -22,7 +22,7 @@ use crate::name_rect;
 
 /// Draws a panel's content: told the application and the panel it
 /// draws, the instance's id for a panel declared with several
-/// (`<panel>#<n>`, see [`crate::MULTIPLE`]).
+/// (`<panel>#<n>`, see [`crate::multiple`]).
 pub type Content = Box<dyn FnMut(&mut Ui, &AppHandle, &PanelId)>;
 
 /// Each panel's content, by panel id; a panel without one shows a

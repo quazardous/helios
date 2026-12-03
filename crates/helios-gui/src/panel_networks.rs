@@ -1,0 +1,468 @@
+//! Panel networks: named groups of panel instances that work together,
+//! wherever they sit (`docs/design/ergonomics.md`, principles 10 to 12).
+//!
+//! A network comes from a template ([`crate::panel_registry::LIBRARY`]),
+//! has an id (`library#1`), a link colour and a core: the main panel new
+//! panels attach to (the Library's display). Its members are panel
+//! instances, each in a window. The live list is said on the bus as the
+//! fact [`NETWORKS`] (`helios.panels.networks`) each time it changes,
+//! and each member panel shows the network's chip: a swatch of its
+//! colour, its name read by screen readers and in its tooltip.
+//!
+//! Today the Library is the one template: the main window's Library
+//! panels form one network, the Library window another. A network keeps
+//! its number while it lives; a new one takes the lowest number its
+//! template has free. The focus code is unchanged: this names the
+//! networks and says them, nothing follows them yet.
+
+use egui::{Color32, Rect, Ui};
+use egui_pop::api::AppHandle;
+use egui_pop::core::indicator::{Anchor, Indicator};
+use helios_core::Message;
+use serde_json::{Value as Json, json};
+
+use crate::panel_registry::{self, PanelRole};
+
+/// The fact saying the live networks, each time they change.
+pub const NETWORKS: &str = "helios.panels.networks";
+
+/// The fact kinds of this module, declared on the desktop's bus
+/// ([`crate::FACTS`]).
+pub const FACTS: &[helios_core::FactDecl] = &[helios_core::FactDecl::json(
+    NETWORKS,
+    "{ networks: [{ id, template, index, colour, core, home, panels: [{ panel, window, role }] }] }",
+    "The live panel networks, each with its panels",
+)];
+
+/// The window a panel of the main window's workbench is in.
+pub const MAIN_WINDOW: &str = "main";
+
+/// The colours networks take, in turn, by number: distinct link colours,
+/// as trading terminals' link groups have them.
+pub const COLOURS: &[(&str, Color32)] = &[
+    ("blue", Color32::from_rgb(66, 133, 244)),
+    ("orange", Color32::from_rgb(245, 140, 40)),
+    ("green", Color32::from_rgb(60, 170, 90)),
+    ("purple", Color32::from_rgb(150, 90, 200)),
+    ("red", Color32::from_rgb(220, 70, 70)),
+    ("teal", Color32::from_rgb(40, 165, 165)),
+];
+
+/// The colour of network number `index` (from 1): its name and value.
+pub fn colour(index: usize) -> (&'static str, Color32) {
+    COLOURS[index.saturating_sub(1) % COLOURS.len()]
+}
+
+/// One panel instance of a network.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Member {
+    /// Its panel id (`helios.filters`).
+    pub panel: String,
+    /// The window it is in ([`MAIN_WINDOW`], a focus window's id, a
+    /// detached panel's window).
+    pub window: String,
+    pub role: PanelRole,
+}
+
+/// A network as the shell sees it this frame, before it has a number.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Seen {
+    pub template: &'static str,
+    /// What keeps it the same network from frame to frame: the window
+    /// holding its core.
+    pub home: String,
+    /// Its core panel.
+    pub core: String,
+    pub members: Vec<Member>,
+}
+
+/// A live network.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Network {
+    pub template: &'static str,
+    /// Its number among its template's networks, from 1.
+    pub index: usize,
+    pub home: String,
+    pub core: String,
+    pub members: Vec<Member>,
+}
+
+impl Network {
+    /// Its id (`library#1`).
+    pub fn id(&self) -> String {
+        format!("{}#{}", self.template, self.index)
+    }
+
+    /// Its link colour.
+    pub fn colour(&self) -> (&'static str, Color32) {
+        colour(self.index)
+    }
+
+    /// Whether `panel`, in `window`, is one of its members.
+    pub fn holds(&self, panel: &str, window: &str) -> bool {
+        self.members
+            .iter()
+            .any(|m| m.panel == panel && m.window == window)
+    }
+
+    /// As the bus says it.
+    pub fn to_json(&self) -> Json {
+        json!({
+            "id": self.id(),
+            "template": self.template,
+            "index": self.index,
+            "colour": self.colour().0,
+            "core": self.core,
+            "home": self.home,
+            "panels": self.members.iter().map(|m| json!({
+                "panel": m.panel,
+                "window": m.window,
+                "role": m.role.as_str(),
+            })).collect::<Vec<_>>(),
+        })
+    }
+
+    /// Its name, translated (`Library 1`).
+    pub fn name(&self, ctx: &egui::Context) -> String {
+        let m = match self.template {
+            panel_registry::LIBRARY => Message::new("gui-network-library", "Library { $index }"),
+            _ => Message::plain(self.template),
+        };
+        crate::i18n::text(ctx, m.with("index", self.index as u64))
+    }
+}
+
+/// The live networks.
+#[derive(Debug, Default)]
+pub struct Networks {
+    live: Vec<Network>,
+    /// What the bus was last told.
+    said: Option<Json>,
+}
+
+impl Networks {
+    /// Takes the networks seen this frame: one already live (same
+    /// template and home) keeps its number, a new one takes the lowest
+    /// its template has free, one no longer seen is gone.
+    pub fn update(&mut self, seen: Vec<Seen>) {
+        let mut next: Vec<Network> = Vec::with_capacity(seen.len());
+        let mut fresh = Vec::new();
+        for s in seen {
+            match self
+                .live
+                .iter()
+                .find(|n| n.template == s.template && n.home == s.home)
+            {
+                Some(n) => next.push(Network {
+                    template: s.template,
+                    index: n.index,
+                    home: s.home,
+                    core: s.core,
+                    members: s.members,
+                }),
+                None => fresh.push(s),
+            }
+        }
+        for s in fresh {
+            let index = (1..)
+                .find(|i| {
+                    !next
+                        .iter()
+                        .any(|n| n.template == s.template && n.index == *i)
+                })
+                .unwrap_or(1);
+            next.push(Network {
+                template: s.template,
+                index,
+                home: s.home,
+                core: s.core,
+                members: s.members,
+            });
+        }
+        next.sort_by(|a, b| (a.template, a.index).cmp(&(b.template, b.index)));
+        self.live = next;
+    }
+
+    /// The live networks, by template then number.
+    pub fn live(&self) -> &[Network] {
+        &self.live
+    }
+
+    /// As the bus says them.
+    pub fn to_json(&self) -> Json {
+        json!({ "networks": self.live.iter().map(Network::to_json).collect::<Vec<_>>() })
+    }
+
+    /// The fact's data when the list changed since the bus was last told,
+    /// marked as told.
+    pub fn news(&mut self) -> Option<Json> {
+        let now = self.to_json();
+        if self.said.as_ref() == Some(&now) {
+            return None;
+        }
+        self.said = Some(now.clone());
+        Some(now)
+    }
+
+    /// The network whose chip `panel`, in `window`, shows: its own, while
+    /// more than one network lives. With one alone the chip would tell
+    /// nothing apart, so none shows.
+    pub fn chip_for(&self, panel: &str, window: &str) -> Option<&Network> {
+        if self.live.len() < 2 {
+            return None;
+        }
+        self.live.iter().find(|n| n.holds(panel, window))
+    }
+
+    /// The network whose home is `window`, for a window drawing its
+    /// network whole (the Library window), while more than one lives.
+    pub fn chip_for_home(&self, window: &str) -> Option<&Network> {
+        if self.live.len() < 2 {
+            return None;
+        }
+        self.live.iter().find(|n| n.home == window)
+    }
+}
+
+/// The networks the main window's workbench and the Library window hold
+/// this frame: the main window's Library while its display or its
+/// Filters are open, the Library window while it is open.
+pub fn seen(app: &AppHandle, library_window: Option<&str>) -> Vec<Seen> {
+    let mut seen = Vec::new();
+    let layout = app.layout();
+    let window_of = |id: &str| -> Option<String> {
+        let p = egui_pop::model::ids::PanelId::new(id).ok()?;
+        if layout.area_of(&p).is_some() || layout.floating_of(&p).is_some() {
+            return Some(MAIN_WINDOW.to_string());
+        }
+        layout
+            .auxiliary
+            .iter()
+            .find(|a| a.panel == p || a.tabs.contains(&p))
+            .map(|a| a.panel.as_str().to_string())
+    };
+    let members: Vec<Member> = panel_registry::PANELS
+        .iter()
+        .filter(|p| p.template == Some(panel_registry::LIBRARY))
+        .filter_map(|p| {
+            window_of(p.id).map(|window| Member {
+                panel: p.id.to_string(),
+                window,
+                role: p.role,
+            })
+        })
+        .collect();
+    // Its main panels, the core first: the display, else the Filters.
+    let core = [crate::library::RESULTS_PANEL, crate::library::FILTERS_PANEL]
+        .into_iter()
+        .find(|c| members.iter().any(|m| m.panel == *c));
+    if let Some(core) = core {
+        seen.push(Seen {
+            template: panel_registry::LIBRARY,
+            home: MAIN_WINDOW.to_string(),
+            core: core.to_string(),
+            members,
+        });
+    }
+    if let Some(window) = library_window {
+        let member = |panel: &str| Member {
+            panel: panel.to_string(),
+            window: window.to_string(),
+            role: panel_registry::decl(panel).map_or(PanelRole::Display, |d| d.role),
+        };
+        seen.push(Seen {
+            template: panel_registry::LIBRARY,
+            home: window.to_string(),
+            core: crate::library::RESULTS_PANEL.to_string(),
+            members: vec![
+                member(crate::library::FILTERS_PANEL),
+                member(crate::library::RESULTS_PANEL),
+            ],
+        });
+    }
+    seen
+}
+
+/// The indicator id of the network chip on `host` (a panel id, or a
+/// window's for a window drawing its network whole), for tests and
+/// agents.
+pub fn chip_id(host: &str) -> String {
+    format!("network-chip:{host}")
+}
+
+/// Paints `network`'s chip on the top end corner of `rect`, the content
+/// of `host`: a swatch of its colour, read-only, its name read by screen
+/// readers and shown in its tooltip.
+pub fn chip(ui: &mut Ui, rect: Rect, host: &str, network: &Network) {
+    let ctx = ui.ctx().clone();
+    let name = network.name(&ctx);
+    let said = crate::i18n::text(
+        &ctx,
+        Message::new("gui-network-chip", "Network { $name }").with("name", name.as_str()),
+    );
+    let tip = crate::i18n::text(
+        &ctx,
+        Message::new(
+            "gui-network-chip-tip",
+            "Network { $name } ({ $id }): its panels work together, wherever they are",
+        )
+        .with("name", name.as_str())
+        .with("id", network.id()),
+    );
+    Indicator::swatch(network.colour().1)
+        .id(chip_id(host))
+        .name(said)
+        .tooltip(tip)
+        .paint_at(ui, rect, Anchor::TopEnd);
+}
+
+/// The fact's JSON Schema.
+pub fn schema() -> Json {
+    let string = json!({ "type": "string" });
+    let panel = json!({
+        "type": "object",
+        "required": ["panel", "window", "role"],
+        "properties": {
+            "panel": string,
+            "window": string,
+            "role": { "enum": ["navigator", "display", "inspector"] },
+        },
+    });
+    json!({
+        "type": "object",
+        "required": ["networks"],
+        "properties": {
+            "networks": {
+                "type": "array",
+                "items": {
+                    "type": "object",
+                    "required": ["id", "template", "index", "colour", "core", "home", "panels"],
+                    "properties": {
+                        "id": string,
+                        "template": string,
+                        "index": { "type": "integer", "minimum": 1 },
+                        "colour": { "enum": COLOURS.iter().map(|(n, _)| *n).collect::<Vec<_>>() },
+                        "core": string,
+                        "home": string,
+                        "panels": { "type": "array", "items": panel },
+                    },
+                },
+            },
+        },
+    })
+}
+
+/// An example of the fact: the main window's Library and the Library
+/// window.
+pub fn example() -> Json {
+    json!({
+        "networks": [
+            {
+                "id": "library#1",
+                "template": "library",
+                "index": 1,
+                "colour": "blue",
+                "core": "helios.vault",
+                "home": "main",
+                "panels": [
+                    { "panel": "helios.vault", "window": "main", "role": "display" },
+                    { "panel": "helios.filters", "window": "main", "role": "navigator" },
+                ],
+            },
+            {
+                "id": "library#2",
+                "template": "library",
+                "index": 2,
+                "colour": "orange",
+                "core": "helios.vault",
+                "home": "library",
+                "panels": [
+                    { "panel": "helios.filters", "window": "library", "role": "navigator" },
+                    { "panel": "helios.vault", "window": "library", "role": "display" },
+                ],
+            },
+        ],
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use helios_core::schema::validate;
+
+    use super::*;
+
+    fn library(home: &str) -> Seen {
+        Seen {
+            template: panel_registry::LIBRARY,
+            home: home.to_string(),
+            core: crate::library::RESULTS_PANEL.to_string(),
+            members: vec![Member {
+                panel: crate::library::RESULTS_PANEL.to_string(),
+                window: home.to_string(),
+                role: PanelRole::Display,
+            }],
+        }
+    }
+
+    #[test]
+    fn the_networks_fact_has_a_schema_its_example_fits() {
+        assert_eq!(validate(&schema(), &example()), Ok(()));
+        assert!(validate(&schema(), &json!({ "networks": [{ "id": "x" }] })).is_err());
+        assert!(FACTS.iter().all(|f| f.kind.starts_with("helios.")));
+        assert!(
+            crate::FACTS
+                .iter()
+                .any(|t| t.iter().any(|f| f.kind == NETWORKS))
+        );
+    }
+
+    #[test]
+    fn what_the_bus_is_told_fits_the_schema() {
+        let mut networks = Networks::default();
+        networks.update(vec![library("main"), library("library")]);
+        let said = networks.news().expect("first news");
+        assert_eq!(validate(&schema(), &said), Ok(()));
+        assert_eq!(said["networks"][0]["id"], "library#1");
+        assert_eq!(said["networks"][1]["id"], "library#2");
+        assert!(networks.news().is_none(), "said once");
+    }
+
+    #[test]
+    fn a_network_keeps_its_number_and_a_new_one_takes_the_lowest_free() {
+        let mut networks = Networks::default();
+        networks.update(vec![library("main")]);
+        networks.update(vec![library("main"), library("library")]);
+        let ids = |n: &Networks| n.live().iter().map(Network::id).collect::<Vec<_>>();
+        assert_eq!(ids(&networks), ["library#1", "library#2"]);
+        // The first goes: the second keeps its number.
+        networks.update(vec![library("library")]);
+        assert_eq!(ids(&networks), ["library#2"]);
+        // A new one takes the free number.
+        networks.update(vec![library("library"), library("main")]);
+        assert_eq!(networks.live()[0].home, "main");
+        assert_eq!(ids(&networks), ["library#1", "library#2"]);
+        assert_ne!(networks.live()[0].colour(), networks.live()[1].colour());
+    }
+
+    #[test]
+    fn the_chip_shows_only_while_networks_are_to_tell_apart() {
+        let mut networks = Networks::default();
+        networks.update(vec![library("main")]);
+        assert!(
+            networks
+                .chip_for(crate::library::RESULTS_PANEL, MAIN_WINDOW)
+                .is_none()
+        );
+        networks.update(vec![library("main"), library("library")]);
+        let chip = networks.chip_for(crate::library::RESULTS_PANEL, MAIN_WINDOW);
+        assert_eq!(chip.map(Network::id).as_deref(), Some("library#1"));
+        assert_eq!(
+            networks
+                .chip_for_home("library")
+                .map(Network::id)
+                .as_deref(),
+            Some("library#2")
+        );
+        assert!(networks.chip_for("helios.scopes", MAIN_WINDOW).is_none());
+    }
+}

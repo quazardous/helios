@@ -57,6 +57,9 @@ pub(crate) struct LibraryWindow {
     /// The Library's stamp ([`Library::stamp`]) when the window last drew
     /// it: the main window's pass wakes the window only when it moved.
     drawn_stamp: Option<u64>,
+    /// The network whose chip the window shows (its own, while another
+    /// lives), kept by the main window's pass.
+    network: Option<crate::panel_networks::Network>,
 }
 
 /// The focus: its state shared with the window's content.
@@ -119,9 +122,13 @@ impl WindowFocus for LibraryWindow {
         self.touched = ui
             .ctx()
             .input(|i| !i.events.is_empty() || i.pointer.any_down());
+        let content = ui.max_rect();
         ui.push_id("helios.library.window", |ui| {
             library.show(ui, &crate::library::GalleryOptions::LIBRARY_WINDOW);
         });
+        if let Some(network) = &self.network {
+            crate::panel_networks::chip(ui, content, WINDOW, network);
+        }
         // What this pass drew, its own changes included.
         self.drawn_stamp = Some(library.stamp());
     }
@@ -153,6 +160,28 @@ impl Shell {
         let w = self.library_focus.state.borrow();
         let drawn = w.drawn.map(|r| [r.min.x, r.min.y, r.max.x, r.max.y]);
         json!({ "open": w.open, "drawn": drawn })
+    }
+
+    /// The live panel networks, as the bus last heard them
+    /// (`helios.panels.networks`), for tests and agents.
+    pub fn panel_networks(&self) -> Value {
+        self.networks.borrow().to_json()
+    }
+
+    /// Each frame of the main window, before the panels are drawn: the
+    /// panel networks seen now (the main window's Library, the Library
+    /// window), said on the bus when they changed; the Library window's
+    /// chip follows them.
+    pub(super) fn panel_networks_frame(&mut self) {
+        let handle = self.core.app.handle().clone();
+        let window_open = self.library_focus.state.borrow().open;
+        let seen = crate::panel_networks::seen(&handle, window_open.then_some(WINDOW));
+        let mut networks = self.networks.borrow_mut();
+        networks.update(seen);
+        self.library_focus.state.borrow_mut().network = networks.chip_for_home(WINDOW).cloned();
+        if let Some(data) = networks.news() {
+            handle.publish("helios", None, crate::panel_networks::NETWORKS, data);
+        }
     }
 
     /// Each frame of the main window: the focus's OS window opened or

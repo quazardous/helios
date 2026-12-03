@@ -433,13 +433,28 @@ impl Host for HeliosHost {
         // A private command's arguments stay out of the journal, which
         // agents, the log's trace and bug reports read.
         let data = crate::privacy::redact(name, data);
-        Some(match KINDS.iter().find(|(n, _)| *n == name) {
-            Some((_, kind)) => self.bus.publish_value(source, cause, kind, data),
-            None => {
-                self.bus
-                    .publish_value(source, cause, OTHER, json!({ "name": name, "data": data }))
-            }
-        })
+        // The desktop's own facts said through egui-pop's handle (the
+        // panel networks) go under their declared kind.
+        let own = crate::panel_networks::FACTS
+            .iter()
+            .find(|f| f.kind == name)
+            .map(|f| f.kind);
+        Some(
+            match KINDS
+                .iter()
+                .find(|(n, _)| *n == name)
+                .map(|(_, k)| *k)
+                .or(own)
+            {
+                Some(kind) => self.bus.publish_value(source, cause, kind, data),
+                None => self.bus.publish_value(
+                    source,
+                    cause,
+                    OTHER,
+                    json!({ "name": name, "data": data }),
+                ),
+            },
+        )
     }
 
     fn last_seq(&self) -> Option<Seq> {
