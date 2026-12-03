@@ -471,6 +471,10 @@ impl Gallery {
         let placement = match self.resolve_view(id, view) {
             Ok(p) => p,
             Err(e) => {
+                #[expect(
+                    clippy::disallowed_methods,
+                    reason = "the gallery is a developer tool with no notice router: a bad view says so in place"
+                )]
                 ui.colored_label(ui.visuals().error_fg_color, e);
                 return;
             }
@@ -593,6 +597,10 @@ impl Gallery {
         let (placement, registry) = match self.resolve_implicit(fit) {
             Ok(p) => p,
             Err(e) => {
+                #[expect(
+                    clippy::disallowed_methods,
+                    reason = "the gallery is a developer tool with no notice router: a bad view says so in place"
+                )]
                 ui.colored_label(ui.visuals().error_fg_color, e);
                 return BTreeMap::new();
             }

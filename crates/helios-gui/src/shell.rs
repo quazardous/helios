@@ -5431,6 +5431,10 @@ impl Shell {
                 (t, ..) => t,
             };
             if let (Some(t), Some(toasts)) = (toast, self.core.app.handle().service(&TOASTS)) {
+                #[expect(
+                    clippy::disallowed_methods,
+                    reason = "the notice router: the one place that raises a toast"
+                )]
                 toasts.notify_in(group, t);
             }
         }

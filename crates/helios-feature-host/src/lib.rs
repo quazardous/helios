@@ -266,6 +266,10 @@ impl<F: Feature> Hosted<F> {
             &result,
             self.app.handle().service(&egui_pop::api::toasts::TOASTS),
         ) {
+            #[expect(
+                clippy::disallowed_methods,
+                reason = "the feature host has no Helios shell and so no notice router: it says a refusal as the desktop's router does"
+            )]
             toasts.notify(egui_pop::api::toasts::Toast::warning(e));
         }
         result

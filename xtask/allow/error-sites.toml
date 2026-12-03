@@ -1,0 +1,19 @@
+# Error sites that bypass the notice router, per kind and file (see `cargo
+# xtask error-sites` and xtask/src/error_sites.rs for what is counted). An
+# error is reported through the router; a count here may only go down, and
+# a file not listed under a kind has none. Written by `cargo xtask
+# error-sites --update`, which only lowers it.
+
+[toast]
+"crates/helios-feature-host/src/lib.rs" = 1
+"crates/helios-gui/src/shell.rs" = 2
+
+[text_tone_danger]
+"crates/helios-controls-gallery/src/presets.rs" = 1
+"crates/helios-gui/src/rule_editor_ui.rs" = 1
+"crates/helios-gui/src/shell/activity_focus.rs" = 2
+"crates/helios-gui/src/shell/calibrate_focus.rs" = 1
+"crates/helios-gui/src/shell/import_choices.rs" = 1
+
+[colored_label]
+"crates/helios-controls-gallery/src/lib.rs" = 2
