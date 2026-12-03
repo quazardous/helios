@@ -2557,6 +2557,18 @@ gui-nodes-delete-file-title = Delete the enrolment file?
 
 gui-nodes-delete-file-verb = Delete
 
+gui-nodes-detail-folders = Safe folders
+
+gui-nodes-detail-last-seen = Last seen
+
+gui-nodes-detail-latency = Latency
+
+gui-nodes-detail-record = Whole record
+
+gui-nodes-detail-state = Status
+
+gui-nodes-detail-system = System
+
 gui-nodes-file-detail = { $addresses } · certificate { $fingerprint } · valid until { $day }
 
 gui-nodes-file-expired = This enrolment file expired: make a new one on the node
@@ -2585,13 +2597,15 @@ gui-nodes-health = Health
 
 gui-nodes-health-checked = checked { $ago }
 
-gui-nodes-health-ok = Health: all good; { $checked }
+gui-nodes-health-line = Health: { $health }
 
-gui-nodes-health-pending = Health: not checked yet
+gui-nodes-health-ok = all good; { $checked }
 
-gui-nodes-health-problem = Health: { $n } to look at, a problem among them; { $checked }
+gui-nodes-health-pending = not checked yet
 
-gui-nodes-health-warning = Health: { $n } warnings; { $checked }
+gui-nodes-health-problem = { $n } to look at, a problem among them; { $checked }
+
+gui-nodes-health-warning = { $n } warnings; { $checked }
 
 gui-nodes-intro = Other computers running Helios, such as a NAS, that keep or back up the library's photos.
 

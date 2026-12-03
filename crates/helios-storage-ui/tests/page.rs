@@ -900,6 +900,75 @@ fn the_nodes_list_says_each_state_and_role() {
     );
 }
 
+/// A node's "Details" button opens a sheet over the window with its
+/// whole status record, a line each named by its label and value, and
+/// Escape closes it; all through AccessKit, as a screen reader or an
+/// agent would.
+#[test]
+fn a_nodes_details_sheet_shows_its_whole_record() {
+    use egui::accesskit::Role;
+    let (world, mut h) = World::new("nodes-detail", vec2(1600.0, 900.0));
+    let nas = json!({
+        "format": helios_node_core::nodes::FORMAT,
+        "name": "NAS",
+        "reach": "tls://192.0.2.1:7443",
+        "vault_id": "v-NAS",
+        "state": "online",
+        "last_seen": FIRST * 1000,
+        "latency_ms": 12,
+        "listen": true,
+        "supports": [],
+        "status": {
+            "format": 1,
+            "kind": "headless",
+            "version": "0.1.0-old",
+            "os": { "name": "linux", "version": "Fedora Linux 42", "arch": "x86_64" },
+            "folders": [
+                { "id": "uuid:photos", "name": "photos", "used": 500_000_000_000_u64,
+                  "quota": 2_000_000_000_000_u64, "class": "protected", "preferred": true },
+                { "id": "uuid:spare", "name": "spare", "used": 0,
+                  "free": 1_000_000_000_000_u64, "capacity": 4_000_000_000_000_u64 },
+            ],
+            "health": { "ran": true, "level": "warning", "attention": 2, "last_run": null, "running": false },
+        },
+    });
+    world.vault.set_known_node("node-nas", Some(&nas)).unwrap();
+    world.link.refresh();
+    world.settle(&mut h);
+    run(&mut h, "admin.open", json!({ "path": "storage/nodes" })).unwrap();
+    until(&mut h, "the NAS", |h| {
+        h.query_by_label("Details: NAS").is_some()
+    });
+    settle_reads(&mut h);
+    assert_eq!(h.query_all_by_role(Role::Dialog).count(), 0);
+    h.get_by_label("Details: NAS").click();
+    until(&mut h, "the NAS's sheet", |h| {
+        h.query_by_label("Status: Online").is_some()
+    });
+    assert_eq!(h.query_all_by_role(Role::Dialog).count(), 1);
+    for line in [
+        "Kind: Headless node (a server, a NAS)",
+        "System: Fedora Linux 42 (x86_64)",
+        "Latency: Answers in 12 ms",
+        // Each safe folder on its own line.
+        "Safe folders: photos: 500 GB used of a 2000 GB quota (preferred, redundant)\nspare: 1000 GB free of 4000 GB",
+    ] {
+        assert!(h.query_by_label(line).is_some(), "the sheet shows {line:?}");
+    }
+    assert!(
+        h.query_by_label_contains("Whole record: Headless node")
+            .is_some(),
+        "the sheet ends with the whole record"
+    );
+    h.key_press(egui::Key::Escape);
+    until(&mut h, "the sheet closed", |h| {
+        h.query_all_by_role(Role::Dialog).count() == 0
+    });
+    assert!(h.query_by_label("Status: Online").is_none());
+    // Escape closed the sheet, not the page under it.
+    assert!(h.query_by_label("Details: NAS").is_some());
+}
+
 /// With no node known, the node table says so, once, with its own words.
 #[test]
 fn the_empty_state_shows_only_for_an_empty_node_list() {
