@@ -227,13 +227,13 @@ impl Shell {
     pub(super) fn open_add_node(&mut self, args: &Value) -> Result<Value, String> {
         self.refresh_volumes();
         self.open_settings_page("storage/nodes")?;
-        let mut open = json!({ "id": settings::ADD_NODE_WIZARD });
-        if let Some(enrol) = args["enrol"].as_str() {
-            open["values"] = json!({ settings::ENROL_KEY: enrol });
-        }
+        // A small wizard: a sheet over the window, the page under it.
+        let values = args["enrol"]
+            .as_str()
+            .map(|enrol| json!({ settings::ENROL_KEY: enrol }));
         self.run(
-            egui_pop::api::admin::CMD_WIZARD_OPEN.as_str(),
-            open,
+            helios_ui::small_wizard::open_command(),
+            helios_ui::small_wizard::open_args(settings::ADD_NODE_WIZARD, values),
             Origin::User,
         )
     }

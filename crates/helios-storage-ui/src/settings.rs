@@ -462,9 +462,10 @@ pub fn nodes_section(s: &mut SectionBuilder<'_>, t: &dyn Fn(Message) -> String) 
     );
     members_table(s, t);
     s.action(
-        Action::command(egui_pop::api::admin::CMD_WIZARD_OPEN.as_str())
+        // A small wizard: a sheet over the window, this page under it.
+        Action::command(helios_ui::small_wizard::open_command())
             .title(&t(Message::new("gui-nodes-add-open", "Add a node…")))
-            .args(json!({ "id": ADD_NODE_WIZARD }))
+            .args(helios_ui::small_wizard::open_args(ADD_NODE_WIZARD, None))
             .primary(),
     );
 }
@@ -576,6 +577,8 @@ pub fn add_node_wizard(t: &dyn Fn(Message) -> String) -> Wizard {
     )
     .args(json!({ ENROL_KEY: format!("${{{ENROL_KEY}}}") }))
     .verb(&t(Message::new("gui-nodes-add-verb", "Add")))
+    // A small wizard: its node step finishes.
+    .no_summary()
 }
 
 /// [`CHECK_ENROL`]: an enrolment file that cannot add a node is a

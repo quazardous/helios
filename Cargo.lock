@@ -3292,6 +3292,7 @@ dependencies = [
  "helios-node-core",
  "helios-shell",
  "helios-storage",
+ "helios-ui",
  "helios-vault",
  "helios-vault-sqlite",
  "log",
@@ -3338,6 +3339,7 @@ version = "0.98.0"
 dependencies = [
  "egui-pop",
  "egui_kittest",
+ "serde_json",
 ]
 
 [[package]]

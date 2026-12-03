@@ -13,6 +13,8 @@ publish = false
 # failed value's mark) are the app's Phosphor glyphs wherever they are
 # drawn, not the painted fallbacks a build without the feature shows.
 egui-pop = { workspace = true, features = ["views", "phosphor"] }
+# The small wizard's opening arguments.
+serde_json.workspace = true
 
 [dev-dependencies]
 # MIT OR Apache-2.0: the presets run headless, read through accesskit.

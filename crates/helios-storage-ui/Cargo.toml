@@ -13,6 +13,8 @@ publish = false
 # icons Storage › Nodes names its states with (`phosphor:cloud-check`…).
 egui-pop = { workspace = true, features = ["i18n", "phosphor"] }
 helios-core.workspace = true
+# The small wizard's declaration ("Add a node").
+helios-ui.workspace = true
 helios-i18n.workspace = true
 helios-shell.workspace = true
 helios-storage.workspace = true
