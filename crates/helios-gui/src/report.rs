@@ -127,11 +127,7 @@ impl System {
                 _ => String::new(),
             },
         };
-        let secrets = vars
-            .iter()
-            .filter(|(n, v)| secret_name(n) && v.trim().len() >= 8)
-            .map(|(_, v)| v.trim().to_string())
-            .collect();
+        let secrets = helios_core::errors::secrets(vars);
         Self {
             os: os.to_string(),
             arch: arch.to_string(),
@@ -140,24 +136,6 @@ impl System {
             secrets,
         }
     }
-}
-
-/// A variable whose value is a secret, or close enough to one never to be
-/// copied: tokens, client ids and secrets, keys, passwords.
-fn secret_name(name: &str) -> bool {
-    let n = name.to_ascii_uppercase();
-    [
-        "TOKEN",
-        "SECRET",
-        "CLIENT_ID",
-        "PASSWORD",
-        "PASSWD",
-        "KEY",
-        "CREDENTIAL",
-        "AUTH",
-    ]
-    .iter()
-    .any(|s| n.contains(s))
 }
 
 /// The details for `context` on `system`.
@@ -190,40 +168,10 @@ pub fn details_with(context: &Context, system: &System) -> Vec<(String, String)>
         .collect()
 }
 
-/// `text` with the home folder written `~` and no secret of `system`'s.
+/// `text` with the home folder written `~` and no secret of `system`'s
+/// (the error vocabulary's redaction, [`helios_core::errors::redact`]).
 pub fn redact(text: &str, system: &System) -> String {
-    let mut out = text.replace(['\n', '\r'], " ");
-    for s in &system.secrets {
-        out = out.replace(s.as_str(), "[redacted]");
-    }
-    if let Some(home) = &system.home {
-        out = redact_home(&out, home);
-    }
-    out
-}
-
-fn redact_home(text: &str, home: &Path) -> String {
-    let home = home.to_string_lossy();
-    let home = home.trim_end_matches(['/', '\\']);
-    if home.is_empty() {
-        return text.to_string();
-    }
-    // Only the whole folder: `/home/ann` in `/home/ann/x`, not in
-    // `/home/anna`.
-    let mut out = String::with_capacity(text.len());
-    let mut rest = text;
-    while let Some(at) = rest.find(home) {
-        let after = &rest[at + home.len()..];
-        out.push_str(&rest[..at]);
-        if after.is_empty() || after.starts_with(['/', '\\', ' ', '"', '\'', ')', ',', ':']) {
-            out.push('~');
-        } else {
-            out.push_str(home);
-        }
-        rest = after;
-    }
-    out.push_str(rest);
-    out
+    helios_core::errors::redact(text, system.home.as_deref(), &system.secrets)
 }
 
 /// Whether a token of a problem report is an image id (a file's content
@@ -409,22 +357,6 @@ mod tests {
             Some(format!("~/Photos/a.raw: unreadable, {HOME}a kept").as_str())
         );
         assert!(!format!("{lines:?}").contains(&format!("{HOME}/")));
-    }
-
-    #[test]
-    fn a_windows_home_folder_is_written_as_a_tilde() {
-        let home = Path::new(r"C:\Users\ann");
-        assert_eq!(
-            redact_home(
-                r"C:\Users\ann\Pictures\a.raw: unreadable, C:\Users\anna kept",
-                home
-            ),
-            r"~\Pictures\a.raw: unreadable, C:\Users\anna kept"
-        );
-        assert_eq!(
-            redact_home(r"in C:\Users\ann", Path::new(r"C:\Users\ann\")),
-            "in ~"
-        );
     }
 
     #[test]

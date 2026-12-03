@@ -28,6 +28,7 @@ pub mod curve;
 pub mod describe;
 pub mod engine;
 pub mod error;
+pub mod errors;
 pub mod graph;
 pub mod image;
 pub mod jobs;

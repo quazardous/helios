@@ -406,7 +406,7 @@ pub fn nodes_section(s: &mut SectionBuilder<'_>, t: &dyn Fn(Message) -> String) 
     )));
     s.list(
         Records::command("added", "", NODES, "/added", "state")
-            .titles("text", Some("leftText"))
+            .titles("text", Some("subtitle"))
             .tone("tone")
             .row_action(
                 Action::command(DELETE_FILE)

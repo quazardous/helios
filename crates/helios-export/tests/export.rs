@@ -101,6 +101,17 @@ fn files_are_replaced_whole_and_no_temporary_file_stays() {
     let err = write_atomic(&d.join("missing/out.png"), b"x").unwrap_err();
     assert!(err.english.contains("missing/out.png"), "{err}");
     assert_eq!(err.key, "export-write-failed");
+    // The folder is missing: said in the user's words, the system's
+    // English kept apart as the details.
+    let helios_core::Arg::Message(reason) = &err.args["error"] else {
+        panic!("{err:?}");
+    };
+    assert_eq!(reason.key, "errors-reason-hint");
+    assert!(!err.english.contains("os error"), "{err}");
+    assert!(
+        matches!(&err.args["details"], helios_core::Arg::Text(t) if t.contains("os error")),
+        "{err:?}"
+    );
     let _ = std::fs::remove_dir_all(&d);
 }
 

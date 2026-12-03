@@ -610,10 +610,16 @@ pub fn notification(end: &JobEnd, text: impl Fn(Message) -> String) -> Notificat
         (Job::Other, false) => Message::new("gui-job-other-failed", "Job failed"),
     };
     let (body, level) = match &end.outcome {
-        Ok(summary) => (summary.as_str(), notify::Level::Success),
-        Err(why) => (why.as_str(), notify::Level::Error),
+        Ok(summary) => (summary.clone(), notify::Level::Success),
+        // A backup to a disk unplugged, an export to a full one: the
+        // cause in the user's words with what to do, never the system's
+        // English (the error vocabulary; one it does not know as it is).
+        Err(why) => (
+            text(helios_core::errors::Explained::of_text(why).sentence()),
+            notify::Level::Error,
+        ),
     };
-    Notification::new(&text(title), body)
+    Notification::new(&text(title), &body)
         .level(level)
         .icon(APP_ID)
 }
@@ -1012,6 +1018,31 @@ impl DebugBridgeIf for AppBuilder {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_failed_backup_is_notified_in_french_without_the_systems_english() {
+        let fr = helios_i18n::I18n::new("fr");
+        fr.add_catalogues(helios_i18n::CATALOGUES).unwrap();
+        let text = |m: Message| helios_i18n::message(&fr, &m);
+        let end = JobEnd {
+            job: Job::Backup,
+            outcome: Err("copy to /run/media/ann/Backup: Permission denied (os error 13)".into()),
+            seconds: 120.0,
+        };
+        let n = notification(&end, text);
+        assert!(!n.body.contains("Permission denied"), "{}", n.body);
+        assert!(!n.body.contains("os error"), "{}", n.body);
+        assert!(
+            n.body.contains("droits du dossier"),
+            "the French hint: {}",
+            n.body
+        );
+        let unknown = JobEnd {
+            outcome: Err("the plan names no disk".into()),
+            ..end
+        };
+        assert_eq!(notification(&unknown, text).body, "the plan names no disk");
+    }
 
     fn args(a: &[&str]) -> Vec<String> {
         a.iter().map(|s| (*s).to_string()).collect()

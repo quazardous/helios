@@ -3926,3 +3926,27 @@ gui-trash-restored = { $count } photos remises dans la bibliothèque
 gui-trash-emptied = La corbeille a été vidée : { $count } photos supprimées, chaque copie
 
 gui-trash-not-changed = La corbeille n’a pas été modifiée : { $error }
+
+errors-not-found = Le fichier ou le dossier n’est pas là.
+errors-not-found-hint = Vérifiez que le disque qui le contient est branché, et qu’il n’a été ni déplacé ni supprimé.
+errors-permission-denied = Le système n’autorise pas Helios à lire ou à écrire à cet endroit.
+errors-permission-denied-hint = Vérifiez les droits du dossier, ou choisissez un dossier qui vous appartient.
+errors-read-only = Le disque est en lecture seule.
+errors-read-only-hint = Choisissez un autre dossier, ou déverrouillez le disque ou la carte.
+errors-disk-full = Le disque est plein.
+errors-disk-full-hint = Libérez de la place sur ce disque, ou choisissez-en un autre.
+errors-already-exists = Un fichier du même nom est déjà là.
+errors-already-exists-hint = Choisissez un autre nom ou un autre dossier.
+errors-unreachable = Le réseau ne trouve aucun chemin vers l’autre ordinateur.
+errors-unreachable-hint = Vérifiez que l’autre ordinateur est allumé et sur le même réseau.
+errors-refused = L’autre ordinateur a refusé la connexion.
+errors-refused-hint = Vérifiez qu’Helios tourne sur l’autre ordinateur, puis réessayez.
+errors-timed-out = L’autre ordinateur n’a pas répondu à temps.
+errors-timed-out-hint = Vérifiez que l’autre ordinateur est allumé et que le réseau fonctionne, puis réessayez.
+errors-connection-lost = La connexion a été coupée.
+errors-connection-lost-hint = Réessayez ; si cela se reproduit, vérifiez le réseau.
+errors-unknown-host = Le réseau ne connaît pas le nom de l’autre ordinateur.
+errors-unknown-host-hint = Vérifiez le nom ou l’adresse de l’ordinateur, et le réseau.
+errors-auth = L’accès a été refusé : la connexion au compte manque ou a expiré.
+errors-auth-hint = Reconnectez-vous, ou vérifiez les droits du compte.
+errors-reason-hint = { $reason } { $hint }
