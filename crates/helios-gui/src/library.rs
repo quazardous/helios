@@ -3484,9 +3484,20 @@ impl Library {
     /// virtual folders (a folder step undone or redone changes no photo,
     /// so the Library read again would not).
     pub fn ask_albums(&mut self) {
+        self.ask_keyword_references();
+        self.forget_vfolders();
+    }
+
+    /// Asks the host to read again what names keywords besides the
+    /// photos: the smart albums, the synonyms, the metadata templates and
+    /// the pinned and recent filters. A keyword renamed or merged (or
+    /// that step undone) rewrote them in the vault, and a stale copy
+    /// written back would undo it.
+    pub fn ask_keyword_references(&mut self) {
         self.albums_wanted = Wanted::Yes;
         self.synonyms_wanted = Wanted::Yes;
-        self.forget_vfolders();
+        self.templates_wanted = Wanted::Yes;
+        self.filter_history_wanted = Wanted::Yes;
     }
 
     /// Asks an album change of the vault (`library.write`).

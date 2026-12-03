@@ -730,7 +730,10 @@ photos or takes it off them, with the keywords below it
 into…" (or a branch dropped onto another) change the branch on every
 photo at once, through the node's `library.keywords.rename` and
 `.merge` (docs/protocol.md): one step of the Library's history, which
-Undo takes back. `library.keyword.list` lists the branches with their
+Undo takes back. A keyword keeps its identity through it: the smart
+albums' rules, the metadata templates, the pinned and recent filters and
+the synonyms that named the branch name the new path, so a smart album
+or a saved filter still finds the same photos. `library.keyword.list` lists the branches with their
 counts and synonyms. "Synonyms…" in a branch's menu (or
 `library.keyword.synonyms`) gives a keyword other names, separated by
 commas: its photos are then found under them too (`tag:hound`,

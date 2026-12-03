@@ -469,6 +469,28 @@ mod tests {
         assert_eq!(lib.keyword_counts()["Animals"], 3);
     }
 
+    /// After a keyword step (or its undo) the copies of what names
+    /// keywords besides the photos are read again: a stale template list
+    /// or filter history written back would undo the rename.
+    #[test]
+    fn a_keyword_step_reads_its_references_again() {
+        let mut lib = Library::default();
+        let drain = |lib: &mut Library| {
+            [
+                lib.take_albums_wanted(),
+                lib.take_synonyms_wanted(),
+                lib.take_templates_wanted(),
+                lib.take_filter_history_wanted(),
+            ]
+        };
+        drain(&mut lib);
+        assert_eq!(drain(&mut lib), [false; 4]);
+        lib.ask_keyword_references();
+        assert_eq!(drain(&mut lib), [true; 4]);
+        lib.ask_albums();
+        assert_eq!(drain(&mut lib), [true; 4], "an undo too");
+    }
+
     #[test]
     fn a_branch_scopes_tags_untags_and_is_asked_moved() {
         let mut lib = Library::default();

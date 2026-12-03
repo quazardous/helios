@@ -82,6 +82,7 @@ pub fn check<S: Store>(make: impl Fn() -> S) {
     a_group_edit_is_one_step_mixed_fields_kept(make());
     keyword_branches_filter_rename_merge_and_undo(make());
     a_keyword_is_found_under_its_synonyms(make());
+    a_rename_carries_every_reference_to_the_keyword(make());
     a_duplicate_is_a_new_head_beside_its_source(make());
     a_copy_is_picked_as_current_removed_and_brought_back(make());
     promises_are_created_progressed_settled_and_listed(make());
@@ -3878,6 +3879,125 @@ fn a_keyword_is_found_under_its_synonyms<S: Store>(s: S) {
     let (_, cleared) = v.set_keyword_synonyms("Animals|Dog", &[]).unwrap();
     assert!(!cleared.is_empty());
     assert!(typed(&v, "tag:hound").is_empty());
+}
+
+/// A keyword keeps its identity through a rename (L12): the photos, the
+/// smart albums' rules (nested too), the metadata templates and the
+/// pinned and recent filters all name the new path after it, so a saved
+/// filter or a smart album still selects the same photos; one step, which
+/// undo takes back whole. A library from before (references naming the
+/// old path, no other record) needs nothing more: the move rewrites what
+/// it finds.
+fn a_rename_carries_every_reference_to_the_keyword<S: Store>(s: S) {
+    use crate::collections::COLLECTIONS;
+    use crate::keywords::{FILTERS_KEY, FILTERS_NS};
+    let mut s = with_images(s, 3);
+    let ids: Vec<ImageId> = (1..=3).map(|i| image(i).id).collect();
+    s.set_field(&ids[0], TAGS, Some(&json!(["Animals|Dog", "sea"])))
+        .unwrap();
+    s.set_field(&ids[1], TAGS, Some(&json!(["Animals|Cat"])))
+        .unwrap();
+    s.set_field(&ids[2], TAGS, Some(&json!(["Places"])))
+        .unwrap();
+    let smart = json!({ "kind": "smart", "name": "Dogs", "rules": { "match": "all", "rules": [
+        { "match": "any", "rules": [
+            { "field": "tag", "op": "has", "value": "Animals|Dog" },
+            { "field": "keyword", "op": "has", "value": "Animals|Cat" },
+        ] },
+    ] } });
+    s.set_document(COLLECTIONS, "dogs", Some(&smart)).unwrap();
+    let album = json!({ "kind": "album", "name": "Animals|Dog", "images": [ids[2].hex()] });
+    s.set_document(COLLECTIONS, "plain", Some(&album)).unwrap();
+    let templates = json!({ "templates": [
+        { "name": "Zoo", "fields": {}, "keywords": ["Animals|Dog", "Zoo"] },
+    ] });
+    s.set_document("library/meta", "templates", Some(&templates))
+        .unwrap();
+    let filters = json!({
+        "recent": [ { "tags": ["Animals|Dog"] }, { "text": "rating:>=0 keyword:Animals" } ],
+        "pinned": [ { "tags": ["Places"] } ],
+    });
+    s.set_document(FILTERS_NS, FILTERS_KEY, Some(&filters))
+        .unwrap();
+    let v = Vault::new(s);
+    let album_photos = |v: &Vault<S>, id: &str| {
+        v.read(|s| {
+            s.select(&Query {
+                album: Some(id.into()),
+                ..Query::default()
+            })
+        })
+        .unwrap()
+    };
+    let doc = |v: &Vault<S>, ns: &str, key: &str| v.read(|s| s.document(ns, key)).unwrap();
+    assert_eq!(album_photos(&v, "dogs"), vec![ids[0], ids[1]]);
+
+    let renamed = v.rename_keyword("Animals", "Fauna", "user", 1).unwrap();
+    assert_eq!(renamed.photos, 2, "every photo keeps its keyword, renamed");
+    assert_eq!(
+        album_photos(&v, "dogs"),
+        vec![ids[0], ids[1]],
+        "the smart album still selects them"
+    );
+    let rules = &doc(&v, COLLECTIONS, "dogs").unwrap()["rules"]["rules"][0]["rules"];
+    assert_eq!(rules[0]["value"], "Fauna|Dog");
+    assert_eq!(rules[1]["value"], "Fauna|Cat");
+    assert_eq!(
+        doc(&v, COLLECTIONS, "plain"),
+        Some(album),
+        "a plain album names no keyword"
+    );
+    assert_eq!(
+        doc(&v, "library/meta", "templates").unwrap()["templates"][0]["keywords"],
+        json!(["Fauna|Dog", "Zoo"])
+    );
+    let history = doc(&v, FILTERS_NS, FILTERS_KEY).unwrap();
+    assert_eq!(history["recent"][0]["tags"], json!(["Fauna|Dog"]));
+    assert_eq!(history["pinned"][0]["tags"], json!(["Places"]));
+    let text = history["recent"][1]["text"].as_str().unwrap();
+    assert!(text.contains("keyword:Fauna"), "{text}");
+    // The saved filter still matches the renamed photos.
+    let saved = v
+        .read(|s| {
+            s.select(&Query {
+                tags: vec![history["recent"][0]["tags"][0].as_str().unwrap().into()],
+                ..Query::default()
+            })
+        })
+        .unwrap();
+    assert_eq!(saved, vec![ids[0]]);
+    let typed = crate::rules::parse_text(text).unwrap();
+    let saved = v
+        .read(|s| {
+            s.select(&Query {
+                rules: Some(typed),
+                ..Query::default()
+            })
+        })
+        .unwrap();
+    assert_eq!(saved, vec![ids[0], ids[1]]);
+
+    // One step: undo takes every reference back with the photos.
+    v.revert(&renamed.changes).unwrap();
+    assert_eq!(doc(&v, COLLECTIONS, "dogs"), Some(smart));
+    assert_eq!(doc(&v, "library/meta", "templates"), Some(templates));
+    assert_eq!(doc(&v, FILTERS_NS, FILTERS_KEY), Some(filters));
+    assert_eq!(album_photos(&v, "dogs"), vec![ids[0], ids[1]]);
+    v.replay(&renamed.changes).unwrap();
+    assert_eq!(
+        doc(&v, "library/meta", "templates").unwrap()["templates"][0]["keywords"],
+        json!(["Fauna|Dog", "Zoo"]),
+        "redone"
+    );
+
+    // A merge rewrites them too, one of each kept.
+    let merged = v
+        .merge_keyword("Fauna|Cat", "Fauna|Dog", "user", 2)
+        .unwrap();
+    assert_eq!(merged.photos, 1);
+    let rules = &doc(&v, COLLECTIONS, "dogs").unwrap()["rules"]["rules"][0]["rules"];
+    assert_eq!(rules[1]["value"], "Fauna|Dog");
+    assert_eq!(album_photos(&v, "dogs"), vec![ids[0], ids[1]]);
 }
 
 /// "Duplicate" (L10): a copy of the newest head's edit, or of no edit,
