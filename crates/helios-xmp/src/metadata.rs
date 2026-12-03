@@ -30,6 +30,8 @@
 //! `darktable:`); a file binding one of them to another namespace is
 //! refused rather than written wrong.
 
+use std::fmt::Write as _;
+
 use quick_xml::Reader;
 use quick_xml::events::{BytesStart, Event};
 
@@ -252,23 +254,21 @@ pub fn merge(xml: &str, meta: &Metadata) -> Result<String, String> {
                         .iter()
                         .any(|e| e.starts_with(&format!("<{prefix}:")));
                 if used && !first.bound.iter().any(|(p, _)| p == prefix) {
-                    added.push_str(&format!("\n{attr_indent}xmlns:{prefix}=\"{uri}\""));
+                    let _ = write!(added, "\n{attr_indent}xmlns:{prefix}=\"{uri}\"");
                 }
             }
             for (key, value) in &attributes {
-                added.push_str(&format!("\n{attr_indent}{key}=\"{}\"", escape(value)));
+                let _ = write!(added, "\n{attr_indent}{key}=\"{}\"", escape(value));
             }
             let closing = if kept.ends_with("/>") { 2 } else { 1 };
             let body = kept[..kept.len() - closing].trim_end().to_string();
             let child = format!("{indent} ");
-            let block: String = elements
-                .iter()
-                .map(|e| {
-                    e.lines()
-                        .map(|l| format!("\n{child}{l}"))
-                        .collect::<String>()
-                })
-                .collect();
+            let block = elements.iter().fold(String::new(), |mut out, e| {
+                for l in e.lines() {
+                    let _ = write!(out, "\n{child}{l}");
+                }
+                out
+            });
             kept = match (d.close, block.is_empty()) {
                 // An empty description given elements gets an end tag.
                 (None, false) => format!("{body}{added}>{block}\n{indent}</rdf:Description>"),
@@ -450,10 +450,10 @@ fn properties(meta: &Metadata) -> (Vec<(String, String)>, Vec<String>) {
 }
 
 fn list(name: &str, kind: &str, items: &[String]) -> String {
-    let lis: String = items
-        .iter()
-        .map(|i| format!("\n  <rdf:li>{}</rdf:li>", escape(i)))
-        .collect();
+    let lis = items.iter().fold(String::new(), |mut out, i| {
+        let _ = write!(out, "\n  <rdf:li>{}</rdf:li>", escape(i));
+        out
+    });
     format!("<{name}>\n <{kind}>{lis}\n </{kind}>\n</{name}>")
 }
 
