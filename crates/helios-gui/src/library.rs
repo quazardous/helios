@@ -88,6 +88,7 @@ mod grouping;
 mod keywords;
 mod metadata;
 mod pairing;
+pub mod path_tree;
 pub mod scope;
 mod search_keys;
 mod sources;
@@ -597,6 +598,10 @@ pub struct VolumeNote {
     pub mount: Option<PathBuf>,
     /// The registry icon of its kind (a card, a USB disk, a share).
     pub icon: Option<&'static str>,
+    /// Where it was last mounted, on the node that last saw it: what
+    /// places another node's folders on no volume onto it
+    /// ([`node_tree`]).
+    pub last_mount: Option<PathBuf>,
 }
 
 impl VolumeNote {
@@ -1118,26 +1123,34 @@ fn node_tree(
     nodes: &HashMap<String, NodeNote>,
 ) -> Vec<NodeTree> {
     use std::collections::BTreeMap;
-    type Folders = BTreeMap<String, u64>;
-    let mut by: BTreeMap<Option<String>, BTreeMap<Option<String>, Folders>> = BTreeMap::new();
+    type Entries = Vec<path_tree::PathEntry<String>>;
+    // Each folder normalised to its node, its volume and its segments
+    // (`physical_entry`), then placed on a volume of its node that holds
+    // it when it was counted on none (`rebase`).
+    let mut by: BTreeMap<Option<String>, BTreeMap<Option<String>, Entries>> = BTreeMap::new();
     for (volume, folders) in counts {
         for (key, n) in folders {
             let place = helios_vault::Place::parse(key);
+            // A node's or a support's own level: its row is the node's or
+            // the volume's, not a folder.
+            if place.is_remote() && place.path.is_empty() {
+                continue;
+            }
             let volume = if place.is_remote() {
-                // A node's or a support's own level: its row is the node's
-                // or the volume's, not a folder.
-                if place.path.is_empty() {
-                    continue;
-                }
                 place.volume.clone()
             } else {
                 volume.as_ref().map(|v| v.as_str().to_string())
             };
-            by.entry(place.node)
+            by.entry(place.node.clone())
                 .or_default()
                 .entry(volume)
                 .or_default()
-                .insert(place.path, *n);
+                .push(physical_entry(&place, key, *n));
+        }
+    }
+    for (node, on) in &mut by {
+        if node.is_some() {
+            rebase(on, volumes);
         }
     }
     // This computer is shown even with nothing on it: it heads the tree.
@@ -1149,16 +1162,21 @@ fn node_tree(
             let reached = node.is_none() || note.is_some_and(|n| n.online);
             let mut vols: Vec<VolumeNode> = on
                 .into_iter()
-                .map(|(id, folders)| {
+                .map(|(id, mut entries)| {
                     let vnote = id.as_ref().and_then(|id| volumes.get(id));
-                    let mut tree = folder_tree(&folders);
-                    for f in &mut tree {
-                        f.place_on(node.as_deref(), id.as_deref());
-                    }
+                    // The usual spelling first: a level reached both ways
+                    // is chosen by it.
+                    entries.sort_by_key(|e| e.form);
+                    let tree = path_tree::build(entries, true);
+                    let at = Origin {
+                        node: node.as_deref(),
+                        volume: id.as_deref(),
+                    };
                     VolumeNode {
                         name: vnote.map(|n| n.name.clone()).unwrap_or_default(),
-                        // The volume's root folder counts every photo on it.
-                        count: folders.values().copied().max().unwrap_or(0),
+                        // Each photo on it once, however its folders are
+                        // spelt.
+                        count: tree.total,
                         // Only the registry says a volume of this computer is
                         // offline: copies on none, or on one it does not
                         // know, are not greyed. Another node's follow it.
@@ -1173,7 +1191,7 @@ fn node_tree(
                             .and_then(|n| n.mount.clone())
                             .filter(|_| node.is_none()),
                         icon: vnote.and_then(|n| n.icon),
-                        folders: tree,
+                        folders: tree.children.iter().map(|n| at.folder(n)).collect(),
                         id,
                     }
                 })
@@ -1196,108 +1214,154 @@ fn node_tree(
     out
 }
 
-/// A folder of the folders tree (`docs/design/library.md`, L5).
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct FolderNode {
-    /// Its absolute path, as a `folder:` term takes it.
-    pub path: String,
-    /// What the tree shows: its name, or the folders from the one above
-    /// it shown (a chain of folders holding nothing but the next one is
-    /// one row: `home/me/Photos`).
-    pub name: String,
-    /// The photos with a copy here or below.
-    pub count: u64,
-    pub children: Vec<FolderNode>,
-}
-
-impl FolderNode {
-    /// Puts it and the folders below it on node `node` (none: this
-    /// computer) and volume `volume`: their paths become the keys a
-    /// `folder:` scope takes ([`helios_vault::Place::key`]); their names
-    /// stay the paths inside the volume or on the node's disk.
-    fn place_on(&mut self, node: Option<&str>, volume: Option<&str>) {
-        if let Some(node) = node {
-            self.path = helios_vault::Place::remote(node, volume, self.path.as_str()).key();
-        }
-        for child in &mut self.children {
-            child.place_on(node, volume);
-        }
+/// A counted folder as the Physical tree takes it: its segments, its
+/// spelling and its key (what a click scopes to).
+///
+/// - On this computer, its absolute path's components (`/` is the
+///   volume's row; a drive's prefix, `C:`, is a segment).
+/// - On another node's volume, its path inside it; one written with a
+///   leading `/` is the same folder, in another spelling.
+/// - On another node's disk (no volume), its absolute path there; one
+///   written without the leading `/` is the same folder, in another
+///   spelling (#5705: `red_leader/nas/…` beside `/red_leader/nas/…`).
+fn physical_entry(place: &helios_vault::Place, key: &str, n: u64) -> path_tree::PathEntry<String> {
+    let (segments, form) = if place.is_remote() {
+        let slash = place.path.starts_with('/');
+        let usual = if place.volume.is_some() {
+            !slash
+        } else {
+            slash
+        };
+        (slash_segments(&place.path), u32::from(!usual))
+    } else {
+        let segments = Path::new(&place.path)
+            .components()
+            .filter(|c| !matches!(c, std::path::Component::RootDir))
+            .map(|c| c.as_os_str().to_string_lossy().into_owned())
+            .collect();
+        (segments, 0)
+    };
+    path_tree::PathEntry {
+        segments,
+        form,
+        total: n,
+        item: key.to_string(),
     }
 }
 
-/// The folders tree of the vault's counts ([`helios_vault::Vault::folders`]):
-/// the top folders (none above them counted), each with the folders right
-/// below it, by name. A folder whose only content is one folder below
-/// (the same photos, nothing beside) is shown in one row with it.
-pub fn folder_tree(counts: &std::collections::BTreeMap<String, u64>) -> Vec<FolderNode> {
-    let mut below: HashMap<&str, Vec<&str>> = HashMap::new();
-    let mut tops = Vec::new();
-    for path in counts.keys() {
-        let parent = Path::new(path)
-            .parent()
-            .map(|p| p.to_string_lossy())
-            .filter(|p| counts.contains_key(p.as_ref()));
-        match parent {
-            Some(parent) => {
-                let (key, _) = counts.get_key_value(parent.as_ref()).expect("counted");
-                below.entry(key.as_str()).or_default().push(path.as_str());
-            }
-            None => tops.push(path.as_str()),
-        }
-    }
-    let mut out: Vec<FolderNode> = tops
-        .into_iter()
-        .map(|top| {
-            // A top row names its whole path.
-            let mut n = folder_node(top, Some(top), counts, &below);
-            n.name = n.path.clone();
-            n
+/// A path's segments, split at `/`, the empty ones dropped.
+fn slash_segments(path: &str) -> Vec<String> {
+    path.split('/')
+        .filter(|s| !s.is_empty())
+        .map(String::from)
+        .collect()
+}
+
+/// Another node's folders on no volume (`None`) that lie under one of
+/// its volumes' mount points, moved onto that volume, their paths made
+/// relative to it: the folder `/red_leader/nas/photo` on a volume mounted
+/// at `/` is that volume's `red_leader/nas/photo`, one tree. Their keys
+/// stay as counted (a click scopes to the copies recorded that way);
+/// their spellings follow the volume's own (2 and above).
+fn rebase(
+    on: &mut std::collections::BTreeMap<Option<String>, Vec<path_tree::PathEntry<String>>>,
+    volumes: &HashMap<String, VolumeNote>,
+) {
+    let mounts: Vec<(String, Vec<String>)> = on
+        .keys()
+        .flatten()
+        .filter_map(|id| {
+            let note = volumes.get(id)?;
+            let mount = note
+                .mount
+                .as_ref()
+                .or(note.last_mount.as_ref())
+                .map(|m| m.to_string_lossy().into_owned())
+                // A volume named by its mount point (its label).
+                .or_else(|| note.name.starts_with('/').then(|| note.name.clone()))?;
+            Some((id.clone(), slash_segments(&mount)))
         })
         .collect();
-    out.sort_by(|a, b| a.name.cmp(&b.name));
-    out
+    if mounts.is_empty() {
+        return;
+    }
+    let Some(loose) = on.remove(&None) else {
+        return;
+    };
+    let mut kept = Vec::new();
+    for mut e in loose {
+        // The deepest mount holding it.
+        let home = mounts
+            .iter()
+            .filter(|(_, m)| e.segments.starts_with(m))
+            .max_by_key(|(_, m)| m.len());
+        match home {
+            Some((id, m)) => {
+                e.segments.drain(..m.len());
+                e.form += 2;
+                on.entry(Some(id.clone())).or_default().push(e);
+            }
+            None => kept.push(e),
+        }
+    }
+    if !kept.is_empty() {
+        on.insert(None, kept);
+    }
 }
 
-/// A folder of [`folder_tree`] and those below it; `shown_from` is the
-/// folder its row starts at when a chain of folders is one row.
-fn folder_node(
-    path: &str,
-    shown_from: Option<&str>,
-    counts: &std::collections::BTreeMap<String, u64>,
-    below: &HashMap<&str, Vec<&str>>,
-) -> FolderNode {
-    let count = counts.get(path).copied().unwrap_or(0);
-    let kids = below.get(path).map(Vec::as_slice).unwrap_or_default();
-    // Nothing here but the one folder below: one row.
-    if let [only] = kids
-        && counts.get(*only).copied() == Some(count)
-    {
-        return folder_node(only, shown_from.or(Some(path)), counts, below);
-    }
-    let name = match shown_from {
-        Some(from) => {
-            let start = Path::new(from).parent().map(Path::new);
-            let rel = start.and_then(|s| Path::new(path).strip_prefix(s).ok());
-            match rel {
-                Some(rel) if !rel.as_os_str().is_empty() => rel.to_string_lossy().into_owned(),
-                _ => path.to_string(),
+/// Where a volume's folders are: what names a level no folder key named.
+struct Origin<'a> {
+    node: Option<&'a str>,
+    volume: Option<&'a str>,
+}
+
+impl Origin<'_> {
+    /// The key of a level at `segments`, when no counted folder gave one.
+    fn key(&self, segments: &[String]) -> String {
+        let path = segments.join("/");
+        match self.node {
+            None => format!("/{path}"),
+            Some(node) if self.volume.is_none() => {
+                helios_vault::Place::remote(node, None, format!("/{path}")).key()
             }
+            Some(node) => helios_vault::Place::remote(node, self.volume, path).key(),
         }
-        None => Path::new(path)
-            .file_name()
-            .map_or_else(|| path.to_string(), |n| n.to_string_lossy().into_owned()),
-    };
-    let mut children: Vec<FolderNode> = kids
-        .iter()
-        .map(|k| folder_node(k, None, counts, below))
-        .collect();
-    children.sort_by(|a, b| a.name.cmp(&b.name));
-    FolderNode {
-        path: path.to_string(),
-        name,
-        count,
-        children,
     }
+
+    /// The folders tree's row of a [`path_tree::PathNode`].
+    fn folder(&self, n: &path_tree::PathNode<String>) -> FolderNode {
+        let key = |l: &path_tree::PathLevel<String>| {
+            l.item.clone().unwrap_or_else(|| self.key(&l.segments))
+        };
+        let path = key(n.level());
+        FolderNode {
+            full: helios_vault::Place::parse(&path).path,
+            chain: n.chain.iter().map(|l| (l.name.clone(), key(l))).collect(),
+            name: n.label(),
+            count: n.total,
+            children: n.children.iter().map(|c| self.folder(c)).collect(),
+            path,
+        }
+    }
+}
+
+/// A folder of the folders tree (`docs/design/library.md`, L5), as the
+/// shared tree model builds it ([`path_tree`]).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct FolderNode {
+    /// Its key, as a `folder:` term takes it.
+    pub path: String,
+    /// What the tree shows: its name, or a chain of folders that each
+    /// hold one folder and no photo of their own, joined by ` / `
+    /// (`red_leader / nas / photo`), as Visual Studio Code compacts them.
+    pub name: String,
+    /// Its full path, as its tip shows it.
+    pub full: String,
+    /// The levels its row draws, top first: each one's name and key.
+    pub chain: Vec<(String, String)>,
+    /// The photos with a copy here or below, each once.
+    pub count: u64,
+    pub children: Vec<FolderNode>,
 }
 
 /// The command a folder's "Scan this folder" runs (`path`): the image
@@ -2899,6 +2963,7 @@ impl Library {
                         online: v.online(),
                         mount: v.mount.clone(),
                         icon: volume_icon(v.kind),
+                        last_mount: v.last_seen.as_ref().and_then(|s| s.mount.clone()),
                     },
                 )
             })

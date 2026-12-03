@@ -284,7 +284,17 @@ fn the_folders_tree_counts_as_the_vault_and_a_click_scopes_the_grid() {
     let raw = root.join("raw").to_string_lossy().into_owned();
     assert_eq!(tree.len(), 1, "{tree:?}");
     assert_eq!((tree[0].path.as_str(), tree[0].count), (top.as_str(), 3));
-    assert_eq!(tree[0].name, top, "a top row names its whole path");
+    // A top row draws the chain of folders above the photos, each holding
+    // the next alone, as one row: its segments joined by ` / `, as Visual
+    // Studio Code's explorer compacts them; its tip, the whole path.
+    let chain = root
+        .components()
+        .filter(|c| !matches!(c, std::path::Component::RootDir))
+        .map(|c| c.as_os_str().to_string_lossy().into_owned())
+        .collect::<Vec<_>>()
+        .join(" / ");
+    assert_eq!(tree[0].name, chain, "a top row names its whole chain");
+    assert_eq!(tree[0].full, top, "its tip, the whole path");
     assert_eq!(tree[0].children.len(), 1);
     let below = &tree[0].children[0];
     assert_eq!(
@@ -305,7 +315,7 @@ fn the_folders_tree_counts_as_the_vault_and_a_click_scopes_the_grid() {
     }
 
     // A click scopes the grid to the folder; again, to the whole Library.
-    h.get_by_label(&format!("{top}, 3"));
+    h.get_by_label(&format!("{chain}, 3"));
     h.get_by_label("raw, 1").click();
     settle(&mut h, &mut persist, 5.0);
     assert_eq!(grid(&h), ["c.nef"]);
@@ -486,7 +496,11 @@ fn the_folders_tree_starts_at_the_volumes_an_offline_one_greyed_and_browsable() 
     // whole path, wider than the side bar where the temporary folder's
     // path is long (Windows): chosen as assistive technology does, not at
     // its centre, which may lie past the bar.
-    assert_eq!(said(&h, &row), "Unavailable");
+    assert_eq!(
+        said(&h, &row),
+        format!("Unavailable, {dcim}"),
+        "unavailable, then its tip: its whole path"
+    );
     h.get_by_label(&row).click_accesskit();
     settle(&mut h, &mut persist, 5.0);
     {
