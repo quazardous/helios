@@ -24,6 +24,17 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.97.0] - 2026-12-03
+
+### Changed
+
+- Failures from the system (a file not found, no permission, a full or read-only disk, a computer out of reach, a refused connection, a sign-in refused) are now told in your language with what to do about them, instead of the system's English inside the sentence: adding a node in Storage › Nodes, an import that fails, an export that cannot write, and the desktop notification of a failed backup, import or export. The technical text stays available for bug reports.
+- A job that fails (a backup, a health check, an export, a batch), here or on a node the desktop follows now leaves a notice in the bell, never a toast: it says which job failed and why, names its node, and offers "Show in Activity"; the job's detail in Activity shows that notice back with "Open in Notices". A crash at the last start is offered as a notice in the bell instead of a toast that stayed. A GPU lost and not recovered still shows a toast. Questions from background work wait in the Decisions panel, with their answers.
+
+### Fixed
+
+- Upgrading helios-node from an .rpm package (Fedora, Rocky Linux) no longer leaves /etc/helios and its node.toml to the root group, which stopped the node from reading its config: the upgrade gives them back to the service's group, helios or the one helios-node-setup chose. Debian and Ubuntu upgrades were not affected.
+
 ## [0.96.0] - 2026-12-03
 
 ### Added
