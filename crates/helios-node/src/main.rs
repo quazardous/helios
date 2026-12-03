@@ -326,6 +326,8 @@ struct Node {
     /// The catalogue's snapshots (`library.catalogue.*`), with a vault.
     snapshots:
         Option<Arc<helios_node_core::catalogue::Snapshots<helios_vault_sqlite::SqliteStore>>>,
+    /// The photo-access layer (`photo.*`), with a vault.
+    photos: Option<Arc<helios_node_core::photo_access::Service>>,
     /// The cursors its clients hold on the vault.
     cursors: helios_node::cursor::Cursors,
     /// The settings layers the node keeps in that vault (`user`,
@@ -885,6 +887,7 @@ mod control {
                 || helios_node::nodes::handles(verb)
                 || helios_node::folder_scan::handles(verb)
                 || helios_node_core::catalogue::handles(verb)
+                || helios_node_core::photo_access::command::handles(verb)
         }
     }
 
@@ -1102,6 +1105,29 @@ mod control {
                     }
                     Err(e) => refused(None, &Message::plain(e)),
                 },
+            };
+            answer["command"] = json!(id);
+            answer["origin"] = json!(origin);
+            return answer;
+        }
+        if helios_node_core::photo_access::command::handles(id) {
+            let mut answer = match &node.photos {
+                None => refused(
+                    None,
+                    &Message::new(
+                        "node-command-needs-vault",
+                        "the node keeps no vault: start it with --vault",
+                    ),
+                ),
+                Some(photos) => {
+                    match helios_node_core::photo_access::command::run(photos, id, params, origin) {
+                        Ok(mut answer) => {
+                            answer["ok"] = json!(true);
+                            answer
+                        }
+                        Err(e) => refused(None, &Message::plain(e)),
+                    }
+                }
             };
             answer["command"] = json!(id);
             answer["origin"] = json!(origin);
@@ -2856,19 +2882,21 @@ fn serve(args: &Args, stopper: &Stopper) -> ExitCode {
             node.settings(),
             scans,
             snapshots,
+            node.photos().cloned(),
         );
         stopper.hold(node);
         held
     });
-    let (vault, importer, settings, scans, snapshots) = match held {
-        Some((vault, importer, settings, scans, snapshots)) => (
+    let (vault, importer, settings, scans, snapshots, photos) = match held {
+        Some((vault, importer, settings, scans, snapshots, photos)) => (
             Some(vault),
             Some(importer),
             Some(settings),
             scans,
             Some(snapshots),
+            photos,
         ),
-        None => (None, None, None, None, None),
+        None => (None, None, None, None, None, None),
     };
     let edit = match (&vault, &loaded.frame_file) {
         (Some(vault), Some(file)) => match open_edit(
@@ -2978,6 +3006,7 @@ fn serve(args: &Args, stopper: &Stopper) -> ExitCode {
         importer,
         scans,
         snapshots,
+        photos,
         cursors: helios_node::cursor::Cursors::default(),
         settings,
     });

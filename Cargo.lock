@@ -3022,6 +3022,7 @@ dependencies = [
 name = "helios-node"
 version = "0.98.0"
 dependencies = [
+ "base64 0.22.1",
  "blake3",
  "bus-bridge",
  "bus-contract",
@@ -3070,6 +3071,7 @@ dependencies = [
 name = "helios-node-core"
 version = "0.98.0"
 dependencies = [
+ "base64 0.22.1",
  "blake3",
  "bus-bridge",
  "bus-contract",

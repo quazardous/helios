@@ -197,6 +197,15 @@ pub trait Driver: Send + Sync {
     /// [`ServeError::Failed`] with the reason.
     fn serve(&self, offer: &Offer, want: Rendition, job: &Serving) -> Result<Handle, ServeError>;
 
+    /// The handle of `want` from `offer` when serving it needs no I/O (a
+    /// cache entry, a local file read in place), for the ask to answer
+    /// ready at once on the asking thread; `None` when it must be served.
+    /// The default: always served.
+    fn at_hand(&self, offer: &Offer, want: Rendition) -> Option<Handle> {
+        let _ = (offer, want);
+        None
+    }
+
     /// How many serves may run at once per target.
     fn limits(&self) -> Limits;
 }
