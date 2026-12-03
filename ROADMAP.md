@@ -585,6 +585,20 @@ tests. Nothing above the store names an engine, so another one (a
 key-value store, a server database for a shared catalog) is one more
 driver, not a rewrite.
 
+**One photo-access layer** (2026-12-03, decided by the owner;
+`docs/design/photo-access.md`). Every read of a photo's bytes
+(thumbnails, loupe, darkroom, Compare, export, cull, calibration,
+workflows) asks one layer, which delegates the physical access to the best
+known copy: cache, local disk, mounted card, a node on the link, later a
+connector. The layer is on the bus: asks (`helios.photo.rendition.get`),
+facts (`ready`, `coming`, `unavailable` with a typed reason) and drivers
+that register; node online and offline become bus facts. Image data never
+travels on the bus: an answer hands a path or cache-slot handle, or a
+stream ticket served on the driver's own channel (no shared memory). A
+node serves the 1024 px thumbnail at the source instead of the original.
+Direct reads outside the drivers are banned by Clippy. Import, fixity and
+backup keep reading the copy they work on, by design.
+
 **Identity by content, not by path.**
 
 - (2026-10-10) Helios does not own the folders. Files stay wherever the user
