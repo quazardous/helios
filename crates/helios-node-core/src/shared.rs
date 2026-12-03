@@ -2646,7 +2646,14 @@ fn fetch_thumbs<S: Store>(
         let file = remote_thumb(dir, &photo);
         match crate::nodes::fetch(vault, remote, &thumb, &part) {
             Ok(_) => {
-                std::fs::rename(&part, &file).map_err(|e| format!("{}: {e}", file.display()))?;
+                // A rename that fails (the `.part` gone) is logged and
+                // left for the next sync, not the end of this one.
+                if let Err(e) = std::fs::rename(&part, &file) {
+                    log::warn!(target: "helios::node",
+                        "thumbnail {} from {remote}: cannot keep {}: {e}", thumb.hex(), file.display());
+                    let _ = std::fs::remove_file(&part);
+                    continue;
+                }
                 record_thumb(vault, &thumb, &photo, &file, false)?;
                 fetched.push(photo);
             }
@@ -2748,7 +2755,10 @@ pub fn remote_thumb(dir: &Path, photo: &str) -> PathBuf {
 }
 
 /// Where a node keeps the thumbnails it fetched from other nodes: beside
-/// its own (`helios_thumbs::cache_dir`), in `nodes/`.
+/// its own (`helios_thumbs::cache_dir`), in `nodes/`. The node owns this
+/// folder: the desktop's thumbnail cache lists only its own shards, so
+/// these files and the `.part` files of a fetch in flight are outside its
+/// limit, its eviction and its clean-up.
 pub fn thumbs_dir(vault_file: &Path) -> PathBuf {
     thumbs_dir_of(&helios_thumbs::cache_dir(vault_file))
 }

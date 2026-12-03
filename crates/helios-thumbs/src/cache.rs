@@ -6,6 +6,11 @@
 //! silo: a library's thumbnails stay beside its catalogue); attached to
 //! the service ([`ThumbCache::attach`]), it is counted and cleared with
 //! the other caches.
+//!
+//! The cache owns only its shards (two-letter folders): another folder
+//! beside them, such as the node's `nodes/` (the thumbnails it fetched
+//! from other nodes, `helios_node_core::shared::thumbs_dir_of`), is
+//! never listed, counted against the limit, evicted or cleaned up here.
 
 use std::io::Cursor;
 use std::path::{Path, PathBuf};
@@ -145,6 +150,26 @@ fn kind_of(rel: &Path) -> Kind {
     }
 }
 
+/// Whether a folder of the cache's is one of its shards: the two
+/// letters or digits [`Key::file`] names it by. Any other folder is
+/// someone else's.
+fn is_shard(name: &std::ffi::OsStr) -> bool {
+    name.to_str()
+        .is_some_and(|n| n.len() == 2 && n.bytes().all(|b| b.is_ascii_alphanumeric()))
+}
+
+/// Removes one of the cache's files: a failure other than the file
+/// already gone is logged, never silent.
+fn remove(path: &Path, why: &str) {
+    match std::fs::remove_file(path) {
+        Ok(()) => {}
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+        Err(e) => {
+            log::warn!(target: "helios::thumbs", "cannot remove {} ({why}): {e}", path.display());
+        }
+    }
+}
+
 /// Whether the folder has been listed into the index.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Listing {
@@ -262,14 +287,21 @@ impl ThumbCache {
         let mut entries = Lru::new();
         let mut latest = 0;
         for shard in std::fs::read_dir(dir).into_iter().flatten().flatten() {
+            // Only the cache's own shards: another folder here belongs to
+            // another owner (the node's `nodes/`, its fetched thumbnails
+            // and the `.part` files it is writing), never counted, evicted
+            // or cleaned up by this cache.
+            if !is_shard(&shard.file_name()) {
+                continue;
+            }
             let Ok(files) = std::fs::read_dir(shard.path()) else {
                 continue;
             };
             for file in files.flatten() {
                 let path = file.path();
                 if path.extension().is_none_or(|e| e != "jpg") {
-                    // An interrupted write.
-                    let _ = std::fs::remove_file(&path);
+                    // An interrupted write of this cache's.
+                    remove(&path, "an interrupted write");
                     continue;
                 }
                 let Ok(meta) = file.metadata() else { continue };
@@ -427,7 +459,7 @@ impl ThumbCache {
     fn forget(&self, rel: &Path) {
         let mut index = self.index.lock().expect("the cache's index");
         index.entries.remove(&rel.to_path_buf());
-        let _ = std::fs::remove_file(self.dir.join(rel));
+        remove(&self.dir.join(rel), "a forgotten entry");
     }
 
     /// Stores the thumbnail of `key` at `size`, as a JPEG marked as this
@@ -495,7 +527,7 @@ impl ThumbCache {
             };
             if index.entries.contains(&new) {
                 drop(index);
-                let _ = std::fs::remove_file(self.dir.join(&old));
+                remove(&self.dir.join(&old), "a renamed entry already there");
                 continue;
             }
             let path = self.dir.join(&new);
@@ -530,7 +562,7 @@ impl ThumbCache {
         };
         for (rel, _) in gone {
             Counters::add(&self.counters_of(&rel).evictions, 1);
-            let _ = std::fs::remove_file(self.dir.join(rel));
+            remove(&self.dir.join(rel), "evicted");
         }
     }
 }
@@ -570,7 +602,7 @@ impl Store for ThumbCache {
         let mut freed = 0;
         for (rel, bytes) in gone {
             Counters::add(&self.counters_of(&rel).cleared, 1);
-            let _ = std::fs::remove_file(self.dir.join(rel));
+            remove(&self.dir.join(rel), "cleared");
             freed += bytes;
         }
         freed

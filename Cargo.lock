@@ -3330,6 +3330,7 @@ dependencies = [
  "helios-config",
  "helios-load",
  "image",
+ "log",
  "rawler",
 ]
 
