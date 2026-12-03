@@ -25,6 +25,7 @@ impl Nas {
         let service = objects::service(
             vault.clone(),
             objects::Options {
+                thumbs: None,
                 volumes: Arc::new(Vec::<Volume>::new()),
                 map_dirs: Vec::new(),
                 catalogue_kept: helios_node_core::catalogue::KEPT_PER_SUPPORT,
