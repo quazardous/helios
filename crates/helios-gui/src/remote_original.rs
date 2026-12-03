@@ -6,6 +6,10 @@
 //! turn), then opened as any other. The desktop asks its node's client
 //! and follows the node's job; it never opens the vault.
 //!
+//! - **Its large thumbnail first:** before the original, the node is
+//!   asked the photo's 1024 px thumbnail (`thumb.1024`), which the node
+//!   holding it renders at the source: a few hundred kilobytes instead of
+//!   the whole original, drawn as soon as it comes ([`Fetch::take_large`]).
 //! - **While it comes**, the viewport draws its large thumbnail with the
 //!   [`FETCHING_ICON`] and a bar over it, named "Fetching from cloudy…
 //!   42%" (accessible name and tooltip). The fetch is the node's job
@@ -28,7 +32,7 @@ use std::time::Duration;
 use egui_pop::api::jobs::JobsService;
 use helios_core::Message;
 use helios_inspect::client::Client;
-use helios_node_core::photo_access::{Reason, command::GET};
+use helios_node_core::photo_access::{Reason, Rendition, command::GET};
 use helios_node_core::shared::{THUMBS_FETCH, original_job};
 use helios_vault::ImageId;
 use serde_json::{Value, json};
@@ -70,6 +74,20 @@ pub trait OriginalSource: Send + Sync {
         photo: &ImageId,
         progress: &mut dyn FnMut(u64, u64),
     ) -> Result<PathBuf, String>;
+
+    /// The 1024 px thumbnail of `photo`, rendered by the node holding it
+    /// (`thumb.1024`) when it is on another one: its file, or why not.
+    /// None by default: nothing here renders it.
+    ///
+    /// # Errors
+    /// Why it did not come (`on <node>, offline` when its node is not
+    /// reached).
+    fn large(&self, photo: &ImageId) -> Result<PathBuf, String> {
+        Err(format!(
+            "nothing here renders the large thumbnail of {}",
+            photo.hex()
+        ))
+    }
 
     /// The thumbnails of `photos` (ids, hex), fetched from the nodes that
     /// hold them: each photo's file, or why it did not come (`on <node>,
@@ -122,15 +140,24 @@ impl NodeSource {
 
     /// The ask of `photo`'s original, waiting `wait` ms for it.
     fn ask(&self, photo: &ImageId, wait: u64) -> Value {
+        self.ask_for(photo, Rendition::Original, wait)
+    }
+
+    /// The ask of `photo`'s rendition `want`, waiting `wait` ms for it.
+    fn ask_for(&self, photo: &ImageId, want: Rendition, wait: u64) -> Value {
         json!({
             "photos": [photo.hex()],
-            "rendition": "original",
+            "rendition": want.as_str(),
             "purpose": "show",
             "wait": wait,
             "cache_max": self.cache_max,
         })
     }
 }
+
+/// How long the ask of a large thumbnail waits for it, in milliseconds:
+/// past it, the original is asked without it.
+const LARGE_WAIT_MS: u64 = 10_000;
 
 /// How long one ask waits for the original before it is asked again (the
 /// same fetch, joined), in milliseconds.
@@ -166,6 +193,24 @@ fn answered(answer: &Value, hex: &str) -> Answered {
 }
 
 impl OriginalSource for NodeSource {
+    fn large(&self, photo: &ImageId) -> Result<PathBuf, String> {
+        let answer = self
+            .node
+            .request(
+                GET,
+                self.ask_for(photo, Rendition::Thumb1024, LARGE_WAIT_MS),
+            )
+            .map_err(|e| e.message)?;
+        match answered(&answer, &photo.hex()) {
+            Answered::File(file) => Ok(file),
+            Answered::Not(e) => Err(e),
+            Answered::Coming(_) => Err(format!(
+                "{} did not come in time",
+                Rendition::Thumb1024.as_str()
+            )),
+        }
+    }
+
     fn thumbnails(&self, photos: &[String]) -> Vec<(String, Result<PathBuf, String>)> {
         match self.node.request(THUMBS_FETCH, json!({ "photos": photos })) {
             Ok(answer) => photos
@@ -265,6 +310,8 @@ pub fn offline_message(node: &str) -> Message {
 
 /// What the fetch said from its thread.
 enum Said {
+    /// The large thumbnail rendered by the node holding the photo.
+    Large(PathBuf),
     Node(String),
     Bytes(u64, u64),
     Done(Result<PathBuf, String>),
@@ -290,6 +337,8 @@ pub struct Fetch {
     pub image: ImageId,
     /// The node it comes from, by name, once its source said it.
     pub node: Option<String>,
+    /// The large thumbnail come ahead of the original, until taken.
+    large: Option<PathBuf>,
     said: Receiver<Said>,
     held: u64,
     total: u64,
@@ -298,7 +347,9 @@ pub struct Fetch {
 
 impl Fetch {
     /// Starts fetching `image`'s original out of `source`, on a thread
-    /// of its own: its node named first, then its bytes as they come.
+    /// of its own: its large thumbnail asked first (rendered by the node
+    /// holding it, [`OriginalSource::large`]), then its node named, then
+    /// its bytes as they come.
     pub fn start(source: Arc<dyn OriginalSource>, id: &str, image: ImageId) -> Fetch {
         let (tx, said) = std::sync::mpsc::channel();
         let photo = image;
@@ -307,6 +358,16 @@ impl Fetch {
             .spawn({
                 let tx = tx.clone();
                 move || {
+                    match source.large(&photo) {
+                        Ok(file) => {
+                            let _ = tx.send(Said::Large(file));
+                        }
+                        Err(e) => log::debug!(
+                            target: "helios::picture",
+                            "no large thumbnail of {} ahead of its original: {e}",
+                            photo.hex()
+                        ),
+                    }
                     if let Some(node) = source.node(&photo) {
                         let _ = tx.send(Said::Node(node));
                     }
@@ -324,6 +385,7 @@ impl Fetch {
             id: id.to_string(),
             image,
             node: None,
+            large: None,
             said,
             held: 0,
             total: 0,
@@ -379,6 +441,7 @@ impl Fetch {
     pub fn poll(&mut self) -> Step {
         loop {
             match self.said.try_recv() {
+                Ok(Said::Large(file)) => self.large = Some(file),
                 Ok(Said::Node(node)) => self.node = Some(node),
                 Ok(Said::Bytes(held, total)) => {
                     self.held = held;
@@ -407,6 +470,13 @@ impl Fetch {
                 Step::Offline
             }
         }
+    }
+
+    /// The large thumbnail come ahead of the original (the node holding
+    /// the photo rendered it), once: the viewport draws it while the
+    /// original comes.
+    pub fn take_large(&mut self) -> Option<PathBuf> {
+        self.large.take()
     }
 
     /// Whether it ended (ready, offline or failed).
@@ -461,6 +531,65 @@ mod tests {
             thumbnail_of(&json!({ "error": "refused" })),
             Err("refused".to_string())
         );
+    }
+
+    /// A source that records what it was asked, in order.
+    struct Recording {
+        asked: std::sync::Mutex<Vec<&'static str>>,
+    }
+
+    impl OriginalSource for Recording {
+        fn large(&self, _: &ImageId) -> Result<PathBuf, String> {
+            self.asked.lock().unwrap().push("thumb.1024");
+            Ok(PathBuf::from("/l/.cache/helios/thumbs/nodes/ab.1024.jpg"))
+        }
+
+        fn node(&self, _: &ImageId) -> Option<String> {
+            self.asked.lock().unwrap().push("node");
+            Some("cloudy".into())
+        }
+
+        fn original(
+            &self,
+            _: &ImageId,
+            progress: &mut dyn FnMut(u64, u64),
+        ) -> Result<PathBuf, String> {
+            self.asked.lock().unwrap().push("original");
+            progress(1, 2);
+            Ok(PathBuf::from("/l/.cache/helios/originals/ab.cr3"))
+        }
+    }
+
+    /// A large view of a photo on another node asks its 1024 px thumbnail
+    /// first, drawn before the original comes.
+    #[test]
+    fn a_large_view_asks_the_1024_thumbnail_before_the_original() {
+        let source = Arc::new(Recording {
+            asked: std::sync::Mutex::default(),
+        });
+        let image = ImageId(helios_core::ContentHash::of(b"a photo on cloudy"));
+        let mut fetch = Fetch::start(source.clone(), "ab", image);
+        let deadline = std::time::Instant::now() + Duration::from_secs(10);
+        let step = loop {
+            let step = fetch.poll();
+            if step != Step::Waiting || std::time::Instant::now() > deadline {
+                break step;
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        };
+        assert_eq!(
+            step,
+            Step::Ready(PathBuf::from("/l/.cache/helios/originals/ab.cr3"))
+        );
+        assert_eq!(
+            *source.asked.lock().unwrap(),
+            ["thumb.1024", "node", "original"]
+        );
+        assert_eq!(
+            fetch.take_large(),
+            Some(PathBuf::from("/l/.cache/helios/thumbs/nodes/ab.1024.jpg"))
+        );
+        assert_eq!(fetch.take_large(), None, "taken once");
     }
 
     #[test]

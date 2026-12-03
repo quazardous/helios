@@ -938,6 +938,7 @@ fn a_node_added_through_the_form_shows_in_the_list() {
     let service = objects::service(
         nas.clone(),
         objects::Options {
+            thumbs: None,
             volumes: Arc::new(Vec::<Volume>::new()),
             map_dirs: Vec::new(),
             catalogue_kept: helios_node_core::catalogue::KEPT_PER_SUPPORT,
@@ -1036,6 +1037,7 @@ impl Nas {
         let service = objects::service(
             vault.clone(),
             objects::Options {
+                thumbs: None,
                 volumes: Arc::new(Vec::<Volume>::new()),
                 map_dirs: Vec::new(),
                 catalogue_kept: helios_node_core::catalogue::KEPT_PER_SUPPORT,

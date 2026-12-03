@@ -48,7 +48,7 @@ rustix = { version = "1", default-features = false, features = ["std", "process"
 egui-pop-hooks.workspace = true
 helios-export.workspace = true
 helios-testkit.workspace = true
-image = { version = "0.25", default-features = false, features = ["png"] }
+image = { version = "0.25", default-features = false, features = ["png", "jpeg"] }
 helios-module-whitebalance = { path = "../../modules/whitebalance" }
 
 [lints]

@@ -474,6 +474,7 @@ pub(crate) mod tests {
             unavailable: copy(&dir.join("away.jpg"), None, Presence::Missing),
             scratch: vec![originals.clone()],
             read: Box::new(contract::read_path),
+            renditions: Vec::new(),
         };
         let driver = Arc::new(CacheDriver::new(None, Some(caches)));
         contract::check(driver, &fixture).unwrap();
@@ -490,6 +491,7 @@ pub(crate) mod tests {
             unavailable: copy(&dir.join("gone.jpg"), None, Presence::Missing),
             scratch: vec![dir.clone()],
             read: Box::new(contract::read_path),
+            renditions: Vec::new(),
         };
         contract::check(Arc::new(FileDriver::local(fixed(), None)), &fixture).unwrap();
     }
@@ -506,6 +508,7 @@ pub(crate) mod tests {
             unavailable: copy(&dir.join("unplugged/b.jpg"), Some(CARD), Presence::Offline),
             scratch: vec![dir.clone()],
             read: Box::new(contract::read_path),
+            renditions: Vec::new(),
         };
         let driver = FileDriver::volume(fixed(), None);
         let offers = driver.offers(&photo(), std::slice::from_ref(&fixture.unavailable));

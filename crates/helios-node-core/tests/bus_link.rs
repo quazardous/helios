@@ -166,6 +166,7 @@ impl Node {
         let objects = objects::service(
             vault.clone(),
             objects::Options {
+                thumbs: None,
                 volumes: Arc::new(Vec::<helios_storage::Volume>::new()),
                 map_dirs: Vec::new(),
                 catalogue_kept: helios_node_core::catalogue::KEPT_PER_SUPPORT,
@@ -1074,6 +1075,7 @@ fn a_bus_link_goes_through_a_listening_node_when_the_node_listens_nowhere() {
     let objects_b = objects::service(
         pc_b.vault.clone(),
         objects::Options {
+            thumbs: None,
             volumes: Arc::new(Vec::<helios_storage::Volume>::new()),
             map_dirs: Vec::new(),
             catalogue_kept: helios_node_core::catalogue::KEPT_PER_SUPPORT,

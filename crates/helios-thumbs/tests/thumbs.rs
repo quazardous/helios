@@ -472,6 +472,37 @@ fn a_large_entry_with_no_copy_and_nothing_cached_is_said_unavailable() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// A photo on another node: its large entry cached from its small
+/// thumbnail (blurred) gives way to the 1024 px thumbnail its node
+/// rendered, read from that file, stored and shown.
+#[test]
+fn a_large_entry_from_a_node_s_rendition_replaces_the_cached_one() {
+    let dir = scratch("large-from");
+    let cache = std::sync::Arc::new(ThumbCache::open(&dir.join("cache"), 1 << 30).unwrap());
+    let key = Key::preview("remote");
+    cache.put(&key, LARGE, &noise(1)).unwrap();
+    let rendition = write(&dir, "remote.1024.jpg", &gradient_jpeg(1024, 683));
+    let (tx, rx) = channel();
+    let tx = std::sync::Mutex::new(tx);
+    let loader = Loader::start(Some(cache.clone()), 1, move |id, o| {
+        tx.lock().unwrap().send((id.to_string(), o)).is_ok()
+    });
+    loader.large_from("remote", rendition);
+    let (id, outcome) = rx.recv_timeout(Duration::from_secs(30)).unwrap();
+    assert_eq!(id, "remote");
+    let Outcome::Large(large) = outcome else {
+        panic!("the large entry, not {outcome:?}");
+    };
+    assert_eq!((large.width, large.height), (1024, 683));
+    let stored = cache.get(&key, LARGE).unwrap();
+    assert_eq!((stored.width, stored.height), (1024, 683), "stored");
+    // Asked again: from the cache.
+    loader.large("remote");
+    let (_, again) = rx.recv_timeout(Duration::from_secs(30)).unwrap();
+    assert!(matches!(again, Outcome::Large(l) if l.width == 1024));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 #[test]
 fn opening_the_cache_does_not_list_it_the_pool_does() {
     let dir = scratch("unlisted");

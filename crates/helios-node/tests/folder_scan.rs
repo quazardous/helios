@@ -582,6 +582,7 @@ fn a_copy_received_into_a_storage_folder_is_the_same_photo_to_its_scan() {
     let server = objects::serve(
         vault.clone(),
         objects::Options {
+            thumbs: None,
             volumes: Arc::new(vec![place.clone()]),
             map_dirs: vec![p.0.join("archive")],
             catalogue_kept: 5,

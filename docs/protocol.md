@@ -1724,6 +1724,7 @@ A refusal is `{"ok": false, "code": …, "error": …}`.
 | `objects.have` | `hashes` (at most 1024), `support` (optional) | `held`: the hashes this node keeps a present copy of; `partial`: for `support`, the bytes a cut put left, by hash |
 | `objects.put` | `hash`, `size`, `offset`, `support`, `path`, then `size - offset` bytes | first `{ready, offset}`, then `{verified: true, location: {support, path}}`; or at once `{already: true, location}` |
 | `objects.get` | `hash`, `offset` | `{size, offset, length}`, then `length` bytes |
+| `objects.rendition` | `photo`, `rendition` (`thumb.1024`) | `{size, offset, length, hash}`, then `length` bytes: the rendition, made by this node from the original it holds (rendered into its thumbnail cache at the first ask, never ahead); `unknown` when it holds no original of the photo |
 
 ```text
 → {"op":"objects.put","token":"…","hash":"<64 hex>","size":24117248,"offset":0,

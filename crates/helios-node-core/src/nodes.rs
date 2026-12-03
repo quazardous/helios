@@ -1136,6 +1136,51 @@ pub fn fetch_until<S: Store>(
     Ok(size)
 }
 
+/// Asks the known node `remote` for rendition `rendition` of photo
+/// `photo`, made there at the source from the original it holds
+/// (`objects.rendition`), and writes it to `file` (through a part file
+/// beside it, renamed once complete and checked): its size. The original
+/// does not move.
+///
+/// # Errors
+/// The node cannot be reached (`offline` in the message), refused, the
+/// link was cut, or the file cannot be written (the part removed).
+pub fn rendition<S: Store>(
+    vault: &Vault<S>,
+    remote: &str,
+    photo: &ImageId,
+    rendition: &str,
+    file: &Path,
+) -> Result<u64, String> {
+    let _transfer = objects::Transfer::begin();
+    let (socket, token) = crate::broker::routed(vault, remote)?;
+    let part = file.with_extension("part");
+    let mut to = std::fs::File::create(&part).map_err(|e| format!("{}: {e}", part.display()))?;
+    let got = objects::rendition(&socket, &token, photo, rendition, &mut to).map_err(|e| {
+        if e.code == "offline" {
+            link::registry().close(remote);
+        }
+        format!("{remote}: {e}")
+    });
+    let size = match got.and_then(|size| to.sync_all().map(|()| size).map_err(|e| e.to_string())) {
+        Ok(size) => size,
+        Err(e) => {
+            drop(to);
+            let _ = std::fs::remove_file(&part);
+            return Err(e);
+        }
+    };
+    drop(to);
+    if let Some((route, _)) = socket.route() {
+        crate::broker::count(route);
+    }
+    std::fs::rename(&part, file).map_err(|e| {
+        let _ = std::fs::remove_file(&part);
+        format!("{}: {e}", file.display())
+    })?;
+    Ok(size)
+}
+
 /// Pings every known node every `every`, on a thread of its own, until
 /// the vault is dropped or the watch is stopped ([`LinkWatch::stop`]);
 /// with each node found online, exchanges the library documents

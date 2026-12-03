@@ -307,7 +307,7 @@ The contract suite (one per driver) checks:
 | Cache | entry | entry | — | fetched original |
 | Local file, library volume | `helios_thumbs::read` | same | `helios_load::preview_bytes` | path |
 | Removable volume (card) | as local, if mounted | same | same | path, if mounted |
-| Node link | **yes**: the published thumbnail (`THUMBS` document, `library.thumbs.fetch` in 1.9) | **not yet**: a holder-side rendition command to add | not yet | `objects.get` |
+| Node link | **yes**: the published thumbnail (`THUMBS` document, `library.thumbs.fetch` in 1.9) | **yes**: rendered by the holder when asked (`objects.rendition`), into its thumbnail cache; never ahead of an ask | not yet | `objects.get` |
 | Connector (Google Photos) | the provider's sized URL (`=w256`) | `=w1024` | — | download |
 
 ### 4.3 Cost and ranking
