@@ -253,6 +253,22 @@ pub fn written_hash<S: Store>(vault: &Vault<S>, path: &Path) -> Result<Option<St
         .and_then(|d| d["hash"].as_str().map(str::to_string)))
 }
 
+/// Carries the hash Helios kept for the sidecar at `from` over to `to`,
+/// the sidecar having moved there (a photo renamed or moved with its
+/// sidecars, [`crate::files`]): it stays "written by Helios", not
+/// "changed outside". Nothing kept for `from`: nothing to carry.
+///
+/// # Errors
+/// The vault cannot be read or written.
+pub fn moved<S: Store>(vault: &Vault<S>, from: &Path, to: &Path) -> Result<(), String> {
+    let Some(hash) = written_hash(vault, from)? else {
+        return Ok(());
+    };
+    let doc = serde_json::json!({ "path": to, "hash": hash });
+    vault.set_library_document(HASHES, &hash_key(to), Some(&doc))?;
+    vault.set_library_document(HASHES, &hash_key(from), None)
+}
+
 /// The metadata the Library holds for `ids`, as written to a sidecar, in
 /// the order of `ids`.
 ///

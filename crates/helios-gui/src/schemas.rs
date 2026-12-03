@@ -323,6 +323,25 @@ pub fn schema(command: &str) -> Option<Json> {
         | "library.remove"
         | "library.restore"
         | "library.resetRotation" => object(&[], &[("images", images())]),
+        "library.renameFiles" => object(
+            &[],
+            &[
+                ("images", images()),
+                ("pattern", string_or_null()),
+                ("confirmed", boolean()),
+            ],
+        ),
+        "library.moveToFolder" => object(
+            &[],
+            &[
+                ("images", images()),
+                ("folder", string_or_null()),
+                ("confirmed", boolean()),
+            ],
+        ),
+        "library.findMissingFolder" => {
+            object(&[], &[("from", string_or_null()), ("to", string_or_null())])
+        }
         "library.fitCameraLook" => object(&[], &[("images", images()), ("default", any())]),
         "library.show" => object(&[], &[("ids", images())]),
         "library.explorer" => object(&[], &[("mode", string_or_null())]),

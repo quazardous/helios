@@ -690,6 +690,59 @@ mod tests {
     }
 
     #[test]
+    fn file_commands_queue_the_selection_or_the_photos_named() {
+        let mut lib = library();
+        lib.select_none();
+        let rename = crate::library::file_ops::FilesAction::Rename(
+            crate::library::file_ops::DEFAULT_PATTERN.into(),
+        );
+        assert!(lib.ask_files(None, rename.clone(), false).is_err());
+        lib.select_ids(&["a".into(), "c".into()]);
+        assert_eq!(lib.ask_files(None, rename.clone(), false), Ok(2));
+        assert!(
+            lib.ask_files(
+                None,
+                crate::library::file_ops::FilesAction::Move(" ".into()),
+                false
+            )
+            .is_err()
+        );
+        assert_eq!(
+            lib.ask_files(
+                Some(vec!["d".into()]),
+                crate::library::file_ops::FilesAction::Move("/x".into()),
+                true
+            ),
+            Ok(1)
+        );
+        let relink = crate::library::file_ops::FilesAction::Relink {
+            from: "/old".into(),
+            to: "/new".into(),
+        };
+        assert_eq!(lib.ask_files(None, relink.clone(), false), Ok(0));
+        assert_eq!(
+            lib.asked_files(),
+            [
+                crate::library::file_ops::FilesAsk {
+                    images: vec!["a".into(), "c".into()],
+                    action: rename,
+                    confirmed: false
+                },
+                crate::library::file_ops::FilesAsk {
+                    images: vec!["d".into()],
+                    action: crate::library::file_ops::FilesAction::Move("/x".into()),
+                    confirmed: true
+                },
+                crate::library::file_ops::FilesAsk {
+                    images: vec![],
+                    action: relink,
+                    confirmed: true
+                },
+            ]
+        );
+    }
+
+    #[test]
     fn save_metadata_queues_the_selection_or_the_photos_named() {
         let mut lib = library();
         lib.select_none();

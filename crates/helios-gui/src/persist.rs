@@ -203,6 +203,9 @@ enum Asked {
     /// What moving photos' files to the trash would do
     /// (`library.images.trash`, `plan`), to ask first.
     TrashPlan(crate::library::TrashAsk),
+    /// What renaming or moving photos' files would do
+    /// (`library.files.rename` or `.move`, `preview`), to ask first.
+    FilesPlan(crate::library::FilesAsk),
     /// The photos in the Library trash, for the Trash view
     /// (`library.trash.list`).
     TrashList,
@@ -250,6 +253,10 @@ enum Write {
     /// Photos' metadata saved to their XMP sidecars
     /// (`library.sidecars.write`): a journaled job, not a history step.
     SaveMetadata(Vec<String>),
+    /// Photos' files renamed or moved, or a missing folder relinked,
+    /// confirmed (`library.files.*`, `library.folder.relink`): a
+    /// journaled job, not a history step.
+    Files(crate::library::FilesAsk),
     /// Photos deleted into the Library trash, confirmed
     /// (`library.images.trash`), with the trash's quota in GB the
     /// settings say (`library.trash.quota_gb`): not a history step.
@@ -347,6 +354,7 @@ impl Write {
                 helios_node_core::library::SIDECARS_WRITE,
                 json!({ "images": images }),
             ),
+            Self::Files(ask) => files_call(ask, false),
             Self::Trash(images, quota_gb) => (
                 helios_node_core::library::TRASH,
                 match quota_gb {
@@ -456,6 +464,7 @@ impl Write {
             | Self::Duplicate(..)
             | Self::Trash(..)
             | Self::SaveMetadata(_)
+            | Self::Files(_)
             | Self::Restore(_)
             | Self::EmptyTrash
             | Self::SwitchVersion(..)
@@ -1276,6 +1285,7 @@ fn show_asked(shell: &mut Shell, asked: &Asked, answer: Result<Value, helios_ins
                     unreadable(shell, e.message);
                 }
                 Asked::TrashPlan(_) => not_trashed(shell, &e.message),
+                Asked::FilesPlan(_) => files_not_moved(shell, &e.message),
                 Asked::TrashList | Asked::EmptyPlan => unreadable(shell, e.message),
             }
             return;
@@ -1324,6 +1334,7 @@ fn show_asked(shell: &mut Shell, asked: &Asked, answer: Result<Value, helios_ins
             shell.library_mut().set_albums(albums);
         }
         Asked::TrashPlan(ask) => ask_trash(shell, ask, &answer),
+        Asked::FilesPlan(ask) => ask_files(shell, ask, &answer),
         Asked::TrashList => shell
             .library_mut()
             .set_trash(crate::library::trash_view::trashed_of(&answer)),
@@ -1404,6 +1415,15 @@ fn write_asked(
         W::Rotate(images, turn, batch) => Write::Rotate(images, turn, now, batch),
         W::Duplicate(images, from) => Write::Duplicate(images, from),
         W::SaveMetadata(images) => Write::SaveMetadata(images),
+        W::Files(ask) if ask.confirmed => Write::Files(ask),
+        W::Files(ask) => {
+            // Asked first: the node answers the new names and their
+            // collisions, then the question shows them.
+            let (command, params) = files_call(&ask, true);
+            let pending = node.call(command, params);
+            held(asked).push((Asked::FilesPlan(ask), pending));
+            return;
+        }
         W::Trash(ask) if ask.confirmed => {
             Write::Trash(ask.images, crate::library::trash_view::quota_gb())
         }
@@ -1519,6 +1539,177 @@ fn metadata_saved(shell: &mut Shell, done: &Value) {
         (
             "failed",
             Message::new("gui-metadata-failed", "{ $count } not written"),
+        ),
+    ] {
+        let n = count(key);
+        if n > 0 {
+            level = Level::Warning;
+            line = format!("{line}. {}", shell.text(message.with("count", n)));
+        }
+    }
+    shell.notify(level, line);
+}
+
+/// The node's call for a file ask: its command and parameters, a
+/// preview or the job itself.
+fn files_call(ask: &crate::library::FilesAsk, preview: bool) -> (&'static str, Value) {
+    use crate::library::FilesAction as A;
+    use helios_node_core::library::{FILES_MOVE, FILES_RENAME, FOLDER_RELINK};
+    match &ask.action {
+        A::Rename(pattern) => (
+            FILES_RENAME,
+            json!({ "images": ask.images, "pattern": pattern, "preview": preview }),
+        ),
+        A::Move(folder) => (
+            FILES_MOVE,
+            json!({ "images": ask.images, "folder": folder, "preview": preview }),
+        ),
+        A::Relink { from, to } => (FOLDER_RELINK, json!({ "from": from, "to": to })),
+    }
+}
+
+/// Says the files were not renamed, moved or relinked, and why.
+fn files_not_moved(shell: &mut Shell, error: &str) {
+    shell.notify(
+        Level::Warning,
+        Message::new("gui-files-not-moved", "No file moved: { $error }").with("error", error),
+    );
+}
+
+/// The names of a path's last part, for a preview line.
+fn name_of(path: &Value) -> String {
+    let p = std::path::Path::new(path.as_str().unwrap_or_default());
+    p.file_name().map_or_else(
+        || p.display().to_string(),
+        |n| n.to_string_lossy().into_owned(),
+    )
+}
+
+/// Asks before renaming or moving files, from the node's preview: the
+/// first new names shown; a collision is said, and nothing is asked.
+fn ask_files(shell: &mut Shell, ask: &crate::library::FilesAsk, plan: &Value) {
+    use crate::library::{FilesAction as A, MOVE_TO_FOLDER_COMMAND, RENAME_FILES_COMMAND};
+    let steps: Vec<&Value> = plan["steps"].as_array().into_iter().flatten().collect();
+    let of = |outcome: &'static str| steps.iter().filter(move |s| s["outcome"] == outcome);
+    let collisions: Vec<String> = of("collision")
+        .filter_map(|s| s["reason"].as_str().map(String::from))
+        .collect();
+    if !collisions.is_empty() {
+        let line = shell.text(
+            Message::new(
+                "gui-files-collisions",
+                "{ $count } name collisions, nothing moved: { $names }",
+            )
+            .with("count", collisions.len())
+            .with(
+                "names",
+                collisions
+                    .iter()
+                    .take(3)
+                    .cloned()
+                    .collect::<Vec<_>>()
+                    .join("; "),
+            ),
+        );
+        shell.notify(Level::Warning, line);
+        return;
+    }
+    let moving: Vec<&&Value> = of("pending").collect();
+    if moving.is_empty() {
+        let why = shell.text(Message::new(
+            "gui-files-nothing",
+            "no file of these photos can move here",
+        ));
+        files_not_moved(shell, &why);
+        return;
+    }
+    let count = moving.len();
+    let mut lines: Vec<String> = moving
+        .iter()
+        .take(3)
+        .map(|s| format!("{} → {}", name_of(&s["from"]), name_of(&s["to"])))
+        .collect();
+    if count > 3 {
+        lines.push("…".into());
+    }
+    let refused = of("refused").count();
+    if refused > 0 {
+        lines.push(shell.text(
+            Message::new(
+                "gui-files-refused",
+                "{ $count } copies left as they are (a card, not plugged in, or held by another node)",
+            )
+            .with("count", refused),
+        ));
+    }
+    let (title, verb, command, mut args) = match &ask.action {
+        A::Rename(pattern) => (
+            Message::new("gui-files-rename-title", "Rename { $count } files?"),
+            Message::new("gui-files-rename-verb", "Rename"),
+            RENAME_FILES_COMMAND,
+            json!({ "pattern": pattern }),
+        ),
+        A::Move(folder) => (
+            Message::new(
+                "gui-files-move-title",
+                "Move { $count } files to { $folder }?",
+            )
+            .with("folder", folder.as_str()),
+            Message::new("gui-files-move-verb", "Move"),
+            MOVE_TO_FOLDER_COMMAND,
+            json!({ "folder": folder }),
+        ),
+        A::Relink { .. } => return,
+    };
+    args["images"] = json!(ask.images);
+    args["confirmed"] = json!(true);
+    let confirm = crate::dialogs::Confirm {
+        title: shell.text(title.with("count", count)),
+        detail: lines.join("\n"),
+        verb: shell.text(verb),
+        danger: false,
+        command: command.to_owned(),
+        args,
+    };
+    shell.confirm(confirm);
+}
+
+/// Says in the bell what a rename, move or relink did.
+fn files_done(shell: &mut Shell, ask: &crate::library::FilesAsk, done: &Value) {
+    use crate::library::FilesAction as A;
+    let count = |key: &str| {
+        done[key]
+            .as_array()
+            .map_or_else(|| done[key].as_u64().unwrap_or(0), |a| a.len() as u64)
+    };
+    let mut line = shell.text(match &ask.action {
+        A::Rename(_) => Message::new("gui-files-renamed", "{ $count } files renamed")
+            .with("count", count("moved")),
+        A::Move(_) => {
+            Message::new("gui-files-moved", "{ $count } files moved").with("count", count("moved"))
+        }
+        A::Relink { .. } => Message::new(
+            "gui-folder-relinked",
+            "Folder found: { $count } photos relinked",
+        )
+        .with("count", count("found") + count("by_content")),
+    });
+    let mut level = Level::Info;
+    for (key, message) in [
+        (
+            "refused",
+            Message::new(
+                "gui-files-refused",
+                "{ $count } copies left as they are (a card, not plugged in, or held by another node)",
+            ),
+        ),
+        (
+            "failed",
+            Message::new("gui-files-failed", "{ $count } not moved"),
+        ),
+        (
+            "missing",
+            Message::new("gui-folder-still-missing", "{ $count } still missing"),
         ),
     ] {
         let n = count(key);
@@ -2118,6 +2309,8 @@ impl<S: Store + 'static> Persist<S> {
                 .with("error", e.message),
             ),
             (Write::SaveMetadata(_), Ok(done)) => metadata_saved(shell, &done),
+            (Write::Files(ask), Ok(done)) => files_done(shell, ask, &done),
+            (Write::Files(_), Err(e)) => files_not_moved(shell, &e.message),
             (Write::SaveMetadata(_), Err(e)) => shell.notify(
                 Level::Error,
                 Message::new(

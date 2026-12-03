@@ -81,6 +81,7 @@ mod keymap;
 mod language;
 mod library_changed;
 mod library_commander;
+mod library_files;
 mod library_filter;
 mod library_gallery;
 mod library_imports;

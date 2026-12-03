@@ -765,6 +765,48 @@ gui-export-space = colour space
 
 gui-export-verb = Export
 
+gui-files-collisions = { $count } name collisions, nothing moved: { $names }
+
+gui-files-failed = { $count } not moved
+
+gui-files-folder = folder
+
+gui-files-move-form = Move to Folder
+
+gui-files-move-title = Move { $count } files to { $folder }?
+
+gui-files-move-verb = Move
+
+gui-files-moved = { $count } files moved
+
+gui-files-not-moved = No file moved: { $error }
+
+gui-files-nothing = no file of these photos can move here
+
+gui-files-pattern = pattern (date, time, camera, stem, seq in braces)
+
+gui-files-preview-verb = Preview
+
+gui-files-refused = { $count } copies left as they are (a card, not plugged in, or held by another node)
+
+gui-files-rename-form = Rename Files
+
+gui-files-rename-title = Rename { $count } files?
+
+gui-files-rename-verb = Rename
+
+gui-files-renamed = { $count } files renamed
+
+gui-folder-find-form = Find Missing Folder
+
+gui-folder-find-verb = Relink
+
+gui-folder-new-place = its new place
+
+gui-folder-relinked = Folder found: { $count } photos relinked
+
+gui-folder-still-missing = { $count } still missing
+
 gui-forget-cancel = Leave without forgetting the accounts?
 
 gui-forget-cancel-verb = Leave
@@ -1733,6 +1775,8 @@ gui-library-flag-pick-tip = Flag as pick
 
 gui-library-flag-reject-tip = Reject
 
+gui-library-folder-find-missing = Find Missing Folder…
+
 gui-library-folder-import = Import new photos here
 
 gui-library-folder-scan = Scan this folder
@@ -1899,6 +1943,8 @@ gui-library-metadata = Metadata
 
 gui-library-missing-note = Missing: its file is not where it was, and no other copy is known
 
+gui-library-move-to-folder = Move to Folder…
+
 gui-library-no-cursor = No image under the cursor
 
 gui-library-node-offline-badge = Offline
@@ -1992,6 +2038,8 @@ gui-library-reading = Reading the library…
 gui-library-remove = Remove from Library
 
 gui-library-remove-version = Remove Version…
+
+gui-library-rename-files = Rename…
 
 gui-library-rotate-left = Rotate Left
 
