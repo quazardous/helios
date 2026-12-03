@@ -569,6 +569,10 @@ gui-decisions-accept-above = Accept the { $count } above { $percent } %
 
 gui-decisions-answer = Answer…
 
+gui-decisions-ask-close = Put away: { $text }
+
+gui-decisions-asks = { $count } questions waiting
+
 gui-decisions-cancel = Cancel
 
 gui-decisions-confidence = Confidence: { $percent } %
@@ -1514,6 +1518,8 @@ gui-jobs-log = Log
 gui-jobs-none-selected = No job selected
 
 gui-jobs-open-folder = Open folder
+
+gui-jobs-open-notices = Open in Notices
 
 gui-jobs-show-library = Show in Library
 
@@ -2562,6 +2568,10 @@ gui-nodes-step-linking = Linked
 gui-notice-command-hint = Copy the details into a bug report if it keeps failing; the Log panel says what led to it.
 
 gui-notice-failed = Something went wrong
+
+gui-notice-job-failed = { $job } failed
+
+gui-notice-job-show = Show in Activity
 
 gui-notice-no-details = No failure to show the details of
 

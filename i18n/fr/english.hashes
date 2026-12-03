@@ -74,7 +74,7 @@ clip-application-x-helios-param-json.title bcd6c3b8b514812b
 command-activity-cancel.title 970ad97b618159cd
 command-activity-pause.title 21ba9a673b76343c
 command-activity-resume.title ef6e0299a9577d1d
-command-activity-show.title 5c53367934640074
+command-activity-show.title 50893c7fc3f2f2d7
 command-calibrate-open.title 55fe1b5697baf66d
 command-compare-active.title 7dadebc837b489b5
 command-compare-add.title 229f091afb49e821
@@ -675,6 +675,8 @@ gui-copy-image-failed fc49d5d80621fdbf
 gui-decisions-accept 7c5af01faa9909b1
 gui-decisions-accept-above 11b8a82a4868d334
 gui-decisions-answer 6b392d53a834f861
+gui-decisions-ask-close 54237cb22242229f
+gui-decisions-asks 3f6025e3a377d552
 gui-decisions-cancel e09b40fcf1e41cfb
 gui-decisions-confidence 428cfe07b0259a4d
 gui-decisions-conflict 47fa39e08b81d2bd
@@ -1148,6 +1150,7 @@ gui-jobs-left c0e396cf7a28168d
 gui-jobs-log a80c03551590b8a9
 gui-jobs-none-selected dcdbdfd576d4efb0
 gui-jobs-open-folder f210d24be00c9227
+gui-jobs-open-notices 6a3feeb6de6a6df5
 gui-jobs-show-library 7c528fb6f4bb611a
 gui-jobs-skipped fd41fca85ae5114f
 gui-jobs-source 4341e763e77e52fe
@@ -1672,6 +1675,8 @@ gui-nodes-step-joining 30e4b3ca2e8525f7
 gui-nodes-step-linking 81295da86f58fbd6
 gui-notice-command-hint 7149245c6db1efd7
 gui-notice-failed fc253f41d7464394
+gui-notice-job-failed 8fd4b0b163c696a7
+gui-notice-job-show f9a4703e61ffa056
 gui-notice-no-details 0c2517717aad26c6
 gui-notice-report 4feab51932757629
 gui-oauth-client-built-in be40f2d0cf7fb1da

@@ -752,7 +752,7 @@ command-activity-cancel =
     .title = Annuler une tâche en cours (`id` : une promesse de `promises.list`)
 
 command-activity-show =
-    .title = Activité… (`id` : la tâche sélectionnée, une promesse de `promises.list`)
+    .title = Activité… (`id` : la tâche sélectionnée, une promesse de `promises.list` ; ou `job` : la tâche de l’avis d’une tâche en échec)
 
 command-health-fix =
     .title = Lancer la correction d’un constat de santé, puis les vérifications à nouveau (`id`)

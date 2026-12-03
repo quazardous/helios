@@ -87,6 +87,8 @@ pub struct Ended {
     backups: bool,
     /// The jobs started and not ended yet, by id.
     running: BTreeMap<String, Started>,
+    /// The jobs that failed since [`Ended::take_failures`], oldest first.
+    failures: Vec<crate::notices::JobFailure>,
 }
 
 /// What a job's `helios.job.started` said of it.
@@ -95,6 +97,8 @@ struct Started {
     title: String,
     kind: String,
     child: bool,
+    /// A person started it from this desktop (`origin`: `user`).
+    by_user: bool,
 }
 
 impl Ended {
@@ -110,6 +114,15 @@ impl Ended {
     /// by [`Ended::take`].
     pub fn take_backups(&mut self) -> bool {
         std::mem::take(&mut self.backups)
+    }
+
+    /// The jobs that failed since the last call, as [`Ended::take`] heard
+    /// them: each becomes a notice (`crate::notices::job_failed`). Left
+    /// out, as from the ends: a job inside another, the node's upkeep;
+    /// and an import or an export a person asked for here, which say
+    /// their own end.
+    pub fn take_failures(&mut self) -> Vec<crate::notices::JobFailure> {
+        std::mem::take(&mut self.failures)
     }
 
     /// The jobs that ended since the last call, whoever started them (a
@@ -141,6 +154,7 @@ impl Ended {
                         title: data["title"].as_str().unwrap_or(id).to_string(),
                         kind: data["kind"].as_str().unwrap_or_default().to_string(),
                         child: data["parent"].is_string(),
+                        by_user: data["origin"] == crate::notices::BY_USER,
                     },
                 );
                 return None;
@@ -166,7 +180,20 @@ impl Ended {
             return None;
         }
         let job = Job::of_kind(&kind)?;
+        let by_user = known.as_ref().is_some_and(|j| j.by_user);
         let title = known.map_or_else(|| id.to_string(), |j| j.title);
+        // An import says its own end (`import.toast`), and so does an
+        // export a person asked for here (its end, from the user, offers
+        // the folder and carries the job): no second notice.
+        let said = job == Job::Import || (by_user && matches!(job, Job::Export | Job::Batch));
+        if !ok && !said {
+            self.failures.push(crate::notices::JobFailure {
+                id: id.to_string(),
+                title: title.clone(),
+                error: data["error"].as_str().map(str::to_string),
+                by_user,
+            });
+        }
         let outcome = if ok {
             Ok(title)
         } else {
@@ -448,6 +475,17 @@ mod tests {
             Err("Title of backup-1: the disk is full".to_string())
         );
         assert!(ended.take_backups(), "a backup ended");
+        // Its failure, kept for its notice; once.
+        assert_eq!(
+            ended.take_failures(),
+            [crate::notices::JobFailure {
+                id: "backup-1".into(),
+                title: "Title of backup-1".into(),
+                error: Some("the disk is full".into()),
+                by_user: false,
+            }]
+        );
+        assert!(ended.take_failures().is_empty());
         // A job never heard starting is said by its id.
         let unknown = ended
             .hear(

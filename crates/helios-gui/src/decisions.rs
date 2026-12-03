@@ -156,6 +156,59 @@ impl Card {
     }
 }
 
+/// The questions background work, the system or a node asks
+/// (notices of kind `Ask`, `crate::notices::asks`), above the image's
+/// decisions: each as a note with its answers, which run their commands
+/// (the asker resolves its question once answered), and a close button
+/// that puts it away unanswered. Nothing when none waits.
+pub fn asks_ui(ui: &mut Ui, app: &egui_pop::api::AppHandle) {
+    let asks = crate::notices::asks(app);
+    if asks.is_empty() {
+        return;
+    }
+    let ctx = ui.ctx().clone();
+    ui.section_title(crate::i18n::text(
+        &ctx,
+        Message::new("gui-decisions-asks", "{ $count } questions waiting")
+            .with("count", asks.len()),
+    ));
+    for k in asks.iter().rev() {
+        let n = &k.notice;
+        let mut close = false;
+        let r = egui_pop::core::note::Note::from_notice(n)
+            .announced(false)
+            .id_salt(("helios.decisions.ask", n.id.as_str()))
+            .show_with(ui, |ui| {
+                let name = crate::i18n::text(
+                    &ctx,
+                    Message::new("gui-decisions-ask-close", "Put away: { $text }")
+                        .with("text", n.headline.as_str()),
+                );
+                close = ui
+                    .add(
+                        egui_pop::core::icon::Icon::Close
+                            .size(egui_pop::core::icon::Size::Inline)
+                            .label(&name)
+                            .sense_click(),
+                    )
+                    .clicked();
+            });
+        if !k.seen {
+            app.see_notice(n.id.clone());
+        }
+        if let Some(a) = r.action.and_then(|i| n.actions.get(i))
+            && let Ok(command) = egui_pop::model::ids::CommandId::new(&a.id)
+        {
+            app.run(command, a.args.clone());
+        }
+        if close {
+            app.dismiss_notice(n.id.clone());
+        }
+        ui.space_role(Space::Group);
+    }
+    ui.divider();
+}
+
 /// The decisions of the open image, their cards and open answer forms.
 pub struct Decisions {
     book: Book,

@@ -1849,7 +1849,8 @@ impl Shell {
         }
         if has(&shell, crate::decisions::PANEL) {
             let decisions = shell.focus.decisions.clone();
-            shell.set_content(crate::decisions::PANEL, move |ui| {
+            shell.set_instance_content(crate::decisions::PANEL, move |ui, app, _| {
+                crate::decisions::asks_ui(ui, app);
                 decisions.borrow_mut().ui(ui);
             });
         }
@@ -4495,7 +4496,7 @@ impl Shell {
         add(
             CommandSpec::new(
                 crate::activity::COMMAND,
-                "Activity… (`id`: the job selected, a promise of `promises.list`)",
+                "Activity… (`id`: the job selected, a promise of `promises.list`; or `job`: the job of a failed job's notice)",
                 "View",
             ),
             Box::new(|a, _| Ok(Action::Activity(a.clone()))),
@@ -5560,7 +5561,8 @@ impl Shell {
     }
 
     /// What the viewport's engine says a user should know: a step whose
-    /// GPU version failed (once per module), a GPU lost. Shown as toasts.
+    /// GPU version failed (once per module), a GPU lost. System notices:
+    /// in the bell, and a toast for a GPU lost and not recovered.
     /// Heard by the listener [`ENGINE_NOTICES`], each kept until read: a
     /// burst of step events on the engine's bus does not push one out.
     fn engine_notices(&mut self, ctx: &Egui) {
@@ -5579,16 +5581,30 @@ impl Shell {
                         self.notify_from(crate::notices::Source::System, Level::Warning, m);
                     }
                 }
-                "helios.engine.gpu_lost" => {
-                    if let Some(m) = message() {
-                        let level = if e.payload["recovered"] == true {
-                            Level::Warning
-                        } else {
-                            Level::Error
-                        };
-                        self.notify_from(crate::notices::Source::System, level, m);
+                "helios.engine.gpu_lost" => match message() {
+                    // Recovered: a warning in the bell.
+                    Some(m) if e.payload["recovered"] == true => {
+                        self.notify_from(crate::notices::Source::System, Level::Warning, m);
                     }
-                }
+                    // Not recovered: what the user sees changed, so a
+                    // toast too (`crate::notices::GPU_LOST`).
+                    Some(m) => {
+                        crate::log_panel::write(Level::Error, &m);
+                        let notice = crate::notices::from(
+                            egui_pop::model::notice::Notice::error(self.text(m.clone())),
+                            &crate::notices::Source::System,
+                        )
+                        .subject(crate::notices::GPU_LOST);
+                        self.notify_with(
+                            crate::notices::Source::System,
+                            Level::Error,
+                            m,
+                            None,
+                            Some(notice),
+                        );
+                    }
+                    None => {}
+                },
                 _ => {}
             }
         }
@@ -9407,8 +9423,11 @@ impl Shell {
             let mut decisions = self.focus.decisions.borrow_mut();
             decisions.wake_with(ctx);
             decisions.poll();
-            line.pending_decisions = decisions.pending();
-            line.decisions_for_a_person = decisions.for_a_person();
+            // The questions background work asks wait there too, for a
+            // person (`crate::notices::asks`).
+            let asks = crate::notices::asks(self.core.app.handle()).len();
+            line.pending_decisions = decisions.pending() + asks;
+            line.decisions_for_a_person = decisions.for_a_person() + asks;
         }
         line.profile.clone_from(&self.core.profile_name);
         self.core.activity.set_context(ctx);
@@ -9475,6 +9494,9 @@ impl Shell {
         for end in ends {
             self.job_finished(&end);
         }
+        for failure in self.core.ended.take_failures() {
+            self.job_failed(&failure);
+        }
         if self.core.ended.take_backups() {
             self.backup_ended();
         }
@@ -9490,6 +9512,26 @@ impl Shell {
         if queue_due {
             self.follow_queue();
         }
+    }
+
+    /// A job that failed: a notice carrying the job and a button showing
+    /// it in the Activity focus, in the Log panel too. One a person
+    /// started here shows a toast; background work's and a node's wait in
+    /// the bell and the Notices panel (`crate::notices::job_source`).
+    fn job_failed(&mut self, failure: &crate::notices::JobFailure) {
+        let message = Message::new("gui-notice-job-failed", "{ $job } failed")
+            .with("job", failure.title.as_str());
+        let level = Level::Error;
+        self.core.log.borrow_mut().push(level, message.clone());
+        let text = self.text(message.clone());
+        let show = self.text(Message::new("gui-notice-job-show", "Show in Activity"));
+        let notice = crate::notices::job_failed(failure, text.clone(), show.clone());
+        self.report_notice(
+            level,
+            (text, message.key),
+            notice,
+            Some((show, crate::activity::COMMAND.to_string())),
+        );
     }
 
     /// The Queue panel follows the selected node: its queue read again,

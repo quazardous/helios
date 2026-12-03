@@ -44,6 +44,7 @@ use egui::{Context as Egui, Rect, Sense};
 use egui_pop::api::windows::WindowId;
 use egui_pop::core::icon::{IconWidget, Source};
 use egui_pop::core::ui::{Space, TextRole, Tone, UiPop as _};
+use egui_pop::model::notice::Kept;
 use helios_core::Message;
 use helios_ui::{Progress, Scroll};
 use helios_vault::promises::{Promise, State};
@@ -94,6 +95,10 @@ const SHOW_IMPORT: &str = "activity.showImport";
 /// (`ids`): exactly those shown in the Library ([`crate::library::SHOW_COMMAND`]),
 /// the main window brought forward.
 const SHOW_PHOTOS: &str = "activity.showPhotos";
+
+/// The pseudo-command of "Open in Notices" on a failed job's notice: the
+/// Notices panel shown, the main window brought forward.
+const OPEN_NOTICES: &str = "activity.openNotices";
 
 /// A finished job's result links: what it says it made (its label, or
 /// the words the job said it in; the command it runs and its arguments).
@@ -176,6 +181,31 @@ fn relayed(p: &Promise) -> Option<&str> {
         .and(p.request[helios_node_core::job_promises::JOB].as_str())
 }
 
+/// The journal ids of the job a promise stands for: its owner (the job
+/// its work reports under) and, for a mirrored job, the job it mirrors.
+fn job_of(p: &Promise) -> Vec<&str> {
+    let mut ids = vec![p.owner.as_str()];
+    if let Some(job) = p.request[helios_node_core::job_promises::JOB].as_str() {
+        ids.push(job);
+    }
+    ids
+}
+
+/// The notice a job's failure raised (`crate::notices::job_failed`), the
+/// newest, among the notices kept.
+fn job_notice(app: &egui_pop::api::AppHandle, p: &Promise) -> Option<Kept> {
+    let subjects: Vec<String> = job_of(p)
+        .into_iter()
+        .map(crate::notices::job_subject)
+        .collect();
+    app.notices().into_iter().rev().find(|k| {
+        k.notice
+            .subject
+            .as_ref()
+            .is_some_and(|s| subjects.contains(s))
+    })
+}
+
 /// Which jobs the list shows, by state.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 enum StateFilter {
@@ -216,6 +246,8 @@ pub(crate) struct Jobs {
     promises: Vec<Promise>,
     /// The selected job's log.
     log: Vec<LogLine>,
+    /// The notice the selected job's failure raised, if any.
+    notice: Option<egui_pop::model::notice::Notice>,
     /// Each job's console, by job id: the lines it wrote (`helios.job.log`),
     /// heard in the journal since the shell started.
     consoles: std::collections::BTreeMap<String, Vec<String>>,
@@ -781,6 +813,25 @@ impl Jobs {
                 }
             }
         });
+        // The notice its failure raised: what it says, its details to
+        // copy, and the way to the Notices panel.
+        if let Some(mut notice) = self.notice.clone() {
+            // Its own "Show in Activity" leads here.
+            notice.actions.clear();
+            ui.space_role(Space::Group);
+            let open = text(ui, Message::new("gui-jobs-open-notices", "Open in Notices"));
+            let mut clicked = false;
+            egui_pop::core::note::Note::from_notice(&notice)
+                .announced(false)
+                .id_salt("helios.activity.notice")
+                .show_with(ui, |ui| {
+                    clicked = helios_ui::action(ui, helios_ui::Action::Secondary, &open).clicked();
+                });
+            if clicked {
+                self.events
+                    .push(Event::Link(OPEN_NOTICES.to_string(), Value::Null));
+            }
+        }
         ui.space_role(Space::Group);
         ui.text_role(
             TextRole::Body,
@@ -949,12 +1000,22 @@ impl WindowFocus for Jobs {
 
 impl Shell {
     /// `activity.show`: opens the Activity focus, job `id` selected when
-    /// given. Open already, its window comes forward.
+    /// given (a promise of `promises.list`), or the promise mirroring job
+    /// `job` (its journal id, as a failed job's notice names it). Open
+    /// already, its window comes forward.
     pub(super) fn open_activity(&mut self, args: &Value) {
         self.core.activity.acknowledge();
         super::focus_window::open(self.core.app.handle(), &self.activity_focus.state);
+        let mirrored = args["job"].as_str().and_then(|job| {
+            self.core
+                .activity
+                .promises()
+                .into_iter()
+                .find(|p| job_of(p).contains(&job))
+                .map(|p| p.id)
+        });
         let mut j = self.activity_focus.state.borrow_mut();
-        if let Some(id) = args["id"].as_str() {
+        if let Some(id) = args["id"].as_str().or(mirrored.as_deref()) {
             j.selected = Some(id.to_string());
             // The job asked for shows, whatever the filters said.
             j.kind = None;
@@ -1073,6 +1134,17 @@ impl Shell {
             SHOW_PHOTOS => Some(crate::library::SHOW_COMMAND),
             _ => None,
         };
+        if command == OPEN_NOTICES {
+            let app = self.core.app.handle();
+            let _ = app.focus_panel(&egui_pop::api::notices::PANEL_NOTICES);
+            app.raise_window(&WindowId::main());
+            self.activity_focus
+                .state
+                .borrow_mut()
+                .linked
+                .push((command.to_string(), args.clone()));
+            return;
+        }
         let ran = if let Some(shown) = shown {
             let ran = self.run(shown, args.clone(), helios_shell::commands::Origin::User);
             self.core.app.handle().raise_window(&WindowId::main());
@@ -1137,6 +1209,15 @@ impl Shell {
                     .as_ref()
                     .map(|id| self.core.activity.log(id))
                     .unwrap_or_default();
+                let kept = j
+                    .selected()
+                    .filter(|p| matches!(p.state, State::Failed { .. }))
+                    .and_then(|p| job_notice(self.core.app.handle(), p));
+                // Shown in the job's detail, the notice is read.
+                if let Some(k) = kept.as_ref().filter(|k| !k.seen) {
+                    self.core.app.handle().see_notice(k.notice.id.clone());
+                }
+                j.notice = kept.map(|k| k.notice);
                 if j.promises.iter().any(|p| !p.state.is_settled()) {
                     ctx.request_repaint_after(std::time::Duration::from_millis(500));
                 }

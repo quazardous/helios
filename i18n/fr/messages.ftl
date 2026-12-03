@@ -3950,3 +3950,16 @@ errors-unknown-host-hint = Vérifiez le nom ou l’adresse de l’ordinateur, et
 errors-auth = L’accès a été refusé : la connexion au compte manque ou a expiré.
 errors-auth-hint = Reconnectez-vous, ou vérifiez les droits du compte.
 errors-reason-hint = { $reason } { $hint }
+
+gui-notice-job-failed = Échec : { $job }
+
+gui-notice-job-show = Voir dans Activité
+
+gui-jobs-open-notices = Ouvrir dans Notifications
+
+gui-decisions-asks = { $count ->
+    [one] { $count } question en attente
+   *[other] { $count } questions en attente
+}
+
+gui-decisions-ask-close = Ranger : { $text }

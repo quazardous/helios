@@ -165,7 +165,7 @@ pub mod points {
 /// ones that may name a file or a path ([`PRIVATE_FIELDS`]).
 pub const FACTS: &[FactDecl] = &[
     FactDecl::of::<points::Started>("A job started")
-        .shape("{ id, title, kind, cancellable, pausable, total?, steps?, parent?, weight?, node?, promise?, images? }")
+        .shape("{ id, title, kind, cancellable, pausable, total?, steps?, parent?, weight?, node?, promise?, images?, origin? }")
         .crossable(),
     FactDecl::of::<points::Progress>("A job moved on")
         .shape("{ id, done?, total?, item?, item_progress?, step?, step_done?, step_total?, failed?, skipped?, estimate? }")
@@ -345,6 +345,11 @@ pub struct Start {
     /// The photos it works on (their library ids: a batch's, the
     /// trash's), when it knows them ([`Start::images`]).
     pub images: Vec<String>,
+    /// Who started it, when it knows (`user`: a person, from a window of
+    /// this desktop; `agent`, `cli`), as a promise's request says it
+    /// ([`Start::origin`]). The desktop tells a person waiting on it from
+    /// work nobody waits on by it.
+    pub origin: Option<String>,
 }
 
 impl Start {
@@ -361,7 +366,14 @@ impl Start {
             node: None,
             promise: None,
             images: Vec::new(),
+            origin: None,
         }
+    }
+
+    /// Who started it (`user`, `agent`, `cli`).
+    pub fn origin(mut self, origin: &str) -> Self {
+        self.origin = Some(origin.into());
+        self
     }
 
     pub fn total(mut self, total: u64) -> Self {
@@ -443,6 +455,9 @@ impl Start {
         }
         if !self.images.is_empty() {
             d["images"] = json!(self.images);
+        }
+        if let Some(origin) = &self.origin {
+            d["origin"] = json!(origin);
         }
         d
     }
