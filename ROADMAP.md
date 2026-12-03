@@ -324,10 +324,11 @@ has a core panel and a home window, and a panel opens at its remembered
 place, else beside its network's core in the home window, never in a
 closed or hidden window. Drag and drop is declared at both levels, panel
 and element, the most specific target winning. Closing a network's home
-window closes the network; closing the last network quits. Not decided:
-whether the Import wizard and profile editor are a focus screen or an
-inspector panel, and whether the Activity jobs list merges with
-egui-pop's Jobs panel. The principles, the current state and the slices:
+window closes the network; closing the last network quits. One jobs
+list (2026-12-03, decided by the owner): egui-pop's Jobs panel, extended
+with what Activity shows (promises, nodes, notices); Activity's own list
+goes. Not decided: whether the Import wizard and profile editor are a
+focus screen or an inspector panel. The principles, the current state and the slices:
 docs/design/ergonomics.md.
 **The node and client split** (2026-11-12, decided by the owner): locally
 the node is a library embedded in the desktop process (zero copy kept),

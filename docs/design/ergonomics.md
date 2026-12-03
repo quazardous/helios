@@ -361,11 +361,19 @@ Decided on 2026-12-03; slice S14 builds it.
   deadlines). Today the quit has no window at all once the last one
   closes (`helios-gui` `quit.rs`); the splash gives that time a face.
 
+## One jobs list
+
+Decided on 2026-12-03; slice S10 builds it. Activity's job list and
+egui-pop's Jobs panel duplicated each other. There is one list: **egui-pop's
+Jobs panel**, extended with what Activity shows (promises, nodes, notices).
+egui-pop stays agnostic: the panel shows rows the app supplies through a
+declared source (kind, state, progress, actions), and Helios declares its
+promises, node links and notices as sources. Activity's own list goes; the
+Activity network uses the Jobs panel as one of its panels.
+
 ## Open decisions
 
 Each is **not decided**; the owner settles it before its slice starts.
 
 - **The Import wizard and profile editor** (S9): a focus screen, like the
   first-run wizard, or an inspector panel of the Import network.
-- **The Activity jobs list** (S10): whether it merges with egui-pop's Jobs
-  panel, which duplicates it today.
