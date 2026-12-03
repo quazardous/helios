@@ -87,6 +87,23 @@ impl Key {
         Key::preview(format!("p:{size}:{partial}"))
     }
 
+    /// The key of a render of one of an image's versions (`version`, its
+    /// id) through a network: `network` is what renders it (the
+    /// network's description), hashed into [`Key::chain`], so a render
+    /// made through another network is another entry, and one made
+    /// before a restart is found again.
+    pub fn rendered(image: impl Into<String>, version: impl Into<String>, network: &[u8]) -> Key {
+        let hash = blake3::hash(network);
+        let mut chain = [0u8; 8];
+        chain.copy_from_slice(&hash.as_bytes()[..8]);
+        Key {
+            image: image.into(),
+            version: version.into(),
+            // Never 0, the embedded preview's.
+            chain: u64::from_le_bytes(chain).max(1),
+        }
+    }
+
     /// Whether it is a provisional key ([`Key::provisional`]).
     pub fn is_provisional(&self) -> bool {
         self.image.starts_with("p:")

@@ -857,8 +857,18 @@ the newest head once the picked one is continued), and "Remove
 Version…" (`library.removeVersion`, asked first) through
 `library.versions.remove`: the head and the versions only it leads to,
 never the last; both are steps of the library history. Not yet: "Show
-versions as cells" (L-C5 option C), a render of each head in the strip
-(it shows the photo's thumbnail), the snapshots.
+versions as cells" (L-C5 option C).
+
+Part 3 built (2026-12-03): each head in the strip shows a render of its
+own edit, not the photo's thumbnail. The strip asks one per (photo,
+version) at its picture's size; the desktop renders them one after the
+other on a background thread (`library.edit.head` with a `version`
+reads that head's edit) and keeps each in the thumbnails' cache under
+the version's id and the network's hash, so a restart reads it again.
+The thumbnail shows until the render lands. A version is never edited
+in place, so a head edited drops its old version's render only; a
+network change drops them all. Snapshots: the grid cell with its
+versions badge, and the strip of three heads.
 
 **L11. Manual stacks and pairs.** Group the selection (Ctrl+G), ungroup
 (Ctrl+Shift+G), set the top; RAW+JPEG pairs stacked at import (L-C6).

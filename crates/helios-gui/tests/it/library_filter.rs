@@ -2582,6 +2582,145 @@ fn ctrl_quote_duplicates_the_selection_and_the_grid_counts_versions() {
     let _ = std::fs::remove_dir_all(&root);
 }
 
+/// The versions strip shows a render of each head (L10): it asks one
+/// per (photo, version), shows each as it lands (here a flat colour a
+/// head, as the host's render thread would send), and a click on head 2
+/// through AccessKit makes it current, one history step. Snapshots of
+/// the grid cell with its versions badge and of the strip.
+#[test]
+fn the_versions_strip_shows_a_render_of_each_head() {
+    use crate::shot::Shots as _;
+    use helios_gui::head_render::VersionRender;
+    let root = temp("versions-renders");
+    let path = vault_file(&root);
+    let (mut h, mut persist) = window(&root, &path);
+    let history = h.state().library_history();
+    let photo = id(1).hex();
+    h.state_mut()
+        .library_mut()
+        .select_ids(std::slice::from_ref(&photo));
+    // Two copies of the current edit (the first makes the photo's first
+    // edit), then one of the original: three heads.
+    for (command, at) in [
+        ("library.duplicate", 1.0),
+        ("library.duplicate", 5.0),
+        ("library.duplicateOriginal", 9.0),
+    ] {
+        answer(&mut h, command, json!({ "images": [photo] }));
+        settle(&mut h, &mut persist, at);
+        settle(&mut h, &mut persist, at + 2.0);
+    }
+    let heads = persist.vault().heads(&id(1)).unwrap();
+    assert_eq!(heads.len(), 3, "{heads:?}");
+    settle(&mut h, &mut persist, 13.0);
+    settle(&mut h, &mut persist, 14.0);
+    let heads = h.state().library().versions_of(&photo).map(<[_]>::to_vec);
+    let heads = heads.expect("the strip's heads read");
+    assert_eq!(heads.len(), 3);
+
+    // One render asked per head, none again while they are on their way.
+    let asked = h.state_mut().library_mut().take_version_requests();
+    let mut versions: Vec<_> = asked
+        .iter()
+        .map(|(i, v, _)| (i.clone(), v.clone()))
+        .collect();
+    versions.sort();
+    let mut expected: Vec<_> = heads
+        .iter()
+        .map(|hd| (photo.clone(), hd.version.clone()))
+        .collect();
+    expected.sort();
+    assert_eq!(versions, expected, "{asked:?}");
+    settle(&mut h, &mut persist, 14.0);
+    assert!(
+        h.state_mut()
+            .library_mut()
+            .take_version_requests()
+            .is_empty()
+    );
+
+    // Each head's render lands: a colour a head, as its edit would differ.
+    let sink = h.state().library().version_sink();
+    let colours = [[200, 60, 40], [60, 160, 60], [50, 90, 210]];
+    for (hd, rgb) in heads.iter().zip(colours) {
+        sink.send(VersionRender {
+            id: photo.clone(),
+            version: hd.version.clone(),
+            picture: Ok(helios_thumbs::Rgb8 {
+                width: 48,
+                height: 32,
+                pixels: rgb.repeat(48 * 32),
+            }),
+        });
+    }
+    settle(&mut h, &mut persist, 15.0);
+    for hd in &heads {
+        assert_eq!(
+            h.state().library().version_render(&photo, &hd.version),
+            Some([48, 32]),
+            "head {} drawn from its own render",
+            hd.number
+        );
+    }
+
+    // Snapshots: the cell with its badge, the strip with its three heads.
+    let names: Vec<String> = heads
+        .iter()
+        .map(|hd| {
+            // As the strip names a head: its label, "Copy" for a copy.
+            let label = hd
+                .label
+                .as_deref()
+                .filter(|l| *l != helios_vault::versions::DUPLICATE_LABEL)
+                .unwrap_or("Copy");
+            format!("{} {label}", hd.number)
+        })
+        .collect();
+    h.get_by_label(&names[0]).scroll_to_me();
+    h.run();
+    let mut results = egui_kittest::SnapshotResults::new();
+    // The cell: its name, then its badges said after it.
+    let cell = h
+        .query_all_by_label_contains("3 versions")
+        .filter(|n| {
+            n.accesskit_node()
+                .label()
+                .is_some_and(|l| l.starts_with("a.jpg"))
+        })
+        .map(|n| n.rect())
+        .max_by(|a, b| a.area().total_cmp(&b.area()))
+        .expect("the photo's cell");
+    results.add(h.try_shot_of("library-versions-badge-pop-dark-1x", cell));
+    let strip = names
+        .iter()
+        .map(|n| h.get_by_label(n).rect())
+        .reduce(egui::Rect::union)
+        .unwrap();
+    results.add(h.try_shot_of("library-versions-strip-pop-dark-1x", strip.expand(4.0)));
+    drop(results);
+
+    // A click on head 2 through AccessKit: it becomes current, one step.
+    let steps = history.line().undo.len();
+    h.get_by_label(&names[1]).click();
+    settle(&mut h, &mut persist, 20.0);
+    settle(&mut h, &mut persist, 21.0);
+    let current = persist.vault().current_head(&id(1)).unwrap().unwrap();
+    assert_eq!(current.id.hex(), heads[1].version);
+    let line = history.line();
+    assert_eq!(line.undo.len(), steps + 1, "one history step");
+    assert_eq!(line.undo.last().unwrap().label.text, "Switch version");
+    // The heads are the same versions: their renders stay.
+    settle(&mut h, &mut persist, 25.0);
+    assert!(
+        h.state()
+            .library()
+            .version_render(&photo, &heads[0].version)
+            .is_some()
+    );
+    drop((h, persist));
+    let _ = std::fs::remove_dir_all(&root);
+}
+
 /// The versions strip (L10): the photo under the cursor with two
 /// versions lists them, the newest current; a click on the first makes
 /// it current through the node; "Remove Version…" asks, removes the copy,
