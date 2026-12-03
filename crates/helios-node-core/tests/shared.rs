@@ -928,3 +928,74 @@ fn a_busy_machine_still_lets_a_round_through_after_the_cap() {
     watch.cancel_all();
     assert!(watch.wait(nodes::LINKS_STOP), "stopped within its deadline");
 }
+
+/// A link watch on a library that does not change reads and writes
+/// nothing round after round (an owner report: a NAS node read 20 GB in
+/// two hours, its whole catalogue every 30 s, so the NAS never powered
+/// off), and a write brings one round of publish back, shown as a job.
+#[test]
+fn an_idle_link_watch_reads_and_writes_nothing_until_the_library_changes() {
+    let dir = std::env::temp_dir().join(format!("hl-quiet-watch-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let photos = dir.join("photos");
+    std::fs::create_dir_all(&photos).unwrap();
+    std::fs::write(photos.join("a.cr3"), b"photo a").unwrap();
+    let store = helios_vault_sqlite::SqliteStore::open(&dir.join("library.helios")).unwrap();
+    let vault = Arc::new(Vault::new(store));
+    vault.import(&photos, 10).unwrap();
+    let bus = Arc::new(helios_core::Bus::new());
+    let started = bus.subscribe_kinds(&[helios_core::jobs::STARTED], None);
+    let watch = nodes::watch_with(
+        &vault,
+        Duration::from_millis(50),
+        None,
+        nodes::Watching {
+            busy: Box::new(|_| false),
+            jobs: Some(helios_core::jobs::Jobs::new(bus.clone())),
+            ..nodes::Watching::default()
+        },
+    );
+    let docs = |vault: &Vault<helios_vault_sqlite::SqliteStore>| {
+        vault
+            .shared_documents(helios_vault::shared::DOCS)
+            .unwrap()
+            .len()
+    };
+    assert!(
+        until(Duration::from_secs(20), || docs(&vault) > 0),
+        "the first round published the library"
+    );
+    // Settled: rounds go on (every 50 ms), the library is left alone.
+    std::thread::sleep(Duration::from_millis(300));
+    let (queries, mark) = (vault.reads().queries, vault.change_mark());
+    assert!(mark.is_some(), "a SQLite store tells its changes");
+    std::thread::sleep(Duration::from_millis(600));
+    assert_eq!(
+        vault.reads().queries,
+        queries,
+        "no round read the photos again"
+    );
+    assert_eq!(vault.change_mark(), mark, "no round wrote");
+    let publishes = |rx: &std::sync::mpsc::Receiver<helios_core::Envelope>| {
+        rx.try_iter()
+            .filter(|e| e.payload["id"] == json!(nodes::PUBLISH_JOB))
+            .count()
+    };
+    let before = publishes(&started);
+    assert!(before >= 1, "the publish ran as a job");
+    // A write: the next round publishes it.
+    let published = docs(&vault);
+    std::fs::write(photos.join("b.cr3"), b"photo b").unwrap();
+    vault.import(&photos, 20).unwrap();
+    assert!(
+        until(Duration::from_secs(20), || docs(&vault) > published),
+        "the round after the write published it"
+    );
+    assert!(
+        until(Duration::from_secs(5), || publishes(&started) >= 1),
+        "as a job again"
+    );
+    watch.cancel_all();
+    assert!(watch.wait(nodes::LINKS_STOP), "stopped within its deadline");
+    let _ = std::fs::remove_dir_all(&dir);
+}

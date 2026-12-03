@@ -546,7 +546,20 @@ pub trait Store: Send {
     {
         f(self)
     }
+
+    /// A mark of the rows' state: equal between two calls when nothing
+    /// was written in between, by this handle or another one (another
+    /// process included). A periodic job reads it to skip a round over
+    /// rows that did not change. `None`, the default, when the store
+    /// cannot tell: the caller then assumes every round has changes.
+    fn change_mark(&self) -> Option<ChangeMark> {
+        None
+    }
 }
+
+/// What [`Store::change_mark`] returns: compared, never read.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ChangeMark(pub u64, pub u64);
 
 /// Rows in memory: the reference other stores are checked against.
 #[derive(Clone, Default)]
@@ -1843,6 +1856,12 @@ impl<S: Store> Vault<S> {
 
     pub fn reads(&self) -> Reads {
         *self.reads.lock().expect("reads lock")
+    }
+
+    /// The writer's [`Store::change_mark`]: equal between two calls when
+    /// nothing was written in between.
+    pub fn change_mark(&self) -> Option<ChangeMark> {
+        self.store.lock().expect("store lock").change_mark()
     }
 
     pub fn image(&self, id: &ImageId) -> Result<Option<Image>, String> {

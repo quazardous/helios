@@ -2611,6 +2611,21 @@ impl Store for SqliteStore {
         })
     }
 
+    /// The rows this connection changed since it opened
+    /// (`sqlite3_total_changes64`) and the file's `data_version`, which
+    /// moves when another connection, of this process or another,
+    /// commits. Reading them costs no I/O.
+    fn change_mark(&self) -> Option<helios_vault::ChangeMark> {
+        let version: i64 = self
+            .db
+            .pragma_query_value(None, "data_version", |r| r.get(0))
+            .ok()?;
+        Some(helios_vault::ChangeMark(
+            self.db.total_changes(),
+            version.cast_unsigned(),
+        ))
+    }
+
     /// One read transaction around `f`, so that its statements read the
     /// same committed state (on the writer, inside its own transaction,
     /// they already do).
