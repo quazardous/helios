@@ -3373,11 +3373,13 @@ fn boot(from: BootFrom) -> Booted {
         }
     }
     // The originals fetched from other nodes are kept beside the
-    // catalogue (`library.original.fetch`).
+    // catalogue (`library.original.fetch`), and every read of a photo's
+    // bytes asks the node's photo-access layer (`photo.get`).
     let library = node.as_ref().map(|n| match library_file.as_deref() {
         Some(file) => n
             .library()
-            .with_originals(helios_node_core::shared::Originals::of(file, 0).dir),
+            .with_originals(helios_node_core::shared::Originals::of(file, 0).dir)
+            .with_photo_access(file, hooks.clone()),
         None => n.library(),
     });
     // The node watches the machine's cards and disks, with or without a

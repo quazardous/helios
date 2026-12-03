@@ -1044,15 +1044,25 @@ pub fn fetch<S: Store>(
 }
 
 /// A file written to, counting what it has: the bytes held so far, told
-/// to `progress` after each write.
+/// to `progress` after each write; a write once `stop` says so fails.
 struct Counting<'a, W> {
     to: W,
     held: u64,
     progress: &'a mut dyn FnMut(u64),
+    stop: &'a dyn Fn() -> bool,
 }
+
+/// What a fetch whose bytes are not the object asked fails with.
+pub const MISMATCH: &str = "the bytes received do not hash to";
+
+/// What a fetch stopped by its caller fails with ([`fetch_until`]).
+pub const STOPPED: &str = "the fetch was stopped";
 
 impl<W: std::io::Write> std::io::Write for Counting<'_, W> {
     fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        if (self.stop)() {
+            return Err(std::io::Error::other(STOPPED));
+        }
         let n = self.to.write(buf)?;
         self.held += n as u64;
         (self.progress)(self.held);
@@ -1075,6 +1085,22 @@ pub fn fetch_with<S: Store>(
     part: &Path,
     progress: &mut dyn FnMut(u64),
 ) -> Result<u64, String> {
+    fetch_until(vault, remote, hash, part, progress, &|| false)
+}
+
+/// [`fetch_with`], stopped before its next write once `stop` says so:
+/// it then fails, the part keeping what came (the caller removes it).
+///
+/// # Errors
+/// As [`fetch`].
+pub fn fetch_until<S: Store>(
+    vault: &Vault<S>,
+    remote: &str,
+    hash: &ImageId,
+    part: &Path,
+    progress: &mut dyn FnMut(u64),
+    stop: &dyn Fn() -> bool,
+) -> Result<u64, String> {
     let _transfer = objects::Transfer::begin();
     let (socket, token) = crate::broker::routed(vault, remote)?;
     let mut to = std::fs::OpenOptions::new()
@@ -1087,6 +1113,7 @@ pub fn fetch_with<S: Store>(
         to: &mut to,
         held: offset,
         progress,
+        stop,
     };
     let size = objects::get(&socket, &token, hash, offset, &mut counting).map_err(|e| {
         if e.code == "offline" {
@@ -1102,7 +1129,7 @@ pub fn fetch_with<S: Store>(
     if helios_library::import::hash_file(part)? != *hash {
         let _ = std::fs::remove_file(part);
         return Err(format!(
-            "{remote}: the bytes received do not hash to {}: the part was removed",
+            "{remote}: {MISMATCH} {}: the part was removed",
             hash.hex()
         ));
     }
@@ -1112,10 +1139,11 @@ pub fn fetch_with<S: Store>(
 /// Pings every known node every `every`, on a thread of its own, until
 /// the vault is dropped or the watch is stopped ([`LinkWatch::stop`]);
 /// with each node found online, exchanges the library documents
-/// (`shared::sync`) and fetches its photos' thumbnails into `thumbs`,
-/// when given. Before each round, the thumbnails of the photos this node
-/// imported since are rendered into its own cache (`thumbs`' parent) and
-/// published (`shared::render_thumbnails`).
+/// (`shared::sync_telling`) and fetches its photos' thumbnails into
+/// `thumbs`, when given, between the exchange's rounds. Before each
+/// round, the thumbnails of the photos this node imported since are
+/// rendered into its own cache (`thumbs`' parent) and published
+/// (`shared::render_thumbnails`).
 ///
 /// Replication is gentle (`shared::Pace`): this node's own changes are
 /// published every round, but a node whose exchanges bring nothing is
@@ -1139,8 +1167,8 @@ pub struct Watching {
     pub busy: Box<dyn FnMut(&shared::Pace) -> bool + Send>,
     /// The longest time rounds are skipped in a row while busy.
     pub max_busy_skip: Duration,
-    /// Told, after an exchange, the photos (ids, hex) whose thumbnails
-    /// it fetched: the Library reloads their cells.
+    /// Told the photos (ids, hex) whose thumbnails an exchange fetched,
+    /// as they come between its rounds: the Library reloads their cells.
     pub arrived: Option<Arrived>,
     /// Where a round that reads the whole library (a publish after a
     /// write) shows as a running job: the node's jobs, so its status
@@ -1370,13 +1398,18 @@ pub fn watch_with<S: Store + Send + 'static>(
                     }
                     match ping(&vault, &id) {
                         Ok(answer) if answer["online"] == json!(true) => {
-                            let idle = match shared::sync(&vault, &id, thumbs.as_deref()) {
+                            // The thumbnails told as they come, between the
+                            // exchange's rounds: a long first exchange fills
+                            // the Library as it goes.
+                            let mut tell = |came: &[String]| {
+                                if let Some(arrived) = arrived.as_mut() {
+                                    arrived(came);
+                                }
+                            };
+                            let synced =
+                                shared::sync_telling(&vault, &id, thumbs.as_deref(), &mut tell);
+                            let idle = match synced {
                                 Ok(synced) => {
-                                    if let Some(arrived) = arrived.as_mut()
-                                        && !synced.arrived.is_empty()
-                                    {
-                                        arrived(&synced.arrived);
-                                    }
                                     if synced.received + synced.sent + synced.thumbs == 0 {
                                         idle + 1
                                     } else {

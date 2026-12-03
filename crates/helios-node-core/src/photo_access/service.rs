@@ -79,6 +79,8 @@ struct State {
     ended: BTreeMap<Ticket, Waited>,
     order: VecDeque<Ticket>,
     streams: BTreeMap<Ticket, PathBuf>,
+    /// Where each fetch under way comes from ([`Driver::source`]).
+    from: BTreeMap<Ticket, Arc<Mutex<String>>>,
     /// Serves running, by driver.
     busy: BTreeMap<String, usize>,
 }
@@ -92,7 +94,11 @@ pub struct Service {
     state: Mutex<State>,
     changed: Condvar,
     next: AtomicU64,
+    originals_limit: Arc<AtomicU64>,
 }
+
+/// The originals' cache limit until one is set: 20 GB.
+pub const ORIGINALS_LIMIT: u64 = 20_000_000_000;
 
 impl Service {
     /// The layer over `copies`, its drivers heard on `hooks`, its facts
@@ -107,6 +113,7 @@ impl Service {
             state: Mutex::default(),
             changed: Condvar::new(),
             next: AtomicU64::new(1),
+            originals_limit: Arc::new(AtomicU64::new(ORIGINALS_LIMIT)),
         })
     }
 
@@ -175,6 +182,25 @@ impl Service {
     /// The bus it answers on.
     pub fn hooks(&self) -> &Arc<dyn HookBus> {
         &self.hooks
+    }
+
+    /// The limit, in bytes, of the originals fetched from other nodes, as
+    /// the drivers that fetch them read it at each fetch's end.
+    pub fn originals_limit(&self) -> Arc<AtomicU64> {
+        self.originals_limit.clone()
+    }
+
+    /// Sets [`Service::originals_limit`] (`library.remote.cache_max`, sent
+    /// by the desktop with its asks until the cache owns its quota).
+    pub fn set_originals_limit(&self, bytes: u64) {
+        self.originals_limit.store(bytes.max(1), Ordering::Relaxed);
+    }
+
+    /// Where fetch `ticket` comes from (a node's name), while it runs.
+    pub fn from(&self, ticket: &Ticket) -> Option<String> {
+        let from = self.lock().from.get(ticket).cloned()?;
+        let said = from.lock().unwrap_or_else(PoisonError::into_inner).clone();
+        Some(said)
     }
 
     fn lock_drivers(&self) -> MutexGuard<'_, Vec<Arc<dyn Driver>>> {
@@ -263,12 +289,17 @@ impl Service {
             "photo-{}",
             self.next.fetch_add(1, Ordering::Relaxed)
         ));
-        let from = Arc::new(Mutex::new(String::new()));
+        let first = offers
+            .first()
+            .and_then(|o| self.driver(&o.driver).map(|d| d.source(o)))
+            .unwrap_or_default();
+        let from = Arc::new(Mutex::new(first));
         let job = Serving::new(self.progress(&ticket, photo, &from));
         state
             .fetching
             .insert((photo.to_string(), want), ticket.clone());
         state.running.insert(ticket.clone(), job.clone());
+        state.from.insert(ticket.clone(), from.clone());
         drop(state);
         let (me, t, p) = (Arc::clone(self), ticket.clone(), photo.to_string());
         let spawned = std::thread::Builder::new()
@@ -337,7 +368,7 @@ impl Service {
             let Some(driver) = self.driver(&offer.driver) else {
                 continue;
             };
-            *from.lock().unwrap_or_else(PoisonError::into_inner) = driver.id().to_string();
+            *from.lock().unwrap_or_else(PoisonError::into_inner) = driver.source(offer);
             self.take(&*driver);
             let served = if job.is_cancelled() {
                 Err(ServeError::Cancelled)
@@ -426,6 +457,7 @@ impl Service {
         let mut state = self.lock();
         state.fetching.remove(&(photo.to_string(), want));
         state.running.remove(ticket);
+        state.from.remove(ticket);
         state.ended.insert(ticket.clone(), waited);
         state.order.push_back(ticket.clone());
         while state.order.len() > KEPT {
