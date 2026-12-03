@@ -148,6 +148,11 @@ pub struct Record {
     /// The choices, as `library.import` takes them: `copy`, `into`,
     /// `rename`, `layout`, `duplicates`, `signals`, `darktable`.
     pub choices: Value,
+    /// The metadata template its `apply` named, as the import copied it
+    /// in when it started: the values the photos were given. Kept apart
+    /// from the choices, which are arguments only.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub template: Option<crate::import_profile::Copied>,
     pub counts: Counts,
     /// Why it could not start (a source that cannot be listed), if so.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -212,6 +217,9 @@ impl Record {
     /// it cannot be: an importer plugin's import is run again from the
     /// import window, its plugin listing the files anew, and so is an
     /// import from a connector's source, listed or picked anew there.
+    /// A metadata template is named, not given: the import run again
+    /// copies it in as it is then ([`Record::template`] says what the
+    /// first run gave).
     ///
     /// # Errors
     /// An importer's import, a connector's, or a record with no source.
@@ -324,6 +332,11 @@ pub fn choices(options: &Options) -> Value {
     c
 }
 
+/// The template `options` copied in, if it did.
+fn copied(options: &Options) -> Option<crate::import_profile::Copied> {
+    options.apply.as_ref().and_then(|a| a.copied.clone())
+}
+
 /// Records an import that ended (`outcome`: its report, or the error it
 /// could not start for), then drops the records past [`KEPT`].
 ///
@@ -385,6 +398,7 @@ pub fn record_on<S: Store>(
         importer,
         remote: None,
         choices: choices(options),
+        template: copied(options),
         counts: outcome.map(Counts::from).unwrap_or_default(),
         error: outcome.err().map(String::from),
         images: outcome.map(images_of).unwrap_or_default(),
@@ -415,6 +429,7 @@ pub fn record_remote<S: Store>(
         origin: options.origin.clone().unwrap_or_default(),
         remote: Some(Remote::from(source)),
         choices: c,
+        template: copied(options),
         counts: outcome.map(Counts::from).unwrap_or_default(),
         error: outcome.err().map(String::from),
         images: outcome.map(images_of).unwrap_or_default(),

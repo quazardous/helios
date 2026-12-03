@@ -1820,10 +1820,16 @@ fn an_import_gives_every_photo_its_metadata_template_and_refuses_an_unknown_one(
     .unwrap_err();
     assert!(refused.contains("no template named `Nope`"), "{refused}");
     assert!(vault.images().unwrap().is_empty());
-    // The template named: every photo gets its fields and keywords.
+    // The template named: every photo gets its fields and keywords, even
+    // when the params claim it copied in with values of their own.
     let mut options = Options::default();
     helios_library::import_profile::read(
-        &serde_json::json!({ "apply": { "keywords": ["trip"], "template": "Studio" } }),
+        &serde_json::json!({ "apply": {
+            "keywords": ["trip"],
+            "template": "Studio",
+            "resolved": true,
+            "fields": { "creator": "Mallory" },
+        } }),
         &mut options,
     )
     .unwrap();
@@ -1839,7 +1845,54 @@ fn an_import_gives_every_photo_its_metadata_template_and_refuses_an_unknown_one(
     }
     // The import history keeps the values the import gave.
     let records = helios_library::import_history::list(&vault, None).unwrap();
-    let apply = &records.first().unwrap().choices["apply"];
+    let record = records.first().unwrap();
+    let apply = &record.choices["apply"];
     assert_eq!(apply["template"], "Studio", "{apply}");
-    assert_eq!(apply["fields"]["creator"], "Ann", "{apply}");
+    assert!(apply.get("fields").is_none(), "arguments only: {apply}");
+    let copied = record.template.as_ref().unwrap();
+    assert_eq!(copied.template, "Studio");
+    assert_eq!(copied.fields["creator"], "Ann");
+}
+
+#[test]
+fn a_resumed_import_keeps_the_template_values_it_started_with() {
+    let place = Place::new("template-resumed");
+    picture(&place.join("in/a.png"), 0, 1.0, 0);
+    let vault = vault();
+    let templates = |creator: &str| {
+        serde_json::json!({ "templates": [{
+            "name": "Studio",
+            "fields": { "creator": creator },
+        }] })
+    };
+    let set = |doc| {
+        vault
+            .set_library_document(
+                helios_vault::meta::TEMPLATES_NS,
+                helios_vault::meta::TEMPLATES_KEY,
+                Some(&doc),
+            )
+            .unwrap();
+    };
+    set(templates("Ann"));
+    let mut options = Options::default();
+    helios_library::import_profile::read(
+        &serde_json::json!({ "apply": { "template": "Studio" } }),
+        &mut options,
+    )
+    .unwrap();
+    // The import starts: the template is copied in (as a scan's parts
+    // share it), then edited while the import goes on.
+    let started = helios_library::import_profile::resolved(&vault, &options)
+        .unwrap()
+        .into_owned();
+    set(templates("Bob"));
+    let (report, _) = run(&vault, None, &[place.join("in")], &started);
+    assert_eq!(report.added, 1, "{report:?}");
+    let image = vault.images().unwrap()[0].id;
+    let fields = vault.fields_of(&[image], &["creator"]).unwrap();
+    assert_eq!(fields[0]["creator"], "Ann", "{fields:?}");
+    let records = helios_library::import_history::list(&vault, None).unwrap();
+    let copied = records.first().unwrap().template.clone().unwrap();
+    assert_eq!(copied.fields["creator"], "Ann");
 }
