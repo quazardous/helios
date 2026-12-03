@@ -35,6 +35,7 @@ mod restriction;
 mod scroll;
 mod search;
 mod section;
+pub mod small_wizard;
 mod state;
 mod value;
 

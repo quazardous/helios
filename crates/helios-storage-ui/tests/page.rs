@@ -55,6 +55,17 @@ fn the_enrolment_picker_says_its_task_and_its_filter() {
     assert!(!file.folder && !file.save);
 }
 
+/// "Add a node" is a small wizard (`docs/design/ergonomics.md`,
+/// "Wizards"): two steps, no summary, opened as a sheet from its page.
+#[test]
+fn adding_a_node_is_a_small_wizard() {
+    let w = settings::add_node_wizard(&|m: Message| m.english);
+    let small = helios_ui::small_wizard::SmallWizard::new(w).unwrap();
+    assert_eq!(small.id(), settings::ADD_NODE_WIZARD);
+    let open = helios_ui::small_wizard::open_args(settings::ADD_NODE_WIZARD, None);
+    assert_eq!(open["sheet"], true);
+}
+
 /// Volumes plugged in and out by the test, read as slowly as it says
 /// (a network drive's free space).
 #[derive(Default)]
@@ -951,15 +962,34 @@ fn a_node_added_through_the_form_shows_in_the_list() {
     std::fs::copy(&written, &file).unwrap();
     run(&mut h, "admin.open", json!({ "path": "storage/nodes" })).unwrap();
     settle_reads(&mut h);
-    wizard(
+    // A small wizard: a sheet over the window, the Nodes page under it,
+    // gone through as a person does.
+    let state = wizard(
         &mut h,
-        "admin.wizard.open",
-        json!({ "id": settings::ADD_NODE_WIZARD, "values": { "enrol": file.to_string_lossy() } }),
+        helios_ui::small_wizard::open_command(),
+        helios_ui::small_wizard::open_args(
+            settings::ADD_NODE_WIZARD,
+            Some(json!({ "enrol": file.to_string_lossy() })),
+        ),
     )
     .unwrap();
-    wizard(&mut h, "admin.wizard.next", json!({})).unwrap();
-    wizard(&mut h, "admin.wizard.finish", json!({})).unwrap();
+    assert!(state["sheet"].is_u64(), "{state}");
+    assert_eq!(state["count"], 2, "two steps, no summary: {state}");
+    assert_eq!(
+        h.query_all_by_role(egui::accesskit::Role::Dialog).count(),
+        1
+    );
+    assert!(egui_pop::api::admin::is_open(h.state().handle()));
+    h.get_by_label("Next").click();
+    settle_reads(&mut h);
+    h.get_by_label("Add").click();
+    settle_reads(&mut h);
     assert!(world.link.settle(Duration::from_secs(20)), "the add ends");
+    assert_eq!(
+        h.query_all_by_role(egui::accesskit::Role::Dialog).count(),
+        0,
+        "the sheet closed"
+    );
     until(&mut h, "the node added and listed", |h| {
         h.query_by_label("NAS added").is_some() && h.query_by_label("Online").is_some()
     });
