@@ -1,0 +1,3 @@
+kind: fixed
+
+A node no longer reads its whole catalogue every 30 seconds. Its link watch published the library and looked for missing thumbnails on every round, even when nothing had changed: on a NAS with 22,000 photos that was about 600 MB of reads per round, some 20 GB in two hours, which kept the disks busy so the NAS never powered off when idle. A round now runs only after the library was written to, by this node or another process. Such a round is logged at its start and end, with the photos read, the documents written, the thumbnails made and the time taken, and it shows in the node's running jobs as "Publish the library".

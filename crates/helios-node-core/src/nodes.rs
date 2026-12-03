@@ -56,7 +56,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use helios_inspect::reach::Reach;
 use helios_inspect::transport::new_token;
-use helios_vault::{Store, Vault};
+use helios_vault::{ChangeMark, Store, Vault};
 use serde_json::{Value, json};
 
 use crate::commands::{CommandSpec, Need, object};
@@ -1142,6 +1142,10 @@ pub struct Watching {
     /// Told, after an exchange, the photos (ids, hex) whose thumbnails
     /// it fetched: the Library reloads their cells.
     pub arrived: Option<Arrived>,
+    /// Where a round that reads the whole library (a publish after a
+    /// write) shows as a running job: the node's jobs, so its status
+    /// record and the power-off script see it.
+    pub jobs: Option<helios_core::jobs::Jobs>,
 }
 
 /// Told the photos (ids, hex) whose thumbnails an exchange fetched
@@ -1154,6 +1158,7 @@ impl Default for Watching {
             busy: Box::new(shared::Pace::busy_now),
             max_busy_skip: shared::MAX_BUSY_SKIP,
             arrived: None,
+            jobs: None,
         }
     }
 }
@@ -1289,6 +1294,7 @@ pub fn watch_with<S: Store + Send + 'static>(
                 mut busy,
                 max_busy_skip,
                 mut arrived,
+                jobs,
             } = watching;
             // This node's own thumbnail cache, beside the one of the nodes'.
             let mut own: Option<helios_thumbs::ThumbCache> = None;
@@ -1302,31 +1308,50 @@ pub fn watch_with<S: Store + Send + 'static>(
             // when the next one is due.
             let mut quiet: std::collections::BTreeMap<String, (u32, Instant)> =
                 std::collections::BTreeMap::new();
+            // The vault's state after the last publish: a round over the
+            // same rows has nothing to publish and no photo to render.
+            let mut settled: Option<ChangeMark> = None;
             loop {
                 if life.sleep(every) {
                     return;
                 }
                 let Some(vault) = vault.upgrade() else { return };
-                // Published every round: the stamps follow the writes.
-                if let Err(e) = shared::publish(&vault) {
-                    log::warn!(target: "helios::node", "library publish: {e}");
-                }
+                let changed = !unchanged(settled, vault.change_mark());
+                let job = changed.then(|| Publishing::start(jobs.as_ref(), &vault));
+                // Published on the rounds after a write: the stamps follow
+                // the writes.
+                let published = if changed {
+                    shared::publish(&vault)
+                        .map_err(|e| log::warn!(target: "helios::node", "library publish: {e}"))
+                        .ok()
+                } else {
+                    None
+                };
                 if pace.skip(busy(&pace), Instant::now(), &mut skipping) {
+                    // The thumbnails wait: the next round publishes again.
+                    if let Some(job) = job {
+                        job.end(published, None);
+                    }
                     continue;
                 }
                 // Its photos imported since the last round get their
                 // thumbnails, published before the exchange.
-                if let Some(cache) = thumbs.as_deref().and_then(Path::parent) {
+                let mut rendered = None;
+                if changed && let Some(cache) = thumbs.as_deref().and_then(Path::parent) {
                     if own.is_none() {
                         own = helios_thumbs::ThumbCache::open(cache, helios_thumbs::DEFAULT_LIMIT)
                             .map_err(|e| log::warn!(target: "helios::node", "no thumbnails: {e}"))
                             .ok();
                     }
-                    if let Some(own) = &own
-                        && let Err(e) = shared::render_thumbnails(&vault, own)
-                    {
-                        log::warn!(target: "helios::node", "thumbnails: {e}");
+                    if let Some(own) = &own {
+                        rendered = shared::render_thumbnails(&vault, own)
+                            .map_err(|e| log::warn!(target: "helios::node", "thumbnails: {e}"))
+                            .ok();
                     }
+                }
+                if let Some(job) = job {
+                    job.end(published, rendered);
+                    settled = vault.change_mark();
                 }
                 let ids: Vec<String> = vault
                     .known_nodes()
@@ -1376,6 +1401,58 @@ pub fn watch_with<S: Store + Send + 'static>(
         handle.0.lock().1 = true;
     }
     handle
+}
+
+/// Whether the vault is as it was when the last publish ended: both
+/// marks known and equal. A store that cannot tell is never unchanged.
+fn unchanged(settled: Option<ChangeMark>, now: Option<ChangeMark>) -> bool {
+    settled.is_some() && settled == now
+}
+
+/// The job id of a link-watch round that publishes the library.
+pub const PUBLISH_JOB: &str = "library-publish";
+
+/// A link-watch round that reads the whole library (it publishes this
+/// node's documents, then renders the thumbnails it lacks): logged at its
+/// start and end, with its counts and duration, and a running job while
+/// it lasts.
+struct Publishing {
+    job: Option<helios_core::jobs::Report>,
+    started: Instant,
+}
+
+impl Publishing {
+    fn start<S: Store>(jobs: Option<&helios_core::jobs::Jobs>, vault: &Vault<S>) -> Self {
+        let photos = vault.images().map_or(0, |i| i.len());
+        log::info!(target: "helios::node", "library publish: {photos} photos to read");
+        let job = jobs.map(|jobs| {
+            jobs.start(
+                helios_core::jobs::Start::new(PUBLISH_JOB, "Publish the library", "publish")
+                    .total(photos as u64)
+                    .not_cancellable(),
+            )
+        });
+        Self {
+            job,
+            started: Instant::now(),
+        }
+    }
+
+    /// Ends the round: `published` documents written, `rendered`
+    /// thumbnails made (none: that step failed or did not run).
+    fn end(self, published: Option<usize>, rendered: Option<usize>) {
+        let count = |n: Option<usize>| n.map_or_else(|| "-".to_string(), |n| n.to_string());
+        log::info!(
+            target: "helios::node",
+            "library publish: {} documents written, {} thumbnails made in {:.1} s",
+            count(published),
+            count(rendered),
+            self.started.elapsed().as_secs_f64(),
+        );
+        if let Some(job) = self.job {
+            job.finished();
+        }
+    }
 }
 
 /// Why a node did not answer.

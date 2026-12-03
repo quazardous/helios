@@ -3138,12 +3138,18 @@ fn serve(args: &Args, stopper: &Stopper) -> ExitCode {
             .and_then(|s| s.parse::<u64>().ok())
             .unwrap_or(30);
         if every > 0 {
-            helios_node::nodes::watch(
+            helios_node::nodes::watch_with(
                 importer.vault(),
                 std::time::Duration::from_secs(every),
                 args.vault
                     .as_deref()
                     .map(helios_node_core::shared::thumbs_dir),
+                helios_node::nodes::Watching {
+                    // A round that reads the whole library shows in the
+                    // node's jobs (the status record, the busy flag).
+                    jobs: Some(node.jobs.clone()),
+                    ..helios_node::nodes::Watching::default()
+                },
             );
         }
     }
