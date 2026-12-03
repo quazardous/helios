@@ -24,6 +24,26 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.98.0] - 2026-12-03
+
+### Added
+
+- The Library's Compare panes work like a file commander: F5 copies the selected photos to the other pane's album, quick collection or virtual folder, F6 moves them there, and Tab switches panes; Ctrl+Z takes a copy or a move back, and files never move on disk. With the darktable classic keymap package F5 stays the purple label, as in darktable, and the copy and the move are F7 and F8. A click on the empty space of a grid now selects no photo.
+- An import can give every photo a metadata template: Apply During Import has a "Metadata template" chooser listing the library's templates. When the import starts, the template's description, creator and copyright (each set where the photo has none) and its keywords are copied into what the import gives, so the import history records the values given. A saved import profile keeps the template by name and follows its later edits; a template that no longer exists stops the import before any file is read, with the reason.
+- The Library's selection and marks commands are now in the menus: Edit and the photo grid's right-click menu offer Select None, Invert Selection, Select Similar (taken the same day, in the same stack), Copy Marks, Paste Marks and Paste Marks, Replacing, with their keyboard shortcuts shown.
+- The Library can show a photo's versions as cells of their own: "Show Versions as Cells", beside "View as", gives each version a cell drawn from its own edit, with its number. Marks stay the photo's, and opening a version's cell makes it the current one before it opens. Each pane keeps its choice, also set with `library.view.set`'s `versions`.
+
+### Changed
+
+- Explore's Physical and Folders trees are real folder trees, as Visual Studio Code's explorer draws them: paths sharing a beginning share their rows, a chain of folders that each hold one folder and no photo of their own is one row (`red_leader / nas / photo`), each row counts its photos once and shows its full path on hover. A NAS folder written with and without its leading `/` is one folder.
+- The Library's versions strip shows each version of a photo as its own edit renders it, not the photo's thumbnail for all of them; the renders are kept in the thumbnail cache. The strip also lists a new copy at once, where it waited for the photo to be read again.
+
+### Fixed
+
+- A photo turned in the Library now opens turned in the darkroom, follows a turn (or its undo) while it is open, and comes out of an export turned, as the Library shows it. The edit is not changed: an orientation set in the edit still wins.
+- The desktop now exchanges with its paired nodes every 30 s, as `helios-node` does, instead of only once at pairing. A NAS's new photos come in, their thumbnails are fetched and shown in the Library without a restart, and the duplicate folder left by photos published before the NAS's volume scan goes. A busy machine skips exchanges for at most 5 minutes in a row, on the desktop and the NAS alike. The quit stops the exchanges within its deadlines.
+- A photo held only on another node (a NAS) opens from the Library again: its original is fetched from the node, where the desktop said "no copy of image … is present".
+
 ## [0.97.0] - 2026-12-03
 
 ### Changed

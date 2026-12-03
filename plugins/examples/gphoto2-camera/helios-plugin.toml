@@ -11,7 +11,7 @@ services = ["device"]
 activation = ["onService:device"]
 
 [compat]
-helios = ">=0.97.0, <0.98.0"
+helios = ">=0.98.0, <0.99.0"
 interfaces = { protocol = 1, device = 1, ui = 1 }
 
 # Its capture controls: its own values, drawn by Helios, each committed
