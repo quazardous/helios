@@ -5105,13 +5105,18 @@ impl Library {
         Ok(())
     }
 
-    /// A mark asked for by a command (a key): then, culling with
-    /// auto-advance on, the cursor moves to the next image.
+    /// A mark asked for by a command (a key): then, culling one photo
+    /// with auto-advance on, the cursor moves to the next image.
     fn command_mark(&mut self, mark: Mark<String>) -> Result<(), String> {
+        // Only a mark on one photo advances: moving on selects the next
+        // photo alone, so on a selection of several the marks that follow
+        // (a batch's next command, the next key) would miss the photos
+        // the user chose.
+        let one = self.targets().is_ok_and(|keys| keys.len() == 1);
         self.mark(mark)?;
         // In Compare the mark went to its active photo: the gallery's
         // cursor stays where it was.
-        if self.view.auto_advance && self.compare_target().is_none() {
+        if one && self.view.auto_advance && self.compare_target().is_none() {
             self.step(1);
         }
         Ok(())

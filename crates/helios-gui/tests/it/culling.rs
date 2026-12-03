@@ -194,6 +194,41 @@ fn auto_advance_moves_on_after_each_mark() {
 }
 
 #[test]
+fn auto_advance_keeps_a_selection_of_several() {
+    // Marks on several photos do not advance: moving on would select the
+    // next photo alone, and the next mark would miss the photos chosen.
+    let entries: Vec<Entry> = ["a", "b", "c"]
+        .iter()
+        .map(|id| Entry {
+            id: id.to_string(),
+            name: format!("{id}.raf"),
+            ..Entry::default()
+        })
+        .collect();
+    let mut shell = Shell::new(helios_panels(), None);
+    shell.set_library(entries);
+    let mut h = headless::harness(shell, vec2(1280.0, 800.0));
+    h.settle();
+    run(&mut h, "vault.autoAdvance", json!({ "on": true }));
+    h.state_mut()
+        .library_mut()
+        .select_ids(&["a".into(), "b".into()]);
+    run(&mut h, "vault.rate", json!({ "stars": 4 }));
+    run(&mut h, "vault.label.blue", Value::Null);
+    h.settle();
+    let lib = h.state().library();
+    for e in &lib.entries[..2] {
+        assert_eq!(
+            (e.rating, e.labels.as_slice()),
+            (4, &["blue".to_string()][..]),
+            "{}",
+            e.id
+        );
+    }
+    assert_eq!(lib.entries[2].rating, 0, "the next photo untouched");
+}
+
+#[test]
 fn several_images_are_marked_at_once() {
     let entries: Vec<Entry> = ["a", "b", "c"]
         .iter()
