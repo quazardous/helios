@@ -10,6 +10,7 @@ repository.workspace = true
 helios-config.workspace = true
 helios-load.workspace = true
 helios-cache.workspace = true
+log = "0.4"
 blake3.workspace = true
 # LGPL-2.1, compatible with GPL-3.0-or-later: the fallback for raws whose
 # previews are not JPEG streams.

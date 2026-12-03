@@ -246,6 +246,114 @@ fn lru_eviction_keeps_the_cache_under_its_limit() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// The node's folder beside the cache's shards
+/// (`helios_node_core::shared::thumbs_dir_of`).
+const NODES: &str = "nodes";
+
+#[test]
+fn the_cache_quota_ignores_the_node_s_folder() {
+    let dir = scratch("quota-nodes");
+    let nodes = dir.join(NODES);
+    std::fs::create_dir_all(&nodes).unwrap();
+    // The node's fetched thumbnails: far over the cache's limit alone.
+    let limit = 200 * 1024;
+    let fetched: Vec<PathBuf> = (0..8)
+        .map(|n| write(&nodes, &format!("photo{n}.jpg"), &vec![n as u8; 100 * 1024]))
+        .collect();
+    let cache = ThumbCache::open(&dir, limit).unwrap();
+    assert_eq!(
+        cache.usage(),
+        (0, 0),
+        "the node's files are not the cache's"
+    );
+    for n in 0..20u32 {
+        cache
+            .put(&Key::preview(format!("{n:04}")), SMALL, &noise(n))
+            .unwrap();
+    }
+    let (bytes, count) = cache.usage();
+    assert!(
+        bytes <= limit && count < 20,
+        "{count} entries, {bytes} bytes"
+    );
+    let own: u64 = walk(&dir)
+        .iter()
+        .filter(|p| !p.starts_with(&nodes) && p.extension().is_some_and(|e| e == "jpg"))
+        .map(|p| p.metadata().unwrap().len())
+        .sum();
+    assert_eq!(own, bytes, "the cache counts its own files only");
+    for f in &fetched {
+        assert!(f.exists(), "{} evicted by the desktop cache", f.display());
+    }
+    // Cleared, it leaves them too.
+    helios_cache::Store::clear(&cache, None);
+    assert_eq!(cache.usage(), (0, 0));
+    assert!(fetched.iter().all(|f| f.exists()));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn a_node_fetch_in_flight_survives_the_cache_listing_and_evicting() {
+    let dir = scratch("nodes-race");
+    let nodes = dir.join(NODES);
+    std::fs::create_dir_all(&nodes).unwrap();
+    let held = write(&nodes, "held.jpg", &[1u8; 50 * 1024]);
+    // The node's fetch: a `.part` written in chunks, renamed once whole,
+    // while the desktop lists its cache and evicts.
+    let part = nodes.join("abcd.part");
+    let file = nodes.join("fetched.jpg");
+    let (started, wait) = channel();
+    let writer = {
+        let (part, file) = (part.clone(), file.clone());
+        std::thread::spawn(move || {
+            use std::io::Write;
+            let mut f = std::fs::File::create(&part).unwrap();
+            f.write_all(&[9u8; 1024]).unwrap();
+            started.send(()).unwrap();
+            for _ in 0..63 {
+                std::thread::sleep(Duration::from_millis(2));
+                f.write_all(&[9u8; 1024]).unwrap();
+            }
+            drop(f);
+            std::fs::rename(&part, &file).map(|()| file)
+        })
+    };
+    wait.recv_timeout(Duration::from_secs(10)).unwrap();
+    assert!(part.exists());
+    let limit = 200 * 1024;
+    let cache = ThumbCache::open(&dir, limit).unwrap();
+    assert!(
+        part.exists() || file.exists(),
+        "the listing removed the node's .part"
+    );
+    for n in 0..20u32 {
+        cache
+            .put(&Key::preview(format!("{n:04}")), SMALL, &noise(n))
+            .unwrap();
+    }
+    let fetched = writer.join().unwrap().expect("the fetch kept its .part");
+    assert_eq!(
+        fetched.metadata().unwrap().len(),
+        64 * 1024,
+        "a whole fetch"
+    );
+    assert!(held.exists());
+    // A second listing (the next start) leaves them as well.
+    let reopened = ThumbCache::open(&dir, limit).unwrap();
+    let (bytes, count) = reopened.usage();
+    assert!(
+        count > 0 && bytes <= limit,
+        "{count} entries, {bytes} bytes"
+    );
+    let own = walk(&dir)
+        .iter()
+        .filter(|p| !p.starts_with(&nodes) && p.extension().is_some_and(|e| e == "jpg"))
+        .count();
+    assert_eq!(own, count, "the cache counts its own entries only");
+    assert!(held.exists() && fetched.exists());
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 fn walk(dir: &Path) -> Vec<PathBuf> {
     let mut files = Vec::new();
     for e in std::fs::read_dir(dir).unwrap().flatten() {
