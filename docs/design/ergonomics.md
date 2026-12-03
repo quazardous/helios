@@ -353,6 +353,13 @@ Decided on 2026-12-03; slice S14 builds it.
 - **Closing the last network quits Helios.**
 - **File › Quit always quits.**
 - The first window has no special status left.
+- **Opening and closing have their own window: the splash.** It is a
+  dedicated, simple window, not a network window: no panels, no docking,
+  no layout. It shows while Helios starts (until the first network's
+  home window is up) and while it quits (after the last network's
+  windows are gone, while the vault closes and jobs finish under their
+  deadlines). Today the quit has no window at all once the last one
+  closes (`helios-gui` `quit.rs`); the splash gives that time a face.
 
 ## Open decisions
 
