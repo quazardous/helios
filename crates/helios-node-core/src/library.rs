@@ -689,7 +689,8 @@ pub fn specs() -> Vec<CommandSpec> {
                 json!({ "type": "object",
                         "description": "a value per field set on every photo: title, description, creator, \
                                         copyright (text; null or \"\" clears), rating (0 to 5), labels \
-                                        (a list of colours), flag (pick, reject or none)" }),
+                                        (a list of colours), flag (pick, reject or none), gps \
+                                        ({ lat, lon, alt? } in decimal degrees and metres; null clears)" }),
                 false,
             ),
             (

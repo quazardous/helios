@@ -1264,6 +1264,11 @@ fn condition_sql(c: &Condition, backups: &Backups, args: &mut Vec<Sql>) -> Strin
             format!("(({}) IN ({marks}))", backup_state("rb", backups))
         }
         RuleKind::Cull => format!("COALESCE({}, 0)", cull_state_sql("i", c.text())),
+        RuleKind::Gps => format!(
+            "({} IS {}NULL)",
+            cull_number("i", c.field.field),
+            if c.text() == "yes" { "NOT " } else { "" }
+        ),
         RuleKind::Words => {
             let word = helios_vault::fields::fold_case(c.text());
             args.push(Sql::Text(word.clone()));

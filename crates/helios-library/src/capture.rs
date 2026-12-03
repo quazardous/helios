@@ -13,8 +13,11 @@
 //!   missing file) or one that cannot be read, from what the vault kept:
 //!   the import's signals (the time, the settings, the camera) and the
 //!   sightings (camera, lens, the file's time). An image that has its
-//!   capture already (imported since) is passed over. Once the whole
-//!   Library is done the backfill is finished and never runs again.
+//!   capture already (imported since) is passed over, but for its
+//!   position: one without a position has its file read for it. Once the
+//!   whole Library is done the backfill is finished and never runs again;
+//!   a backfill finished before positions were read ([`Backfill::gps`])
+//!   runs once more, for them.
 
 use std::path::Path;
 use std::sync::Arc;
@@ -22,7 +25,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use helios_core::jobs::{Jobs, Progress, Start};
-use helios_vault::capture::{Backfill, Capture};
+use helios_vault::capture::{Backfill, Capture, Position};
 use helios_vault::{ImageId, Query, Sighting, Store, Vault};
 use serde_json::Value;
 
@@ -74,6 +77,10 @@ pub fn of_file(
         height: file.height.map(i64::from),
         orientation: file.orientation.map(i64::from),
         file_type: file_type(path),
+        gps: file
+            .gps_lat
+            .zip(file.gps_lon)
+            .and_then(|(lat, lon)| Position::checked(lat, lon, file.gps_alt)),
         ..Capture::default()
     };
     match file
@@ -194,7 +201,14 @@ pub fn backfill_by<S: Store>(
     cancel: Option<Arc<AtomicBool>>,
     batch: usize,
 ) -> Result<Backfill, String> {
-    let mut progress = vault.backfill()?.unwrap_or_default();
+    // A run finished before positions were read starts over, for them.
+    let mut progress = match vault.backfill()? {
+        Some(p) if p.gps || !p.finished => p,
+        _ => Backfill {
+            gps: true,
+            ..Backfill::default()
+        },
+    };
     if progress.finished {
         return Ok(progress);
     }
@@ -245,9 +259,22 @@ pub fn backfill_by<S: Store>(
             return Ok(progress);
         }
         let had = vault.captures_of(batch)?;
+        let placed = if progress.gps {
+            vault.positions_of(batch)?
+        } else {
+            vec![None; batch.len()]
+        };
         let mut captures = Vec::with_capacity(batch.len());
-        for (id, had) in batch.iter().zip(had) {
+        let mut positions = Vec::new();
+        for ((id, had), placed) in batch.iter().zip(had).zip(placed) {
             if had.is_some() {
+                // Only its position is read, when it has none.
+                if progress.gps
+                    && placed.is_none()
+                    && let Some(gps) = present_read(vault, &order, reader, id)?.and_then(|c| c.gps)
+                {
+                    positions.push((*id, gps));
+                }
                 continue;
             }
             let sightings = vault.sightings(id)?;
@@ -284,6 +311,9 @@ pub fn backfill_by<S: Store>(
         }
         progress.done += batch.len() as u64;
         progress.after = batch.last().map(ImageId::hex);
+        // Before the progress: a run stopped between the two reads them
+        // again, and a position is written only where there is none.
+        vault.set_positions(&positions)?;
         vault.set_captures(&captures, Some(&progress))?;
         job.progress(Progress::new().counts(progress.done, progress.total));
     }
@@ -295,6 +325,22 @@ pub fn backfill_by<S: Store>(
     ));
     job.finished();
     Ok(progress)
+}
+
+/// The capture of `id` read from its first present location that reads,
+/// in read order; `None` when none does.
+fn present_read<S: Store>(
+    vault: &Vault<S>,
+    order: &helios_vault::ReadOrder,
+    reader: &dyn Reader,
+    id: &ImageId,
+) -> Result<Option<Capture>, String> {
+    let mut locations = vault.locations(id)?;
+    order.sort(&mut locations);
+    Ok(locations
+        .iter()
+        .filter(|l| l.present())
+        .find_map(|l| reader.read(&l.path).ok()))
 }
 
 #[cfg(test)]

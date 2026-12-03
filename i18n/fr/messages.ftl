@@ -2237,6 +2237,7 @@ gui-rule-field-clip-black = ombres bouchées (part)
 gui-rule-field-presence = présence
 gui-rule-field-backup = sauvegarde
 gui-rule-field-cull = qualité
+gui-rule-field-gps = a une position
 gui-rule-field-text = nom ou mot-clé
 gui-rule-field-keyword = branche de mots-clés
 gui-rule-field-vfolder = dossier virtuel
@@ -2282,6 +2283,7 @@ gui-library-keep-best = Garder la meilleure : la choisir, rejeter les autres
 gui-library-key-date = Date de prise de vue
 
 gui-library-key-keyword = Mot-clé
+gui-library-key-gps = A une position
 
 gui-library-key-tag = Balise
 
@@ -3678,6 +3680,10 @@ gui-history-meta-set = Modifier les métadonnées de { $count } photos
 gui-library-meta-camera = Appareil
 gui-library-meta-copyright = Copyright
 gui-library-meta-copyright-tip = La mention de copyright des photos ; Entrée la donne à toutes les photos sélectionnées
+gui-library-meta-location = Lieu
+gui-library-meta-location-tip = Où les photos ont été prises, en latitude, longitude (45.764, 4.8357 ou 45°45'50"N, 4°50'9"E) ; Entrée le donne à toutes les photos sélectionnées
+gui-library-meta-no-location = Aucune position
+gui-library-meta-location-clear = Effacer le lieu
 gui-library-meta-creator = Auteur
 gui-library-meta-creator-tip = Qui a fait les photos ; Entrée le donne à toutes les photos sélectionnées
 gui-library-metadata = Métadonnées

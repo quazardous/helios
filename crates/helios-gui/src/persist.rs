@@ -79,7 +79,7 @@ type Searched = (Vec<String>, helios_vault::Facets);
 /// The fields the library shows (the capture time gives the day the
 /// search field's dates match; the title is copied with the marks; the
 /// camera, lens and exposure are the Results' details columns).
-const SHOWN: [&str; 21] = [
+const SHOWN: [&str; 24] = [
     RATING,
     REJECTED,
     PICKED,
@@ -101,6 +101,9 @@ const SHOWN: [&str; 21] = [
     helios_vault::capture::APERTURE,
     helios_vault::capture::SHUTTER,
     helios_vault::capture::ISO,
+    helios_vault::capture::GPS_LAT,
+    helios_vault::capture::GPS_LON,
+    helios_vault::capture::GPS_ALT,
 ];
 
 /// Who the vault's audit trail names for what the desktop writes.

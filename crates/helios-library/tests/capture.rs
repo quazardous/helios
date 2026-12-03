@@ -270,6 +270,7 @@ impl Reader for Synthetic {
             height: Some(5504),
             orientation: Some(1),
             file_type: Some("nef".into()),
+            gps: None,
         })
     }
 }
@@ -384,5 +385,84 @@ fn the_date_filter_uses_the_index() {
         })
         .unwrap();
     assert!(plan.contains("fields_name_number"), "{plan}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Reads the files' capture, each with a position in Lyon.
+struct Placed;
+
+impl Reader for Placed {
+    fn read(&self, path: &Path) -> Result<Capture, String> {
+        let mut c = capture::read(path)?;
+        c.gps = helios_vault::capture::Position::checked(45.764, 4.8357, Some(170.0));
+        Ok(c)
+    }
+}
+
+/// A backfill finished before positions were read runs once more, for
+/// them: each photo with its capture but no position gets its file's,
+/// a position edited is kept, and the run then never comes back.
+#[test]
+fn a_backfill_finished_before_positions_runs_again_for_them_only() {
+    use helios_vault::capture::{Backfill, Position};
+    let dir = scratch("gps");
+    let photos = dir.join("photos");
+    std::fs::create_dir_all(&photos).unwrap();
+    for i in 0..3u8 {
+        picture(&photos.join(format!("p{i}.png")), 8, 6, i * 40);
+    }
+    let vault = Vault::new(MemoryStore::default());
+    assert_eq!(vault.import(&photos, 1).unwrap().added, 3);
+    let ids: Vec<ImageId> = vault.images().unwrap().iter().map(|i| i.id).collect();
+    // The older backfill: every capture read, no position.
+    let old = capture::backfill(&vault, &jobs(), &capture::Files, None).unwrap();
+    assert!(old.finished && old.gps, "a first run reads positions too");
+    vault
+        .set_captures(
+            &[],
+            Some(&Backfill {
+                gps: false,
+                ..old.clone()
+            }),
+        )
+        .unwrap();
+    assert!(
+        vault
+            .positions_of(&ids)
+            .unwrap()
+            .iter()
+            .all(Option::is_none)
+    );
+    // One photo's position set by hand meanwhile.
+    let mine = Position::checked(-33.8568, 151.2153, None).unwrap();
+    let mut set = serde_json::Map::new();
+    set.insert("gps".into(), json!({ "lat": mine.lat, "lon": mine.lon }));
+    let edit = helios_vault::meta::commands(
+        &ids[..1],
+        &set,
+        &[],
+        &[],
+        &helios_vault::meta::Labels::default(),
+        &|_| Vec::new(),
+    )
+    .unwrap();
+    vault.set_meta(&edit, "user", 2).unwrap();
+    let before = vault.captures_of(&ids).unwrap();
+    let done = capture::backfill(&vault, &jobs(), &Placed, None).unwrap();
+    assert!(done.finished && done.gps, "{done:?}");
+    let lyon = Position::checked(45.764, 4.8357, Some(170.0)).unwrap();
+    assert_eq!(
+        vault.positions_of(&ids).unwrap(),
+        vec![Some(mine), Some(lyon), Some(lyon)],
+        "the edited one kept"
+    );
+    assert_eq!(
+        vault.captures_of(&ids).unwrap(),
+        before,
+        "captures untouched"
+    );
+    // Finished with positions: it does not run again.
+    let again = capture::backfill(&vault, &jobs(), &Placed, None).unwrap();
+    assert_eq!(again, done);
     let _ = std::fs::remove_dir_all(&dir);
 }

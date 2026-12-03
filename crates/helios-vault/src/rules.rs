@@ -117,7 +117,13 @@ pub enum RuleKind {
     /// `within` a [`Relative`] period. A photo in no session never
     /// matches.
     Imported,
+    /// Whether a photo has a position ([`crate::capture::GPS_LAT`]):
+    /// `is`, `is_not` one of [`YES_NO`].
+    Gps,
 }
+
+/// The values of a yes-or-no condition (`gps`).
+pub const YES_NO: [&str; 2] = ["yes", "no"];
 
 /// The values of a `presence` condition.
 pub const PRESENCES: [&str; 3] = ["present", "offline", "missing"];
@@ -150,6 +156,7 @@ impl RuleKind {
             RuleKind::Presence => Some(&PRESENCES),
             RuleKind::Backup => Some(&BACKUPS),
             RuleKind::Cull => Some(&crate::cull::STATES),
+            RuleKind::Gps => Some(&YES_NO),
             _ => None,
         }
     }
@@ -163,9 +170,11 @@ impl RuleKind {
             }
             RuleKind::Set | RuleKind::Keyword => &["has", "lacks"],
             RuleKind::Text => &["is", "is_not", "contains"],
-            RuleKind::Flag | RuleKind::Presence | RuleKind::Backup | RuleKind::Cull => {
-                &["is", "is_not"]
-            }
+            RuleKind::Flag
+            | RuleKind::Presence
+            | RuleKind::Backup
+            | RuleKind::Cull
+            | RuleKind::Gps => &["is", "is_not"],
             RuleKind::Words => &["contains"],
             RuleKind::Folder | RuleKind::Album | RuleKind::Import => &["in", "not_in"],
             RuleKind::VFolder => &["in", "not_in", "is", "is_not"],
@@ -214,6 +223,7 @@ pub const RULE_FIELDS: &[RuleField] = &[
     f("presence", "", RuleKind::Presence),
     f("backup", "", RuleKind::Backup),
     f("cull", "", RuleKind::Cull),
+    f("gps", capture::GPS_LAT, RuleKind::Gps),
     f("text", "", RuleKind::Words),
     f("keyword", fields::TAGS, RuleKind::Keyword),
 ];
@@ -342,7 +352,7 @@ fn check_value(spec: &RuleField, op: &str, value: Value) -> Result<Value, String
         | RuleKind::Import
         | RuleKind::Words
         | RuleKind::Keyword => Ok(Value::from(text(&value)?)),
-        RuleKind::Flag | RuleKind::Presence | RuleKind::Backup | RuleKind::Cull => {
+        RuleKind::Flag | RuleKind::Presence | RuleKind::Backup | RuleKind::Cull | RuleKind::Gps => {
             let word = text(&value)?;
             let known = spec.kind.values().unwrap_or_default();
             if !known.contains(&word.as_str()) {

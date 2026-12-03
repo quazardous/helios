@@ -15,6 +15,14 @@
 //!   aperture, shutter, ISO; **the picture:** width and height as stored,
 //!   EXIF orientation, file type.
 //!
+//! - **The position** (`gps_lat`, `gps_lon` in decimal degrees, north
+//!   and east positive, `gps_alt` in metres above sea level), read from
+//!   the file's GPS block ([`Position`]). Unlike the other capture fields
+//!   it is **editable** (a group edit sets or clears it, as Lightroom and
+//!   digiKam allow): a reading fills it only where the photo has none, so
+//!   an edit is never overwritten. A position names a place: it is private
+//!   data, as a title is.
+//!
 //! An import writes them ([`Vault::set_captures`]); a background job fills
 //! the images imported before them, its progress kept in the vault
 //! ([`Backfill`]) so it resumes where it stopped. No command changes them
@@ -42,6 +50,81 @@ pub const WIDTH: &str = "width";
 pub const HEIGHT: &str = "height";
 pub const ORIENTATION: &str = "orientation";
 pub const FILE_TYPE: &str = "file_type";
+/// Latitude, decimal degrees, north positive (-90 to 90).
+pub const GPS_LAT: &str = "gps_lat";
+/// Longitude, decimal degrees, east positive (-180 to 180).
+pub const GPS_LON: &str = "gps_lon";
+/// Altitude, metres above sea level (below: negative).
+pub const GPS_ALT: &str = "gps_alt";
+/// The position's fields.
+pub const GPS_NAMES: [&str; 3] = [GPS_LAT, GPS_LON, GPS_ALT];
+
+/// Where a photo was taken, as its file's GPS block says.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Position {
+    pub lat: f64,
+    pub lon: f64,
+    pub alt: Option<f64>,
+}
+
+impl Position {
+    /// A position whose latitude and longitude are in range; `None`
+    /// otherwise (a GPS block of zeros with no fix is still a position).
+    pub fn checked(lat: f64, lon: f64, alt: Option<f64>) -> Option<Self> {
+        ((-90.0..=90.0).contains(&lat) && (-180.0..=180.0).contains(&lon)).then_some(Self {
+            lat,
+            lon,
+            alt: alt.filter(|a| a.is_finite()),
+        })
+    }
+
+    /// The fields it sets: `gps_alt` cleared when it has none.
+    pub fn values(&self) -> [(&'static str, Option<Value>); 3] {
+        [
+            (GPS_LAT, number(Some(self.lat))),
+            (GPS_LON, number(Some(self.lon))),
+            (GPS_ALT, number(self.alt)),
+        ]
+    }
+
+    /// As a person reads it: `45.7640° N, 4.8357° E`.
+    pub fn text(&self) -> String {
+        let (ns, ew) = (
+            if self.lat < 0.0 { 'S' } else { 'N' },
+            if self.lon < 0.0 { 'W' } else { 'E' },
+        );
+        format!("{:.4}° {ns}, {:.4}° {ew}", self.lat.abs(), self.lon.abs())
+    }
+
+    /// A position typed as `lat, lon`: decimal degrees (`45.764, -4.8357`,
+    /// what [`Position::text`] writes too) or degrees, minutes and seconds
+    /// (`45°45'50"N, 4°50'9"E`), a hemisphere letter or a sign for south
+    /// and west. No altitude.
+    ///
+    /// # Errors
+    /// Not two coordinates, or one out of range, with the reason.
+    pub fn parse(text: &str) -> Result<Self, String> {
+        let parts: Vec<&str> = text.split(',').map(str::trim).collect();
+        let [lat, lon] = parts.as_slice() else {
+            return Err(format!("`{text}` is not a position: latitude, longitude"));
+        };
+        let lat = coordinate(lat, ['N', 'S'])?;
+        let lon = coordinate(lon, ['E', 'W'])?;
+        Self::checked(lat, lon, None)
+            .ok_or_else(|| format!("`{text}`: latitude is -90 to 90, longitude -180 to 180"))
+    }
+
+    /// A position from stored fields; `None` without latitude and
+    /// longitude.
+    pub fn of_fields(fields: &BTreeMap<String, Value>) -> Option<Self> {
+        let n = |name: &str| fields.get(name).and_then(Value::as_f64);
+        Some(Self {
+            lat: n(GPS_LAT)?,
+            lon: n(GPS_LON)?,
+            alt: n(GPS_ALT),
+        })
+    }
+}
 
 /// Every capture field.
 pub const NAMES: [&str; 14] = [
@@ -94,6 +177,10 @@ pub struct Capture {
     pub orientation: Option<i64>,
     /// The extension, in lower case.
     pub file_type: Option<String>,
+    /// Where it was taken: written only where the photo has no position
+    /// ([`Vault::set_captures`]); not read back by [`Capture::of_fields`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub gps: Option<Position>,
 }
 
 fn text(v: Option<&String>) -> Option<Value> {
@@ -160,6 +247,7 @@ impl Capture {
             height: i(HEIGHT),
             orientation: i(ORIENTATION),
             file_type: s(FILE_TYPE),
+            gps: None,
         };
         (c != Self::default()).then_some(c)
     }
@@ -182,6 +270,10 @@ pub struct Backfill {
     pub kept: u64,
     /// Every image of the Library is done.
     pub finished: bool,
+    /// This run reads positions too, for the images that have their
+    /// capture already: a run finished without is run once more.
+    #[serde(default)]
+    pub gps: bool,
 }
 
 /// The day `days` after 1970-01-01, as `(year, month, day)`.
@@ -261,6 +353,9 @@ impl<S: Store> Vault<S> {
                         .transpose()?;
                     store.set_field(id, name, value.as_ref())?;
                 }
+                if let Some(gps) = &capture.gps {
+                    set_position(store, id, gps)?;
+                }
                 written.push(*id);
             }
             if let Some(p) = &progress {
@@ -278,6 +373,38 @@ impl<S: Store> Vault<S> {
         Ok(count)
     }
 
+    /// Records the positions files say, each only where its image has
+    /// none (an edit is never overwritten), in one transaction; an image
+    /// gone meanwhile is passed over. Returns how many were written.
+    pub fn set_positions(&self, positions: &[(ImageId, Position)]) -> Result<usize, String> {
+        let written = self.transaction(|store| {
+            let mut written = Vec::new();
+            for (id, gps) in positions {
+                if store.image(id)?.is_some() && set_position(store, id, gps)? {
+                    written.push(*id);
+                }
+            }
+            Ok(written)
+        })?;
+        let count = written.len();
+        if count > 0 {
+            self.placed(written);
+            if let Some(bus) = &self.bus {
+                bus.publish_value("vault", None, CAPTURES_SET, json!({ "count": count }));
+            }
+        }
+        Ok(count)
+    }
+
+    /// The position of some images, in the order of `ids`.
+    pub fn positions_of(&self, ids: &[ImageId]) -> Result<Vec<Option<Position>>, String> {
+        Ok(self
+            .fields_of(ids, &GPS_NAMES)?
+            .iter()
+            .map(Position::of_fields)
+            .collect())
+    }
+
     /// The capture of some images, in the order of `ids`: one store query.
     pub fn captures_of(&self, ids: &[ImageId]) -> Result<Vec<Option<Capture>>, String> {
         Ok(self
@@ -293,6 +420,55 @@ impl<S: Store> Vault<S> {
             .map(|v| serde_json::from_value(v).map_err(|e| e.to_string()))
             .transpose()
     }
+}
+
+/// One coordinate typed: decimal degrees or degrees, minutes and seconds,
+/// with a sign or a hemisphere letter of `hemispheres` (positive, then
+/// negative).
+fn coordinate(text: &str, hemispheres: [char; 2]) -> Result<f64, String> {
+    let upper = text.to_ascii_uppercase();
+    let mut negative = upper.trim_start().starts_with('-');
+    let letters: Vec<char> = upper.chars().filter(char::is_ascii_alphabetic).collect();
+    match letters.as_slice() {
+        [] => {}
+        [l] if *l == hemispheres[0] => {}
+        [l] if *l == hemispheres[1] => negative = !negative,
+        _ => {
+            return Err(format!(
+                "`{text}`: a coordinate is a number, {} or {}",
+                hemispheres[0], hemispheres[1]
+            ));
+        }
+    }
+    let numbers: Vec<f64> = upper
+        .split(|c: char| !(c.is_ascii_digit() || c == '.'))
+        .filter(|n| !n.is_empty())
+        .map(|n| {
+            n.parse::<f64>()
+                .map_err(|_| format!("`{text}`: `{n}` is no number"))
+        })
+        .collect::<Result<_, _>>()?;
+    let value = match numbers.as_slice() {
+        [d] => *d,
+        [d, m] if *m < 60.0 => d + m / 60.0,
+        [d, m, s] if *m < 60.0 && *s < 60.0 => d + m / 60.0 + s / 3600.0,
+        _ => return Err(format!("`{text}` is no coordinate")),
+    };
+    Ok(if negative { -value } else { value })
+}
+
+/// Writes `gps` on `id` when it has no position; whether it did.
+fn set_position<S: Store>(store: &mut S, id: &ImageId, gps: &Position) -> Result<bool, String> {
+    if store.field(id, GPS_LAT)?.is_some() || store.field(id, GPS_LON)?.is_some() {
+        return Ok(false);
+    }
+    for (name, value) in gps.values() {
+        let value = value
+            .map(|v| crate::fields::normalize(name, &v))
+            .transpose()?;
+        store.set_field(id, name, value.as_ref())?;
+    }
+    Ok(true)
 }
 
 #[cfg(test)]
@@ -314,5 +490,22 @@ mod tests {
         assert_eq!(c.instant(), Some(1_717_200_000.0));
         assert_eq!(c.day(), Some((2024, 6, 1)));
         assert_eq!(Capture::of_fields(&BTreeMap::new()), None);
+    }
+
+    #[test]
+    fn a_position_is_typed_in_decimal_or_dms_and_read_back() {
+        let p = Position::parse("45.7640, 4.8357").unwrap();
+        assert_eq!((p.lat, p.lon, p.alt), (45.764, 4.8357, None));
+        assert_eq!(p.text(), "45.7640° N, 4.8357° E");
+        assert_eq!(Position::parse(&p.text()).unwrap(), p);
+        let s = Position::parse("33°51'24.48\"S, 151°12'55.08\"W").unwrap();
+        assert!((s.lat + 33.8568).abs() < 1e-4 && (s.lon + 151.2153).abs() < 1e-4);
+        assert_eq!(
+            Position::parse("-12.5, -70").unwrap().text(),
+            "12.5000° S, 70.0000° W"
+        );
+        for bad in ["45.7", "95, 4", "45, 190", "45 X, 4", "a, b", "45°70', 4"] {
+            assert!(Position::parse(bad).is_err(), "{bad}");
+        }
     }
 }

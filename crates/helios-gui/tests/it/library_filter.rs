@@ -3690,6 +3690,65 @@ fn field_of(persist: &Persist<SqliteStore>, n: u8, name: &str) -> Value {
 }
 
 #[test]
+fn the_location_row_sets_a_typed_position_on_the_selection_and_ctrl_z_takes_it_back() {
+    let root = temp("location");
+    let path = vault_file(&root);
+    {
+        let mut store = SqliteStore::open(&path).unwrap();
+        store
+            .set_field(&id(1), "gps_lat", Some(&json!(10.5)))
+            .unwrap();
+        store
+            .set_field(&id(1), "gps_lon", Some(&json!(-20.25)))
+            .unwrap();
+    }
+    let (mut h, mut persist) = window(&root, &path);
+    let history = h.state().library_history();
+    {
+        let vault = persist.vault().clone();
+        history.set_apply(Arc::new(move |changes, forward| {
+            if forward {
+                vault.replay(changes)
+            } else {
+                vault.revert(changes)
+            }
+        }));
+    }
+    let two: Vec<String> = (1..=2).map(|n| id(n).hex()).collect();
+    h.state_mut().library_mut().select_ids(&two);
+    settle(&mut h, &mut persist, 1.0);
+    // One has a position, the other none: mixed.
+    let got = answer(&mut h, "library.metadata.get", json!({}));
+    assert_eq!(got["gps"], "mixed", "{got}");
+    let location = || (egui::accesskit::Role::TextInput, "Location");
+    h.get_by_role_and_label(location().0, location().1).focus();
+    h.run_steps(2);
+    h.get_by_role_and_label(location().0, location().1)
+        .type_text("45°45'50.4\"N, 4°50'8.5\"E");
+    h.run_steps(2);
+    h.key_press(Key::Enter);
+    h.run_steps(3);
+    settle(&mut h, &mut persist, 2.0);
+    for n in 1..=2 {
+        let lat = field_of(&persist, n, "gps_lat").as_f64().unwrap();
+        let lon = field_of(&persist, n, "gps_lon").as_f64().unwrap();
+        assert!(
+            (lat - 45.764).abs() < 1e-3 && (lon - 4.8357).abs() < 1e-3,
+            "{lat}, {lon}"
+        );
+    }
+    let got = answer(&mut h, "library.metadata.get", json!({}));
+    assert!(got["gps"]["lat"].is_number(), "shared now: {got}");
+    let _ = h.get_by_label("Clear Location");
+    // Ctrl+Z: one step back, each photo's own position again.
+    walk(&mut h, &mut persist, false, 4.0);
+    assert_eq!(field_of(&persist, 1, "gps_lat"), json!(10.5));
+    assert_eq!(field_of(&persist, 2, "gps_lat"), Value::Null);
+    drop((h, persist));
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+#[test]
 fn the_metadata_section_edits_a_mixed_selection_as_one_step_with_templates() {
     use egui_pop::api::history::{Answer, Request};
     let root = temp("metadata");

@@ -491,6 +491,11 @@ pub struct Entry {
     pub aperture: Option<f64>,
     pub shutter: Option<f64>,
     pub iso: Option<f64>,
+    /// Where it was taken: latitude, longitude (decimal degrees) and
+    /// altitude (metres), as its file says or as edited.
+    pub gps_lat: Option<f64>,
+    pub gps_lon: Option<f64>,
+    pub gps_alt: Option<f64>,
 }
 
 /// Another node as the library names it: its name, and when it was last
@@ -762,8 +767,20 @@ impl Entry {
             helios_vault::capture::APERTURE => self.aperture = value.and_then(Value::as_f64),
             helios_vault::capture::SHUTTER => self.shutter = value.and_then(Value::as_f64),
             helios_vault::capture::ISO => self.iso = value.and_then(Value::as_f64),
+            helios_vault::capture::GPS_LAT => self.gps_lat = value.and_then(Value::as_f64),
+            helios_vault::capture::GPS_LON => self.gps_lon = value.and_then(Value::as_f64),
+            helios_vault::capture::GPS_ALT => self.gps_alt = value.and_then(Value::as_f64),
             _ => {}
         }
+    }
+
+    /// Where it was taken, when it says.
+    pub fn position(&self) -> Option<helios_vault::capture::Position> {
+        Some(helios_vault::capture::Position {
+            lat: self.gps_lat?,
+            lon: self.gps_lon?,
+            alt: self.gps_alt,
+        })
     }
 
     /// Its flag: a reject wins over a pick.

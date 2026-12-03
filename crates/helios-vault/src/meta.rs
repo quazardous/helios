@@ -117,6 +117,33 @@ impl<S: Store> Vault<S> {
     }
 }
 
+/// The commands of a position set on `id` (`gps`: `{ lat, lon, alt? }`),
+/// or cleared (`null`): its three fields as one.
+fn gps_commands(id: ImageId, value: &Value) -> Result<Vec<Command>, String> {
+    use crate::capture::{GPS_ALT, GPS_LAT, GPS_LON};
+    if value.is_null() {
+        return Ok([GPS_LAT, GPS_LON, GPS_ALT]
+            .into_iter()
+            .map(|f| Command::clear(id, f))
+            .collect());
+    }
+    let n = |k: &str| value.get(k).filter(|v| !v.is_null());
+    let (Some(lat), Some(lon)) = (n("lat"), n("lon")) else {
+        return Err(format!(
+            "`gps`: {value} is not a position `{{ lat, lon, alt? }}` nor null"
+        ));
+    };
+    let mut out = vec![
+        Command::set(id, GPS_LAT, lat.clone()),
+        Command::set(id, GPS_LON, lon.clone()),
+    ];
+    out.push(match n("alt") {
+        Some(alt) => Command::set(id, GPS_ALT, alt.clone()),
+        None => Command::clear(id, GPS_ALT),
+    });
+    Ok(out)
+}
+
 /// The commands of a group edit over `images`, from the node's params:
 /// `fields` (a value per field: `null` clears it; `flag` as `pick`,
 /// `reject` or `none`), keywords (`add`, `remove`: lists of `|` paths; a
@@ -158,6 +185,10 @@ pub fn commands(
                 };
                 out.push(Command::set(*id, fields::PICKED, Value::from(picked)));
                 out.push(Command::set(*id, fields::REJECTED, Value::from(rejected)));
+                continue;
+            }
+            if name == "gps" {
+                out.extend(gps_commands(*id, value)?);
                 continue;
             }
             let spec = fields::spec(name)?;

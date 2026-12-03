@@ -1273,6 +1273,7 @@ gui-library-imports cfdb4501fe960455
 gui-library-imports-none 951c0ebf5ea8bc49
 gui-library-keep-best be4edb21d1e2e2fa
 gui-library-key-date 877d7e93ed11ce0f
+gui-library-key-gps 0044bee0256f0dcb
 gui-library-key-keyword 3fef6870e4952c62
 gui-library-key-tag cfe1790e829def03
 gui-library-keyword-add deefecde3f847e06
@@ -1313,7 +1314,11 @@ gui-library-meta-exposure 4a9a022c75d279d6
 gui-library-meta-flag-tip 57763f6892d0f366
 gui-library-meta-labels-tip 83a35de0fa501ef4
 gui-library-meta-lens 666f135f6076a31d
+gui-library-meta-location f73b416faf9d5bec
+gui-library-meta-location-clear bba95a5dce7a3b5d
+gui-library-meta-location-tip 62e368e1e92733c0
 gui-library-meta-mixed 3975acaca8ce20ef
+gui-library-meta-no-location 788a9566210c4b91
 gui-library-meta-not-set 3104a10e177d6825
 gui-library-meta-photos 92f8a935f7611efe
 gui-library-meta-rating 36690a4e79cfa166
@@ -1875,6 +1880,7 @@ gui-rule-field-flag 92541aede106e4ef
 gui-rule-field-focal-length c35ba50bebceaa14
 gui-rule-field-focus 66eeec89c5794da3
 gui-rule-field-folder c1be81aa1156c7cd
+gui-rule-field-gps 07a2cd26185644ab
 gui-rule-field-import 8617c8091dad0b6e
 gui-rule-field-imported 3b10436ce6937c4e
 gui-rule-field-iso b3ad656d0ec905f4

@@ -202,6 +202,10 @@ pub const PHOTO_FIELDS: &[(&str, &[&str])] = &[
     ("creator", &[]),
     ("copyright", &[]),
     ("tags", &["tag", "keyword", "text"]),
+    // Where it was taken: a place.
+    ("gps_lat", &["gps"]),
+    ("gps_lon", &[]),
+    ("gps_alt", &[]),
 ];
 
 /// Search terms naming people or places that no photo field shows: an
@@ -425,6 +429,7 @@ mod tests {
             terms("(title:lake OR keyword:People) tag:x tag:y"),
             ["title", "keyword", "tag"]
         );
+        assert_eq!(terms("gps:yes rating>=2"), ["gps"]);
         assert!(is_private_term("album"));
         assert!(is_private_term("folder"));
         assert!(is_private_term("a field the vault gains"));
