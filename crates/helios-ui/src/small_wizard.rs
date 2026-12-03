@@ -34,8 +34,8 @@
 //! assert_eq!(small_wizard::open_args("rename", None)["sheet"], true);
 //! ```
 
-use egui_pop::api::admin::model::Wizard;
 use egui_pop::api::admin::ADMIN;
+use egui_pop::api::admin::model::Wizard;
 use egui_pop::api::app::AppHandle;
 use serde_json::{Value, json};
 
