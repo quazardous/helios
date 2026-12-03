@@ -1141,8 +1141,12 @@ pub struct Watching {
     pub max_busy_skip: Duration,
     /// Told, after an exchange, the photos (ids, hex) whose thumbnails
     /// it fetched: the Library reloads their cells.
-    pub arrived: Option<Box<dyn FnMut(&[String]) + Send>>,
+    pub arrived: Option<Arrived>,
 }
+
+/// Told the photos (ids, hex) whose thumbnails an exchange fetched
+/// ([`Watching::arrived`]).
+pub type Arrived = Box<dyn FnMut(&[String]) + Send>;
 
 impl Default for Watching {
     fn default() -> Self {
