@@ -1033,6 +1033,8 @@ gui-import-apply-rating = Rating
 
 gui-import-apply-red = Red
 
+gui-import-apply-template = Metadata template
+
 gui-import-apply-yellow = Yellow
 
 gui-import-auto = Import automatically

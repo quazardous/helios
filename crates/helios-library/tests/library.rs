@@ -1783,3 +1783,63 @@ fn raw_jpeg_pairs_of_a_card_are_imported_as_one_photo_each() {
     assert_eq!(status_of(&lines, &dcim.join("IMG_0001.JPG")), "skipped");
     assert_eq!(vault.photo_of(&jpeg).unwrap().unwrap().photo, raw);
 }
+
+#[test]
+fn an_import_gives_every_photo_its_metadata_template_and_refuses_an_unknown_one() {
+    let place = Place::new("template");
+    picture(&place.join("in/a.png"), 0, 1.0, 0);
+    picture(&place.join("in/b.png"), 1, 1.0, 1);
+    let vault = vault();
+    vault
+        .set_library_document(
+            helios_vault::meta::TEMPLATES_NS,
+            helios_vault::meta::TEMPLATES_KEY,
+            Some(&serde_json::json!({ "templates": [{
+                "name": "Studio",
+                "fields": { "creator": "Ann", "copyright": "(c) Ann" },
+                "keywords": ["studio"],
+            }] })),
+        )
+        .unwrap();
+    // An unknown template: refused before any file is read.
+    let mut options = Options::default();
+    helios_library::import_profile::read(
+        &serde_json::json!({ "apply": { "template": "Nope" } }),
+        &mut options,
+    )
+    .unwrap();
+    let jobs = Jobs::new(Arc::default());
+    let refused = import::import(
+        &vault,
+        &jobs,
+        &[place.join("in")],
+        &options,
+        1000,
+        &mut |_| {},
+    )
+    .unwrap_err();
+    assert!(refused.contains("no template named `Nope`"), "{refused}");
+    assert!(vault.images().unwrap().is_empty());
+    // The template named: every photo gets its fields and keywords.
+    let mut options = Options::default();
+    helios_library::import_profile::read(
+        &serde_json::json!({ "apply": { "keywords": ["trip"], "template": "Studio" } }),
+        &mut options,
+    )
+    .unwrap();
+    let (report, _) = run(&vault, None, &[place.join("in")], &options);
+    assert_eq!(report.added, 2, "{report:?}");
+    for image in vault.images().unwrap() {
+        let fields = vault
+            .fields_of(&[image.id], &["creator", "copyright", "tags"])
+            .unwrap();
+        assert_eq!(fields[0]["creator"], "Ann", "{fields:?}");
+        assert_eq!(fields[0]["copyright"], "(c) Ann");
+        assert_eq!(fields[0]["tags"], serde_json::json!(["studio", "trip"]));
+    }
+    // The import history keeps the values the import gave.
+    let records = helios_library::import_history::list(&vault, None).unwrap();
+    let apply = &records.first().unwrap().choices["apply"];
+    assert_eq!(apply["template"], "Studio", "{apply}");
+    assert_eq!(apply["fields"]["creator"], "Ann", "{apply}");
+}

@@ -1592,7 +1592,7 @@ impl<S: Store> Run<'_, S> {
         let Some(apply) = &self.options.apply else {
             return Ok(());
         };
-        let commands = apply.metadata().commands(id);
+        let commands = apply.commands(id);
         if commands.is_empty() {
             return Ok(());
         }
@@ -1729,6 +1729,13 @@ pub fn import_recorded<S: Store>(
     now: u64,
     emit: &mut impl FnMut(&Value),
 ) -> (Result<Report, String>, Option<String>) {
+    // A metadata template named is copied in before anything is: the
+    // record then keeps the values the import gave.
+    let options = match crate::import_profile::resolved(vault, options) {
+        Ok(options) => options,
+        Err(e) => return (Err(e), None),
+    };
+    let options = &*options;
     let places = options.places();
     let ended = run_import(vault, jobs, sources, options, &places, now, emit);
     // Each import leaves its record, whoever ran it; a record that cannot
@@ -1761,8 +1768,9 @@ pub fn import_unrecorded<S: Store>(
     now: u64,
     emit: &mut impl FnMut(&Value),
 ) -> Result<Report, String> {
+    let options = crate::import_profile::resolved(vault, options)?;
     let places = options.places();
-    run_import(vault, jobs, sources, options, &places, now, emit)
+    run_import(vault, jobs, sources, &options, &places, now, emit)
 }
 
 /// [`import`], before its record.
