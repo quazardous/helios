@@ -240,10 +240,10 @@ fn widen(rule: &Rule, synonyms: &Synonyms) -> Rule {
 ///
 /// # Errors
 /// The documents cannot be read.
-pub fn with_synonyms<'a>(
-    query: Cow<'a, Query>,
+pub fn with_synonyms(
+    query: Cow<'_, Query>,
     docs: impl FnOnce() -> Result<Vec<(String, Value)>, String>,
-) -> Result<Cow<'a, Query>, String> {
+) -> Result<Cow<'_, Query>, String> {
     if !names_keywords(&query) {
         return Ok(query);
     }

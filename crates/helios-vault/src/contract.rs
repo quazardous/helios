@@ -3795,7 +3795,7 @@ fn a_keyword_is_found_under_its_synonyms<S: Store>(s: S) {
     let (kept, set) = v
         .set_keyword_synonyms(
             "Animals|Dog",
-            &[" hound ".into(), "Hound".into(), "".into()],
+            &[" hound ".into(), "Hound".into(), String::new()],
         )
         .unwrap();
     assert_eq!(kept, ["hound"], "trimmed, one of each");

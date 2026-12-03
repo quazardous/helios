@@ -3634,7 +3634,10 @@ fn a_keyword_s_synonyms_are_set_from_its_menu_found_and_undone() {
     settle(&mut h, &mut persist, 1.0);
     h.get_by_label("Show or hide Animals").click();
     settle(&mut h, &mut persist, 2.0);
-    assert!(search(&mut h, &mut persist, 3.0).is_empty(), "no synonym yet");
+    assert!(
+        search(&mut h, &mut persist, 3.0).is_empty(),
+        "no synonym yet"
+    );
     answer(&mut h, "library.filter.clear", json!({}));
     settle(&mut h, &mut persist, 4.0);
 
