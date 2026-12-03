@@ -69,7 +69,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use serde_json::Value;
 
-pub const USAGE: &str = "bench-remote failures [--all] | bench-remote why <id> <reason> | bench-remote <job> [key=value...] [--priority high|normal] [--push] | bench-remote --affected [base=REF] [key=value...] [--push] | bench-remote --chain egui-pop|helios [--release] [key=value...] [--priority high|normal] [--push] | bench-remote queue | bench-remote cancel <ext_job_id>";
+pub const USAGE: &str = "bench-remote failures [--all] | bench-remote why <id> <reason> | bench-remote <job> [key=value...] [--priority high|normal] [--push] | bench-remote egui-pop-gate --train a,b,c (or egui_pop=a+b+c) | bench-remote --affected [base=REF] [key=value...] [--push] | bench-remote --chain egui-pop|helios [--release] [key=value...] [--priority high|normal] [--push] | bench-remote queue | bench-remote cancel <ext_job_id>";
 
 /// Why a job whose branch would be `main` by default is refused.
 pub const MAIN_REFUSED: &str = "running from the main checkout; run from your worktree, \
@@ -361,9 +361,16 @@ pub fn parse_args(args: &[&str]) -> Option<Request> {
     let mut affected = false;
     let mut chain = None;
     let mut release = false;
+    let mut train: Option<String> = None;
     let mut args = args.iter();
     while let Some(a) = args.next() {
-        if *a == "--push" {
+        if *a == "--train" {
+            // `--train a,b,c`: the same as `egui_pop=a+b+c`
+            if train.is_some() {
+                return None;
+            }
+            train = Some(args.next()?.split(',').collect::<Vec<_>>().join("+"));
+        } else if *a == "--push" {
             push = true;
         } else if *a == "--affected" {
             affected = true;
@@ -434,6 +441,7 @@ pub fn parse_args(args: &[&str]) -> Option<Request> {
     };
     let expect_fail = params.iter().any(|(k, v)| k == "expect" && v == "fail");
     params.retain(|(k, _)| k != "expect");
+    let params = egui_pop_train(&job, params, train)?;
     Some(Request {
         job,
         params,
@@ -442,6 +450,47 @@ pub fn parse_args(args: &[&str]) -> Option<Request> {
         chain,
         expect_fail,
     })
+}
+
+/// The job egui-pop's trains run.
+const EGUI_POP_GATE: &str = "egui-pop-gate";
+
+/// An egui-pop train: `egui-pop-gate --train a,b,c` or `egui_pop=a+b+c`
+/// becomes `egui_pop=next train=a+b+c`, the gate's whole suite once on
+/// next with the branches merged in order (the Benchfile's
+/// `egui-pop-gate`). `train=` is a parameter of the job's own, so the
+/// train's name (`egui-pop-next-gate-<hash>`) differs from next's gate and
+/// from another train's. `None`: a train for another job, a train with
+/// `egui_pop=` given besides, an empty or doubled branch, or `train=` by
+/// hand. Other requests pass unchanged.
+pub fn egui_pop_train(
+    job: &str,
+    mut params: Vec<(String, String)>,
+    train: Option<String>,
+) -> Option<Vec<(String, String)>> {
+    let spelled = params
+        .iter()
+        .position(|(k, v)| k == "egui_pop" && v.contains('+'));
+    if params.iter().any(|(k, _)| k == "train") {
+        return None;
+    }
+    let branches = match (train, spelled) {
+        (None, None) => return Some(params),
+        (Some(t), None) if !params.iter().any(|(k, _)| k == "egui_pop") => t,
+        (None, Some(i)) => params.remove(i).1,
+        _ => return None,
+    };
+    let list: Vec<&str> = branches.split('+').collect();
+    let unique: std::collections::BTreeSet<&str> = list.iter().copied().collect();
+    if job != EGUI_POP_GATE
+        || list.iter().any(|b| b.is_empty() || !valid_value(b))
+        || unique.len() != list.len()
+    {
+        return None;
+    }
+    params.push(("egui_pop".into(), "next".into()));
+    params.push(("train".into(), branches));
+    Some(params)
 }
 
 /// What the box said of itself: the first line of `box`.
@@ -945,11 +994,50 @@ fn fetch(b: &Bench, root: &Path, id: &str) -> Result<PathBuf, String> {
     Ok(dir)
 }
 
+/// `12m05s`.
+fn minutes(secs: u64) -> String {
+    format!("{}m{:02}s", secs / 60, secs % 60)
+}
+
+/// The time a job took, split into its wait and its run when the box says
+/// how long it ran (`conditions.json`'s `seconds`): `40m00s (queued
+/// 30m00s, ran 10m00s)`. The wait is the rest, from the submit here to the
+/// start: the queue, and the Benchfile's `first` check run before it.
+pub fn time_split(took: u64, ran: Option<f64>) -> String {
+    match ran {
+        #[expect(
+            clippy::cast_possible_truncation,
+            clippy::cast_sign_loss,
+            reason = "a job's seconds, positive and far below u64::MAX"
+        )]
+        Some(r) if r.is_finite() && r >= 0.0 => {
+            let ran = (r.round() as u64).min(took);
+            format!(
+                "{} (queued {}, ran {})",
+                minutes(took),
+                minutes(took - ran),
+                minutes(ran)
+            )
+        }
+        _ => minutes(took),
+    }
+}
+
+/// How long the job ran on the box, from its `conditions.json`.
+fn ran_seconds(json: &str) -> Option<f64> {
+    serde_json::from_str::<Value>(json)
+        .ok()?
+        .get("seconds")?
+        .as_f64()
+}
+
 fn summary(req: &Request, id: &str, code: u8, took: Duration, dir: Option<&Path>) {
     let params: Vec<String> = req.params.iter().map(|(k, v)| format!("{k}={v}")).collect();
-    let secs = took.as_secs();
+    let ran = dir
+        .and_then(|d| std::fs::read_to_string(d.join("conditions.json")).ok())
+        .and_then(|text| ran_seconds(&text));
     println!(
-        "\nbench-remote: {} {} (job {id}): {} in {}m{:02}s",
+        "\nbench-remote: {} {} (job {id}): {} in {}",
         req.job,
         params.join(" "),
         if code == 0 {
@@ -957,8 +1045,7 @@ fn summary(req: &Request, id: &str, code: u8, took: Duration, dir: Option<&Path>
         } else {
             format!("exit {code}")
         },
-        secs / 60,
-        secs % 60
+        time_split(took.as_secs(), ran)
     );
     let Some(dir) = dir else { return };
     println!("bench-remote: results in {}", dir.display());
@@ -1233,7 +1320,14 @@ pub fn check_request(req: &Request) -> Option<Request> {
 /// The `check` request for a job that builds (none for the check jobs
 /// themselves and for jobs that build nothing).
 pub fn check_for(req: &Request) -> Option<Request> {
-    let builds_nothing = ["check", "egui-pop-check", "lint", "thumb-bench", "release"];
+    let builds_nothing = [
+        "check",
+        "egui-pop-check",
+        "egui-pop-clippy",
+        "lint",
+        "thumb-bench",
+        "release",
+    ];
     if req.job.is_empty() || builds_nothing.contains(&req.job.as_str()) {
         return None;
     }

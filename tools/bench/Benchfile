@@ -210,7 +210,7 @@ run = ["for d in /work/helios /work/egui-pop /work/${src:-helios}; do [ -d $d ] 
 # "The target's budget").
 [storage]
 target = { about = "Helios's cargo target directories, one per branch, a new one starting from main's; on the hard disk, 15 GB each so several agents' branches fit (sccache stays on the SSD and keeps rebuilds fast)", lock = true, seed = "main", media = "hdd", until = "branch", ttl = "14d", max = "15g" }
-egui-pop-target = { about = "egui-pop's cargo target directories, one per egui-pop branch, a new one starting from main's; on the hard disk, where a gate's 25 to 35 GB fit beside Helios's own targets", lock = true, seed = "main", media = "hdd", until = "egui_pop", ttl = "14d", max = "40g" }
+egui-pop-target = { about = "egui-pop's cargo target directories, one per egui-pop branch, a new one starting from next's (where its pull requests go, and its trains build); on the hard disk, where a gate's 25 to 35 GB fit beside Helios's own targets", lock = true, seed = "next", media = "hdd", until = "egui_pop", ttl = "14d", max = "40g" }
 registry = { about = "the cargo registry, shared by every job", keep = true, max = "5g" }
 darktable-build = { about = "darktable-cli builds for the mask parity, one per pinned checkout", lock = true, media = "hdd", ttl = "30d", max = "10g" }
 darktable-asan = { about = "ASan darktable builds for GUI checks, one per dt_ref", lock = true, media = "hdd", until = "dt_ref", ttl = "14d", max = "30g" }
@@ -992,23 +992,55 @@ mounts = { "target/${branch:-main}" = "/target", registry = "/cargo/registry", c
 source_times = "/target"
 timeout = "30m"
 
-# egui-pop's gate: fmt, clippy, the workspace tests with the doctests, docs.
+# egui-pop's gate: fmt, clippy on the whole workspace (`-D warnings`), then
+# the tests. A branch gates narrow: `cargo xtask affected --base
+# origin/next` (egui-pop's own selection, unit-tested there) maps the files
+# changed since its merge base with next to the crates they touch and the
+# crates depending on them, and runs those crates' tests and doctests only
+# (the gallery's snapshots only when the gallery is among them). It falls
+# back to the whole suite by itself for the root Cargo.toml, Cargo.lock,
+# the xtask, the CI and any path no rule names. The docs build runs when
+# code changed, the docs site when its files did. The whole suite also
+# runs for `next` or `main` themselves, `full=yes`, and a train.
+# A train (`train=a+b+c`, which `bench-remote egui-pop-gate --train a,b,c`
+# sends with `egui_pop=next`): the branches merged onto next in order, each
+# reported in /out/train.txt; a branch that is missing or conflicts with
+# next and those before it fails the job before any test, the others
+# named, then the whole suite runs once on the merge.
 # Past fmt and clippy, every step runs and every test too (`--no-fail-fast`):
 # one failure or timeout does not hide the rest; the job fails if any did.
-# For a release or a by-hand check, not for each branch (docs/bench.md)
 [jobs.egui-pop-gate]
-about = "egui-pop's gate: fmt, clippy, the workspace tests with the doctests, the docs build, and the docs site's links"
+about = "egui-pop's gate: fmt, clippy, the tests a branch affects (all for next, full=yes or a train=a+b+c), docs"
 first = [{ job = "egui-pop-check", pass = ["branch", "egui_pop", "src"] }]
 checkouts = ["egui-pop"]
 cores = 5
 memory = "5g"
 cwd = "/work/${src:-egui-pop}"
-command = """mkdir -p /tmp/w/egui-pop && cp -r --preserve=mode,timestamps . /tmp/w/egui-pop/ && cd /tmp/w/egui-pop && { [ "$(cat /target/.built-at 2> /dev/null)" = /tmp/w/egui-pop ] || { rm -rf /target/* && echo /tmp/w/egui-pop > /target/.built-at; }; } && cargo fmt --all --check \
+command = """mkdir -p /tmp/w/egui-pop && cp -r --preserve=mode,timestamps . /tmp/w/egui-pop/ && cd /tmp/w/egui-pop && { [ "$(cat /target/.built-at 2> /dev/null)" = /tmp/w/egui-pop ] || { rm -rf /target/* && echo /tmp/w/egui-pop > /target/.built-at; }; } \
+ && { mode=narrow; case "${egui_pop:-main}" in main|next) mode=full ;; esac; [ -n "${full:-}" ] && mode=full; \
+ git rev-parse -q --verify origin/next > /dev/null || { echo "gate: no origin/next in the checkout"; mode=full; }; \
+ if [ -n "${train:-}" ]; then mode=full; bad=; \
+ export GIT_AUTHOR_NAME=bench GIT_AUTHOR_EMAIL=bench@localhost GIT_COMMITTER_NAME=bench GIT_COMMITTER_EMAIL=bench@localhost; \
+ { for b in $(echo "${train:-}" | tr + ' '); do \
+ if ! git rev-parse -q --verify "origin/$b" > /dev/null; then echo "train: $b: not on origin"; bad="$bad $b"; \
+ elif git merge -q --no-ff --no-edit -m "Merge $b into the train" "origin/$b" > /dev/null 2>&1; then echo "train: $b: merged at $(git rev-parse --short "origin/$b")"; \
+ else echo "train: $b: conflicts with next and the branches before it in: $(git diff --name-only --diff-filter=U | paste -sd ' ')"; git merge --abort; bad="$bad $b"; fi; \
+ done; } > /out/train.txt; cat /out/train.txt; \
+ [ -z "$bad" ] || { echo "train: not gated, to rebase on next:$bad"; exit 1; }; fi; \
+ echo "gate: $mode"; true; } \
+ && cargo fmt --all --check \
  && cargo clippy --workspace --all-targets --locked -- -D warnings \
- && { rc=0; cargo nextest run --workspace --locked --profile ci --test-threads 12 --no-fail-fast || rc=$?; \
- cargo test --workspace --locked --doc || rc=$?; \
- RUSTDOCFLAGS='-D warnings' cargo doc --workspace --no-deps --locked || rc=$?; \
- { python3 tools/book/summary.py && mdbook build && python3 tools/book/links.py target/book; } || rc=$?; \
+ && { rc=0; book() { { python3 tools/book/summary.py && mdbook build && python3 tools/book/links.py target/book; } || rc=$?; }; \
+ docs() { RUSTDOCFLAGS='-D warnings' cargo doc --locked --no-deps "$@" || rc=$?; }; \
+ if [ $mode = full ]; then \
+ cargo nextest run --workspace --locked --profile ci --test-threads 12 --no-fail-fast || rc=$?; \
+ cargo test --workspace --locked --doc || rc=$?; docs --workspace; book; \
+ else \
+ GITHUB_OUTPUT=/out/affected.txt GITHUB_STEP_SUMMARY=/out/affected.md cargo xtask affected --base origin/next --github --run -- --profile ci --test-threads 12 --no-fail-fast || rc=$?; \
+ if grep -qx full=true /out/affected.txt; then docs --workspace; book; else \
+ if grep -qx clippy=true /out/affected.txt; then docs --workspace; elif grep -qx doc=true /out/affected.txt; then docs -p consumer-smoke; fi; \
+ grep -qx book=true /out/affected.txt && book; fi; \
+ fi; \
  exit $rc; }"""
 # parallelism capped: the peak is the links, one rust-lld of a test
 # binary at about 1.5 GB each (docs/bench.md, "Capacity and the queue");
@@ -1017,6 +1049,22 @@ env = { CARGO_NET_OFFLINE = "true", CARGO_BUILD_JOBS = "2", RUST_TEST_THREADS = 
 mounts = { "egui-pop-target/${egui_pop:-main}" = "/target", registry = "/cargo/registry", cargo-git = "/cargo/git", sccache = "/sccache" }
 source_times = "/target"
 timeout = "75m"
+
+# egui-pop's clippy alone, `-D warnings` on every target: what a coder runs
+# before opening a pull request (the local hook blocks clippy), minutes
+# where the gate takes its tests' time. No `first`: clippy is the check.
+[jobs.egui-pop-clippy]
+about = "egui-pop: clippy, whole workspace, all targets, -D warnings (a coder's check before a pull request)"
+checkouts = ["egui-pop"]
+cores = 4
+memory = "4g"
+cwd = "/work/${src:-egui-pop}"
+command = """mkdir -p /tmp/w/egui-pop && cp -r --preserve=mode,timestamps . /tmp/w/egui-pop/ && cd /tmp/w/egui-pop && { [ "$(cat /target/.built-at 2> /dev/null)" = /tmp/w/egui-pop ] || { rm -rf /target/* && echo /tmp/w/egui-pop > /target/.built-at; }; } \
+ && cargo clippy --workspace --all-targets --locked -- -D warnings"""
+env = { CARGO_NET_OFFLINE = "true", CARGO_BUILD_JOBS = "4" }
+mounts = { "egui-pop-target/${egui_pop:-main}" = "/target", registry = "/cargo/registry", cargo-git = "/cargo/git", sccache = "/sccache" }
+source_times = "/target"
+timeout = "30m"
 
 # egui-pop's narrowest test run, for a fix loop: one crate (`crate=`), one
 # test target (`test=`; `test=lib` for the crate's unit tests; else the
