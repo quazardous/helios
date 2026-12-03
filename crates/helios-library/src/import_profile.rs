@@ -12,6 +12,11 @@
 //! Both are kept on a saved source with its other choices, read by
 //! whichever runs the import (the desktop, the node, an automatic import)
 //! through [`read`], and recorded in the import history with the choices.
+//!
+//! The template's values copied in when the import starts ([`Copied`])
+//! are the import's own state, not an argument: no params, profile or
+//! saved source sets them. The import history keeps them beside the
+//! choices ([`crate::import_history::Record::template`]).
 
 use std::collections::BTreeMap;
 use std::path::Path;
@@ -217,15 +222,25 @@ pub struct Apply {
     /// profile keeps the name, so it follows the template's later edits.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub template: Option<String>,
-    /// The template's text fields (description, creator, copyright),
-    /// copied in when the import starts ([`Apply::resolve`]): each set
-    /// where the photo has none.
+    /// The template as it was copied in when the import started
+    /// ([`Apply::resolve`]); `None` until then. Never read from or
+    /// written to an argument: an import's params cannot set it.
+    #[serde(skip)]
+    pub copied: Option<Copied>,
+}
+
+/// A metadata template as an import copied it in when it started: a
+/// resumed import, or a part of one, keeps these values even when the
+/// template changed since.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Copied {
+    /// The template's name.
+    pub template: String,
+    /// Its text fields (description, creator, copyright), each set where
+    /// the photo has none.
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub fields: BTreeMap<String, String>,
-    /// Whether the template was copied in: a resumed import keeps the
-    /// values it started with, even when the template changed since.
-    #[serde(skip_serializing_if = "std::ops::Not::not")]
-    pub resolved: bool,
 }
 
 impl Apply {
@@ -235,7 +250,6 @@ impl Apply {
             && self.rating.is_none()
             && self.label.is_none()
             && self.template.is_none()
-            && self.fields.is_empty()
     }
 
     /// The field commands it makes for `image` ([`Apply::metadata`] and
@@ -244,8 +258,9 @@ impl Apply {
         use helios_vault::fields::{Command, Op};
         let mut out = self.metadata().commands(image);
         out.extend(
-            self.fields
+            self.copied
                 .iter()
+                .flat_map(|c| &c.fields)
                 .map(|(f, v)| Command::with(image, f, Op::SetIfAbsent(json!(v)))),
         );
         out
@@ -253,12 +268,13 @@ impl Apply {
 
     /// Copies the named template of `templates` (the library document
     /// `meta`/`templates`) in: its text fields, and its keywords added to
-    /// the Apply's own. Done once: a resolved Apply is left as it is.
+    /// the Apply's own ([`Apply::copied`]). Done once: an Apply copied in
+    /// is left as it is.
     ///
     /// # Errors
     /// No template of that name.
     pub fn resolve(&mut self, templates: Option<&Value>) -> Result<(), String> {
-        let Some(name) = self.template.clone().filter(|_| !self.resolved) else {
+        let Some(name) = self.template.clone().filter(|_| self.copied.is_none()) else {
             return Ok(());
         };
         let template = templates
@@ -267,13 +283,14 @@ impl Apply {
             .flatten()
             .find(|t| t["name"].as_str() == Some(name.as_str()))
             .ok_or_else(|| format!("`apply.template`: no template named `{name}`"))?;
+        let mut fields = BTreeMap::new();
         for field in TEMPLATE_FIELDS {
             if let Some(v) = template["fields"][field]
                 .as_str()
                 .map(str::trim)
                 .filter(|v| !v.is_empty())
             {
-                self.fields.insert(field.to_string(), v.to_string());
+                fields.insert(field.to_string(), v.to_string());
             }
         }
         for k in template["keywords"].as_array().into_iter().flatten() {
@@ -283,7 +300,10 @@ impl Apply {
                 self.keywords.push(k.to_string());
             }
         }
-        self.resolved = true;
+        self.copied = Some(Copied {
+            template: name,
+            fields,
+        });
         Ok(())
     }
 
@@ -313,7 +333,8 @@ impl Apply {
 }
 
 /// Reads an import's `filter` and `apply` arguments into `options`; absent
-/// or null, nothing changes.
+/// or null, nothing changes. An `apply` names its template only: the
+/// values an import copied in ([`Copied`]) are never read from it.
 ///
 /// # Errors
 /// An argument that is not a filter or an apply, or a label not known.
@@ -353,7 +374,7 @@ pub fn resolved<'a, S: helios_vault::Store>(
     let Some(apply) = options
         .apply
         .as_ref()
-        .filter(|a| a.template.is_some() && !a.resolved)
+        .filter(|a| a.template.is_some() && a.copied.is_none())
     else {
         return Ok(std::borrow::Cow::Borrowed(options));
     };
@@ -366,7 +387,8 @@ pub fn resolved<'a, S: helios_vault::Store>(
 }
 
 /// The `filter` and `apply` arguments of `options`, set into `choices` when
-/// they say something (the import history's record).
+/// they say something (the import history's record). The values copied
+/// in are not arguments: the record keeps them apart.
 pub fn write(options: &Options, choices: &mut Value) {
     if let Some(filter) = &options.filter {
         choices["filter"] = json!(filter);
@@ -476,18 +498,22 @@ mod tests {
         let mut apply = options.apply.clone().unwrap();
         assert_eq!(apply.template.as_deref(), Some("Studio"));
         apply.resolve(Some(&doc)).unwrap();
-        assert!(apply.resolved);
+        let copied = apply.copied.clone().unwrap();
+        assert_eq!(copied.template, "Studio");
         assert_eq!(apply.keywords, vec!["trip".to_string(), "studio".into()]);
-        assert_eq!(apply.fields.get("creator").map(String::as_str), Some("Ann"));
+        assert_eq!(
+            copied.fields.get("creator").map(String::as_str),
+            Some("Ann")
+        );
         assert!(
-            !apply.fields.contains_key("title"),
+            !copied.fields.contains_key("title"),
             "a title is a photo's own"
         );
-        // Resolved, it keeps its values when the template changes.
+        // Copied in, it keeps its values when the template changes.
         let before = apply.clone();
         apply.resolve(Some(&json!({ "templates": [] }))).unwrap();
         assert_eq!(apply, before);
-        // The record keeps the resolved values; read back, they stand.
+        // The choices keep the arguments only: the name, not the values.
         let mut choices = json!({});
         write(
             &Options {
@@ -496,10 +522,26 @@ mod tests {
             },
             &mut choices,
         );
-        assert_eq!(choices["apply"]["fields"]["copyright"], "© Ann");
-        let mut again = Options::default();
-        read(&choices, &mut again).unwrap();
-        assert_eq!(again.apply, Some(apply));
+        assert_eq!(choices["apply"]["template"], "Studio");
+        assert!(choices["apply"].get("fields").is_none(), "{choices}");
+        assert!(choices["apply"].get("copied").is_none(), "{choices}");
+        // An argument cannot say the template was copied in, nor give
+        // its values: the import copies it in itself.
+        let mut forged = Options::default();
+        read(
+            &json!({ "apply": {
+                "template": "Studio",
+                "resolved": true,
+                "fields": { "creator": "Mallory" },
+                "copied": { "template": "Studio", "fields": { "creator": "Mallory" } },
+            } }),
+            &mut forged,
+        )
+        .unwrap();
+        let mut forged = forged.apply.unwrap();
+        assert_eq!(forged.copied, None);
+        forged.resolve(Some(&doc)).unwrap();
+        assert_eq!(forged.copied.unwrap().fields["creator"], "Ann");
         // A name no template has is refused, with the reason.
         let mut unknown = Apply {
             template: Some("Nope".into()),
