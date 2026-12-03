@@ -193,11 +193,12 @@ impl Library {
     }
 
     /// Asks a render of `version` (one of `image`'s heads) at `size`,
-    /// unless one as large is held, or one is on its way, or failed.
+    /// unless one as large is held (or one of no known size, received
+    /// without an ask), or one is on its way, or failed.
     pub(super) fn ask_version_render(&mut self, image: &str, version: &str, size: u32) {
         let key = (image.to_string(), version.to_string());
         let r = &mut self.version_renders;
-        let held = r.textures.contains_key(&key) && r.sizes.get(&key).is_some_and(|s| *s >= size);
+        let held = r.textures.contains_key(&key) && r.sizes.get(&key).is_none_or(|s| *s >= size);
         if held || r.pending.contains(&key) || r.failed.contains(&key) {
             return;
         }
