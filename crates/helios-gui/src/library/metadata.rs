@@ -614,6 +614,9 @@ impl Library {
             )));
         }
         if !edit.is_empty() {
+            // The photos this section shows: an empty `images` names
+            // none, and the command refused every edit made here.
+            edit.images = keys;
             run(ui.ctx(), META_SET_COMMAND, edit.params());
         }
         self.templates_row(ui);

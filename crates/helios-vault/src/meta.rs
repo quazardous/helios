@@ -117,17 +117,6 @@ impl<S: Store> Vault<S> {
     }
 }
 
-/// The commands of a group edit over `images`, from the node's params:
-/// `fields` (a value per field: `null` clears it; `flag` as `pick`,
-/// `reject` or `none`), keywords (`add`, `remove`: lists of `|` paths; a
-/// keyword removed takes those below it too) and colour labels added or
-/// removed one by one ([`Labels`]).
-///
-/// `tags_of` gives a photo's keywords now, for the branches removed.
-///
-/// # Errors
-/// An unknown or read-only field, a value it does not take, a bad flag
-/// or keyword.
 /// The commands of a position set on `id` (`gps`: `{ lat, lon, alt? }`),
 /// or cleared (`null`): its three fields as one.
 fn gps_commands(id: ImageId, value: &Value) -> Result<Vec<Command>, String> {
@@ -155,6 +144,17 @@ fn gps_commands(id: ImageId, value: &Value) -> Result<Vec<Command>, String> {
     Ok(out)
 }
 
+/// The commands of a group edit over `images`, from the node's params:
+/// `fields` (a value per field: `null` clears it; `flag` as `pick`,
+/// `reject` or `none`), keywords (`add`, `remove`: lists of `|` paths; a
+/// keyword removed takes those below it too) and colour labels added or
+/// removed one by one ([`Labels`]).
+///
+/// `tags_of` gives a photo's keywords now, for the branches removed.
+///
+/// # Errors
+/// An unknown or read-only field, a value it does not take, a bad flag
+/// or keyword.
 pub fn commands(
     images: &[ImageId],
     fields_set: &serde_json::Map<String, Value>,
