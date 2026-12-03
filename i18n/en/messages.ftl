@@ -1028,11 +1028,12 @@ gui-import-apply-label = Label
 gui-import-apply-none = None
 
 gui-import-apply-purple = Purple
-gui-import-apply-template = Metadata template
 
 gui-import-apply-rating = Rating
 
 gui-import-apply-red = Red
+
+gui-import-apply-template = Metadata template
 
 gui-import-apply-yellow = Yellow
 
