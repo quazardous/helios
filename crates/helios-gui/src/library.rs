@@ -86,6 +86,7 @@ mod cells;
 pub mod commander;
 mod details;
 pub mod explorer;
+pub(crate) mod file_ops;
 mod gallery;
 mod grouping;
 mod keywords;
@@ -115,6 +116,10 @@ pub use batch::{
     similar_entries,
 };
 pub use explorer::BROWSE_COMMAND;
+pub use file_ops::{
+    FIND_MISSING_FOLDER_COMMAND, FilesAction, FilesAsk, MOVE_TO_FOLDER_COMMAND,
+    RENAME_FILES_COMMAND,
+};
 pub use gallery::{
     DETAILS_PANEL, EXPLORE_PANEL, EXPLORER, Explorer, FILTERS_PANEL, Gallery, GalleryOptions,
     MAIN_GALLERY, Parts, RESULTS_PANEL, SearchMode, SourcesPlace, WINDOW_GALLERY, auto_advance_of,
@@ -1349,8 +1354,9 @@ pub const SCAN_FOLDER_COMMAND: &str = "library.scanFolder";
 pub const FOLDER_COMMAND: &str = "library.folder";
 
 /// A folder's or a volume's context menu in the folders tree, through the
-/// shell's menus: "Show in file manager", "Scan this folder" and "Import
-/// new photos here", greyed for a folder not at hand (an offline volume's).
+/// shell's menus: "Show in file manager", "Scan this folder", "Import
+/// new photos here", greyed for a folder not at hand (an offline volume's),
+/// and "Find Missing Folder…" for a folder gone from its disk.
 fn folder_menu(row: &egui::Response, path: Option<&str>, at_hand: bool) {
     use crate::dialogs::MenuItem;
     if !row.secondary_clicked() {
@@ -1383,6 +1389,19 @@ fn folder_menu(row: &egui::Response, path: Option<&str>, at_hand: bool) {
                 serde_json::json!({ "source": path }),
                 Message::new("gui-library-folder-import", "Import new photos here"),
             ),
+            MenuItem::Separator,
+            // Offered for a folder gone from a disk at hand (moved or
+            // renamed outside Helios); an unplugged disk's is offline,
+            // not missing.
+            MenuItem::run(
+                FIND_MISSING_FOLDER_COMMAND,
+                serde_json::json!({ "from": path }),
+            )
+            .labeled(word(Message::new(
+                "gui-library-folder-find-missing",
+                "Find Missing Folder…",
+            )))
+            .enabled(at_hand && !path.is_empty() && !std::path::Path::new(path).is_dir()),
         ],
     );
 }
@@ -6494,6 +6513,14 @@ impl Library {
             crate::dialogs::MenuItem::command(SAVE_METADATA_COMMAND).labeled(crate::i18n::text(
                 ctx,
                 Message::new("gui-library-save-metadata", "Save Metadata to Files"),
+            )),
+            crate::dialogs::MenuItem::command(RENAME_FILES_COMMAND).labeled(crate::i18n::text(
+                ctx,
+                Message::new("gui-library-rename-files", "Rename…"),
+            )),
+            crate::dialogs::MenuItem::command(MOVE_TO_FOLDER_COMMAND).labeled(crate::i18n::text(
+                ctx,
+                Message::new("gui-library-move-to-folder", "Move to Folder…"),
             )),
             crate::dialogs::MenuItem::Separator,
             crate::dialogs::MenuItem::command(ROTATE_LEFT_COMMAND).labeled(crate::i18n::text(

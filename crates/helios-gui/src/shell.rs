@@ -4383,6 +4383,18 @@ impl Shell {
                 "Delete Rejected…: the rejected photos shown to the system trash (`images`: of them, those named), asked first unless `confirmed`",
             ),
             (
+                crate::library::RENAME_FILES_COMMAND,
+                "Rename…: the photos' files named by a pattern (`pattern`, else asked: the fields date, time, year, month, day, camera, maker, frame, stem, seq and seq:N in braces; the extension kept), their sidecars along (`images`: ids, else the selection); previewed and asked first unless `confirmed`, a name collision refused before anything moves; a journaled job, a node's copies left to that node",
+            ),
+            (
+                crate::library::MOVE_TO_FOLDER_COMMAND,
+                "Move to Folder…: the photos' files put in a folder of this computer (`folder`: its full path, else asked), their sidecars along (`images`: ids, else the selection); previewed and asked first unless `confirmed`, a name collision refused before anything moves; a journaled job",
+            ),
+            (
+                crate::library::FIND_MISSING_FOLDER_COMMAND,
+                "Find Missing Folder…: the photos of a folder gone missing (`from`) pointed at its new place (`to`, else asked) in one step, those not found by their path looked for there by content",
+            ),
+            (
                 crate::library::RESTORE_COMMAND,
                 "Restore: photos put back from the Library trash in the Library (`images`: ids, else the photos chosen in Explore's Trash view)",
             ),
@@ -6987,6 +6999,55 @@ impl Shell {
             crate::library::SAVE_METADATA_COMMAND => {
                 Ok(json!({ "images": lib.save_metadata(images()?)? }))
             }
+            crate::library::RENAME_FILES_COMMAND => {
+                use crate::library::FilesAction;
+                let Some(pattern) = text("pattern") else {
+                    drop(lib);
+                    self.files_form(
+                        command,
+                        "pattern",
+                        crate::library::file_ops::DEFAULT_PATTERN,
+                    );
+                    return Ok(Value::Null);
+                };
+                let action = FilesAction::Rename(pattern.to_string());
+                Ok(
+                    json!({ "images": lib.ask_files(images()?, action, confirmed)?, "asked": !confirmed }),
+                )
+            }
+            crate::library::MOVE_TO_FOLDER_COMMAND => {
+                use crate::library::FilesAction;
+                let Some(folder) = text("folder") else {
+                    drop(lib);
+                    self.files_form(command, "folder", "");
+                    return Ok(Value::Null);
+                };
+                let action = FilesAction::Move(folder.to_string());
+                Ok(
+                    json!({ "images": lib.ask_files(images()?, action, confirmed)?, "asked": !confirmed }),
+                )
+            }
+            crate::library::FIND_MISSING_FOLDER_COMMAND => {
+                use crate::library::FilesAction;
+                // Named, else (answering the form) the folder whose menu
+                // asked.
+                let from = text("from")
+                    .map(String::from)
+                    .or_else(|| self.focus.missing_folder.clone())
+                    .ok_or("`from`: the missing folder is needed")?;
+                let Some(to) = text("to") else {
+                    drop(lib);
+                    self.focus.missing_folder = Some(from.clone());
+                    self.files_form(command, "to", &from);
+                    return Ok(Value::Null);
+                };
+                let action = FilesAction::Relink {
+                    from: from.clone(),
+                    to: to.to_string(),
+                };
+                lib.ask_files(None, action, true)?;
+                Ok(json!({ "from": from, "to": to }))
+            }
             DUPLICATE_COMMAND => Ok(json!({
                 "duplicated": lib.duplicate(images()?, helios_vault::versions::DuplicateFrom::Current)?
             })),
@@ -7321,6 +7382,42 @@ impl Shell {
                     current,
                 ),
                 value: helios_core::Value::Text(current.to_string()),
+            }],
+            verb: self.text(verb),
+            command: command.into(),
+        });
+    }
+
+    /// Asks what a file command needs (Rename's pattern, Move's folder,
+    /// Find Missing Folder's new place), then runs `command` with it.
+    fn files_form(&mut self, command: &str, key: &str, start: &str) {
+        use crate::library::{MOVE_TO_FOLDER_COMMAND, RENAME_FILES_COMMAND};
+        let (title, label, verb) = match command {
+            RENAME_FILES_COMMAND => (
+                Message::new("gui-files-rename-form", "Rename Files"),
+                Message::new(
+                    "gui-files-pattern",
+                    "pattern (date, time, camera, stem, seq in braces)",
+                ),
+                Message::new("gui-files-preview-verb", "Preview"),
+            ),
+            MOVE_TO_FOLDER_COMMAND => (
+                Message::new("gui-files-move-form", "Move to Folder"),
+                Message::new("gui-files-folder", "folder"),
+                Message::new("gui-files-preview-verb", "Preview"),
+            ),
+            _ => (
+                Message::new("gui-folder-find-form", "Find Missing Folder"),
+                Message::new("gui-folder-new-place", "its new place"),
+                Message::new("gui-folder-find-verb", "Relink"),
+            ),
+        };
+        self.form(crate::dialogs::Form {
+            title: self.text(title),
+            fields: vec![crate::dialogs::Field {
+                key: key.into(),
+                descriptor: helios_values::Descriptor::text(&self.text(label), start),
+                value: helios_core::Value::Text(start.to_string()),
             }],
             verb: self.text(verb),
             command: command.into(),
