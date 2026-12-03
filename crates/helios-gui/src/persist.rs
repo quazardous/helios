@@ -1830,12 +1830,14 @@ impl<S: Store + 'static> Persist<S> {
                     ),
                 }
             }
-            (Write::SwitchVersion(image, _, at, batch), Ok(answer)) => {
+            (Write::SwitchVersion(image, version, at, batch), Ok(answer)) => {
                 // Recorded so Ctrl+Z picks the version before; the strip
-                // and the photo's picture follow.
+                // and the photo's picture follow, and a version's cell
+                // opened waiting on it opens.
                 record_versions_step(shell, &answer, *at, false, batch);
                 shell.library_mut().versions_changed();
                 shell.library_mut().edit_changed(image);
+                shell.library_mut().version_switched(Some((image, version)));
             }
             (Write::RemoveVersion(image, _, at, batch), Ok(answer)) => {
                 record_versions_step(shell, &answer, *at, true, batch);
@@ -2093,6 +2095,7 @@ impl<S: Store + 'static> Persist<S> {
             ),
             (Write::SwitchVersion(..) | Write::RemoveVersion(..), Err(e)) => {
                 shell.library_mut().versions_changed();
+                shell.library_mut().version_switched(None);
                 shell.notify(
                     Level::Warning,
                     Message::new(

@@ -995,7 +995,7 @@ command-library-view-link =
     .title = Lier une vue de la bibliothèque à la vue principale, ou la délier (`view` ; `linked` : true ou false, aucun : l'inverse) : liée, elle suit la sélection de la vue principale
 
 command-library-view-set =
-    .title = Afficher un volet de la bibliothèque en vignettes, en liste ou en détails par colonnes, et le trier (`pane`, ou `view` : son id ou main ; aucun : celui en usage ; `mode` : thumbnails, list ou details ; `sort` : name, -name pour décroissant, ou by et descending), chacun gardé avec ce seul volet
+    .title = Afficher un volet de la bibliothèque en vignettes, en liste ou en détails par colonnes, et le trier (`pane`, ou `view` : son id ou main ; aucun : celui en usage ; `mode` : thumbnails, list ou details ; `sort` : name, -name pour décroissant, ou by et descending ; `versions` : badge ou cells, les versions d'une photo comptées sur sa cellule ou chacune dans une cellule à elle), chacun gardé avec ce seul volet
 
 command-library-view-selection =
     .title = Dire la sélection et le curseur d'une vue de la bibliothèque (`view` : son id ou main ; aucun : toutes les vues), tels que gardés avec la disposition

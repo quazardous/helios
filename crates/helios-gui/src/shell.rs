@@ -3860,7 +3860,7 @@ impl Shell {
         add(
             CommandSpec::new(
                 crate::library_views::SET_COMMAND,
-                "Show a pane of the Library as thumbnails, a list or details in columns, and sort it (`pane`, or `view`: its id or main; none: the one in use; `mode`: thumbnails, list or details; `sort`: name, -name for descending, or by and descending), each kept with that pane alone",
+                "Show a pane of the Library as thumbnails, a list or details in columns, and sort it (`pane`, or `view`: its id or main; none: the one in use; `mode`: thumbnails, list or details; `sort`: name, -name for descending, or by and descending; `versions`: badge or cells, a photo's versions counted on its cell or each a cell of its own), each kept with that pane alone",
                 "Library",
             ),
             Box::new(|a, origin| Ok(Action::ViewSet(a.clone(), origin.clone()))),
@@ -6192,7 +6192,15 @@ impl Shell {
             ),
             Some(v) => return Err(format!("`mode`: {v} is not a mode's name")),
         };
-        // Both checked before either is applied.
+        let versions = match args.get("versions") {
+            None | Some(Value::Null) => None,
+            Some(Value::String(v)) => Some(
+                helios_template::VersionsShown::parse(v)
+                    .ok_or_else(|| format!("`versions`: `{v}` is not badge or cells"))?,
+            ),
+            Some(v) => return Err(format!("`versions`: {v} is not badge or cells")),
+        };
+        // All checked before any is applied.
         let sort = match args.get("sort") {
             None | Some(Value::Null) => None,
             Some(s) => Some(crate::library_views::sort_arg(s)?),
@@ -6212,14 +6220,21 @@ impl Shell {
             }
         };
         let mut library = self.focus.library.borrow_mut();
-        let (mode, sorted) = library.with_gallery(&gallery, |lib| {
+        let (mode, sorted, shown) = library.with_gallery(&gallery, |lib| {
             if let Some(mode) = mode {
                 lib.set_results_mode(mode);
+            }
+            if let Some(versions) = versions {
+                lib.set_versions_shown(versions);
             }
             if own.is_some() {
                 lib.set_gallery_sort(own);
             }
-            (lib.results().mode, lib.gallery_sort())
+            (
+                lib.results().mode,
+                lib.gallery_sort(),
+                lib.results().versions,
+            )
         });
         let sorted = json!({ "by": sorted.by.name(), "descending": sorted.descending });
         let view = if gallery == crate::library::MAIN_GALLERY {
@@ -6227,7 +6242,7 @@ impl Shell {
         } else {
             gallery.as_str()
         };
-        Ok(json!({ "view": view, "mode": mode.name(), "sort": sorted }))
+        Ok(json!({ "view": view, "mode": mode.name(), "sort": sorted, "versions": shown.name() }))
     }
 
     /// `library.sort`: sorts this window's library, and keeps the sort

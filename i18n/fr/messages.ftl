@@ -2110,6 +2110,7 @@ gui-library-remove-version = Supprimer la version…
 gui-library-versions-strip = Versions
 gui-library-version-copy = Copie
 gui-library-version-not-changed = Les versions de la photo n’ont pas été changées : { $error }
+gui-library-version-cell = { $name }, version { $number }
 gui-version-remove-title = Supprimer la version { $number } ?
 gui-version-remove-detail = Cette copie de la photo et les développements qu’elle seule contient quittent la bibliothèque ; le fichier et les autres versions restent. Annuler la ramène.
 gui-version-remove-verb = Supprimer la version
@@ -3724,6 +3725,7 @@ ui-empty-no-source-action = Ajouter une source…
 gui-library-view = Afficher en
 
 gui-library-view-details = Détails
+gui-library-versions-as-cells = Afficher les versions en cellules
 
 gui-library-view-list = Liste
 

@@ -80,6 +80,7 @@ use serde_json::{Value, json};
 
 mod advanced;
 mod batch;
+mod cells;
 pub mod commander;
 mod details;
 pub mod explorer;
@@ -2227,6 +2228,9 @@ pub struct Library {
     changes: Vec<Change>,
     /// An image opened (Enter, a double click), for the host.
     activated: Option<String>,
+    /// A head's cell opened while another head was current: the photo
+    /// and the head, opened once the node made it current.
+    open_after_switch: Option<(String, String)>,
     sink: ThumbnailSink,
     receiver: Receiver<(String, Arrival)>,
     /// The thumbnails' textures, within their budget.
@@ -2463,6 +2467,7 @@ impl Default for Library {
             unheard: Vec::new(),
             changes: Vec::new(),
             activated: None,
+            open_after_switch: None,
             sink: ThumbnailSink {
                 sender,
                 wake: Arc::default(),
@@ -2979,6 +2984,18 @@ impl Library {
         if self.view.mode != mode {
             self.view.mode = mode;
             self.view.results_changed = true;
+            self.shown_changed();
+        }
+    }
+
+    /// How the gallery in force shows a photo's versions: a badge on its
+    /// one cell, or a cell each (`library.view.set`'s `versions`); kept
+    /// with the view as its mode is.
+    pub fn set_versions_shown(&mut self, versions: helios_template::VersionsShown) {
+        if self.view.versions != versions {
+            self.view.versions = versions;
+            self.view.results_changed = true;
+            self.revision += 1;
             self.shown_changed();
         }
     }
@@ -5308,6 +5325,40 @@ impl Library {
             }
             self.view.results_changed = true;
         }
+        // Versions as cells (L-C5 option C), through the bus as an agent
+        // sets it: `library.view.set` on this pane.
+        let cells_name = word(Message::new(
+            "gui-library-versions-as-cells",
+            "Show Versions as Cells",
+        ));
+        let mut cells = self.view.versions == helios_template::VersionsShown::Cells;
+        let r = egui_pop::core::widgets::checkbox(ui, &mut cells, cells_name.as_str());
+        egui_pop::core::a11y::name(&r, egui::Role::CheckBox, &cells_name);
+        if r.changed() {
+            let versions = if cells {
+                helios_template::VersionsShown::Cells
+            } else {
+                helios_template::VersionsShown::Badge
+            };
+            // The pane by the name `library.view.set` takes: `main`, a
+            // Library view's id; a gallery it cannot name (the Library
+            // window's) is the one in use, as the click made it.
+            let pane = if self.view_id == MAIN_GALLERY {
+                Value::from(MAIN_GALLERY)
+            } else if crate::library_views::is_view(&self.view_id) {
+                Value::from(self.view_id.clone())
+            } else {
+                Value::Null
+            };
+            crate::dialogs::request(
+                ui.ctx(),
+                crate::dialogs::Request::Run(
+                    crate::library_views::SET_COMMAND.into(),
+                    json!({ "pane": pane, "versions": versions.name() }),
+                    helios_shell::commands::Origin::User,
+                ),
+            );
+        }
     }
 
     /// Auto-advance, a discreet toggle: the fast-forward icon, muted off
@@ -5840,15 +5891,26 @@ impl Library {
         } else if self.view.mode == ResultsMode::Details {
             self.results_table(ui, &label)
         } else {
+            // Versions as cells: a cell per head, in a grid state of
+            // their own (`cells`), the badge counting them left out.
+            let cells = self.shows_cells().then(|| self.cells_order());
+            if cells.is_some() {
+                self.cells_before();
+            }
+            let no_heads = HashMap::new();
             let items = Items {
                 entries: &self.entries,
-                order: &self.view.order,
+                order: cells.as_ref().map_or(&self.view.order, |(o, _)| o),
                 stacks: self.view.filter.is_empty(),
                 revision: self.revision,
                 words: &words,
                 backups: (self.backup_badges == Shown::Yes).then_some(&self.backups),
                 quick: &self.quick_set,
-                heads: &self.head_counts,
+                heads: if cells.is_some() {
+                    &no_heads
+                } else {
+                    &self.head_counts
+                },
                 volumes: &self.volumes,
             };
             let thumbs = Thumbs {
@@ -5872,7 +5934,24 @@ impl Library {
             let width = ui.available_width() - ui.spacing().scroll.allocated_width();
             let gap = egui_pop::core::theme::Tokens::of(ui.ctx()).space.s;
             let before = self.view.state.zoom();
-            let mut out = grid.show(ui, &mut self.view.state, &items, &thumbs);
+            let mut out = match &cells {
+                Some((_, numbers)) => {
+                    let items = cells::CellItems {
+                        items,
+                        numbers,
+                        heads: &self.head_counts,
+                    };
+                    let thumbs = cells::CellThumbs {
+                        thumbs,
+                        heads: &self.versions,
+                        renders: &self.version_renders,
+                    };
+                    let mut out = grid.show(ui, &mut self.view.cells, &items, &thumbs);
+                    out.signals = self.cells_after(out.signals);
+                    out
+                }
+                None => grid.show(ui, &mut self.view.state, &items, &thumbs),
+            };
             self.view.shown_per_row = match self.view.state.zoom() {
                 grid::Zoom::Points(p) => grid::Zoom::from_points(p, width, gap)
                     .per_row()

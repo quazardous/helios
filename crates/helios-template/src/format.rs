@@ -246,6 +246,47 @@ pub struct ResultsDesc {
     /// columns when empty.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub columns: Vec<ResultsColumn>,
+    /// How a photo's versions show: a badge on its one cell (the
+    /// default), or a cell of its own for each.
+    #[serde(default, skip_serializing_if = "VersionsShown::is_badge")]
+    pub versions: VersionsShown,
+}
+
+/// How a Library view shows a photo's versions (its heads, L-C5): a
+/// count on its one cell, or one cell per version.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum VersionsShown {
+    /// One cell per photo, its versions counted on a badge.
+    #[default]
+    Badge,
+    /// One cell per version, side by side.
+    Cells,
+}
+
+impl VersionsShown {
+    /// Its name in a workspace and in commands.
+    pub fn name(self) -> &'static str {
+        match self {
+            VersionsShown::Badge => "badge",
+            VersionsShown::Cells => "cells",
+        }
+    }
+
+    /// The choice named `name` ([`VersionsShown::name`]).
+    pub fn parse(name: &str) -> Option<VersionsShown> {
+        [VersionsShown::Badge, VersionsShown::Cells]
+            .into_iter()
+            .find(|v| v.name() == name)
+    }
+
+    #[allow(
+        clippy::trivially_copy_pass_by_ref,
+        reason = "serde's skip_serializing_if passes the field by reference"
+    )]
+    fn is_badge(&self) -> bool {
+        *self == VersionsShown::Badge
+    }
 }
 
 /// A column of a Library view's details: its id (`name`, `captured`,

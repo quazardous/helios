@@ -96,7 +96,10 @@ pub const LINK_COMMAND: &str = "library.view.link";
 /// descending, or `{ "by", "descending" }`), each that pane's alone and
 /// kept with it in the layout. A sort by import or edit time, which the
 /// vault reads, sorts the library (`library.sort`) and that pane follows
-/// it. Answers `{ "view", "mode", "sort": { "by", "descending" } }`.
+/// it. `versions` (`badge`, the default, or `cells`) shows a photo's
+/// versions counted on its one cell, or each as a cell of its own (L-C5),
+/// kept with the pane the same way. Answers `{ "view", "mode", "sort":
+/// { "by", "descending" }, "versions" }`.
 pub const SET_COMMAND: &str = "library.view.set";
 
 /// What a linked view follows: the main view.

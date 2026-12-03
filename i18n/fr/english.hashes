@@ -1428,8 +1428,10 @@ gui-library-unreachable-new-empty aed23c19005cf826
 gui-library-unreachable-or df942c2a9549a9b2
 gui-library-unreachable-retry 929eca5ebad2e7c8
 gui-library-unreachable-why b548901a66fbd4b1
+gui-library-version-cell d3eec4d280f6149d
 gui-library-version-copy 424486452ba52062
 gui-library-version-not-changed 5e359e73ab5dd059
+gui-library-versions-as-cells 58ae039ac9bf9788
 gui-library-versions-strip e2b7a3b085ebe75a
 gui-library-vfolder-drop-into-itself 7f44810a1872ebbc
 gui-library-vfolder-drop-move b50e1aae421d9e1c

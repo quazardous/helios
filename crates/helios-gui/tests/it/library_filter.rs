@@ -2721,6 +2721,109 @@ fn the_versions_strip_shows_a_render_of_each_head() {
     let _ = std::fs::remove_dir_all(&root);
 }
 
+/// Versions as cells (L10, L-C5 C): "Show Versions as Cells" checked
+/// through AccessKit sets the pane's `versions` over the bus; a photo
+/// with three heads then shows three cells named by their version, the
+/// versions badge gone. A rating on one head's cell rates the photo;
+/// opening head 2's cell makes it current, then opens the photo.
+/// Snapshot of the three cells.
+#[test]
+fn versions_show_as_cells_and_a_cell_opens_its_head() {
+    use crate::shot::Shots as _;
+    let root = temp("versions-cells");
+    let path = vault_file(&root);
+    let (mut h, mut persist) = window(&root, &path);
+    let photo = id(1).hex();
+    h.state_mut()
+        .library_mut()
+        .select_ids(std::slice::from_ref(&photo));
+    for (command, at) in [
+        ("library.duplicate", 1.0),
+        ("library.duplicate", 5.0),
+        ("library.duplicateOriginal", 9.0),
+    ] {
+        answer(&mut h, command, json!({ "images": [photo] }));
+        settle(&mut h, &mut persist, at);
+        settle(&mut h, &mut persist, at + 2.0);
+    }
+    assert_eq!(persist.vault().heads(&id(1)).unwrap().len(), 3);
+    assert!(
+        h.query_all_by_label_contains("3 versions").next().is_some(),
+        "the badge"
+    );
+
+    h.get_by_label("Show Versions as Cells").click();
+    settle(&mut h, &mut persist, 13.0);
+    settle(&mut h, &mut persist, 14.0);
+    assert_eq!(
+        h.state().library().results().versions,
+        helios_template::VersionsShown::Cells
+    );
+    let cells = |h: &Harness<'static, Shell>| {
+        (1..=3)
+            .map(|n| {
+                h.query_all_by_label_contains(&format!("a.jpg, version {n}"))
+                    .map(|c| c.rect())
+                    .max_by(|a, b| a.area().total_cmp(&b.area()))
+                    .unwrap_or_else(|| panic!("the cell of version {n}"))
+            })
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(cells(&h).len(), 3);
+    assert!(
+        h.query_all_by_label_contains("3 versions").next().is_none(),
+        "no badge"
+    );
+    assert!(h.query_all_by_label_contains("version 4").next().is_none());
+    // The heads listed for the cells' renders.
+    let heads = h.state().library().versions_of(&photo).map(<[_]>::to_vec);
+    let heads = heads.expect("the heads listed for the cells");
+    assert_eq!(heads.len(), 3);
+    let shot = cells(&h).into_iter().reduce(egui::Rect::union).unwrap();
+    let mut results = egui_kittest::SnapshotResults::new();
+    results.add(h.try_shot_of("library-versions-cells-pop-dark-1x", shot.expand(4.0)));
+    drop(results);
+
+    // A rating on head 3's cell rates the photo: every cell shows it.
+    h.query_all_by_label_contains("a.jpg, version 3")
+        .max_by(|a, b| a.rect().area().total_cmp(&b.rect().area()))
+        .unwrap()
+        .click();
+    settle(&mut h, &mut persist, 16.0);
+    assert_eq!(
+        h.state().library().selection(),
+        [photo.clone()],
+        "the photo selected"
+    );
+    run(&mut h, "helios.vault.focus", json!(null));
+    h.settle();
+    h.key_press(Key::Num5);
+    settle(&mut h, &mut persist, 17.0);
+    assert_eq!(h.state().library().entry(&photo).unwrap().rating, 5);
+
+    // Head 2's cell opened: head 2 current, then the photo opens.
+    let _ = h.state_mut().library_mut().take_activated();
+    h.query_all_by_label_contains("a.jpg, version 2")
+        .max_by(|a, b| a.rect().area().total_cmp(&b.rect().area()))
+        .unwrap()
+        .click();
+    settle(&mut h, &mut persist, 18.0);
+    run(&mut h, "helios.vault.focus", json!(null));
+    h.settle();
+    h.key_press(Key::Enter);
+    settle(&mut h, &mut persist, 20.0);
+    settle(&mut h, &mut persist, 22.0);
+    let current = persist.vault().current_head(&id(1)).unwrap().unwrap();
+    assert_eq!(current.id.hex(), heads[1].version, "head 2 current");
+    assert_eq!(
+        h.state_mut().library_mut().take_activated(),
+        Some(photo.clone()),
+        "the photo opened"
+    );
+    drop((h, persist));
+    let _ = std::fs::remove_dir_all(&root);
+}
+
 /// The versions strip (L10): the photo under the cursor with two
 /// versions lists them, the newest current; a click on the first makes
 /// it current through the node; "Remove Version…" asks, removes the copy,

@@ -349,6 +349,7 @@ pub fn schema(command: &str) -> Option<Json> {
                 ("view", string_or_null()),
                 ("mode", string_or_null()),
                 ("sort", any()),
+                ("versions", string_or_null()),
             ],
         ),
         "library.pane.copy" | "library.pane.move" => {
