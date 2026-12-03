@@ -138,7 +138,8 @@ impl<S: Store + 'static> Library<S> {
     }
 
     /// Starts the scan of the volumes and where each photo is
-    /// (`helios_storage::scan`), the library folder read at each scan.
+    /// (`helios_storage::scan`) at the pace `pace`, the library folder
+    /// read at each scan.
     /// After each scan, the files it found of photos already purged (a
     /// volume unplugged during the purge) are deleted, journaled
     /// (`helios_library::photo_trash::purge_found`).
@@ -146,7 +147,7 @@ impl<S: Store + 'static> Library<S> {
         &self,
         volumes: Arc<dyn Volumes>,
         node: String,
-        every: std::time::Duration,
+        pace: helios_storage::scan::Pace,
         done: impl Fn(Result<helios_storage::scan::ScanReport, String>) + Send + 'static,
     ) -> helios_storage::scan::Scanner {
         let library = self.vault.clone();
@@ -177,7 +178,7 @@ impl<S: Store + 'static> Library<S> {
                     .ok()
                     .flatten()
             },
-            every,
+            pace,
             done,
         )
     }

@@ -314,8 +314,9 @@ pub fn listen_both(
 }
 
 /// The scan of where each photo is, as [`SCAN`]: a volume plugged in or
-/// gone is scanned inside the pass (not at the first look: the scan's own
-/// first run reads those).
+/// gone has its own locations scanned inside the pass, not the whole
+/// catalogue (not at the first look either: the scan's own first pass
+/// reads those).
 ///
 /// # Errors
 /// The bus refused it.
@@ -325,9 +326,21 @@ pub fn listen_scan(
 ) -> Result<(), String> {
     listen_both(bus, SCAN, "helios.library", move |change| {
         if !change.at_start() {
-            scanner.scan_now();
+            scanner.scan_now(&scope_of(change));
         }
     })
+}
+
+/// The locations a volume event makes worth a look: those of its volume.
+pub fn scope_of(change: &Change) -> helios_storage::scan::Scope {
+    let mount = match change {
+        Change::Mounted(m) => m.mount.clone(),
+        Change::Unmounted(u) => u.mount.clone(),
+    };
+    helios_storage::scan::Scope::Volume {
+        id: change.id().clone(),
+        mount,
+    }
 }
 
 /// The order the volume points' listeners run in on `bus`.
