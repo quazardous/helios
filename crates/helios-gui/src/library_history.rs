@@ -22,6 +22,9 @@
 //!   `library.keywords.rename` and `.merge` answer them.
 //! - **One step per group edit of metadata** (L13): the photos' fields
 //!   before and after, as the node's `library.meta.set` answers them.
+//!   A mark is one too (a rating, a flag, a colour label, a tag, from a
+//!   key, a click or a command), and so is a paste of marks (L7): each is
+//!   asked as a group edit, labelled by what it did ("Rate 3 photos").
 //! - **One step per manual stack change** (L11): a group, an unstack, a
 //!   new top; the stacks' documents before and after, as the node's
 //!   `library.stacks.group`, `.ungroup` and `.top` answer them.
@@ -370,12 +373,24 @@ pub fn keyword_label(ask: &crate::library::KeywordAsk) -> Label {
     }
 }
 
-/// A group edit's label: "Edit the metadata of 3 photos".
-pub fn meta_label(photos: usize) -> Label {
-    let m = Message::new(
-        "gui-history-meta-set",
-        "Edit the metadata of { $count } photos",
-    )
+/// A group edit's label, by what the user did: "Edit the metadata of 3
+/// photos", "Rate 3 photos", "Paste marks on 3 photos"…
+pub fn meta_label(what: crate::library::MetaWhat, photos: usize) -> Label {
+    use crate::library::MetaWhat;
+    let m = match what {
+        MetaWhat::Edit => Message::new(
+            "gui-history-meta-set",
+            "Edit the metadata of { $count } photos",
+        ),
+        MetaWhat::Rate => Message::new("gui-history-marks-rate", "Rate { $count } photos"),
+        MetaWhat::Flag => Message::new("gui-history-marks-flag", "Flag { $count } photos"),
+        MetaWhat::Label => Message::new("gui-history-marks-label", "Label { $count } photos"),
+        MetaWhat::Tag => Message::new("gui-history-marks-tag", "Tag { $count } photos"),
+        MetaWhat::Paste => Message::new(
+            "gui-history-marks-paste",
+            "Paste marks on { $count } photos",
+        ),
+    }
     .with("count", photos);
     Label {
         text: m.english.clone(),

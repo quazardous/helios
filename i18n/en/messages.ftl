@@ -903,6 +903,16 @@ gui-history-library-remove = Remove { $count } photos from the Library
 
 gui-history-library-undoing = Undoing “{ $step }”…
 
+gui-history-marks-flag = Flag { $count } photos
+
+gui-history-marks-label = Label { $count } photos
+
+gui-history-marks-paste = Paste marks on { $count } photos
+
+gui-history-marks-rate = Rate { $count } photos
+
+gui-history-marks-tag = Tag { $count } photos
+
 gui-history-meta-set = Edit the metadata of { $count } photos
 
 gui-history-pair-files = Pair { $count } RAW+JPEG files
@@ -1910,8 +1920,6 @@ gui-library-not-duplicated = The photos were not duplicated: { $error }
 gui-library-not-removed = The photos were not removed from the Library: { $error }
 
 gui-library-not-rotated = The photos were not rotated: { $error }
-
-gui-library-not-saved = Not saved, the library shows what was saved last: { $error }
 
 gui-library-offline-on = On { $volume }, last seen { $date } on { $node }
 

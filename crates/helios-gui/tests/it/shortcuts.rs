@@ -48,6 +48,28 @@ fn window(dir: &Path) -> Harness<'static, Shell> {
     h
 }
 
+/// A photo's rating, pick, reject, labels and tags.
+type Marks = (i64, bool, bool, Vec<String>, Vec<String>);
+
+/// Every photo's marks as the library shows them: rating, flags, labels
+/// and tags.
+fn marks(h: &Harness<'_, Shell>) -> Vec<Marks> {
+    h.state()
+        .library()
+        .entries
+        .iter()
+        .map(|e| {
+            (
+                e.rating,
+                e.picked,
+                e.rejected,
+                e.labels.clone(),
+                e.tags.clone(),
+            )
+        })
+        .collect()
+}
+
 fn key(h: &Harness<'_, Shell>, k: &str) -> String {
     h.state().app().handle().context().get(k).to_string()
 }
@@ -128,15 +150,13 @@ fn culling_keys_run_their_commands_in_the_library_and_nothing_in_the_darkroom() 
     run(&mut h, "helios.vault.focus", json!(null));
     assert_eq!(key(&h, "place"), "helios.library");
     assert_eq!(key(&h, "focusedPanel"), "helios.vault");
+    let unmarked = marks(&h);
     for (k, command) in &keys {
         let want = Resolution::Run(CommandId::new(command).unwrap());
         assert_eq!(resolve_in_vault(&h, k), want, "`{k}` in the library");
         assert_eq!(press(&mut h, k), Some(want), "`{k}` pressed in the library");
     }
-    assert!(
-        !h.state_mut().take_library_changes().is_empty(),
-        "the keys marked the images"
-    );
+    assert_ne!(marks(&h), unmarked, "the keys marked the images");
     // While culling, Space and Backspace step through the images too.
     run(&mut h, "view.culling", json!({ "on": true }));
     let at = h.state().library().selected();
@@ -161,7 +181,7 @@ fn culling_keys_run_their_commands_in_the_library_and_nothing_in_the_darkroom() 
     );
     h.run();
     assert_eq!(key(&h, "place"), "helios.darkroom");
-    let _ = h.state_mut().take_library_changes();
+    let marked = marks(&h);
     let at = h.state().library().selected();
     for (k, command) in &keys {
         let culling = Resolution::Run(CommandId::new(command).unwrap());
@@ -173,7 +193,7 @@ fn culling_keys_run_their_commands_in_the_library_and_nothing_in_the_darkroom() 
             "`{k}` pressed in the darkroom"
         );
     }
-    assert!(h.state_mut().take_library_changes().is_empty());
+    assert_eq!(marks(&h), marked);
     assert_eq!(h.state().library().selected(), at);
     drop(h);
     let _ = std::fs::remove_dir_all(&dir);

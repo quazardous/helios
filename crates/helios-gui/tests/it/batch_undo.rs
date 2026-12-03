@@ -317,3 +317,48 @@ fn a_failed_step_leaves_one_step_for_what_ran_and_the_user_s_action_stays_apart(
     drop(d);
     let _ = std::fs::remove_dir_all(&root);
 }
+
+#[test]
+fn two_marks_in_an_agent_batch_are_one_step() {
+    use helios_vault::fields::{LABELS, RATING};
+    let root = temp("marks");
+    let mut d = desktop(&root);
+    let marks = |d: &Desktop, n: u8| {
+        let rows = d
+            .persist
+            .vault()
+            .fields_of(&[id(n)], &[RATING, LABELS])
+            .unwrap();
+        (rows[0].get(RATING).cloned(), rows[0].get(LABELS).cloned())
+    };
+    let before = (marks(&d, 1), marks(&d, 2));
+    d.h.state_mut()
+        .library_mut()
+        .select_ids(&[id(1).hex(), id(2).hex()]);
+
+    // A rating and a colour label on the selection: one step, the agent's.
+    let answer = d.batch(
+        json!([
+            { "id": "vault.rate", "params": { "stars": 4 } },
+            { "id": "vault.label.blue", "params": null },
+        ]),
+        true,
+    );
+    assert_eq!(answer["ran"], 2, "{answer}");
+    for n in [1, 2] {
+        assert_eq!(
+            marks(&d, n),
+            (Some(json!(4)), Some(json!(["blue"]))),
+            "photo {n}"
+        );
+    }
+    assert_eq!(d.steps(), [("Agent: 2 commands".to_string(), agent())]);
+
+    // One undo takes both marks back, one redo puts both again.
+    d.undo(&agent());
+    assert_eq!((marks(&d, 1), marks(&d, 2)), before);
+    d.redo(&agent());
+    assert_eq!(marks(&d, 2), (Some(json!(4)), Some(json!(["blue"]))));
+    drop(d);
+    let _ = std::fs::remove_dir_all(&root);
+}

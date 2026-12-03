@@ -518,8 +518,8 @@ fn scopes_draw_the_image_they_are_given_in_each_mode() {
 }
 
 #[test]
-fn the_library_rates_and_labels_what_is_selected_and_hands_the_changes_over() {
-    use helios_gui::library::{Change, Entry, Op};
+fn the_library_rates_and_labels_what_is_selected() {
+    use helios_gui::library::Entry;
     let entries: Vec<Entry> = ["a", "b", "c"]
         .iter()
         .map(|id| Entry {
@@ -564,24 +564,7 @@ fn the_library_rates_and_labels_what_is_selected_and_hands_the_changes_over() {
     assert_eq!(s.library().entries[1].rating, 3);
     assert!(s.library().entries[1].rejected);
     assert_eq!(s.library().entries[1].labels, ["blue"]);
-    // What the user did, as commands: the last set of each field, and the
-    // label added rather than the whole set.
-    let changes = s.take_library_changes();
-    let change = |image: &str, field: &str, op| Change {
-        image: image.into(),
-        field: field.into(),
-        op,
-    };
-    assert_eq!(
-        changes,
-        [
-            change("b", "rating", Op::Set(Some(json!(3)))),
-            change("b", "rejected", Op::Set(Some(json!(true)))),
-            change("b", "labels", Op::Add("blue".into())),
-            change("a", "rating", Op::Set(Some(json!(5)))),
-        ]
-    );
-    assert!(s.take_library_changes().is_empty());
+    assert_eq!(s.library().entries[0].rating, 5);
     // A new list keeps the selection on its image.
     let mut reordered = entries;
     reordered.reverse();

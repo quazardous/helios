@@ -2867,6 +2867,106 @@ mod tests {
     }
 
     #[test]
+    fn marks_as_group_edits_are_one_step_each_undone_to_each_photo_s_own() {
+        // The marks the desktop sends (a rating, a flag, a colour label):
+        // each a `library.meta.set`, its undo giving each photo its own.
+        let vault = Vault::new(helios_vault::MemoryStore::default());
+        let bus = Arc::new(Bus::new());
+        let dir = std::env::temp_dir().join(format!("helios-marks-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let ids: Vec<String> = (0..2)
+            .map(|i| {
+                let path = dir.join(format!("shot{i}.raw"));
+                std::fs::write(&path, format!("photo {i}")).unwrap();
+                vault.import_file(&path, 1).unwrap().hex()
+            })
+            .collect();
+        std::fs::remove_dir_all(&dir).unwrap();
+        let call = |id: &str, params: Value| run(&vault, &bus, id, &params, "user");
+        let marks = |i: usize| {
+            let got = call(
+                "library.fields.get",
+                json!({ "images": [ids[i]],
+                        "fields": ["rating", "rejected", "picked", "labels"] }),
+            )
+            .unwrap();
+            let f = &got["rows"][0]["fields"];
+            (
+                f["rating"].clone(),
+                f["rejected"].clone(),
+                f["picked"].clone(),
+                f["labels"].clone(),
+            )
+        };
+        let changes = |answer: &Value| -> helios_vault::Changes {
+            serde_json::from_value(answer["changes"].clone()).unwrap()
+        };
+        // Mixed: the first two stars and red, the second rejected.
+        call(
+            "library.fields.set",
+            json!({ "changes": [
+                { "image": ids[0], "field": "rating", "value": 2 },
+                { "image": ids[0], "field": "labels", "value": ["red"] },
+                { "image": ids[1], "field": "rejected", "value": true },
+            ] }),
+        )
+        .unwrap();
+        let before = (marks(0), marks(1));
+
+        // A rating takes the reject back, as in darktable.
+        let rated = call(
+            META_SET,
+            json!({ "images": [ids[0], ids[1]],
+                    "fields": { "rating": 4, "rejected": null } }),
+        )
+        .unwrap();
+        assert_eq!(rated["changed"], 2, "{rated}");
+        assert_eq!(marks(0).0, json!(4));
+        assert_eq!((marks(1).0, marks(1).1), (json!(4), Value::Null));
+        // A pick clears the field of the reject, not set to false.
+        let picked = call(
+            META_SET,
+            json!({ "images": [ids[0], ids[1]],
+                    "fields": { "picked": true, "rejected": null } }),
+        )
+        .unwrap();
+        assert_eq!(marks(1).2, json!(true));
+        // A label added beside the others.
+        let labelled = call(
+            META_SET,
+            json!({ "images": [ids[0], ids[1]], "labels": { "add": ["blue"] } }),
+        )
+        .unwrap();
+        assert_eq!(marks(0).3, json!(["red", "blue"]));
+        assert_eq!(marks(1).3, json!(["blue"]));
+
+        // Each undone in turn: each photo its own marks back.
+        for step in [&labelled, &picked, &rated] {
+            vault.revert(&changes(step)).unwrap();
+        }
+        assert_eq!((marks(0), marks(1)), before);
+        // Redone: the marks again.
+        for step in [&rated, &picked, &labelled] {
+            vault.replay(&changes(step)).unwrap();
+        }
+        assert_eq!(marks(0).0, json!(4));
+        assert_eq!(marks(1).2, json!(true));
+        assert_eq!(marks(1).3, json!(["blue"]));
+
+        // A flag cleared on a photo never flagged changes nothing: no step.
+        for step in [&labelled, &picked, &rated] {
+            vault.revert(&changes(step)).unwrap();
+        }
+        let cleared = call(
+            META_SET,
+            json!({ "images": [ids[0]], "fields": { "picked": null, "rejected": null } }),
+        )
+        .unwrap();
+        assert_eq!(cleared["changed"], 0, "{cleared}");
+        assert!(changes(&cleared).is_empty());
+    }
+
+    #[test]
     fn photos_are_grouped_topped_and_ungrouped_each_step_undone() {
         let vault = Vault::new(helios_vault::MemoryStore::default());
         let bus = Arc::new(Bus::new());

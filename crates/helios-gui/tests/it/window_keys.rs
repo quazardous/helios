@@ -102,6 +102,28 @@ fn window_pass(h: &mut Harness<'static, Shell>, window: ViewportId, events: Vec<
     out.textures_delta.clear();
 }
 
+/// A photo's rating, pick, reject, labels and tags.
+type Marks = (i64, bool, bool, Vec<String>, Vec<String>);
+
+/// Every photo's marks as the library shows them: rating, flags, labels
+/// and tags.
+fn marks(h: &Harness<'_, Shell>) -> Vec<Marks> {
+    h.state()
+        .library()
+        .entries
+        .iter()
+        .map(|e| {
+            (
+                e.rating,
+                e.picked,
+                e.rejected,
+                e.labels.clone(),
+                e.tags.clone(),
+            )
+        })
+        .collect()
+}
+
 fn key(key: Key, pressed: bool) -> Event {
     Event::Key {
         key,
@@ -157,13 +179,14 @@ fn an_arrow_pressed_in_the_import_window_does_not_step_the_main_window_s_library
     }
     // Delete (Remove from Library) and a digit (a rating) pressed in the
     // import window leave the library's photos alone.
-    let _ = h.state_mut().take_library_changes();
+    let before = marks(&h);
     for k in [Key::Delete, Key::Num3] {
         window_pass(&mut h, import, vec![key(k, true)]);
         window_pass(&mut h, import, vec![key(k, false)]);
         h.run_steps(2);
-        assert!(
-            h.state_mut().take_library_changes().is_empty(),
+        assert_eq!(
+            marks(&h),
+            before,
             "{k:?} pressed in the import window changed the main window's library"
         );
         assert_eq!(h.state().library().selected(), Some(1));

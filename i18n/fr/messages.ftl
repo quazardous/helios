@@ -841,7 +841,6 @@ gui-view-culling-strip = Bandeau de tri
 gui-library-not-removed = Les photos n’ont pas été retirées de la bibliothèque : { $error }
 gui-library-not-duplicated = Les photos n’ont pas été dupliquées : { $error }
 gui-library-not-rotated = Les photos n’ont pas été tournées : { $error }
-gui-library-not-saved = Non enregistré, la bibliothèque montre ce qui a été enregistré en dernier : { $error }
 
 gui-look-fit-selection-done = Rendu boîtier de { $camera } ajusté sur { $fitted } photos sur { $photos } : Delta E { $held } (par défaut { $baseline })
 
@@ -3677,6 +3676,11 @@ gui-library-keywords = Mots-clés
 gui-library-keywords-none = Aucun mot-clé : écrivez les niveaux avec | (Animaux|Chien)
 
 gui-history-meta-set = Modifier les métadonnées de { $count } photos
+gui-history-marks-rate = Noter { $count } photos
+gui-history-marks-flag = Marquer { $count } photos
+gui-history-marks-label = Étiqueter { $count } photos
+gui-history-marks-tag = Mots-clés sur { $count } photos
+gui-history-marks-paste = Coller les marques sur { $count } photos
 gui-library-meta-camera = Appareil
 gui-library-meta-copyright = Copyright
 gui-library-meta-copyright-tip = La mention de copyright des photos ; Entrée la donne à toutes les photos sélectionnées
