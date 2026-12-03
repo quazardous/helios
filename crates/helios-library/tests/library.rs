@@ -714,6 +714,7 @@ fn files_an_importer_listed_take_its_values_without_overwriting_the_library() {
             ),
         ]
         .into(),
+        synonyms: [("trip".to_string(), vec!["voyage".to_string()])].into(),
     };
     let options = Options {
         signals: false,
@@ -754,6 +755,20 @@ fn files_an_importer_listed_take_its_values_without_overwriting_the_library() {
     let fields = vault.fields_of(&[ia], &["rating", "labels"]).unwrap();
     assert_eq!(fields[0]["rating"], json!(1));
     assert_eq!(fields[0]["labels"], json!(["blue", "red"]));
+    // The keywords' synonyms: added once, a second import adds none.
+    assert_eq!(
+        vault.keyword_synonyms().unwrap(),
+        [("trip".to_string(), vec!["voyage".to_string()])].into()
+    );
+    assert!(
+        report
+            .changes
+            .documents
+            .iter()
+            .all(|d| d.ns != helios_vault::keywords::SYNONYMS_NS),
+        "{:?}",
+        report.changes.documents
+    );
 }
 
 /// A batch export planned over library images: each image's file and

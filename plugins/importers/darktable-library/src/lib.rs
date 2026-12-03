@@ -5,7 +5,8 @@
 //! It reads a darktable configuration folder, `library.db` and `data.db`
 //! beside it, and lists each photo file the library holds with what
 //! darktable knows of it: stars, reject, colour labels, tags (the whole
-//! `a|b|c` path, darktable's own `darktable|…` tags left out), title and
+//! `a|b|c` path, darktable's own `darktable|…` tags left out, with the
+//! synonyms of those carried), title and
 //! description, and each duplicate's edit: rebuilt from the library's
 //! `history`, `masks_history` and `module_order`, or the `.xmp` beside
 //! the photo when it is the newer one (see [`choose`]). Helios imports
@@ -135,7 +136,7 @@ const LIBRARY_COLUMNS: &[(&str, &[&str])] = &[
     ("history_hash", &["imgid", "current_hash"]),
     ("module_order", &["imgid", "version", "iop_list"]),
 ];
-const DATA_COLUMNS: &[(&str, &[&str])] = &[("tags", &["id", "name"])];
+const DATA_COLUMNS: &[(&str, &[&str])] = &[("tags", &["id", "name", "synonyms"])];
 
 /// Why a scan answers an error.
 #[derive(Debug, PartialEq, Eq)]
@@ -805,6 +806,12 @@ fn read(
         }
     }
 
+    let synonyms = if data_version.is_some() {
+        tag_synonyms(con)?
+    } else {
+        BTreeMap::new()
+    };
+
     let mut keys: HashMap<i64, String> = FIXED_KEYS
         .iter()
         .enumerate()
@@ -866,6 +873,8 @@ fn read(
     }
     let total = files.len();
     let mut images = Vec::new();
+    // The tags the photos listed carry: only their synonyms are sent.
+    let mut used: BTreeSet<&str> = BTreeSet::new();
     let (mut missing, mut missing_folders, mut differing) = (0, BTreeSet::new(), Vec::new());
     progress(0, total, "");
     if std::env::var_os(HOLD).is_some() {
@@ -926,6 +935,7 @@ fn read(
             .flatten()
             .collect();
         if !found_tags.is_empty() {
+            used.extend(found_tags.iter().map(|t| t.as_str()));
             entry["tags"] = json!(found_tags);
         }
         for (name, field) in [(TITLE, "title"), (DESCRIPTION, "description")] {
@@ -974,14 +984,50 @@ fn read(
             counts.join(", ")
         ));
     }
+    let synonyms: BTreeMap<&String, &Vec<String>> = synonyms
+        .iter()
+        .filter(|(tag, _)| used.contains(tag.as_str()))
+        .collect();
     if let Some((_, send)) = &mut pager {
         if !images.is_empty() {
             send(images, total, total);
             pages += 1;
         }
-        return Ok(json!({ "pages": pages, "total": total, "warnings": warnings }));
+        return Ok(json!({
+            "pages": pages,
+            "total": total,
+            "warnings": warnings,
+            "synonyms": synonyms,
+        }));
     }
-    Ok(json!({ "images": images, "warnings": warnings }))
+    Ok(json!({ "images": images, "warnings": warnings, "synonyms": synonyms }))
+}
+
+/// Each tag's synonyms (`data.tags.synonyms`, one text, comma
+/// separated, as darktable's tagging module keeps them), by tag name;
+/// darktable's own tags and tags without synonyms left out.
+fn tag_synonyms(con: &Connection) -> rusqlite::Result<BTreeMap<String, Vec<String>>> {
+    let mut out = BTreeMap::new();
+    let mut stmt = con.prepare(
+        "SELECT name, synonyms FROM data.tags \
+         WHERE synonyms IS NOT NULL AND name NOT LIKE 'darktable|%'",
+    )?;
+    for r in stmt.query_map([], |r| Ok((text(r.get_ref(0)?), text(r.get_ref(1)?))))? {
+        let (Some(name), Some(synonyms)) = r? else {
+            continue;
+        };
+        let list: Vec<String> = synonyms
+            .split(',')
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(String::from)
+            .collect();
+        let name = name.trim();
+        if !name.is_empty() && !list.is_empty() {
+            out.insert(name.to_string(), list);
+        }
+    }
+    Ok(out)
 }
 
 /// Writes one message, a line of JSON.

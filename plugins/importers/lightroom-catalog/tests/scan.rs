@@ -55,6 +55,8 @@ CREATE TABLE AgLibraryKeyword (id_local INTEGER PRIMARY KEY, id_global UNIQUE NO
     includeOnExport INTEGER NOT NULL DEFAULT 1, includeParents INTEGER NOT NULL DEFAULT 1,
     includeSynonyms INTEGER NOT NULL DEFAULT 1, keywordType, lastApplied, lc_name, name,
     parent INTEGER);
+CREATE TABLE AgLibraryKeywordSynonym (id_local INTEGER PRIMARY KEY,
+    keyword INTEGER NOT NULL DEFAULT 0, lc_name, name);
 CREATE TABLE AgLibraryKeywordImage (id_local INTEGER PRIMARY KEY,
     image INTEGER NOT NULL DEFAULT 0, tag INTEGER NOT NULL DEFAULT 0);
 CREATE TABLE AgLibraryCollection (id_local INTEGER PRIMARY KEY, creationId NOT NULL DEFAULT '',
@@ -67,7 +69,8 @@ INSERT INTO Adobe_variablesGlobal (name, value) VALUES ('Adobe_DBVersion', '1300
 ";
 
 /// A catalogue over `photos` (`<dir>/photos`): a.jpg 3 stars, red,
-/// picked, keywords Places|Lyon and people, in collection Trips|Lyon 2024,
+/// picked, keywords Places|Lyon (synonyms Lugdunum, Lyons) and people
+/// (synonym folks), in collection Trips|Lyon 2024,
 /// with a virtual copy carrying the keyword `copy only`; b.jpg rejected,
 /// a label from another label set, in the smart collection only; c.jpg
 /// no marks; gone.jpg on a missing drive.
@@ -104,6 +107,9 @@ fn catalogue(dir: &Path) -> PathBuf {
          INSERT INTO AgLibraryKeyword (id_local, id_global, name, parent) VALUES
              (1, 'K1', NULL, NULL), (2, 'K2', 'Places', 1), (3, 'K3', 'Lyon', 2),
              (4, 'K4', 'people', 1), (5, 'K5', 'copy only', 1);
+         INSERT INTO AgLibraryKeywordSynonym (keyword, lc_name, name) VALUES
+             (3, 'lugdunum', 'Lugdunum'), (3, 'lyons', ' Lyons '), (3, '', ''),
+             (4, 'folks', 'folks'), (2, 'locations', 'Locations');
          INSERT INTO AgLibraryKeywordImage (image, tag) VALUES
              (1000, 3), (1000, 4), (1001, 5);
          INSERT INTO AgLibraryCollection (id_local, creationId, name, parent, systemOnly) VALUES
@@ -164,6 +170,12 @@ fn a_scan_lists_each_file_with_lightroom_s_marks_keywords_and_collections() {
             "copy only",
             "people"
         ])
+    );
+    // The synonyms of the keywords carried, trimmed; none for Places,
+    // which no photo carries itself.
+    assert_eq!(
+        result["synonyms"],
+        json!({"Places|Lyon": ["Lugdunum", "Lyons"], "people": ["folks"]})
     );
     let b = &images[1];
     assert_eq!((&b["rejected"], b.get("rating")), (&json!(true), None));

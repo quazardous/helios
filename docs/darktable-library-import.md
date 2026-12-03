@@ -108,7 +108,11 @@ which are a cache of what the file says; `thumb_timestamp`,
 Tags whose name starts with `darktable|` are darktable's own
 (`darktable|format|cr2`, `darktable|changed`, `darktable|exported`...;
 `src/common/tags.c` filters them with `name NOT LIKE 'darktable|%'`):
-the importer skips them. `tags.flags` holds `DT_TF_CATEGORY` (1: a path
+the importer skips them. `tags.synonyms` is one text, the synonyms
+separated by commas (darktable's tagging module writes `a, b`): the
+importer splits it and sends the synonyms of the tags its photos carry
+(the answer's `synonyms`), which Helios adds to its keywords' own.
+`tags.flags` holds `DT_TF_CATEGORY` (1: a path
 level that is not a keyword), `DT_TF_PRIVATE` (2) and `DT_TF_ORDER_SET`
 (4) (`src/common/tags.h`).
 

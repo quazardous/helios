@@ -15,7 +15,7 @@
 //! darktable duplicate's edit, as a history (the shape of
 //! `helios_xmp::Sidecar::from_history`) or as the path of its `.xmp`.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
 use serde::Serialize;
@@ -79,6 +79,11 @@ pub struct Scan {
     pub refused: Vec<Refused>,
     /// The plugin's own warnings, then the values dropped.
     pub warnings: Vec<String>,
+    /// The other names of the keywords the images carry, by keyword
+    /// path (`synonyms` in the final answer); a keyword no image found
+    /// carries is left out.
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub synonyms: BTreeMap<String, Vec<String>>,
 }
 
 /// The picked source, absolute, when it is what the importer reads: a
@@ -162,7 +167,8 @@ fn base(decl: &ImporterDecl, source: &Path) -> PathBuf {
 
 /// Checks a scan's answer: `images` (each a `path`, absolute or relative
 /// to the source's folder, with optional `rating`, `rejected`, `labels`,
-/// `tags`, `title`, `description`; other keys ignored) and `warnings`.
+/// `tags`, `title`, `description`; other keys ignored), `warnings` and
+/// `synonyms` (see [`Scan::synonyms`]).
 /// An image is refused when its path is missing, not a plain file, not
 /// an image (`is_image`), outside the source (unless the importer reads a
 /// catalogue, `anywhere`) or listed twice; a value that does not fit its
@@ -260,7 +266,50 @@ impl Pages {
             warnings.append(&mut self.scan.warnings);
             self.scan.warnings = warnings;
         }
+        self.synonyms(answer.get("synonyms"));
         Ok(self.scan)
+    }
+
+    /// The final answer's `synonyms` (an object, each keyword path to a
+    /// list of names), held to the keywords the images carry; a value
+    /// that is not a name is dropped and said.
+    fn synonyms(&mut self, given: Option<&Json>) {
+        let scan = &mut self.scan;
+        let Some(given) = given.filter(|g| !g.is_null()) else {
+            return;
+        };
+        let Some(given) = given.as_object() else {
+            scan.warnings.push(format!(
+                "synonyms {given} dropped (an object, keyword to names)"
+            ));
+            return;
+        };
+        let carried: BTreeSet<&str> = scan
+            .images
+            .iter()
+            .flat_map(|i| i.tags.iter().map(String::as_str))
+            .collect();
+        for (keyword, names) in given {
+            if !carried.contains(keyword.as_str()) {
+                continue;
+            }
+            let mut kept = Vec::new();
+            for v in names.as_array().map(Vec::as_slice).unwrap_or_default() {
+                match v.as_str().map(str::trim) {
+                    Some(n) if !n.is_empty() => kept.push(n.to_string()),
+                    _ => scan
+                        .warnings
+                        .push(format!("{keyword}: synonym {v} dropped")),
+                }
+            }
+            if !names.is_array() {
+                scan.warnings
+                    .push(format!("{keyword}: synonyms {names} dropped (a list)"));
+            }
+            if !kept.is_empty() {
+                scan.synonyms.insert(keyword.clone(), kept);
+            }
+        }
     }
 }
 
@@ -427,6 +476,34 @@ mod tests {
         let scan = checked(&answer, &decl(SourceKind::Folder, true), &src, &jpeg).unwrap();
         assert_eq!(scan.images.len(), 3, "{scan:?}");
         assert!(checked(&json!({}), &decl(SourceKind::Folder, false), &src, &jpeg).is_err());
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn synonyms_are_kept_for_the_keywords_the_images_carry() {
+        let root = std::env::temp_dir().join(format!("helios-importer-syn-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        std::fs::write(root.join("a.jpg"), "a").unwrap();
+        let src = root.canonicalize().unwrap();
+        let answer = json!({
+            "images": [{"path": "a.jpg", "tags": ["Animals|Dog"]}],
+            "synonyms": {
+                "Animals|Dog": [" hound ", 3, ""],
+                "Places|Lyon": ["Lugdunum"],
+            },
+        });
+        let scan = checked(&answer, &decl(SourceKind::Folder, false), &src, &jpeg).unwrap();
+        assert_eq!(
+            scan.synonyms,
+            [("Animals|Dog".to_string(), vec!["hound".to_string()])].into(),
+            "trimmed, and only for a keyword an image carries"
+        );
+        assert_eq!(scan.warnings.len(), 2, "{:?}", scan.warnings);
+        let bad = json!({"images": [{"path": "a.jpg"}], "synonyms": ["hound"]});
+        let scan = checked(&bad, &decl(SourceKind::Folder, false), &src, &jpeg).unwrap();
+        assert!(scan.synonyms.is_empty());
+        assert_eq!(scan.warnings.len(), 1, "{:?}", scan.warnings);
         let _ = std::fs::remove_dir_all(&root);
     }
 

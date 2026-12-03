@@ -208,6 +208,7 @@ pub fn run<E: FnMut(&Value)>(
     let files: Vec<PathBuf> = scan.images.iter().map(|i| i.path.clone()).collect();
     options.listed = Some(Listed {
         by: format!("importer:{plugin}/{importer}"),
+        synonyms: scan.synonyms,
         files: scan
             .images
             .into_iter()
