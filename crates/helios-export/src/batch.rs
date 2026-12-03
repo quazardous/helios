@@ -94,6 +94,15 @@ pub fn extension(format: &crate::Format) -> &'static str {
     }
 }
 
+/// No quarter turn: an item's `turns` left out of its JSON.
+#[expect(
+    clippy::trivially_copy_pass_by_ref,
+    reason = "serde's skip_serializing_if hands a reference"
+)]
+fn is_unturned(turns: &u8) -> bool {
+    *turns == 0
+}
+
 /// One image of a batch.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Item {
@@ -105,6 +114,10 @@ pub struct Item {
     pub version: Option<String>,
     /// Where the image is read from.
     pub source: PathBuf,
+    /// The quarter turns clockwise the library gave the image (its
+    /// `rotation`): it is exported turned, as the library shows it.
+    #[serde(default, skip_serializing_if = "is_unturned")]
+    pub turns: u8,
     /// Where it is written: decided when the batch was asked for, never
     /// again against the files on disk.
     pub output: PathBuf,
@@ -443,6 +456,7 @@ mod tests {
                 image: "ab".repeat(32),
                 version: Some("cd".repeat(16)),
                 source: "/photos/a.png".into(),
+                turns: 0,
                 output: "/out/a.jpg".into(),
                 skip: None,
                 error: None,

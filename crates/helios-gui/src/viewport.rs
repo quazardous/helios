@@ -1059,6 +1059,36 @@ impl Viewport {
         Some(done)
     }
 
+    /// Turns the image shown, and the "before" of a comparison, by giving
+    /// their orientation steps the EXIF tag `to` (the file's orientation
+    /// with the library's turns, `docs/design/library.md` L9): rendered
+    /// again, nothing decoded. Whether anything changed; nothing does
+    /// without an image open.
+    pub fn set_orientation(&mut self, to: u8) -> bool {
+        let Some(e) = &mut self.edited else {
+            return false;
+        };
+        let changed = crate::templates::set_orientation(&mut e.graph, to).unwrap_or_else(|e| {
+            log::warn!("viewport: {e}");
+            false
+        });
+        if changed {
+            self.reshow();
+        }
+        if let Some(opened) = &self.opened {
+            let mut graph = (*opened.graph).clone();
+            if crate::templates::set_orientation(&mut graph, to).unwrap_or(false)
+                && let Ok(Some(shown)) = Shown::new(Arc::new(graph), opened.node, &opened.port)
+            {
+                self.opened = Some(shown);
+                if self.camera_jpeg.is_none() {
+                    self.before.show(self.opened.clone());
+                }
+            }
+        }
+        changed
+    }
+
     /// Where the image was last drawn and at how many physical pixels
     /// per point (its last mapping's): the size a photo opened next is
     /// framed at ([`crate::warm::Book::follow_view`]).

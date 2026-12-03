@@ -57,6 +57,49 @@ pub fn quarter_turns(value: Option<&serde_json::Value>) -> u8 {
         .map_or(0, |n| u8::try_from(n.rem_euclid(4)).unwrap_or(0))
 }
 
+/// How each EXIF orientation tag (1 to 8) turns the stored picture into
+/// the one seen: a matrix on (x, y), y pointing down, by tag.
+const SEEN: [[[i8; 2]; 2]; 8] = [
+    [[1, 0], [0, 1]],   // 1: as stored
+    [[-1, 0], [0, 1]],  // 2: mirrored left to right
+    [[-1, 0], [0, -1]], // 3: turned 180 degrees
+    [[1, 0], [0, -1]],  // 4: mirrored top to bottom
+    [[0, 1], [1, 0]],   // 5: transposed
+    [[0, -1], [1, 0]],  // 6: turned 90 degrees clockwise
+    [[0, -1], [-1, 0]], // 7: transversed
+    [[0, 1], [-1, 0]],  // 8: turned 90 degrees counter-clockwise
+];
+
+/// The EXIF orientation tag (1 to 8) of a picture whose file says
+/// `exif` once the user turned it `turns` quarters clockwise in the
+/// library: what a `flip` step at its default is given, so the darkroom
+/// and an export show the photo turned as the library does. A tag out of
+/// range counts as 1 (as stored).
+pub fn compose(exif: u8, turns: u8) -> u8 {
+    const QUARTER: [[i8; 2]; 2] = [[0, -1], [1, 0]];
+    let mul = |a: [[i8; 2]; 2], b: [[i8; 2]; 2]| {
+        [
+            [
+                a[0][0] * b[0][0] + a[0][1] * b[1][0],
+                a[0][0] * b[0][1] + a[0][1] * b[1][1],
+            ],
+            [
+                a[1][0] * b[0][0] + a[1][1] * b[1][0],
+                a[1][0] * b[0][1] + a[1][1] * b[1][1],
+            ],
+        ]
+    };
+    let start = if (1..=8).contains(&exif) { exif } else { 1 };
+    let mut seen = SEEN[usize::from(start - 1)];
+    for _ in 0..turns % 4 {
+        seen = mul(QUARTER, seen);
+    }
+    SEEN.iter()
+        .position(|m| *m == seen)
+        .and_then(|i| u8::try_from(i + 1).ok())
+        .expect("the eight orientations are closed under quarter turns")
+}
+
 impl<S: Store> Vault<S> {
     /// Turns photos, by `who` at `now`, in one transaction: each photo's
     /// [`ROTATION`] moves by `turn` (none left at 0: the field is
@@ -126,5 +169,42 @@ impl<S: Store> Vault<S> {
             self.catalog.lock().expect("catalog lock").version += 1;
         }
         Ok(changes)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::compose;
+
+    #[test]
+    fn quarter_turns_compose_with_every_exif_orientation() {
+        // An upright picture turned right, upside down, left.
+        assert_eq!(
+            [0, 1, 2, 3].map(|t| compose(1, t)),
+            [1, 6, 3, 8],
+            "an upright picture"
+        );
+        // A camera held on its side (6) turned right: upside down.
+        assert_eq!(compose(6, 1), 3);
+        assert_eq!(compose(8, 1), 1);
+        // A mirrored picture stays mirrored: mirrored then turned right
+        // is transversed.
+        assert_eq!(compose(2, 1), 7);
+        assert_eq!(compose(5, 2), 7);
+        for exif in 1..=8 {
+            assert_eq!(compose(exif, 0), exif, "{exif} unturned");
+            assert_eq!(compose(exif, 4), exif, "{exif} turned a full circle");
+            for turns in 0..4 {
+                let turned = compose(exif, turns);
+                assert!((1..=8).contains(&turned));
+                // Turned back, the file's own orientation again.
+                assert_eq!(compose(turned, 4 - turns), exif, "{exif} by {turns}");
+                // Two turns are one of their sum.
+                assert_eq!(compose(compose(exif, turns), 1), compose(exif, turns + 1));
+            }
+        }
+        // Out of range: as stored.
+        assert_eq!(compose(0, 1), 6);
+        assert_eq!(compose(9, 0), 1);
     }
 }

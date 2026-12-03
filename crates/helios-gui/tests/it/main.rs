@@ -31,6 +31,7 @@ mod conformance;
 mod contexts;
 mod control_names;
 mod culling;
+mod darkroom_turned;
 mod darktable_library;
 mod decisions;
 mod develop_raw;
