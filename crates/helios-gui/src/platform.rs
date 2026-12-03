@@ -889,10 +889,20 @@ impl Plugin for Platform {
     fn connect(&mut self, ctx: &mut Ctx<'_>) -> Result<(), PluginError> {
         // A crash at the last start is the system's news: a notice in the
         // bell and the Notices panel offering the report, not a toast.
-        ctx.replace(egui_pop::platform::crash::STEP_REPORT, |app, args| {
-            crash_offered(app, args);
-            Ok(json!({ "offered": true, "path": args["path"] }))
-        });
+        // Only where egui-pop's crash plugin runs (the desktop; it connects
+        // before this plugin): elsewhere (tests, pictures, tools) nobody
+        // declares the step, and a hook on it would be a dead one.
+        let crashes = ctx
+            .app()
+            .steps()
+            .iter()
+            .any(|s| s.spec.id == egui_pop::platform::crash::STEP_REPORT);
+        if crashes {
+            ctx.replace(egui_pop::platform::crash::STEP_REPORT, |app, args| {
+                crash_offered(app, args);
+                Ok(json!({ "offered": true, "path": args["path"] }))
+            });
+        }
         ctx.setting(
             SETTING_JOBS,
             Descriptor::bool("Notify when a long job ends", true).description(
