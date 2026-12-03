@@ -83,6 +83,7 @@ pub mod forget;
 pub mod no_picture;
 pub mod node_events;
 pub mod panel_contracts;
+pub mod panel_home;
 pub mod panel_networks;
 pub mod panel_registry;
 pub mod params;

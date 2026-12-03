@@ -105,6 +105,7 @@ mod normalized;
 mod notice_origins;
 mod notices;
 mod palettes;
+mod panel_placement;
 mod params;
 mod persist;
 mod photo_open;

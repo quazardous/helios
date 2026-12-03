@@ -1737,6 +1737,11 @@ impl Shell {
             .borrow_mut()
             .set_app(shell.core.app.handle().clone());
         shell.listen_decisions();
+        // Where a panel opens (`pop.panel.home`): rule A, from the live
+        // networks.
+        if let Err(e) = crate::panel_home::listen(shell.core.app.handle(), shell.networks.clone()) {
+            log::error!(target: "helios", "{}: {e}", crate::panel_home::LISTENER);
+        }
         // Each change to the values is asked on `values.changed`, heard
         // after the drawing; the darkroom's graph follows them there.
         {
