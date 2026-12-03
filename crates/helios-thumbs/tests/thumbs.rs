@@ -796,9 +796,14 @@ fn marked_jpeg_075(thumb: &Rgb8) -> Vec<u8> {
 fn a_cache_written_by_0_75_is_read_as_hits() {
     use helios_cache::Service;
     let root = scratch("compat-075");
-    // `.helios/thumbs` beside the catalogue, as 0.75 placed it.
-    let dir = helios_thumbs::cache_dir(&root.join("library.helios"));
-    assert_eq!(dir, root.join(".helios").join("thumbs"));
+    // `.helios/thumbs` beside the catalogue, as 0.75 placed it: the
+    // library's cache owner (helios-node-core) moves its shards as they
+    // are to today's place, `.cache/helios/thumbs`.
+    let dir = root.join(".helios").join("thumbs");
+    assert_eq!(
+        helios_thumbs::cache_dir(&root.join("library.helios")),
+        root.join(".cache").join("helios").join("thumbs")
+    );
     let ids: Vec<String> = (0..24u32)
         .map(|i| blake3::hash(&i.to_le_bytes()).to_hex().to_string())
         .collect();

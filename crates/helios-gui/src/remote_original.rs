@@ -422,10 +422,10 @@ mod tests {
     #[test]
     fn the_node_answer_is_a_file_coming_or_its_node_offline() {
         let ready = json!({ "answers": { "ab": { "answer": "ready",
-            "handle": { "handle": "path", "path": "/l/.helios/originals/ab.cr3" } } } });
+            "handle": { "handle": "path", "path": "/l/.cache/helios/originals/ab.cr3" } } } });
         assert_eq!(
             answered(&ready, "ab"),
-            Answered::File(PathBuf::from("/l/.helios/originals/ab.cr3"))
+            Answered::File(PathBuf::from("/l/.cache/helios/originals/ab.cr3"))
         );
         let coming = json!({ "answers": { "ab": { "answer": "coming", "ticket": "photo-1" } },
             "from": { "ab": "cloudy" } });
@@ -452,8 +452,8 @@ mod tests {
     #[test]
     fn a_thumbnail_answer_is_a_file_its_node_offline_or_why() {
         assert_eq!(
-            thumbnail_of(&json!({ "path": "/l/.helios/thumbs/nodes/ab.jpg" })),
-            Ok(PathBuf::from("/l/.helios/thumbs/nodes/ab.jpg"))
+            thumbnail_of(&json!({ "path": "/l/.cache/helios/thumbs/nodes/ab.jpg" })),
+            Ok(PathBuf::from("/l/.cache/helios/thumbs/nodes/ab.jpg"))
         );
         let offline = thumbnail_of(&json!({ "node": "cloudy", "offline": true }));
         assert_eq!(offline_node(&offline.unwrap_err()), Some("cloudy"));

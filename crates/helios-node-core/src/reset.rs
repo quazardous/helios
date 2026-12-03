@@ -87,7 +87,9 @@ pub enum What {
     Cache,
     /// The library file in use, or a file Helios keeps beside it.
     Library,
-    /// The thumbnails kept beside the library file (`.helios/thumbs`).
+    /// The library's caches beside the library file (`.cache/helios`:
+    /// thumbnails, fetched originals), and those of the older layout
+    /// (`.helios/thumbs`, `.helios/originals`) not moved yet.
     Thumbnails,
 }
 
@@ -302,7 +304,9 @@ pub fn plan(
         Scope::Everything => {
             targets.push(target(What::Cache, &places.cache, Fate::Remove));
             if let Some(library) = &library {
-                targets.push(target(What::Thumbnails, &thumbnails(library), Fate::Remove));
+                for path in thumbnails(library) {
+                    targets.push(target(What::Thumbnails, &path, Fate::Remove));
+                }
             }
             targets.push(target(What::Config, &places.config, Fate::Backup));
             targets.push(target(What::Data, &places.data, Fate::Backup));
@@ -316,7 +320,9 @@ pub fn plan(
         Scope::Caches => {
             targets.push(target(What::Cache, &places.cache, Fate::Remove));
             if let Some(library) = &library {
-                targets.push(target(What::Thumbnails, &thumbnails(library), Fate::Remove));
+                for path in thumbnails(library) {
+                    targets.push(target(What::Thumbnails, &path, Fate::Remove));
+                }
             }
         }
         Scope::Settings => targets.push(target(What::Config, &places.config, Fate::Backup)),
@@ -402,9 +408,18 @@ fn target(what: What, path: &Path, fate: Fate) -> Target {
     }
 }
 
-/// The thumbnails beside a library file (`helios_thumbs::cache_dir`).
-fn thumbnails(library: &Path) -> PathBuf {
-    helios_side(library).join("thumbs")
+/// The library's caches beside a library file
+/// (`helios_cache::library_cache_dir`), then those of the older layout
+/// still there.
+fn thumbnails(library: &Path) -> Vec<PathBuf> {
+    let old = helios_side(library);
+    let mut out = vec![helios_cache::library_cache_dir(library)];
+    out.extend(
+        [old.join("thumbs"), old.join("originals")]
+            .into_iter()
+            .filter(|p| p.exists()),
+    );
+    out
 }
 
 /// The `.helios` folder beside a library file.

@@ -11,17 +11,18 @@
 //! - **The small thumbnail is served at the holder** when it has
 //!   published one (the photo record's `thumb`), without moving the
 //!   original. The large one is not served at the source yet.
-//! - **An original** is fetched into the originals' cache
-//!   (`.helios/originals`, [`Originals`]) as a node job
+//! - **An original** is fetched into the library's caches
+//!   (`.cache/helios/originals`, [`Caches`]) as a node job
 //!   ([`shared::original_job`]), so Activity shows it, then read from
-//!   there.
+//!   there. The cache owner keeps the originals' quota: each fetch's end
+//!   evicts what is over it, the file fetched pinned, and a file served
+//!   stays pinned a while ([`Caches::served`]).
 //!
 //! The fetches themselves ([`fetch_original`], [`fetch_thumb`]) are also
 //! what `library.original.fetch` and the link watch's thumbnails run.
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
@@ -30,10 +31,11 @@ use helios_vault::shared::{DOCS, PHOTO};
 use helios_vault::{ImageId, Location, Store, Vault};
 use serde_json::{Value, json};
 
+use super::cache::{self, Caches};
 use super::{
     Availability, Cost, Driver, Handle, Limits, Offer, Reason, Rendition, ServeError, Serving, Tier,
 };
-use crate::shared::{self, Originals};
+use crate::shared;
 
 /// The node-link driver's id.
 pub const NODE: &str = "node";
@@ -55,13 +57,13 @@ pub(crate) struct Remote {
 impl Remote {
     /// The name its original is cached under: the copy's own, for its
     /// extension.
-    pub fn file(&self, originals: &Originals, photo: &str) -> PathBuf {
+    pub fn file(&self, originals: &Caches, photo: &str) -> PathBuf {
         let name = self
             .copy
             .rel_path
             .clone()
             .unwrap_or_else(|| self.copy.path.clone());
-        originals.file(photo, &name)
+        originals.original(photo, &name)
     }
 }
 
@@ -106,9 +108,11 @@ pub(crate) fn part_of(file: &Path) -> PathBuf {
 }
 
 /// Fetches photo `photo`'s original from known node `node` into `file`,
-/// in `originals`, `progress` told the bytes come, stopped once `stop`
-/// says so (an error, the part file left for the caller to remove). A
-/// link cut on the way marks the node offline.
+/// in the originals of `originals`, `progress` told the bytes come,
+/// stopped once `stop` says so (an error, the part file left for the
+/// caller to remove). A link cut on the way marks the node offline. Once
+/// in place, the file is pinned a while ([`Caches::served`]) and the cache
+/// owner evicts what is over its quota.
 ///
 /// # Errors
 /// The bytes received do not hash to the photo (the part removed), the
@@ -118,12 +122,11 @@ pub(crate) fn fetch_original<S: Store>(
     node: &str,
     photo: &ImageId,
     file: PathBuf,
-    originals: &Originals,
+    originals: &Caches,
     progress: &mut dyn FnMut(u64),
     stop: &dyn Fn() -> bool,
 ) -> Result<Got, String> {
-    std::fs::create_dir_all(&originals.dir)
-        .map_err(|e| format!("{}: {e}", originals.dir.display()))?;
+    originals.make(&originals.originals())?;
     let part = part_of(&file);
     match crate::nodes::fetch_until(vault, node, photo, &part, progress, stop) {
         Ok(_) => {}
@@ -139,13 +142,16 @@ pub(crate) fn fetch_original<S: Store>(
         return Err(crate::nodes::STOPPED.to_string());
     }
     std::fs::rename(&part, &file).map_err(|e| format!("{}: {e}", file.display()))?;
-    shared::touch(&file);
-    originals.evict(&file);
+    cache::touch(&file);
+    // Handed out next: pinned a while, so this eviction spares it.
+    originals.served(&file);
+    originals.evict_originals();
     Ok(Got::File(file))
 }
 
 /// Fetches thumbnail object `thumb` of photo `photo` (hex) from known
-/// node `node` into `dir` (the thumbnails fetched from other nodes), as
+/// node `node` into `dir` (the thumbnails fetched from other nodes, the
+/// cache owner's [`Caches::node_thumbs`]), as
 /// `<photo>.jpg` ([`shared::remote_thumb`]), and records it: its file.
 ///
 /// # Errors
@@ -185,8 +191,7 @@ struct Index {
 /// The node-link driver over `vault`.
 pub struct NodeLink<S: Store> {
     vault: Arc<Vault<S>>,
-    originals: PathBuf,
-    limit: Arc<AtomicU64>,
+    caches: Arc<Caches>,
     thumbs: Option<PathBuf>,
     jobs: Option<Jobs>,
     index: Mutex<Option<(Instant, Arc<Index>)>>,
@@ -200,30 +205,20 @@ where
     pub const FRESH: Duration = Duration::from_secs(2);
 
     /// The copies on the nodes `vault` knows: originals fetched into
-    /// `originals` (limited to `limit` bytes, read as each fetch ends),
-    /// thumbnails into `thumbs` (none: no thumbnail served), each original's
-    /// fetch reported on `jobs`.
+    /// `caches` (within its quota), thumbnails too when `thumbs` (else no
+    /// thumbnail served), each original's fetch reported on `jobs`.
     pub fn new(
         vault: Arc<Vault<S>>,
-        originals: PathBuf,
-        limit: Arc<AtomicU64>,
-        thumbs: Option<PathBuf>,
+        caches: Arc<Caches>,
+        thumbs: bool,
         jobs: Option<Jobs>,
     ) -> Self {
         Self {
             vault,
-            originals,
-            limit,
-            thumbs,
+            thumbs: thumbs.then(|| caches.node_thumbs()),
+            caches,
             jobs,
             index: Mutex::default(),
-        }
-    }
-
-    fn originals(&self) -> Originals {
-        Originals {
-            dir: self.originals.clone(),
-            limit: self.limit.load(Ordering::Relaxed),
         }
     }
 
@@ -282,10 +277,11 @@ where
     ) -> Result<Handle, ServeError> {
         let photo = ImageId::from_hex(&offer.photo)
             .map_err(|e| failed(format!("`{}`: {e}", offer.photo)))?;
-        let originals = self.originals();
-        let file = remote.file(&originals, &offer.photo);
+        let originals = &*self.caches;
+        let file = remote.file(originals, &offer.photo);
         if file.is_file() {
-            shared::touch(&file);
+            cache::touch(&file);
+            originals.served(&file);
             job.progress(offer.copy.size, offer.copy.size);
             if job.is_cancelled() {
                 return Err(ServeError::Cancelled);
@@ -310,7 +306,7 @@ where
             &remote.node,
             &photo,
             file.clone(),
-            &originals,
+            originals,
             &mut |held| {
                 if let Some(report) = &report {
                     report.progress(Progress::new().counts(held, size).item(&offer.photo));

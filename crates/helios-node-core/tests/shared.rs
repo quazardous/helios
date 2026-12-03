@@ -18,6 +18,7 @@ use std::time::{Duration, Instant};
 
 use helios_core::Event as _;
 use helios_node_core::node::{LocalNode, NodeJobs as _};
+use helios_node_core::photo_access::cache::Caches;
 use helios_node_core::{nodes, objects, shared};
 use helios_storage::{Identity, Role, Volume, VolumeId, VolumeKind, detect, registry, strategy};
 use helios_vault::{ImageId, Location, MemoryStore, Presence, Vault};
@@ -225,8 +226,13 @@ impl Pair {
         self.server = None;
     }
 
+    /// The PC's caches, by their owner.
+    fn caches(&self) -> Arc<Caches> {
+        Caches::at(&self.dir.join("pc-cache"))
+    }
+
     fn thumbs(&self) -> PathBuf {
-        self.dir.join("pc-thumbs")
+        self.caches().node_thumbs()
     }
 
     fn sync(&self) -> Result<shared::Synced, String> {
@@ -408,16 +414,18 @@ fn a_full_size_open_fetches_the_original_once_then_reads_the_cache() {
     let mut pair = Pair::new(true);
     let ids = pair.nas_imports(&[("a.cr3", b"the original of photo a")]);
     pair.sync().unwrap();
-    let originals = shared::Originals {
-        dir: pair.dir.join("pc-originals"),
-        limit: 1 << 20,
-    };
+    let originals = pair.caches();
+    originals.set_originals_limit(1 << 20);
     let mut told = Vec::new();
     let file = shared::original(&pair.pc, &ids[0], &originals, &mut |held, size| {
         told.push((held, size));
     })
     .unwrap();
-    assert!(file.starts_with(&originals.dir), "{}", file.display());
+    assert!(
+        file.starts_with(originals.originals()),
+        "{}",
+        file.display()
+    );
     assert_eq!(file.extension().unwrap(), "cr3");
     assert_eq!(std::fs::read(&file).unwrap(), b"the original of photo a");
     assert_eq!(told.last(), Some(&(23, 23)), "progress: {told:?}");
@@ -443,10 +451,10 @@ fn the_original_fetch_command_runs_as_a_node_job_and_says_its_node_offline() {
     pair.sync().unwrap();
     let bus = Arc::new(helios_core::Bus::new());
     let node_jobs = jobs::Jobs::new(bus.clone());
-    let dir = pair.dir.join("pc-originals");
+    let caches = pair.caches();
     let photo = ids[0].hex();
     let fetch = |pc: &Vault<MemoryStore>, params: serde_json::Value| {
-        shared::fetch_original(pc, &node_jobs, Some(&dir), &params)
+        shared::fetch_original(pc, &node_jobs, Some(&caches), &params)
     };
 
     // Asked where it is first: on the NAS, reached.
@@ -460,7 +468,7 @@ fn the_original_fetch_command_runs_as_a_node_job_and_says_its_node_offline() {
     // Fetched as the node's job, its progress the bytes.
     let answer = fetch(&pair.pc, json!({ "photo": photo, "cache_max": 1.0 })).unwrap();
     let file = std::path::PathBuf::from(answer["path"].as_str().unwrap());
-    assert!(file.starts_with(&dir), "{}", file.display());
+    assert!(file.starts_with(caches.originals()), "{}", file.display());
     assert_eq!(std::fs::read(&file).unwrap(), b"the original of photo a");
     let events = bus.since(0);
     let job = shared::original_job(&photo);
@@ -506,7 +514,7 @@ fn the_original_fetch_command_runs_as_a_node_job_and_says_its_node_offline() {
 
 /// A display asks the thumbnails of photos held on the NAS at once
 /// (`library.thumbs.fetch`), rather than wait for the link watch: each
-/// comes into `.helios/thumbs/nodes` beside the originals' cache, or its
+/// comes into `thumbs/nodes` in the library's caches, or its
 /// node is said offline.
 #[test]
 fn the_thumbs_fetch_command_brings_a_node_photo_thumbnail_or_says_its_node_offline() {
@@ -514,18 +522,17 @@ fn the_thumbs_fetch_command_brings_a_node_photo_thumbnail_or_says_its_node_offli
     let ids = pair.nas_imports(&[("a.jpg", b"photo a")]);
     pair.sync().unwrap();
     let photo = ids[0].hex();
-    let helios = pair.dir.join("lib").join(".helios");
-    let originals = helios.join("originals");
+    let caches = Caches::of(&pair.dir.join("lib").join("library.db"));
     let answer = shared::fetch_thumbnails(
         &pair.pc,
-        Some(&originals),
+        Some(&caches),
         &json!({ "photos": [photo.clone(), "ff".repeat(32)] }),
     )
     .unwrap();
     let file = std::path::PathBuf::from(answer["thumbnails"][&photo]["path"].as_str().unwrap());
     assert_eq!(
         file,
-        shared::remote_thumb(&helios.join("thumbs").join("nodes"), &photo)
+        shared::remote_thumb(&pair.dir.join("lib/.cache/helios/thumbs/nodes"), &photo)
     );
     assert_eq!(
         std::fs::read(&file).unwrap(),
@@ -542,7 +549,7 @@ fn the_thumbs_fetch_command_brings_a_node_photo_thumbnail_or_says_its_node_offli
     assert!(pair.sync().is_err());
     let offline = shared::fetch_thumbnails(
         &pair.pc,
-        Some(&originals),
+        Some(&caches),
         &json!({ "photos": [photo.clone()] }),
     )
     .unwrap();
@@ -560,16 +567,28 @@ fn the_thumbs_fetch_command_brings_a_node_photo_thumbnail_or_says_its_node_offli
 #[test]
 fn the_originals_cache_evicts_the_least_recently_used_past_its_limit() {
     let pair = Pair::new(true);
-    let ids = pair.nas_imports(&[("a.cr3", b"aaaaaaaaaa"), ("b.cr3", b"bbbbbbbbbb")]);
+    let ids = pair.nas_imports(&[
+        ("a.cr3", b"aaaaaaaaaa"),
+        ("b.cr3", b"bbbbbbbbbb"),
+        ("c.cr3", b"cccccccccc"),
+    ]);
     pair.sync().unwrap();
-    let originals = shared::Originals {
-        dir: pair.dir.join("pc-originals"),
-        limit: 15,
-    };
+    let originals = pair.caches();
+    originals.set_originals_limit(15);
+    originals.set_served_lease(Duration::from_millis(300));
     let a = shared::original(&pair.pc, &ids[0], &originals, &mut |_, _| {}).unwrap();
     let b = shared::original(&pair.pc, &ids[1], &originals, &mut |_, _| {}).unwrap();
-    assert!(b.is_file());
-    assert!(!a.is_file(), "a, used least recently, made room for b");
+    assert!(
+        a.is_file() && b.is_file(),
+        "a, handed out a moment ago, stays pinned: over the limit for now"
+    );
+    std::thread::sleep(Duration::from_millis(400));
+    let c = shared::original(&pair.pc, &ids[2], &originals, &mut |_, _| {}).unwrap();
+    assert!(c.is_file());
+    assert!(
+        !a.is_file() && !b.is_file(),
+        "a and b, their pins over and used least recently, made room for c"
+    );
 }
 
 #[test]
@@ -1045,7 +1064,7 @@ fn the_node_link_driver_passes_the_contract() {
     pair.sync().unwrap();
     let pc = pc_of(&mut pair);
     attic(&pc, "offline", &pair.dir);
-    let originals = pair.dir.join("pc-originals");
+    let originals = pair.caches().originals();
     let available = pc.locations(&ids[0]).unwrap().remove(0);
     let fixture = contract::Fixture {
         photo: ids[0],
@@ -1054,13 +1073,9 @@ fn the_node_link_driver_passes_the_contract() {
         scratch: vec![originals.clone(), pair.thumbs()],
         read: Box::new(contract::read_path),
     };
-    let driver = NodeLink::new(
-        pc,
-        originals,
-        Arc::new(std::sync::atomic::AtomicU64::new(1 << 20)),
-        Some(pair.thumbs()),
-        None,
-    );
+    let caches = pair.caches();
+    caches.set_originals_limit(1 << 20);
+    let driver = NodeLink::new(pc, caches, true, None);
     contract::check(Arc::new(driver), &fixture).unwrap();
 }
 
@@ -1080,13 +1095,7 @@ fn layer(
         Arc::new(helios_core::Bus::new()),
     );
     service.listen().unwrap();
-    let driver = NodeLink::new(
-        pc,
-        dir.join("pc-originals"),
-        service.originals_limit(),
-        Some(dir.join("pc-thumbs")),
-        jobs,
-    );
+    let driver = NodeLink::new(pc, Caches::at(&dir.join("pc-cache")), true, jobs);
     service.add_driver(Arc::new(driver)).unwrap();
     service
 }
@@ -1201,7 +1210,7 @@ fn the_node_link_driver_serves_the_holder_s_thumbnail() {
     let thumb = file_of(&original_of(&service, &ids[0], Rendition::Thumb256));
     assert_eq!(thumb, shared::remote_thumb(&pair.thumbs(), &ids[0].hex()));
     assert!(std::fs::read(&thumb).unwrap().ends_with(b"photo a"));
-    assert!(!pair.dir.join("pc-originals").exists(), "no original moved");
+    assert!(!pair.caches().originals().exists(), "no original moved");
     // Here now: ready at once.
     assert!(matches!(
         original_of(&service, &ids[0], Rendition::Thumb256),

@@ -15,6 +15,7 @@
 //! cache, a local disk, a removable volume); the CLI and agents reach it
 //! through its [`command`]s.
 
+pub mod cache;
 pub mod command;
 pub mod contract;
 pub mod driver;
@@ -52,22 +53,21 @@ where
     helios_vault::Vault<S>: Send + Sync,
 {
     use std::sync::Arc;
-    let thumbs = helios_thumbs::ThumbCache::open(
-        &helios_thumbs::cache_dir(file),
-        helios_thumbs::DEFAULT_LIMIT,
-    )
-    .map_err(|e| log::warn!(target: "helios::node", "photo access: no thumbnails: {e}"))
-    .ok()
-    .map(Arc::new);
-    let originals = crate::shared::Originals::of(file, 0).dir;
+    // The library's caches, moved into place at their owner's first call.
+    let caches = cache::Caches::of(file);
+    let thumbs = helios_thumbs::ThumbCache::open(&caches.thumbs(), helios_thumbs::DEFAULT_LIMIT)
+        .map_err(|e| log::warn!(target: "helios::node", "photo access: no thumbnails: {e}"))
+        .ok()
+        .map(Arc::new);
     let places: Arc<dyn drivers::Places> = Arc::new(drivers::VaultPlaces::new(vault.clone()));
     let linked = vault.clone();
     let copies: service::Copies = Arc::new(move |id| vault.locations(id));
     let service = Service::new(copies, hooks, facts);
+    service.set_caches(caches.clone());
     service.listen()?;
     service.add_driver(Arc::new(drivers::CacheDriver::new(
         thumbs.clone(),
-        Some(originals.clone()),
+        Some(caches.clone()),
     )))?;
     service.add_driver(Arc::new(drivers::FileDriver::local(
         places.clone(),
@@ -76,9 +76,8 @@ where
     service.add_driver(Arc::new(drivers::FileDriver::volume(places, thumbs)))?;
     service.add_driver(Arc::new(node_link::NodeLink::new(
         linked,
-        originals,
-        service.originals_limit(),
-        Some(crate::shared::thumbs_dir(file)),
+        caches,
+        true,
         Some(jobs),
     )))?;
     Ok(service)

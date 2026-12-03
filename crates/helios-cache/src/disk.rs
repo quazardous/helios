@@ -59,6 +59,18 @@ pub fn user_cache_dir() -> Option<PathBuf> {
     Some(cache.join("helios"))
 }
 
+/// The folder of a library's caches, for a library whose catalogue is
+/// `vault_file`: `.cache/helios` beside it. It holds only what Helios can
+/// regenerate (thumbnails, originals fetched from other nodes), so
+/// deleting it while Helios is stopped loses nothing but time.
+pub fn library_cache_dir(vault_file: &Path) -> PathBuf {
+    let library = vault_file
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or(Path::new("."));
+    library.join(".cache").join("helios")
+}
+
 /// One kind's disk tier in one scope.
 pub struct Disk {
     dir: PathBuf,
