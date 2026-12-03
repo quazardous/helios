@@ -327,8 +327,11 @@ and element, the most specific target winning. Closing a network's home
 window closes the network; closing the last network quits. One jobs
 list (2026-12-03, decided by the owner): egui-pop's Jobs panel, extended
 with what Activity shows (promises, nodes, notices); Activity's own list
-goes. Not decided: whether the Import wizard and profile editor are a
-focus screen or an inspector panel. The principles, the current state and the slices:
+goes. Exactly two kinds of
+wizard (2026-12-03, decided by the owner): an activity wizard (own
+non-modal window, steps, registry panels in a protected mode within a
+private network; the Import) and a small wizard (a window-modal sheet of
+form steps; add a source, pair a node). The principles, the current state and the slices:
 docs/design/ergonomics.md.
 **The node and client split** (2026-11-12, decided by the owner): locally
 the node is a library embedded in the desktop process (zero copy kept),
