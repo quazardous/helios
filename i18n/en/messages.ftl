@@ -2009,6 +2009,8 @@ gui-library-rotate-right = Rotate Right
 
 gui-library-run-workshop = Run Workshop…
 
+gui-library-save-metadata = Save Metadata to Files
+
 gui-library-scope-album = Album: { $name }
 
 gui-library-scope-folder = Folder: { $path }
@@ -2480,6 +2482,16 @@ gui-masks-take-out-verb = Take out
 gui-masks-tree-hint = F2 renames the selected row. Drag a row to reorder it or into a group. Right-click a row for its menu: it never deletes anything.
 
 gui-masks-unlock = Unlock { $name }
+
+gui-metadata-conflicts = { $count } changed outside Helios since the last save, not overwritten
+
+gui-metadata-failed = { $count } not written
+
+gui-metadata-not-saved = The metadata was not saved to the files: { $error }
+
+gui-metadata-refused = { $count } refused (card or offline)
+
+gui-metadata-saved = Metadata saved to { $count } files
 
 gui-modules-bypass = Bypass
 

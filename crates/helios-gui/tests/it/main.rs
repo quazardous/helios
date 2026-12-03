@@ -85,6 +85,7 @@ mod library_filter;
 mod library_gallery;
 mod library_imports;
 mod library_root;
+mod library_save_metadata;
 mod library_scale;
 mod library_sort;
 mod library_views;

@@ -109,7 +109,7 @@ pub use batch::{
     SELECT_COMMAND, SELECT_INVERT_COMMAND, SELECT_NONE_COMMAND, SELECT_SIMILAR_COMMAND, Similar,
     TRASH_COMMAND, TrashAsk, Turn,
 };
-pub use batch::{DUPLICATE_COMMAND, DUPLICATE_ORIGINAL_COMMAND};
+pub use batch::{DUPLICATE_COMMAND, DUPLICATE_ORIGINAL_COMMAND, SAVE_METADATA_COMMAND};
 pub use batch::{
     MARKS_LIST, MenuEntry, SELECT_LIST, SIMILAR_LIST, SIMILAR_MENU, marks_entries, select_entries,
     similar_entries,
@@ -6543,6 +6543,10 @@ impl Library {
                 ctx,
                 Message::new("gui-library-run-workshop", "Run Workshop…"),
             )),
+            crate::dialogs::MenuItem::command(SAVE_METADATA_COMMAND).labeled(crate::i18n::text(
+                ctx,
+                Message::new("gui-library-save-metadata", "Save Metadata to Files"),
+            )),
             crate::dialogs::MenuItem::Separator,
             crate::dialogs::MenuItem::command(ROTATE_LEFT_COMMAND).labeled(crate::i18n::text(
                 ctx,
@@ -7127,6 +7131,14 @@ impl Library {
         use crate::library_write::WriteAsk as W;
         self.asked(|w| match w {
             W::Duplicate(i, f) => Some((i.clone(), *f)),
+            _ => None,
+        })
+    }
+
+    pub(crate) fn asked_metadata_saves(&mut self) -> Vec<Vec<String>> {
+        use crate::library_write::WriteAsk as W;
+        self.asked(|w| match w {
+            W::SaveMetadata(i) => Some(i.clone()),
             _ => None,
         })
     }

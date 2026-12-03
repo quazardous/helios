@@ -174,6 +174,7 @@ pub const COMMAND_ICONS: &[(&str, &str)] = &[
     ("library.metadata.template.apply", "phosphor:stamp"),
     ("library.metadata.template.delete", "phosphor:trash"),
     ("library.metadata.template.list", "phosphor:list-bullets"),
+    ("library.metadata.save", "phosphor:floppy-disk"),
     ("library.metadata.template.save", "phosphor:floppy-disk"),
     ("library.marks.paste", "phosphor:stamp"),
     ("library.openFolder", "folder"),

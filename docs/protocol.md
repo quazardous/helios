@@ -499,6 +499,26 @@ good) as a journaled trash job, and records the photo in
 `library/purged`, replicated as the shared document kind `purged`: each
 node receiving it deletes its own copies.
 
+`library.sidecars.write` (`images`, `job`, `overwrite`) is "Save
+Metadata to Files": each photo's rating (-1 when rejected), colour
+labels, keywords, title, description, creator, copyright and turn
+(`tiff:Orientation`, the file's EXIF orientation composed with the
+Library's quarter turns) merged into the XMP sidecar beside each copy,
+darktable's name `photo.ext.xmp`, created when there is none
+(`helios_xmp::metadata`, `helios_library::sidecars`). Only those
+properties change: darktable's history, masks and every other property
+stay byte for byte. The job is kept as the library document
+`sidecars/<job>` before any file is written, each file with its outcome
+(`pending`, `written`, `conflict`, `refused`, `failed`, `missing`, with
+the `reason`). Helios keeps the hash of each sidecar it wrote
+(`library/sidecar_hashes`): one changed outside Helios since is not
+overwritten, it is a `conflict` and its photo is marked changed outside
+(`library.changed.list`). Cards and volumes not plugged in are refused.
+It answers `job`, `written`, `missing`, and `conflicts`, `refused` and
+`failed` (the files, with their `reason`). With `job`, it resumes a job
+kept; with `overwrite` too, its conflicts are written anyway.
+`library.sidecars.jobs` (`job`) reads the jobs kept, or one.
+
 `library.copies.trash` (`images`, `plan`, `job`, `anyway`) removes
 copies of photos that stay in the Library, as a journaled job
 (`helios_library::trash`). The job is kept as the library document
