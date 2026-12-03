@@ -10,7 +10,8 @@
 //!   are filter presets kept with the import profiles
 //!   ([`super::import_profile_store`]).
 //! - **Apply During Import**: keywords, a rating and a colour label every
-//!   photo imported is given.
+//!   photo imported is given, and a metadata template (by name: the
+//!   import copies its values in when it starts).
 //!
 //! Both are part of an import profile's [`Choices`] (shown in the profile
 //! editor, [`super::import_profile_editor`]), so they follow a saved
@@ -68,6 +69,7 @@ pub(crate) struct ProfileWords {
     none: String,
     label: String,
     labels: [String; 5],
+    template: String,
 }
 
 impl ProfileWords {
@@ -121,6 +123,10 @@ impl ProfileWords {
                 t(Message::new("gui-import-apply-blue", "Blue")),
                 t(Message::new("gui-import-apply-purple", "Purple")),
             ],
+            template: t(Message::new(
+                "gui-import-apply-template",
+                "Metadata template",
+            )),
         }
     }
 }
@@ -317,7 +323,28 @@ pub(super) fn apply_ui(ui: &mut egui::Ui, w: &mut ImportWindow, words: &ProfileW
                     widgets::selectable_value(ui, &mut a.label, Some(label.to_string()), said);
                 }
             });
+            template_ui(ui, &mut a.template, &w.templates, words);
         });
+}
+
+/// The metadata template every photo imported is given, by name: None
+/// or one of the library's `templates` (a name kept that the library no
+/// longer has is still shown, the import then refuses it with the reason).
+fn template_ui(
+    ui: &mut egui::Ui,
+    template: &mut Option<String>,
+    templates: &[String],
+    words: &ProfileWords,
+) {
+    let shown = template.clone().unwrap_or_else(|| words.none.clone());
+    let combo = widgets::combo_box_labelled("helios.import.apply.template", &words.template)
+        .selected_text(shown);
+    ui.combo_box(combo, |ui| {
+        widgets::selectable_value(ui, template, None, &words.none);
+        for name in templates {
+            widgets::selectable_value(ui, template, Some(name.clone()), name);
+        }
+    });
 }
 
 impl ImportWindow {

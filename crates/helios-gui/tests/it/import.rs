@@ -512,6 +512,47 @@ fn the_import_choices_show_live_examples_and_reach_the_import() {
 }
 
 #[test]
+fn a_metadata_template_chosen_in_apply_reaches_the_import() {
+    let dir = temp("template");
+    let (_dcim, known) = fake_card(&dir);
+    let mut h = card_window(&dir, Some(known));
+    h.state()
+        .library_mut()
+        .set_templates(vec![helios_gui::library::Template {
+            name: "Studio".into(),
+            keywords: vec!["studio".into()],
+            ..Default::default()
+        }]);
+    h.run_steps(3);
+    h.get_by_value("Everyday").click();
+    h.run_steps(3);
+    h.get_by_label("Manage profiles…").click();
+    h.run_steps(3);
+    // Apply During Import offers the library's templates, None first.
+    h.get_by_label("Apply During Import").click();
+    h.run_steps(3);
+    h.get_by_value("None").click();
+    h.run_steps(3);
+    h.get_by_label("Studio").click();
+    h.run_steps(3);
+    // Kept on the profile by name.
+    let everyday = &h.state().import_profiles()[0];
+    assert_eq!(everyday.choices.apply.template.as_deref(), Some("Studio"));
+    h.get_by_label("Done").click();
+    h.run_steps(3);
+    // The import names it: the node copies its values in as it starts.
+    h.get_by_label("Import 2").click();
+    h.run_steps(3);
+    let imports = h.state_mut().take_imports();
+    assert_eq!(
+        imports[0]["apply"],
+        json!({ "template": "Studio" }),
+        "{imports:?}"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
 fn the_interface_says_library_never_vault() {
     let mut h = headless::harness(Shell::new(helios_panels(), None), vec2(1280.0, 800.0));
     h.run();

@@ -153,6 +153,7 @@ fn a_named_filter_and_tags_on_a_saved_source_shape_its_automatic_import_and_its_
         keywords: vec!["trip".into(), "family".into()],
         rating: Some(3),
         label: Some("red".into()),
+        ..Apply::default()
     };
     h.state_mut().set_import_apply_on(&hot, apply.clone());
     h.step();

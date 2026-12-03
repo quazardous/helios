@@ -656,6 +656,7 @@ gui-import-apply-label = Étiquette
 gui-import-apply-none = Aucune
 
 gui-import-apply-purple = Violet
+gui-import-apply-template = Modèle de métadonnées
 
 gui-import-apply-rating = Note
 

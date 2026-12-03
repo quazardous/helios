@@ -407,6 +407,10 @@ pub(crate) struct ImportWindow {
     /// The library keeps a camera's default look: the Choices offer to
     /// apply it. Read when the window opens.
     pub(super) camera_looks: bool,
+    /// The library's metadata templates, by name: Apply During Import's
+    /// template chooser offers them. Read from the Library each frame the
+    /// window is open.
+    pub(super) templates: Vec<String>,
     /// The "Add a source…" wizard, while it is open: the window's body
     /// shows its steps ([`super::import_wizard`]).
     pub(super) wizard: Option<super::import_wizard::Wizard>,
@@ -1353,6 +1357,12 @@ impl Shell {
         }
         self.receive_chosen_folder();
         if open {
+            let templates = self
+                .library()
+                .templates()
+                .map(|list| list.iter().map(|t| t.name.clone()).collect())
+                .unwrap_or_default();
+            self.import.get_mut().templates = templates;
             // What the window's words need of the shell.
             let words = ShellWords {
                 backup: self.import_backup_line(),

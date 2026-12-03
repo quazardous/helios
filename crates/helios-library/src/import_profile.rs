@@ -5,13 +5,15 @@
 //!   names, days, sizes, and only those the Library has not seen at that
 //!   place), as an import's `filter` argument;
 //! - an [`Apply`]: the keywords, rating and colour label every photo
-//!   imported is given, as Lightroom's "Apply During Import" metadata
-//!   does, as an import's `apply` argument.
+//!   imported is given, and a metadata template (Photo Mechanic's
+//!   stamp) by name, as Lightroom's "Apply During Import" metadata does,
+//!   as an import's `apply` argument.
 //!
 //! Both are kept on a saved source with its other choices, read by
 //! whichever runs the import (the desktop, the node, an automatic import)
 //! through [`read`], and recorded in the import history with the choices.
 
+use std::collections::BTreeMap;
 use std::path::Path;
 
 use serde::{Deserialize, Serialize};
@@ -187,6 +189,13 @@ fn glob(pattern: &str, text: &str) -> bool {
     p[pi..].iter().all(|&c| c == '*')
 }
 
+/// The text fields a metadata template gives (a title is a photo's own).
+const TEMPLATE_FIELDS: [&str; 3] = [
+    helios_vault::meta::DESCRIPTION,
+    helios_vault::meta::CREATOR,
+    helios_vault::meta::COPYRIGHT,
+];
+
 /// The colour labels a photo can be given.
 pub const LABELS: [&str; 5] = ["red", "yellow", "green", "blue", "purple"];
 
@@ -203,6 +212,20 @@ pub struct Apply {
     /// A colour label added ([`LABELS`]).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub label: Option<String>,
+    /// A metadata template applied, by name (the library document
+    /// `meta`/`templates`, [`helios_vault::meta::TEMPLATES_KEY`]). A saved
+    /// profile keeps the name, so it follows the template's later edits.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub template: Option<String>,
+    /// The template's text fields (description, creator, copyright),
+    /// copied in when the import starts ([`Apply::resolve`]): each set
+    /// where the photo has none.
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub fields: BTreeMap<String, String>,
+    /// Whether the template was copied in: a resumed import keeps the
+    /// values it started with, even when the template changed since.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub resolved: bool,
 }
 
 impl Apply {
@@ -211,6 +234,57 @@ impl Apply {
         self.keywords.iter().all(|k| k.trim().is_empty())
             && self.rating.is_none()
             && self.label.is_none()
+            && self.template.is_none()
+            && self.fields.is_empty()
+    }
+
+    /// The field commands it makes for `image` ([`Apply::metadata`] and
+    /// the template's fields), each value set where the photo has none.
+    pub fn commands(&self, image: helios_vault::ImageId) -> Vec<helios_vault::fields::Command> {
+        use helios_vault::fields::{Command, Op};
+        let mut out = self.metadata().commands(image);
+        out.extend(
+            self.fields
+                .iter()
+                .map(|(f, v)| Command::with(image, f, Op::SetIfAbsent(json!(v)))),
+        );
+        out
+    }
+
+    /// Copies the named template of `templates` (the library document
+    /// `meta`/`templates`) in: its text fields, and its keywords added to
+    /// the Apply's own. Done once: a resolved Apply is left as it is.
+    ///
+    /// # Errors
+    /// No template of that name.
+    pub fn resolve(&mut self, templates: Option<&Value>) -> Result<(), String> {
+        let Some(name) = self.template.clone().filter(|_| !self.resolved) else {
+            return Ok(());
+        };
+        let template = templates
+            .and_then(|d| d[helios_vault::meta::TEMPLATES_KEY].as_array())
+            .into_iter()
+            .flatten()
+            .find(|t| t["name"].as_str() == Some(name.as_str()))
+            .ok_or_else(|| format!("`apply.template`: no template named `{name}`"))?;
+        for field in TEMPLATE_FIELDS {
+            if let Some(v) = template["fields"][field]
+                .as_str()
+                .map(str::trim)
+                .filter(|v| !v.is_empty())
+            {
+                self.fields.insert(field.to_string(), v.to_string());
+            }
+        }
+        for k in template["keywords"].as_array().into_iter().flatten() {
+            if let Some(k) = k.as_str().map(str::trim).filter(|k| !k.is_empty())
+                && !self.keywords.iter().any(|have| have.trim() == k)
+            {
+                self.keywords.push(k.to_string());
+            }
+        }
+        self.resolved = true;
+        Ok(())
     }
 
     /// As the fields an import sets ([`Metadata::commands`]).
@@ -250,8 +324,12 @@ pub fn read(args: &Value, options: &mut Options) -> Result<(), String> {
         options.filter = (!filter.is_all()).then_some(filter);
     }
     if let Some(apply) = args.get("apply").filter(|v| !v.is_null()) {
-        let apply: Apply =
+        let mut apply: Apply =
             serde_json::from_value(apply.clone()).map_err(|e| format!("`apply`: {e}"))?;
+        apply.template = apply
+            .template
+            .map(|t| t.trim().to_string())
+            .filter(|t| !t.is_empty());
         if let Some(label) = &apply.label
             && !LABELS.contains(&label.as_str())
         {
@@ -260,6 +338,31 @@ pub fn read(args: &Value, options: &mut Options) -> Result<(), String> {
         options.apply = (!apply.is_empty()).then_some(apply);
     }
     Ok(())
+}
+
+/// `options` with its Apply's template copied in from `vault`'s library
+/// document ([`Apply::resolve`]), when it names one not copied yet.
+///
+/// # Errors
+/// No template of that name, or the document cannot be read.
+pub fn resolved<'a, S: helios_vault::Store>(
+    vault: &helios_vault::Vault<S>,
+    options: &'a Options,
+) -> Result<std::borrow::Cow<'a, Options>, String> {
+    use helios_vault::meta::{TEMPLATES_KEY, TEMPLATES_NS};
+    let Some(apply) = options
+        .apply
+        .as_ref()
+        .filter(|a| a.template.is_some() && !a.resolved)
+    else {
+        return Ok(std::borrow::Cow::Borrowed(options));
+    };
+    let doc = vault.library_document(TEMPLATES_NS, TEMPLATES_KEY)?;
+    let mut apply = apply.clone();
+    apply.resolve(doc.as_ref())?;
+    let mut options = options.clone();
+    options.apply = Some(apply);
+    Ok(std::borrow::Cow::Owned(options))
 }
 
 /// The `filter` and `apply` arguments of `options`, set into `choices` when
@@ -285,7 +388,7 @@ pub fn filter_schema() -> Value {
 pub fn apply_schema() -> Value {
     json!({
         "type": ["object", "null"],
-        "description": "what every photo imported is given: `keywords`, `rating` (0 to 5), `label` (red, yellow, green, blue, purple)",
+        "description": "what every photo imported is given: `keywords`, `rating` (0 to 5), `label` (red, yellow, green, blue, purple), `template` (a metadata template's name, copied in when the import starts)",
     })
 }
 
@@ -355,5 +458,55 @@ mod tests {
         read(&json!({ "filter": {}, "apply": {} }), &mut options).unwrap();
         assert!(options.filter.is_none() && options.apply.is_none());
         assert!(read(&json!({ "apply": { "label": "pink" } }), &mut options).is_err());
+    }
+
+    #[test]
+    fn import_profile_a_template_is_copied_in_once_and_an_unknown_one_refused() {
+        let doc = json!({ "templates": [{
+            "name": "Studio",
+            "fields": { "creator": "Ann", "copyright": "© Ann", "title": "kept out" },
+            "keywords": ["studio", "trip"],
+        }] });
+        let mut options = Options::default();
+        read(
+            &json!({ "apply": { "keywords": ["trip"], "template": " Studio " } }),
+            &mut options,
+        )
+        .unwrap();
+        let mut apply = options.apply.clone().unwrap();
+        assert_eq!(apply.template.as_deref(), Some("Studio"));
+        apply.resolve(Some(&doc)).unwrap();
+        assert!(apply.resolved);
+        assert_eq!(apply.keywords, vec!["trip".to_string(), "studio".into()]);
+        assert_eq!(apply.fields.get("creator").map(String::as_str), Some("Ann"));
+        assert!(
+            !apply.fields.contains_key("title"),
+            "a title is a photo's own"
+        );
+        // Resolved, it keeps its values when the template changes.
+        let before = apply.clone();
+        apply.resolve(Some(&json!({ "templates": [] }))).unwrap();
+        assert_eq!(apply, before);
+        // The record keeps the resolved values; read back, they stand.
+        let mut choices = json!({});
+        write(
+            &Options {
+                apply: Some(apply.clone()),
+                ..Options::default()
+            },
+            &mut choices,
+        );
+        assert_eq!(choices["apply"]["fields"]["copyright"], "© Ann");
+        let mut again = Options::default();
+        read(&choices, &mut again).unwrap();
+        assert_eq!(again.apply, Some(apply));
+        // A name no template has is refused, with the reason.
+        let mut unknown = Apply {
+            template: Some("Nope".into()),
+            ..Apply::default()
+        };
+        let e = unknown.resolve(Some(&doc)).unwrap_err();
+        assert!(e.contains("no template named `Nope`"), "{e}");
+        assert!(unknown.resolve(None).is_err());
     }
 }

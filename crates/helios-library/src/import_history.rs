@@ -353,6 +353,10 @@ pub fn record_on<S: Store>(
     now: u64,
     outcome: Result<&Report, &str>,
 ) -> Result<Record, String> {
+    // The choices with the template's values the import gave (a template
+    // not found leaves its name only: the outcome says why).
+    let options = &*crate::import_profile::resolved(vault, options)
+        .unwrap_or(std::borrow::Cow::Borrowed(options));
     let places = sources
         .iter()
         .filter_map(|s| {
