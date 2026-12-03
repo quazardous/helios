@@ -684,7 +684,7 @@ windows:
   continue-on-error: true   # until green, then required
   steps:
     - run: git config --global core.autocrlf false
-    - uses: actions/checkout@v4
+    - uses: actions/checkout@v7
     - uses: dtolnay/rust-toolchain@1.95
       with: { components: clippy }
     - uses: Swatinem/rust-cache@v2

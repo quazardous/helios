@@ -53,7 +53,7 @@ jobs:
       - name: was it tested?
         id: tested
         if: steps.next.outputs.sha != ''
-        uses: actions/cache/restore@v4
+        uses: actions/cache/restore@v6
         with:
           path: tested-sha
           key: windows-tests-tested-${{ steps.next.outputs.sha }}
@@ -87,7 +87,7 @@ jobs:
       # Text fixtures (JSON, TOML, catalogues) are compared byte for byte:
       # check them out as they are committed, with LF.
       - run: git config --global core.autocrlf false
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           # The commit the gate looked at, so the one marked as tested.
           ref: ${{ inputs.ref || needs.gate.outputs.sha || 'next' }}
@@ -118,7 +118,7 @@ jobs:
       # anywhere else: keep the images kittest wrote beside the reference
       # (the new picture and the diff) when the tests fail.
       - if: ${{ failure() }}
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: windows-snapshot-diffs
           path: |
@@ -144,7 +144,7 @@ jobs:
       - run: echo "$SHA" > tested-sha
         env:
           SHA: ${{ needs.gate.outputs.sha }}
-      - uses: actions/cache/save@v4
+      - uses: actions/cache/save@v6
         with:
           path: tested-sha
           key: windows-tests-tested-${{ needs.gate.outputs.sha }}
