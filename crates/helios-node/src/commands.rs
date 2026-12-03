@@ -309,7 +309,10 @@ mod tests {
     /// registry on `next` before the move), with
     /// its label, category, params schema, needs and read-only flag: the
     /// MCP `helios_*` tools, the inspect `describe` list and what agents
-    /// may run are built from these, so none may change.
+    /// may run are built from these, so none may change by accident. A verb
+    /// may gain an optional param on purpose: its entry is then updated
+    /// here in the same change (2026-12-03: `library.import`'s `apply`
+    /// gained `template`).
     const BEFORE_THE_MOVE: &str = include_str!("../tests/fixtures/verbs-before-the-move.json");
 
     #[test]
