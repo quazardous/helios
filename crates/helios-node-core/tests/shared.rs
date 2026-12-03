@@ -339,6 +339,45 @@ fn presence_follows_the_link_state_of_the_known_node() {
     assert_eq!(presence(), Presence::Present);
 }
 
+/// A photo held only on the NAS, selected in the desktop's Library, is
+/// opened from its place on the NAS (its original then fetched over the
+/// link), not refused as "no copy of image … is present" (#5704).
+#[test]
+fn the_desktop_opens_a_photo_held_only_on_the_nas_from_its_place_there() {
+    let mut pair = Pair::new(true);
+    let ids = pair.nas_imports(&[("a.jpg", b"photo a")]);
+    pair.sync().unwrap();
+    // The desktop's library on the PC's vault, as its node gives it.
+    let pc = std::mem::replace(&mut pair.pc, Vault::new(MemoryStore::default()));
+    let desktop =
+        helios_node_core::desktop::Library::on(Arc::new(pc), Arc::new(helios_core::Bus::new()));
+    assert!(desktop.image_present(&ids[0].hex()), "the NAS is up");
+    // No file of this machine holds it...
+    assert_eq!(desktop.file_to_read(&ids[0]).unwrap(), None);
+    // ...the opening takes its place on the NAS.
+    let place = desktop
+        .place_to_open(&ids[0])
+        .unwrap()
+        .expect("a place to open it from");
+    assert!(shared::is_remote(&place), "{}", place.display());
+
+    // The NAS down: nothing to open, said as an unreachable copy.
+    shared::follow_link(
+        &**desktop.vault(),
+        &vault_id_of(desktop.vault(), &pair.remote),
+        false,
+    )
+    .unwrap();
+    assert_eq!(desktop.place_to_open(&ids[0]).unwrap(), None);
+}
+
+fn vault_id_of(vault: &Vault<MemoryStore>, node: &str) -> String {
+    vault.known_node(node).unwrap().unwrap()["vault_id"]
+        .as_str()
+        .unwrap()
+        .to_string()
+}
+
 #[test]
 fn a_full_size_open_fetches_the_original_once_then_reads_the_cache() {
     let mut pair = Pair::new(true);

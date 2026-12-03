@@ -82,6 +82,14 @@ impl ReadOrder {
         present.sort_by_key(|l| self.rank(l));
         present.into_iter().find(|l| l.path.is_file())
     }
+
+    /// The place a photo is opened from: its file here ([`ReadOrder::file`]),
+    /// else a present place on another node, which no file of this
+    /// machine has: its original is fetched over the node's link.
+    pub fn place<'a>(&self, locations: &'a [Location]) -> Option<&'a Location> {
+        self.file(locations)
+            .or_else(|| locations.iter().find(|l| l.present() && l.is_remote()))
+    }
 }
 
 /// Whether a volume document names a source: an ingest role, or a card
@@ -142,6 +150,13 @@ impl<S: Store> Vault<S> {
         let locations = self.locations(id)?;
         Ok(self.read_order()?.file(&locations).cloned())
     }
+
+    /// The place an image is opened from ([`ReadOrder::place`]): its file
+    /// here, else its place on another node while that node is reached.
+    pub fn place_to_open(&self, id: &ImageId) -> Result<Option<Location>, String> {
+        let locations = self.locations(id)?;
+        Ok(self.read_order()?.place(&locations).cloned())
+    }
 }
 
 #[cfg(test)]
@@ -170,6 +185,22 @@ mod tests {
         order.sort(&mut all);
         assert_eq!(all, [card, remote.clone()]);
         assert_eq!(order.pick(std::slice::from_ref(&remote)), Some(&remote));
+    }
+
+    #[test]
+    fn a_photo_held_only_on_another_node_is_opened_from_its_place_there() {
+        let order = ReadOrder::default();
+        let remote = at("helios-node:nas/uuid:p/2026/a.jpg", Some("uuid:p"));
+        // No file of this machine: nothing to read here...
+        assert_eq!(order.file(std::slice::from_ref(&remote)), None);
+        // ...but it opens from the node, its original fetched.
+        assert_eq!(order.place(std::slice::from_ref(&remote)), Some(&remote));
+        // Offline: nothing to open.
+        let offline = Location {
+            presence: Presence::Offline,
+            ..remote
+        };
+        assert_eq!(order.place(&[offline]), None);
     }
 
     #[test]
