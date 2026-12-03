@@ -78,7 +78,7 @@ impl LibraryItems<String> for CellItems<'_> {
         }
     }
 
-    /// "IMG_0012.jpg, version 2" for a head's cell.
+    /// "`IMG_0012.jpg`, version 2" for a head's cell.
     fn label(&self, index: usize) -> String {
         let name = self.items.label(index);
         match self.number(index) {
@@ -165,17 +165,14 @@ impl Library {
         let mut order = Vec::with_capacity(self.view.order.len());
         let mut numbers = Vec::with_capacity(self.view.order.len());
         for &i in &self.view.order {
-            match self.heads_of(&self.entries[i].id).filter(|n| *n > 1) {
-                Some(n) => {
-                    for number in 1..=n {
-                        order.push(i);
-                        numbers.push(number);
-                    }
-                }
-                None => {
+            if let Some(n) = self.heads_of(&self.entries[i].id).filter(|n| *n > 1) {
+                for number in 1..=n {
                     order.push(i);
-                    numbers.push(0);
+                    numbers.push(number);
                 }
+            } else {
+                order.push(i);
+                numbers.push(0);
             }
         }
         (order, numbers)
