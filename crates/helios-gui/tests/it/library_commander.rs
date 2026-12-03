@@ -515,3 +515,244 @@ fn each_compare_pane_keeps_its_own_sort_through_a_save_and_a_reload() {
         .is_err()
     );
 }
+
+/// A plain click at `at`, as the pointer makes it.
+fn click_at(h: &mut Harness<'static, Shell>, at: egui::Pos2) {
+    h.hover_at(at);
+    h.run_steps(2);
+    for pressed in [true, false] {
+        h.event(egui::Event::PointerButton {
+            pos: at,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        });
+    }
+    h.run_steps(4);
+}
+
+/// The centre of the photo cell `name` inside the pane `panel`.
+fn cell_in(h: &Harness<'_, Shell>, panel: &str, name: &str) -> egui::Pos2 {
+    let rect = h.state().target_rect(panel).expect("the pane drawn");
+    h.query_all_by_label_contains(name)
+        .filter(|n| {
+            n.accesskit_node().role() == egui::accesskit::Role::Button
+                && rect.contains(n.rect().center())
+        })
+        .map(|n| n.rect().center())
+        .next()
+        .unwrap_or_else(|| panic!("{name} in {panel}"))
+}
+
+#[test]
+fn a_click_on_the_grid_s_empty_space_selects_none() {
+    let mut h = harness();
+    switch(&mut h, helios_gui::BROWSE);
+    // a clicked: selected, as before.
+    let a = cell_in(&h, "helios.vault", "a.jpg");
+    click_at(&mut h, a);
+    assert_eq!(h.state().library().selection(), ["a".to_string()]);
+    // Below the one row of three photos: no cell there.
+    let grid = h.state().target_rect("helios.vault").unwrap();
+    let empty = egui::pos2(grid.center().x, grid.max.y - 60.0);
+    assert!(
+        h.query_all_by_label_contains(".jpg")
+            .all(|n| !n.rect().contains(empty)),
+        "no photo at {empty:?}"
+    );
+    click_at(&mut h, empty);
+    assert!(
+        h.state().library().selection().is_empty(),
+        "the empty click selected none"
+    );
+    let ran = h
+        .state()
+        .history()
+        .into_iter()
+        .rev()
+        .find(|r| r.id == helios_gui::library::SELECT_NONE_COMMAND)
+        .expect("the click ran library.select.none");
+    assert_eq!(ran.args["view"], MAIN_GALLERY);
+}
+
+/// The panel with the keyboard.
+fn focused(h: &Harness<'_, Shell>) -> Option<String> {
+    h.state()
+        .app()
+        .handle()
+        .focused_panel()
+        .map(|p| p.as_str().to_string())
+}
+
+#[test]
+fn tab_hands_the_keyboard_to_the_other_pane_and_back() {
+    use helios_gui::library::commander::SWITCH_COMMAND;
+    let mut h = harness();
+    switch(&mut h, helios_gui::PANES);
+    let a = cell_in(&h, "helios.vault", "a.jpg");
+    click_at(&mut h, a);
+    let app = h.state().app().handle().clone();
+    app.focus_panel(&PanelId::new("helios.vault").unwrap());
+    h.run_steps(3);
+    assert_eq!(h.state().library().pane(), MAIN_GALLERY);
+
+    h.key_press(egui::Key::Tab);
+    h.run_steps(4);
+    assert_eq!(focused(&h).as_deref(), Some(SECOND_PANE));
+    assert_eq!(h.state().library().pane(), SECOND_PANE);
+    assert!(
+        h.state().history().iter().any(|r| r.id == SWITCH_COMMAND),
+        "Tab ran {SWITCH_COMMAND}"
+    );
+    // Again: back to the main pane.
+    h.key_press(egui::Key::Tab);
+    h.run_steps(4);
+    assert_eq!(focused(&h).as_deref(), Some("helios.vault"));
+    assert_eq!(h.state().library().pane(), MAIN_GALLERY);
+}
+
+#[test]
+fn f5_copies_to_the_other_pane_s_album_or_says_why_it_cannot() {
+    use helios_gui::library::commander::COPY_COMMAND;
+    let mut h = harness();
+    // One pane: no other to copy to; said, nothing done.
+    switch(&mut h, helios_gui::BROWSE);
+    h.state().library_mut().select_ids(&["b".to_string()]);
+    let out = answer(&mut h, COPY_COMMAND, json!({})).unwrap();
+    assert_eq!(out["done"], false, "{out}");
+    assert!(
+        out["reason"].as_str().unwrap().contains("No other pane"),
+        "{out}"
+    );
+
+    switch(&mut h, helios_gui::PANES);
+    h.state()
+        .library_mut()
+        .set_albums(vec![helios_vault::collections::Album {
+            kind: helios_vault::collections::ALBUM,
+            id: "trip".into(),
+            name: "Trip".into(),
+            images: Vec::new(),
+            rules: None,
+            set: None,
+            count: None,
+        }]);
+    // The second pane shows every photo: nowhere to put them, said in a
+    // notice, no dialog.
+    let b = cell_in(&h, "helios.vault", "b.jpg");
+    click_at(&mut h, b);
+    let app = h.state().app().handle().clone();
+    app.focus_panel(&PanelId::new("helios.vault").unwrap());
+    h.run_steps(3);
+    h.key_press(egui::Key::F5);
+    h.run_steps(4);
+    let copy = h
+        .state()
+        .history()
+        .into_iter()
+        .rev()
+        .find(|r| r.id == COPY_COMMAND)
+        .expect("F5 ran the copy");
+    let result = copy.result.unwrap();
+    assert_eq!(result["done"], false, "{result}");
+    assert!(
+        h.state().notices().iter().any(|n| n
+            .text
+            .contains("no album, quick collection or virtual folder")),
+        "the reason in a notice"
+    );
+    assert_eq!(
+        h.state().library().entry("b").unwrap().labels,
+        ["red"],
+        "F5 is not the purple label between two panes"
+    );
+
+    // Scoped to the album: F5 adds b there.
+    h.state()
+        .library_mut()
+        .with_gallery(SECOND_PANE, |l| l.set_collection(Some("trip")));
+    h.run_steps(3);
+    h.key_press(egui::Key::F5);
+    h.run_steps(4);
+    let copy = h
+        .state()
+        .history()
+        .into_iter()
+        .rev()
+        .find(|r| r.id == COPY_COMMAND)
+        .unwrap();
+    let result = copy.result.unwrap();
+    assert_eq!(result["done"], true, "{result}");
+    assert_eq!(result["to"], json!({ "kind": "album", "id": "trip" }));
+    assert_eq!(result["images"], 1);
+}
+
+#[test]
+fn with_the_darktable_package_f5_stays_purple_and_f7_copies_f8_moves() {
+    use helios_gui::library::commander::{COPY_COMMAND, MOVE_COMMAND};
+    let mut h = harness();
+    answer(
+        &mut h,
+        "keymap.package",
+        json!({ "name": "darktable-classic" }),
+    )
+    .unwrap();
+    egui_pop_test::assert_keymap_clean(h.state().app());
+    let app = h.state().app().handle().clone();
+    let keys_of = |id: &str| app.keys_for(&egui_pop::model::ids::CommandId::new(id).unwrap());
+    assert!(keys_of(COPY_COMMAND).contains(&"F7".to_string()));
+    assert!(!keys_of(COPY_COMMAND).contains(&"F5".to_string()));
+    assert!(keys_of(MOVE_COMMAND).contains(&"F8".to_string()));
+    assert!(!keys_of(MOVE_COMMAND).contains(&"F6".to_string()));
+
+    switch(&mut h, helios_gui::PANES);
+    h.state()
+        .library_mut()
+        .set_albums(vec![helios_vault::collections::Album {
+            kind: helios_vault::collections::ALBUM,
+            id: "trip".into(),
+            name: "Trip".into(),
+            images: Vec::new(),
+            rules: None,
+            set: None,
+            count: None,
+        }]);
+    h.state()
+        .library_mut()
+        .with_gallery(SECOND_PANE, |l| l.set_collection(Some("trip")));
+    let b = cell_in(&h, "helios.vault", "b.jpg");
+    click_at(&mut h, b);
+    app.focus_panel(&PanelId::new("helios.vault").unwrap());
+    h.run_steps(3);
+
+    // F5 between two panes: darktable's purple label, no copy.
+    h.key_press(egui::Key::F5);
+    h.run_steps(4);
+    assert!(
+        h.state()
+            .library()
+            .entry("b")
+            .unwrap()
+            .labels
+            .contains(&"purple".to_string()),
+        "F5 put the purple label"
+    );
+    assert!(
+        !h.state().history().iter().any(|r| r.id == COPY_COMMAND),
+        "F5 did not copy"
+    );
+
+    // F7 copies to the other pane's album.
+    h.key_press(egui::Key::F7);
+    h.run_steps(4);
+    let copy = h
+        .state()
+        .history()
+        .into_iter()
+        .rev()
+        .find(|r| r.id == COPY_COMMAND)
+        .expect("F7 ran the copy");
+    let result = copy.result.unwrap();
+    assert_eq!(result["done"], true, "{result}");
+    assert_eq!(result["to"], json!({ "kind": "album", "id": "trip" }));
+}

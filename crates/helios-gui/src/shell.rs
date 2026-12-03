@@ -455,6 +455,9 @@ enum Action {
     Sort(Value, Origin),
     /// `library.view.set`: a Library pane's mode and sort.
     ViewSet(Value, Origin),
+    /// F5, F6 and Tab between the Library's grid panes
+    /// (`crate::library::commander`): the command and its arguments.
+    Pane(&'static str, Value, Origin),
     /// Scopes the library to a folder (`path`; null: none), as whom;
     /// without `path`, says the folder.
     Folder(Value, Origin),
@@ -3862,6 +3865,25 @@ impl Shell {
             ),
             Box::new(|a, origin| Ok(Action::ViewSet(a.clone(), origin.clone()))),
         );
+        for (id, title) in [
+            (
+                crate::library::commander::COPY_COMMAND,
+                "Copy photos to the other grid pane, as a file commander's F5: they are added to the album, quick collection or virtual folder that pane shows (`images`: ids, else the selection; `pane`: the pane they come from, main or a pane's id, none: the one in use). Files never move on disk. A pane showing no such place takes nothing, and the answer says why",
+            ),
+            (
+                crate::library::commander::MOVE_COMMAND,
+                "Move photos to the other grid pane, as a file commander's F6: into the album, quick collection or virtual folder that pane shows, out of this pane's, one undo step (`images`: ids, else the selection; `pane`: the pane they come from, none: the one in use). Files never move on disk",
+            ),
+            (
+                crate::library::commander::SWITCH_COMMAND,
+                "Hand the keyboard to the other grid pane, which becomes the pane in use, as a file commander's Tab",
+            ),
+        ] {
+            add(
+                CommandSpec::new(id, title, "Library"),
+                Box::new(move |a, origin| Ok(Action::Pane(id, a.clone(), origin.clone()))),
+            );
+        }
         add(
             CommandSpec::new(
                 crate::library_views::OPEN_COMMAND,
@@ -4252,7 +4274,7 @@ impl Shell {
         for (id, title) in [
             (
                 crate::library::SELECT_NONE_COMMAND,
-                "Select no photo, the cursor gone too",
+                "Select no photo, the cursor gone too (`view`: a Library view's gallery, main or a pane's id; none: the one in use)",
             ),
             (
                 crate::library::SELECT_INVERT_COMMAND,
@@ -5986,6 +6008,10 @@ impl Shell {
         }
         h.set_context("heliosTheme", &self.core.theme_name);
         h.set_context("libraryOpen", flag(self.library_open()));
+        h.set_context(
+            crate::library::commander::PANES_CONTEXT,
+            flag(crate::library::commander::panes(h).len() > 1),
+        );
         h.set_context("heliosProfile", &self.core.profile_name);
         h.set_context(
             crate::importers::CONTEXT,
@@ -6439,6 +6465,110 @@ impl Shell {
         }))
     }
 
+    /// F5, F6 and Tab between the Library's grid panes
+    /// (`crate::library::commander`). A refusal (no other pane, no place
+    /// there to put photos in) changes nothing and is said in a notice,
+    /// the answer saying it too (`done: false`, `reason`).
+    fn pane_command(
+        &mut self,
+        command: &'static str,
+        args: &Value,
+        origin: &Origin,
+    ) -> Result<Value, String> {
+        use crate::library::commander::{self, MOVE_COMMAND, SWITCH_COMMAND, Target};
+        let app = self.core.app.handle().clone();
+        let panes = commander::panes(&app);
+        let from = match args.get("pane") {
+            None | Some(Value::Null) => self.focus.library.borrow().pane().to_string(),
+            Some(Value::String(p)) if p == "main" || p == crate::library::RESULTS_PANEL => {
+                crate::library::MAIN_GALLERY.to_string()
+            }
+            Some(Value::String(p)) if panes.contains(p) => p.clone(),
+            Some(other) => return Err(format!("`pane`: {other} is not an open grid pane")),
+        };
+        let Some(to) = commander::other(&panes, &from) else {
+            return Ok(self.pane_refused(commander::no_other_pane()));
+        };
+        if command == SWITCH_COMMAND {
+            self.focus.library.borrow_mut().set_pane(&to);
+            let panel = PanelId::new(commander::panel_of(&to)).map_err(|e| e.to_string())?;
+            app.focus_panel(&panel);
+            return Ok(json!({ "pane": to }));
+        }
+        let moving = command == MOVE_COMMAND;
+        let (images, target, source) = {
+            let mut lib = self.focus.library.borrow_mut();
+            let images = match images_arg(args)? {
+                Some(images) => images,
+                None => lib.with_gallery(&from, |l| l.targets())?,
+            };
+            let target = commander::target_of(&mut lib, &to);
+            let source = moving.then(|| commander::target_of(&mut lib, &from));
+            (images, target, source)
+        };
+        if images.is_empty() {
+            return Err("no image selected".into());
+        }
+        let target = match target {
+            Ok(t) => t,
+            Err(why) => return Ok(self.pane_refused(why)),
+        };
+        let source: Option<Target> = match source {
+            None => None,
+            Some(Ok(s)) if s == target => {
+                return Ok(self.pane_refused(Message::new(
+                    "gui-library-pane-same",
+                    "Both panes show the same place",
+                )));
+            }
+            Some(Ok(s)) => Some(s),
+            Some(Err(_)) => {
+                return Ok(self.pane_refused(Message::new(
+                    "gui-library-pane-move-no-source",
+                    "This pane shows no album, quick collection or virtual folder to move photos out of: F5 copies them",
+                )));
+            }
+        };
+        // A move is one step: in the other pane's place, out of this one's.
+        let count = images.len();
+        let batch = crate::library_history::current_batch().or_else(|| {
+            moving.then(|| crate::library_history::Group::one_step(commander::move_label(count)))
+        });
+        crate::library_history::within_batch(batch, || -> Result<(), String> {
+            let (id, add) = target.add(&images);
+            self.pane_run(id, &add, origin)?;
+            if let Some(source) = &source {
+                let (id, remove) = source.remove(&images);
+                self.pane_run(id, &remove, origin)?;
+            }
+            Ok(())
+        })?;
+        Ok(json!({
+            "done": true,
+            "images": count,
+            "to": target.to_json(),
+            "from": source.as_ref().map(Target::to_json),
+        }))
+    }
+
+    /// A pane command that does nothing: why, in a notice and the answer.
+    fn pane_refused(&mut self, why: Message) -> Value {
+        let reason = self.text(why.clone());
+        self.notify(Level::Info, why);
+        json!({ "done": false, "reason": reason })
+    }
+
+    /// Runs a target's own command for F5 or F6: an album's or a quick
+    /// collection's at once, in the step being made; a virtual folder's
+    /// through the node.
+    fn pane_run(&mut self, id: &'static str, args: &Value, origin: &Origin) -> Result<(), String> {
+        if id.starts_with("library.collection.") || id.starts_with("library.quick.") {
+            self.collection_edit(id, args).map(|_| ())
+        } else {
+            self.run(id, args.clone(), origin.clone()).map(|_| ())
+        }
+    }
+
     /// The album commands (`library.collection.*`): each change is queued
     /// for the host, which makes it in the vault as one step of the
     /// library's history (`docs/design/library.md`, L6). A name not given
@@ -6739,7 +6869,13 @@ impl Shell {
                 Ok(lib.set_advanced(args.get("open").and_then(Value::as_bool)))
             }
             SELECT_NONE_COMMAND => {
-                lib.select_none();
+                match text("view") {
+                    None => lib.select_none(),
+                    Some(view) if lib.has_gallery(view) => {
+                        lib.with_gallery(view, crate::library::Library::select_none);
+                    }
+                    Some(view) => return Err(format!("`view`: no Library view `{view}`")),
+                }
                 Ok(json!({ "selected": 0 }))
             }
             SELECT_INVERT_COMMAND => Ok(json!({ "selected": lib.invert_selection() })),
@@ -8545,6 +8681,7 @@ impl Shell {
             Action::CompareLeave => return self.leave_comparison(),
             Action::Sort(args, origin) => return self.sort_library_in(&args, &origin, None),
             Action::ViewSet(args, origin) => return self.view_set(&args, &origin),
+            Action::Pane(id, args, origin) => return self.pane_command(id, &args, &origin),
             Action::Folder(args, origin) => return self.folder_library(&args, &origin),
             Action::LibraryView(command, args) => {
                 let app = self.core.app.handle();

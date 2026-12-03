@@ -562,6 +562,15 @@ command-library-metadata-template-save =
 command-library-openFolder =
     .title = Open a folder in the file manager (`path`)
 
+command-library-pane-copy =
+    .title = Copy photos to the other grid pane, as a file commander's F5: they are added to the album, quick collection or virtual folder that pane shows (`images`: ids, else the selection; `pane`: the pane they come from, main or a pane's id, none: the one in use). Files never move on disk. A pane showing no such place takes nothing, and the answer says why
+
+command-library-pane-move =
+    .title = Move photos to the other grid pane, as a file commander's F6: into the album, quick collection or virtual folder that pane shows, out of this pane's, one undo step (`images`: ids, else the selection; `pane`: the pane they come from, none: the one in use). Files never move on disk
+
+command-library-pane-switch =
+    .title = Hand the keyboard to the other grid pane, which becomes the pane in use, as a file commander's Tab
+
 command-library-pasteFiles =
     .title = Paste Files or Image (`dry_run`: only say what would be imported)
 
@@ -629,7 +638,7 @@ command-library-select-invert =
     .title = Invert the selection: the photos shown that were not selected
 
 command-library-select-none =
-    .title = Select no photo, the cursor gone too
+    .title = Select no photo, the cursor gone too (`view`: a Library view's gallery, main or a pane's id; none: the one in use)
 
 command-library-select-similar =
     .title = Select the photos shown like the selected ones (`by`: day, taken the same day, the default; or stack, in the same stack)

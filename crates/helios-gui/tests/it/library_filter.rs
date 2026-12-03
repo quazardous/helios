@@ -5171,3 +5171,103 @@ fn explore_and_the_filters_each_work_alone() {
     drop((h, persist));
     let _ = std::fs::remove_dir_all(&root);
 }
+
+/// How many photos the album named `name` holds.
+fn album_count(h: &Harness<'_, Shell>, name: &str) -> usize {
+    albums(h)
+        .into_iter()
+        .find(|(n, _)| n == name)
+        .map_or_else(|| panic!("no album {name}"), |(_, count)| count)
+}
+
+/// Undoes the library's last step.
+fn undo(history: &helios_gui::library_history::LibraryHistory) {
+    let undone = history.undo(
+        &egui_pop::api::history::Request::new(helios_gui::library_history::LIBRARY),
+        &egui_pop::model::commands::Origin::User,
+    );
+    assert!(
+        matches!(undone, egui_pop::api::history::Answer::Done(Ok(_))),
+        "{undone:?}"
+    );
+}
+
+/// The file commander's F5 and F6 between the Compare panes template's
+/// two grids (`docs/design/library.md`, section 8): F5 adds the
+/// selection to the other pane's album, F6 moves it there out of this
+/// pane's, each one step that Ctrl+Z takes back. Files never move.
+#[test]
+fn f5_copies_and_f6_moves_the_selection_to_the_other_pane_s_album_each_undone() {
+    use helios_gui::library::MAIN_GALLERY;
+    use helios_gui::library_views::SECOND_PANE;
+    let root = temp("commander-keys");
+    let path = vault_file(&root);
+    let (config, ws) = workspace(&root);
+    let (mut h, mut persist) = open(&config, &ws, &path);
+    let history = h.state().library_history();
+    {
+        let vault = persist.vault().clone();
+        history.set_apply(Arc::new(move |changes, forward| {
+            if forward {
+                vault.replay(changes)
+            } else {
+                vault.revert(changes)
+            }
+        }));
+    }
+    run(
+        &mut h,
+        "library.collection.create",
+        json!({ "name": "Trip", "images": [id(1).hex(), id(2).hex()] }),
+    );
+    run(
+        &mut h,
+        "library.collection.create",
+        json!({ "name": "Best", "images": [] }),
+    );
+    settle(&mut h, &mut persist, 1.0);
+    assert_eq!(album_count(&h, "Trip"), 2);
+    assert_eq!(album_count(&h, "Best"), 0);
+
+    // Compare panes: Trip on the left, Best on the right.
+    let app = h.state().app().handle().clone();
+    assert!(egui_pop::api::arrangements::switch(&app, helios_gui::PANES).ok());
+    settle(&mut h, &mut persist, 2.0);
+    for (gallery, album) in [(MAIN_GALLERY, "trip"), (SECOND_PANE, "best")] {
+        h.state_mut()
+            .library_mut()
+            .with_gallery(gallery, |l| l.set_collection(Some(album)));
+    }
+    settle(&mut h, &mut persist, 3.0);
+
+    // a selected in the left pane, its grid focused: F5 copies it right.
+    h.state_mut()
+        .library_mut()
+        .with_gallery(MAIN_GALLERY, |l| l.select_ids(&[id(1).hex()]));
+    app.focus_panel(&egui_pop::model::ids::PanelId::new("helios.vault").unwrap());
+    settle(&mut h, &mut persist, 4.0);
+    h.key_press(Key::F5);
+    settle(&mut h, &mut persist, 5.0);
+    assert_eq!(album_count(&h, "Best"), 1, "F5 added a to Best");
+    assert_eq!(album_count(&h, "Trip"), 2, "and left it in Trip");
+    // Ctrl+Z: the copy taken back.
+    undo(&history);
+    settle(&mut h, &mut persist, 8.0);
+    assert_eq!(album_count(&h, "Best"), 0);
+
+    // F6: a leaves Trip for Best, one step.
+    h.key_press(Key::F6);
+    settle(&mut h, &mut persist, 11.0);
+    assert_eq!(album_count(&h, "Best"), 1, "F6 put a in Best");
+    assert_eq!(album_count(&h, "Trip"), 1, "and took it out of Trip");
+    assert_eq!(
+        history.line().undo.last().unwrap().label.text,
+        "Move 1 photos to the other pane"
+    );
+    undo(&history);
+    settle(&mut h, &mut persist, 14.0);
+    assert_eq!(album_count(&h, "Best"), 0);
+    assert_eq!(album_count(&h, "Trip"), 2);
+    drop((h, persist));
+    let _ = std::fs::remove_dir_all(&root);
+}

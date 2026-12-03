@@ -80,6 +80,7 @@ use serde_json::{Value, json};
 
 mod advanced;
 mod batch;
+pub mod commander;
 mod details;
 pub mod explorer;
 mod gallery;
@@ -5585,6 +5586,16 @@ impl Library {
         }
     }
 
+    /// Makes the pane `id` the one in use, as a press in it does (Tab,
+    /// [`commander::SWITCH_COMMAND`]): the panels driving a pane drive it,
+    /// and commands without a gallery act on it.
+    pub fn set_pane(&mut self, id: &str) {
+        if self.has_gallery(id) {
+            self.pane = id.to_string();
+            self.focused = id.to_string();
+        }
+    }
+
     /// The main window's Explore panel ([`EXPLORE_PANEL`]): the main
     /// gallery's mode switch and the mode's tree, the whole panel's
     /// height, scrolled. A click scopes the grid through a command
@@ -5887,8 +5898,40 @@ impl Library {
         // Its context menu, a secondary click anywhere on it (a cell
         // takes the click, the grid only its focus).
         self.photo_menu(ui, out.response.rect);
+        self.deselect_on_empty_click(ui, out.response.rect);
         self.bind_clipboard(ui.ctx(), out.response.rect);
         self.handle(out.signals);
+    }
+
+    /// A plain click on the grid's empty space, between or after the
+    /// photos, selects none, as in a file manager (owner rule): no cell
+    /// took the click (egui-pop's cells and rows sense clicks, its band
+    /// only drags), nothing drawn over the grid there. It runs
+    /// [`SELECT_NONE_COMMAND`] on this pane, over the bus.
+    fn deselect_on_empty_click(&self, ui: &Ui, area: egui::Rect) {
+        let at = ui.input(|i| {
+            (i.pointer.primary_clicked() && i.modifiers.is_none())
+                .then(|| i.pointer.interact_pos())
+                .flatten()
+        });
+        let Some(at) = at.filter(|p| area.contains(*p)) else {
+            return;
+        };
+        let ctx = ui.ctx();
+        if ctx.layer_id_at(at) != Some(ui.layer_id())
+            || ctx.viewport(|v| v.interact_widgets.clicked.is_some())
+            || self.view.state.selection().keys().is_empty()
+        {
+            return;
+        }
+        crate::dialogs::request(
+            ctx,
+            crate::dialogs::Request::Run(
+                SELECT_NONE_COMMAND.into(),
+                json!({ "view": self.view_id }),
+                helios_shell::commands::Origin::User,
+            ),
+        );
     }
 
     /// Whether what is shown is final: no filter, or the vault answered

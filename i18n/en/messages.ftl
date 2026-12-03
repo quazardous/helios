@@ -905,6 +905,8 @@ gui-history-meta-set = Edit the metadata of { $count } photos
 
 gui-history-pair-files = Pair { $count } RAW+JPEG files
 
+gui-history-pane-move = Move { $count } photos to the other pane
+
 gui-history-preview-applied = applied
 
 gui-history-preview-bypassed = bypassed
@@ -1890,6 +1892,18 @@ gui-library-pair-conflicts = { $pairs } pairs made one photo; { $count } marks s
 gui-library-pair-files = Pair RAW+JPEG Files
 
 gui-library-pair-not-changed = The files were not paired or unpaired: { $error }
+
+gui-library-pane-album-gone = The pane's album is not there any more
+
+gui-library-pane-disk-folder = Not to a folder on disk: files never move. Show an album or a virtual folder there
+
+gui-library-pane-move-no-source = This pane shows no album, quick collection or virtual folder to move photos out of: F5 copies them
+
+gui-library-pane-no-target = The pane shows no album, quick collection or virtual folder to put photos in
+
+gui-library-pane-none = No other pane: Window › Studio › Compare panes opens two
+
+gui-library-pane-same = Both panes show the same place
 
 gui-library-pane-second = Second pane
 

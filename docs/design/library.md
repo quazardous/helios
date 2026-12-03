@@ -1175,6 +1175,21 @@ slice 3: the list mode, the Browse and Compare panes templates):
   `library.vfolder.add`...), as from the grid; files never move on disk.
   Switching templates is egui-pop's `arrangement.switch` step. Not
   `Compare`: that name is the photos side by side.
+- **The commander's keys** between the panes, as Total Commander and
+  Midnight Commander have them: **F5** copies the selection to the
+  other pane's target, the album, quick collection or virtual folder it
+  shows (`library.pane.copy`); **F6** moves it there, out of this
+  pane's (`library.pane.move`, one step of the library's history for an
+  album or a quick collection); **Tab** hands the keyboard to the other
+  pane, which becomes the pane in use (`library.pane.switch`). Each runs
+  the target's own command, as a drop on Explore does; files never move
+  on disk. A pane showing no such place (every photo, a folder on disk,
+  a date, a smart album) takes nothing: the key does nothing and a
+  notice says why, never a dialog. With the default map, between two
+  panes F5 is the copy, not the purple label; the darktable classic
+  keymap package keeps F5 purple everywhere, as darktable has it, and
+  puts the copy and the move on F7 and F8. A plain click on a grid's empty space selects none
+  (`library.select.none` with the pane's `view`).
 - **egui-pop gaps** met on the way: its thumbnail part senses clicks,
   so in a table cell it would take the row's (drawn in a disabled
   scope at full opacity until a passive thumbnail exists); its table's
