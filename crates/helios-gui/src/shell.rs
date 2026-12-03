@@ -5318,10 +5318,29 @@ impl Shell {
             command(MENU_EDIT, "1_clipboard", 10, "library.copyFiles"),
             command(MENU_EDIT, "1_clipboard", 11, "viewport.copyImage"),
             command(MENU_EDIT, "1_clipboard", 12, "library.pasteFiles"),
+            // Edit > Select None, Invert Selection, Select Similar ▸, as
+            // Lightroom's Edit menu; then the marks copied and pasted.
+            // Lists (`plugins::Lists`): short, translated labels, the
+            // commands' arguments, the keymap's keys.
+            PopItem::list(MENU_EDIT, "2_select", 0, crate::library::SELECT_LIST),
+            PopItem::submenu(
+                MENU_EDIT,
+                "2_select",
+                1,
+                crate::library::SIMILAR_MENU,
+                "Select Similar",
+            ),
+            PopItem::list(
+                crate::library::SIMILAR_MENU,
+                "1",
+                0,
+                crate::library::SIMILAR_LIST,
+            ),
+            PopItem::list(MENU_EDIT, "3_marks", 0, crate::library::MARKS_LIST),
             // Edit > Run Workshop…, on the Library's selection.
             command(
                 MENU_EDIT,
-                "3_workshop",
+                "4_workshop",
                 0,
                 crate::library::RUN_WORKSHOP_COMMAND,
             ),

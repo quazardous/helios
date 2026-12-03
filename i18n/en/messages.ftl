@@ -1797,6 +1797,12 @@ gui-library-label-yellow-tip = Yellow label
 
 gui-library-mark-keys = { $what } ({ $keys })
 
+gui-library-marks-copy = Copy Marks
+
+gui-library-marks-paste = Paste Marks
+
+gui-library-marks-paste-overwrite = Paste Marks, Replacing
+
 gui-library-meta-camera = Camera
 
 gui-library-meta-copyright = Copyright
@@ -1972,6 +1978,18 @@ gui-library-scope-import = Import: { $line }
 gui-library-scope-set = { $count } photos shown alone
 
 gui-library-search = Search images
+
+gui-library-select = Select
+
+gui-library-select-invert = Invert Selection
+
+gui-library-select-none = Select None
+
+gui-library-select-similar = Select Similar
+
+gui-library-select-similar-day = Taken the Same Day
+
+gui-library-select-similar-stack = In the Same Stack
 
 gui-library-set-delete = Delete the set, keep its albums
 

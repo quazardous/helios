@@ -500,6 +500,83 @@ impl Library {
     }
 }
 
+/// Edit > Select None and Invert Selection: a list of the bar's Edit
+/// menu ([`select_entries`]).
+pub const SELECT_LIST: &str = "helios.library.select";
+/// Edit > Select Similar ▸, the submenu holding [`SIMILAR_LIST`].
+pub const SIMILAR_MENU: egui_pop::model::ids::MenuId =
+    egui_pop::model::ids::MenuId::from_static("helios.library.selectSimilar");
+/// Edit > Select Similar ▸'s entries ([`similar_entries`]).
+pub const SIMILAR_LIST: &str = "helios.library.selectSimilar";
+/// Edit > Copy Marks and the two pastes ([`marks_entries`]).
+pub const MARKS_LIST: &str = "helios.library.marks";
+
+/// A menu entry of the selection and marks commands: its label, its
+/// command and the command's arguments. The Edit menu (as Lightroom's
+/// Edit > Select None, Invert Selection) and the photo views' context
+/// menu show the same entries; the keys beside them are the keymap's.
+pub type MenuEntry = (helios_core::Message, &'static str, Value);
+
+/// Select None and Invert Selection.
+pub fn select_entries() -> [MenuEntry; 2] {
+    use helios_core::Message;
+    [
+        (
+            Message::new("gui-library-select-none", "Select None"),
+            SELECT_NONE_COMMAND,
+            Value::Null,
+        ),
+        (
+            Message::new("gui-library-select-invert", "Invert Selection"),
+            SELECT_INVERT_COMMAND,
+            Value::Null,
+        ),
+    ]
+}
+
+/// Select Similar ▸: taken the same day, in the same stack.
+pub fn similar_entries() -> [MenuEntry; 2] {
+    use helios_core::Message;
+    [
+        (
+            Message::new("gui-library-select-similar-day", "Taken the Same Day"),
+            SELECT_SIMILAR_COMMAND,
+            json!({ "by": "day" }),
+        ),
+        (
+            Message::new("gui-library-select-similar-stack", "In the Same Stack"),
+            SELECT_SIMILAR_COMMAND,
+            json!({ "by": "stack" }),
+        ),
+    ]
+}
+
+/// Copy Marks, Paste Marks (merged) and Paste Marks, Replacing
+/// (overwriting), as darktable's selective metadata paste.
+pub fn marks_entries() -> [MenuEntry; 3] {
+    use helios_core::Message;
+    [
+        (
+            Message::new("gui-library-marks-copy", "Copy Marks"),
+            MARKS_COPY_COMMAND,
+            Value::Null,
+        ),
+        (
+            Message::new("gui-library-marks-paste", "Paste Marks"),
+            MARKS_PASTE_COMMAND,
+            json!({ "mode": "merge" }),
+        ),
+        (
+            Message::new(
+                "gui-library-marks-paste-overwrite",
+                "Paste Marks, Replacing",
+            ),
+            MARKS_PASTE_COMMAND,
+            json!({ "mode": "overwrite" }),
+        ),
+    ]
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

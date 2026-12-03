@@ -526,6 +526,17 @@ impl Plugin for Lists {
         ctx.list_provider(crate::mask_tree::ROW_LIST, |app, _| {
             labelled(crate::mask_tree::row_entries(&app.egui()))
         });
+        // Edit > the Library's selection and marks commands (declared in
+        // `Shell::declare_menus`), under their short labels.
+        ctx.list_provider(crate::library::SELECT_LIST, |app, _| {
+            library_entries(&app.egui(), crate::library::select_entries())
+        });
+        ctx.list_provider(crate::library::SIMILAR_LIST, |app, _| {
+            library_entries(&app.egui(), crate::library::similar_entries())
+        });
+        ctx.list_provider(crate::library::MARKS_LIST, |app, _| {
+            library_entries(&app.egui(), crate::library::marks_entries())
+        });
         ctx.list_provider(crate::mask_tree::ROW_ADD_LIST, |app, _| {
             labelled(crate::mask_tree::add_entries(&app.egui()))
         });
@@ -574,6 +585,21 @@ impl Plugin for Lists {
 
 /// Menu entries from labels and command ids, run without arguments of
 /// their own (the menu's are given to them).
+/// The Library's menu entries as a list's, each labelled in the language
+/// of `ctx`, with its command's arguments.
+fn library_entries(
+    ctx: &egui::Context,
+    entries: impl IntoIterator<Item = crate::library::MenuEntry>,
+) -> Vec<ListItem> {
+    entries
+        .into_iter()
+        .filter_map(|(label, id, args)| {
+            let id = CommandId::new(id).ok()?;
+            Some(ListItem::new(&crate::i18n::text(ctx, label), id, args))
+        })
+        .collect()
+}
+
 fn labelled<C: AsRef<str>>(entries: Vec<(String, C)>) -> Vec<ListItem> {
     entries
         .into_iter()

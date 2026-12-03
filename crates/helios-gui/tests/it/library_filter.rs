@@ -2183,6 +2183,136 @@ fn selection_commands_and_marks_pasted_merged_or_overwriting() {
     let _ = std::fs::remove_dir_all(&root);
 }
 
+/// Opens the photo menu on `name`'s cell in the grid, as a right click.
+fn photo_menu_on(h: &mut Harness<'static, Shell>, name: &str) {
+    h.query_all_by(|n| {
+        n.role() == egui::accesskit::Role::Button && n.label().is_some_and(|l| l.contains(name))
+    })
+    .next()
+    .unwrap_or_else(|| panic!("{name}'s cell in the grid"))
+    .click_secondary();
+    for _ in 0..3 {
+        h.run();
+    }
+}
+
+/// The photo menu's Select ▸ and marks entries (L7), clicked through
+/// AccessKit: marks copied from one photo and pasted on another,
+/// replacing its own, then the selection inverted. Paste is greyed
+/// until something is copied.
+#[test]
+fn the_photo_menu_copies_and_pastes_marks_and_inverts_the_selection() {
+    use helios_vault::fields::{TAGS, TITLE};
+    let root = temp("batch-menu");
+    let path = vault_file(&root);
+    {
+        let mut store = SqliteStore::open(&path).unwrap();
+        store
+            .set_field(&id(1), TITLE, Some(&json!("Dawn")))
+            .unwrap();
+        store
+            .set_field(&id(1), TAGS, Some(&json!(["trip"])))
+            .unwrap();
+        store
+            .set_field(&id(3), TAGS, Some(&json!(["old"])))
+            .unwrap();
+    }
+    let (mut h, mut persist) = window(&root, &path);
+    let enabled = |h: &Harness<'static, Shell>, label: &str| {
+        !h.get_by_label(label).accesskit_node().is_disabled()
+    };
+
+    // Nothing copied yet: the pastes are greyed.
+    h.state_mut().library_mut().select_ids(&[id(1).hex()]);
+    h.settle();
+    photo_menu_on(&mut h, "a.jpg");
+    assert!(!enabled(&h, "Paste Marks"), "paste with nothing copied");
+    assert!(!enabled(&h, "Paste Marks, Replacing"));
+    h.get_by_label("Copy Marks").click();
+    h.settle();
+    h.settle();
+    let copied = h.state().library().copied_marks().cloned();
+    assert_eq!(copied.map(|c| c.from), Some(id(1).hex()), "copied from a");
+
+    // Pasted on the third, replacing: its tag "old" gone.
+    h.state_mut().library_mut().select_ids(&[id(3).hex()]);
+    h.settle();
+    photo_menu_on(&mut h, "c.nef");
+    h.get_by_label("Paste Marks, Replacing").click();
+    h.settle();
+    settle(&mut h, &mut persist, 2.0);
+    assert_eq!(
+        stored(&persist, 3, &[RATING, LABELS, TAGS, TITLE]),
+        [json!(3), json!(["red"]), json!(["trip"]), json!("Dawn")]
+    );
+
+    // Select ▸ Invert Selection: the first two.
+    photo_menu_on(&mut h, "c.nef");
+    h.get_by_label("Select").hover();
+    h.run();
+    h.run();
+    h.get_by_label("Invert Selection").click();
+    h.settle();
+    h.settle();
+    assert_eq!(h.state().library().selection(), [id(1).hex(), id(2).hex()]);
+    drop((h, persist));
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+/// Edit > the selection and marks commands (L7): declared in the bar's
+/// Edit menu with their arguments, Select Similar ▸ a submenu, the keys
+/// shown the keymap's.
+#[test]
+fn the_edit_menu_lists_the_selection_and_marks_commands() {
+    let root = temp("batch-edit-menu");
+    let path = vault_file(&root);
+    let (mut h, persist) = window(&root, &path);
+    let items = h.state_mut().menu_items("app.menu.edit");
+    let rows = items.as_array().unwrap();
+    let row = |title: &str| {
+        rows.iter()
+            .find(|r| r["title"] == title)
+            .unwrap_or_else(|| panic!("no {title} in Edit: {items:#}"))
+    };
+    assert_eq!(row("Select None")["id"], "library.select.none");
+    let keys = |title: &str| row(title)["keys"].as_str().unwrap_or_default().to_string();
+    assert!(
+        keys("Select None").contains("Shift"),
+        "{}",
+        keys("Select None")
+    );
+    assert!(
+        keys("Select None").ends_with('A'),
+        "{}",
+        keys("Select None")
+    );
+    assert_eq!(row("Invert Selection")["id"], "library.select.invert");
+    assert!(
+        keys("Invert Selection").ends_with('I'),
+        "{}",
+        keys("Invert Selection")
+    );
+    assert_eq!(row("Copy Marks")["id"], "library.marks.copy");
+    assert_eq!(row("Paste Marks")["args"], json!({ "mode": "merge" }));
+    assert_eq!(
+        row("Paste Marks, Replacing")["args"],
+        json!({ "mode": "overwrite" })
+    );
+    let similar = rows
+        .iter()
+        .find(|r| r["kind"] == "submenu" && r["label"] == "Select Similar")
+        .unwrap_or_else(|| panic!("no Select Similar ▸ in Edit: {items:#}"));
+    let by: Vec<&Value> = similar["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|r| &r["args"]["by"])
+        .collect();
+    assert_eq!(by, [&json!("day"), &json!("stack")]);
+    drop((h, persist));
+    let _ = std::fs::remove_dir_all(&root);
+}
+
 #[test]
 fn delete_removes_the_selection_from_the_library_and_undo_puts_it_back() {
     use egui_pop::api::history::{Answer, Request};
