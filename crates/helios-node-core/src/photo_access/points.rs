@@ -124,10 +124,12 @@ impl Point for PhotoDrivers {
 pub const POINTS: &[PointDecl] = &[
     PointDecl::of::<RenditionGet>(
         "Renditions of photos asked (thumb.256, thumb.1024, preview, original, stream), batched: each photo answered at once, ready with a handle (a path, a cache slot, a stream ticket), coming with a ticket, or unavailable with its reason",
-    ),
+    )
+    .fail_closed(),
     PointDecl::of::<RenditionCancel>(
         "A fetch of a rendition cancelled by its ticket: done, or unknown",
-    ),
+    )
+    .fail_closed(),
     PointDecl::of::<PhotoDrivers>(
         "The photo-access drivers' offers for the copies of the photos asked (renditions served at the source, cost, availability), which the layer ranks",
     ),
