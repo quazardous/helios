@@ -894,11 +894,19 @@ fn the_add_form_shows_the_file_then_the_refusal_with_its_reason() {
     );
     wizard(&mut h, "admin.wizard.finish", json!({})).unwrap();
     assert!(world.link.settle(Duration::from_secs(20)), "the add ends");
+    // The reason in the user's words (the error vocabulary), not the
+    // system's English: nothing listens on port 1.
     until(&mut h, "the refusal, with its reason", |h| {
-        h.query_all_by_label_contains("NAS was not added: cannot enrol with NAS")
+        h.query_all_by_label_contains("NAS was not added: The other computer")
             .next()
             .is_some()
     });
+    assert!(
+        h.query_all_by_label_contains("cannot enrol with NAS")
+            .next()
+            .is_none(),
+        "the technical chain stays in the log"
+    );
     assert!(
         h.query_all_by_label_contains("a-secret-token")
             .next()
