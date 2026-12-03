@@ -361,11 +361,46 @@ Decided on 2026-12-03; slice S14 builds it.
   deadlines). Today the quit has no window at all once the last one
   closes (`helios-gui` `quit.rs`); the splash gives that time a face.
 
+## One jobs list
+
+Decided on 2026-12-03; slice S10 builds it. Activity's job list and
+egui-pop's Jobs panel duplicated each other. There is one list: **egui-pop's
+Jobs panel**, extended with what Activity shows (promises, nodes, notices).
+egui-pop stays agnostic: the panel shows rows the app supplies through a
+declared source (kind, state, progress, actions), and Helios declares its
+promises, node links and notices as sources. Activity's own list goes; the
+Activity network uses the Jobs panel as one of its panels.
+
+## Wizards
+
+Decided on 2026-12-03; slice S9 builds it. There are exactly two kinds of
+wizard, and no more.
+
+- **Activity wizard** (the Import; later Calibration's setup): a window of
+  its own, non-modal, that can stay open beside the networks while it works.
+  It has declared steps (the Import: source and selection, then destination
+  and rules, then run). Its fixed regions host registry panels in a
+  **protected mode**: a fixed place (no dragging out, closing, docking or
+  remembered layout), and membership of the wizard's own **private
+  network**, so their contracts never reach the open networks (browsing a
+  NAS in the Import does not move the Library's selection). Inside it the
+  panels keep their full interactions; for example the Import hosts the
+  Library grid, the metadata detail inspector and the connector detail.
+  Undo is scoped to the wizard and nothing is written before Finish; the
+  run then continues as a job in the jobs list, and the result goes to the
+  network the wizard was opened from. A panel declares in the registry
+  whether an activity wizard may host it.
+- **Small wizard** (add an import source, pair a node, a profile, a rename
+  pattern): window-modal, a sheet over its parent window that blocks only
+  that window. One to three steps of declared form fields (the admin forms
+  framework), no panels. It gives its result back to what opened it, for
+  example the new source appearing in the Import's connector list.
+
+The first-run wizard stays a full-window focus screen built from the small
+wizard's form steps; the profile editor is a small wizard.
+
 ## Open decisions
 
-Each is **not decided**; the owner settles it before its slice starts.
+None as of 2026-12-03: the closing rule, the jobs list and the wizards are
+decided above.
 
-- **The Import wizard and profile editor** (S9): a focus screen, like the
-  first-run wizard, or an inspector panel of the Import network.
-- **The Activity jobs list** (S10): whether it merges with egui-pop's Jobs
-  panel, which duplicates it today.
