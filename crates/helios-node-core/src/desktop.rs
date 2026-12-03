@@ -355,6 +355,14 @@ impl<S: Store + 'static> Library<S> {
         Ok(self.vault.file_to_read(image)?.map(|l| l.path))
     }
 
+    /// The place `image` is opened from: its file here, as
+    /// [`Library::file_to_read`], else its place on another node
+    /// (`helios-node:…`) while that node is reached, its original then
+    /// fetched over the link.
+    pub fn place_to_open(&self, image: &ImageId) -> Result<Option<PathBuf>, String> {
+        Ok(self.vault.place_to_open(image)?.map(|l| l.path))
+    }
+
     /// Whether a copy of the image (by id) is present.
     pub fn image_present(&self, id: &str) -> bool {
         ImageId::from_hex(id)

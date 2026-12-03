@@ -1192,8 +1192,9 @@ impl App {
         let bundle = self.bundle();
         let persist = self.persist.as_mut().ok_or("no library open")?;
         let image = helios_vault::ImageId::from_hex(id)?;
-        // The library's copy, a card's file only without one.
-        let path = persist.library().file_to_read(&image)?.ok_or_else(|| {
+        // The library's copy, a card's file only without one, a place on
+        // another node last (its original fetched below).
+        let path = persist.library().place_to_open(&image)?.ok_or_else(|| {
             // On a disk not plugged in: say which one.
             self.shell.library().unavailable(id).map_or_else(
                 || format!("no copy of image {id} is present"),
