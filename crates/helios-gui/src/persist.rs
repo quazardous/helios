@@ -1950,6 +1950,18 @@ impl<S: Store + 'static> Persist<S> {
                 // a move rewrote the synonyms, smart albums, templates
                 // and saved filters along.
                 shell.library_mut().ask_keyword_references();
+                // The saved import sources the node rewrote along (in the
+                // step, so Ctrl+Z sets them back too): said in Activity.
+                if let Some(n) = answer["sources"].as_u64().filter(|n| *n > 0) {
+                    shell.notify(
+                        Level::Info,
+                        Message::new(
+                            "gui-library-keyword-sources-moved",
+                            "Saved import sources whose keywords follow: { $count }",
+                        )
+                        .with("count", n),
+                    );
+                }
                 match serde_json::from_value::<helios_vault::Changes>(answer["changes"].clone()) {
                     Ok(changes) if changes.is_empty() => {}
                     Ok(changes) => {

@@ -33,6 +33,8 @@ helios-storage.workspace = true
 helios-vault.workspace = true
 helios-vault-sqlite.workspace = true
 helios-xmp.workspace = true
+# MIT or Apache-2.0: the saved import sources' document is TOML.
+toml = "1"
 log = "0.4"
 rcgen.workspace = true
 rustls.workspace = true

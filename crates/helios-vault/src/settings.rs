@@ -8,7 +8,10 @@ use serde_json::json;
 
 use crate::{Store, Vault};
 
-const NS: &str = "config";
+/// The documents namespace the layers are kept in: a step that changes
+/// one records it as a [`crate::DocumentChange`] of this namespace, and
+/// [`Vault::revert`] sets the layer back with the rest.
+pub const NS: &str = "config";
 
 impl<S: Store> Vault<S> {
     /// A configuration layer's TOML text, if the vault keeps one.
