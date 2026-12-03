@@ -138,7 +138,7 @@ afterwards is read as a cache (used or deleted), never as data.
 | The cache service's disk tiers (thumbnails, render steps, import glances) | cache | `$XDG_CACHE_HOME/helios/` | same | stays |
 | AI cache | cache | `$XDG_CACHE_HOME/helios/ai/` | same | stays |
 | Unpacked bundled plugins | cache | `$XDG_CACHE_HOME/helios/plugins/` | same | stays |
-| Temporary support (import overflow) | not a cache: photos wait there to leave the machine | `$XDG_CACHE_HOME/helios/spool/` (Linux) | outside the cache folder | **moves** (not decided where) |
+| Temporary support (import overflow) | not a cache: photos wait there to leave the machine | `$XDG_CACHE_HOME/helios/spool/` (Linux) | data: `$XDG_DATA_HOME/helios/spool/` (the platform data folder elsewhere) | **moves** |
 | Library thumbnails | cache | `<library>/.helios/thumbs/` | `<library>/.cache/helios/thumbs/` | **moves** |
 | Node-fetched thumbnails | cache | `<library>/.helios/thumbs/nodes/` | `<library>/.cache/helios/thumbs/nodes/` | **moves** |
 | Fetched originals | cache | `<library>/.helios/originals/` | `<library>/.cache/helios/originals/` | **moves** |
@@ -152,7 +152,9 @@ afterwards is read as a cache (used or deleted), never as data.
 
 The spool row is the one place where a cache folder holds what is not a
 cache: a photo can wait there before any other copy meets its backup
-level. Where it goes instead is not decided.
+level. Deleting it can lose photos, so it moves to the data folder
+(`$XDG_DATA_HOME/helios/spool/` on Linux, the platform data folder
+elsewhere), decided 2026-12-03.
 
 A check that every path the code writes comes from the layout's helpers
 (one function per kind and side) is planned for `cargo xtask check`, so a
