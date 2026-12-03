@@ -2792,7 +2792,7 @@ fn versions_show_as_cells_and_a_cell_opens_its_head() {
     settle(&mut h, &mut persist, 16.0);
     assert_eq!(
         h.state().library().selection(),
-        [photo.clone()],
+        std::slice::from_ref(&photo),
         "the photo selected"
     );
     run(&mut h, "helios.vault.focus", json!(null));
