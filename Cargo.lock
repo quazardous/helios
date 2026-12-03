@@ -1334,8 +1334,9 @@ dependencies = [
 
 [[package]]
 name = "egui-pop"
-version = "0.25.0"
-source = "git+https://github.com/quazardous/egui-pop?rev=18d195fd#18d195fd754dfc92831d09ba661ae8e6d192a56d"
+version = "0.25.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "51e45c3532dfb59a7d2bb73c460327624dc57a65ae8c84620fb9df7ad95193fc"
 dependencies = [
  "egui",
  "egui-pop-api",
@@ -1354,7 +1355,8 @@ dependencies = [
 [[package]]
 name = "egui-pop-agent"
 version = "0.18.0"
-source = "git+https://github.com/quazardous/egui-pop?rev=18d195fd#18d195fd754dfc92831d09ba661ae8e6d192a56d"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "4289d601f2c662631edbec8ec0fb64ac3ee8812bca987485f2d9259796146e0f"
 dependencies = [
  "base64 0.22.1",
  "egui",
@@ -1373,8 +1375,9 @@ dependencies = [
 
 [[package]]
 name = "egui-pop-api"
-version = "0.23.0"
-source = "git+https://github.com/quazardous/egui-pop?rev=18d195fd#18d195fd754dfc92831d09ba661ae8e6d192a56d"
+version = "0.23.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "2e9bb24d8e82098e85c2ccb848c208fd436d96da3caaa8164e824b8cf1c4f7d2"
 dependencies = [
  "bus-contract",
  "bus-contract-crossing",
@@ -1401,8 +1404,9 @@ dependencies = [
 
 [[package]]
 name = "egui-pop-core"
-version = "0.21.0"
-source = "git+https://github.com/quazardous/egui-pop?rev=18d195fd#18d195fd754dfc92831d09ba661ae8e6d192a56d"
+version = "0.21.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "50125b9dfb2ae2f6b1484d9cb98d33a15cd1586ceedea3feb5106a44882b4f6b"
 dependencies = [
  "egui",
  "egui-pop-model",
@@ -1420,7 +1424,8 @@ dependencies = [
 [[package]]
 name = "egui-pop-editors"
 version = "0.23.0"
-source = "git+https://github.com/quazardous/egui-pop?rev=18d195fd#18d195fd754dfc92831d09ba661ae8e6d192a56d"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "23e15b18342cfb36986512e56b08b1a792bc55d97029773c970c94f4d5167630"
 dependencies = [
  "egui",
  "egui-pop-api",
@@ -1437,7 +1442,8 @@ dependencies = [
 [[package]]
 name = "egui-pop-fit"
 version = "0.1.2"
-source = "git+https://github.com/quazardous/egui-pop?rev=18d195fd#18d195fd754dfc92831d09ba661ae8e6d192a56d"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "6000a0d29735a9a902f486f5dd63cbb3086d724d94218c2cb7bc65bac5036d5c"
 dependencies = [
  "serde",
 ]
@@ -1445,15 +1451,17 @@ dependencies = [
 [[package]]
 name = "egui-pop-hooks"
 version = "0.5.0"
-source = "git+https://github.com/quazardous/egui-pop?rev=18d195fd#18d195fd754dfc92831d09ba661ae8e6d192a56d"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "a928f2141baa26aaef540765755fc19fb26021e27ff0eb5fbf6cfb74e5cf5ac4"
 dependencies = [
  "bus-kernel",
 ]
 
 [[package]]
 name = "egui-pop-i18n"
-version = "0.23.0"
-source = "git+https://github.com/quazardous/egui-pop?rev=18d195fd#18d195fd754dfc92831d09ba661ae8e6d192a56d"
+version = "0.23.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "0434d38b4815b574af0d145a35768cfec6fbe0b2359764ff35757bfb6bf997f2"
 dependencies = [
  "egui",
  "egui-pop-api",
@@ -1473,7 +1481,8 @@ dependencies = [
 [[package]]
 name = "egui-pop-imaging"
 version = "0.23.0"
-source = "git+https://github.com/quazardous/egui-pop?rev=18d195fd#18d195fd754dfc92831d09ba661ae8e6d192a56d"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "f2eafec5085ba2d10d95a17890cc0e62e644e0530c7e9276781f8c117ac59da5"
 dependencies = [
  "egui",
  "egui-pop-api",
@@ -1484,8 +1493,9 @@ dependencies = [
 
 [[package]]
 name = "egui-pop-model"
-version = "0.16.0"
-source = "git+https://github.com/quazardous/egui-pop?rev=18d195fd#18d195fd754dfc92831d09ba661ae8e6d192a56d"
+version = "0.16.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "5f4fe7471fa81b987a606823e67ada1da434b478266b0c3850c5afb282aa68e9"
 dependencies = [
  "idna",
  "log",
@@ -1506,7 +1516,8 @@ dependencies = [
 [[package]]
 name = "egui-pop-platform"
 version = "0.23.0"
-source = "git+https://github.com/quazardous/egui-pop?rev=18d195fd#18d195fd754dfc92831d09ba661ae8e6d192a56d"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "3a5bc8621e8c495818c5ac5f5c1e3f12b6da6586103d72532d927fc53e14f771"
 dependencies = [
  "ashpd",
  "async-io",
@@ -1527,8 +1538,9 @@ dependencies = [
 
 [[package]]
 name = "egui-pop-test"
-version = "0.24.0"
-source = "git+https://github.com/quazardous/egui-pop?rev=18d195fd#18d195fd754dfc92831d09ba661ae8e6d192a56d"
+version = "0.24.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "43ce7cb159db8ce628c7ca14aff2adf315866ee80fb07e85046431756cf736b3"
 dependencies = [
  "egui",
  "egui-pop-api",
@@ -1544,12 +1556,14 @@ dependencies = [
 [[package]]
 name = "egui-pop-test-macros"
 version = "0.1.0"
-source = "git+https://github.com/quazardous/egui-pop?rev=18d195fd#18d195fd754dfc92831d09ba661ae8e6d192a56d"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "617953ab19292c0537b91a89113b9dfbd2a52acb1652901d475c2fd8f93f23fa"
 
 [[package]]
 name = "egui-pop-tokens"
 version = "0.2.10"
-source = "git+https://github.com/quazardous/egui-pop?rev=18d195fd#18d195fd754dfc92831d09ba661ae8e6d192a56d"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "45d2e21cc97f0a835449fade65aa8534bf76212f05cdfe34215e785be4c2882d"
 dependencies = [
  "serde-saphyr",
  "serde_json",
@@ -1557,8 +1571,9 @@ dependencies = [
 
 [[package]]
 name = "egui-pop-viewport"
-version = "0.21.0"
-source = "git+https://github.com/quazardous/egui-pop?rev=18d195fd#18d195fd754dfc92831d09ba661ae8e6d192a56d"
+version = "0.21.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "d3d45925c00d2646b9809358a83853017152c80af57d498d5523f666ad0bc075"
 dependencies = [
  "egui",
  "egui-pop-core",
@@ -1572,8 +1587,9 @@ dependencies = [
 
 [[package]]
 name = "egui-pop-views"
-version = "0.24.0"
-source = "git+https://github.com/quazardous/egui-pop?rev=18d195fd#18d195fd754dfc92831d09ba661ae8e6d192a56d"
+version = "0.24.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "ccfea68097f41f37cb78c52b61ae839b8ff6e073c384adf70040604748801e33"
 dependencies = [
  "egui",
  "egui-pop-api",
@@ -1588,7 +1604,8 @@ dependencies = [
 [[package]]
 name = "egui-pop-wayland"
 version = "0.2.0"
-source = "git+https://github.com/quazardous/egui-pop?rev=18d195fd#18d195fd754dfc92831d09ba661ae8e6d192a56d"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "aa4e0643cc9831aade8b5c06337e2483e58c5e4d2ad13d60b05f1f6b5479def4"
 dependencies = [
  "raw-window-handle",
  "wayland-backend",
@@ -1599,7 +1616,8 @@ dependencies = [
 [[package]]
 name = "egui-pop-win32"
 version = "0.2.1"
-source = "git+https://github.com/quazardous/egui-pop?rev=18d195fd#18d195fd754dfc92831d09ba661ae8e6d192a56d"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "761b532870296c14e9f0df76bad8a85597a3d2461422050cd326b0155fa609a9"
 dependencies = [
  "windows-sys 0.61.2",
 ]
@@ -1607,7 +1625,8 @@ dependencies = [
 [[package]]
 name = "egui-pop-winit"
 version = "0.1.2"
-source = "git+https://github.com/quazardous/egui-pop?rev=18d195fd#18d195fd754dfc92831d09ba661ae8e6d192a56d"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "2c130fbd55d318d9ef3b8c6536151f5ba4071fb60315d281be7edaa1ed879588"
 dependencies = [
  "raw-window-handle",
  "winit",
@@ -1675,7 +1694,8 @@ dependencies = [
 [[package]]
 name = "egui_hud"
 version = "0.19.0"
-source = "git+https://github.com/quazardous/egui_hud?rev=8da5e6d4#8da5e6d44b2f29c9caff97ecf41bbdb02be8e79d"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "2d477718cd0aea3efd7c1415f4ef22fa8416de1769c20e0fd899bb58c851c8d2"
 dependencies = [
  "egui-pop",
  "egui-pop-fit",
@@ -4936,7 +4956,8 @@ dependencies = [
 [[package]]
 name = "ortho-router"
 version = "0.1.1"
-source = "git+https://github.com/quazardous/egui-pop?rev=18d195fd#18d195fd754dfc92831d09ba661ae8e6d192a56d"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "49b1ed46e70b98c43477251d1bad39863082d10dd375dd264a96cbe97294ca5d"
 
 [[package]]
 name = "os_pipe"
