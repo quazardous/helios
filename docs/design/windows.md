@@ -1,5 +1,16 @@
 # Windows: one window per focus
 
+**Revised 2026-12-03:** a focus is no longer an OS window. A focus is a
+**network of panels** serving one work intention, and windows are only
+containers: a focus's panels can spread over several windows, and one
+window can show panels of several focuses. Each network has a home
+window, the one holding its core panel. Where a panel opens, how panels
+link and what closing a window does are in
+[ergonomics.md](ergonomics.md), which takes precedence over this study
+wherever they differ. The study below is kept for its analysis of egui's
+viewports, of what near-separate applications need, and for its built
+slices.
+
 Status: **proposed, not decided** (2026-11-11). A study the owner asked
 for: what egui and egui-pop offer for several OS windows, what windows
 that behave almost as separate applications need, what a "focus" is in
@@ -9,6 +20,8 @@ listed apart at the end, each with a proposed default.
 
 ## The direction
 
+(Superseded on 2026-12-03: a focus is a network of panels, and a
+window is a container; see [ergonomics.md](ergonomics.md).)
 Helios becomes **one OS window per focus**. A focus is a work
 intention, a project: "sort today's shoot", "edit the wedding", "import
 the card". This is VS Code's model, where each window is almost an
@@ -249,6 +262,12 @@ use today.
   which no job should.
 
 ## 3. What a focus is in Helios's model
+
+Revised on 2026-12-03: a focus **is** a network of panels
+([ergonomics.md](ergonomics.md), principle 11). The intention below
+(identity, scope, selection, undo, open tools, jobs) belongs to the
+network; the window keeps only its rendering state, and the layout spans
+whichever windows the network's panels sit in.
 
 A focus is a **workspace named by its intention**. It reuses what a
 workspace has (its network, layout, context stack, profile, template)
@@ -884,6 +903,11 @@ apart. Now that a focus can be an
 OS window of its own (the Import window, slice 4), this section settles
 what closes one window and what quits Helios, what happens to running
 work, which menus each window shows and where its keys act.
+
+Refined on 2026-12-03: closing a network's home window closes the
+network, closing the last network quits Helios, and the main window has
+no special status left (its content no longer moves elsewhere); see
+[ergonomics.md](ergonomics.md), "Closing windows".
 
 **The boundary.** The process's core (the library, the vault, the jobs,
 the kernel) is Helios's local node; every OS window, the main one
