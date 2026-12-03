@@ -172,6 +172,10 @@ mod tests {
             "library.metadata.set",
             "sets or removes metadata; Ctrl+Z takes it back",
         ),
+        (
+            "library.keyword.synonyms",
+            "sets a keyword's synonyms, a search aid; Ctrl+Z takes it back",
+        ),
         ("library.show", "clears the filter, a view"),
         ("library.filter.clear", "drops a view's filters, no data"),
         ("library.filter.set", "sets a view's filters, no data"),
