@@ -315,6 +315,20 @@ the last window follows the same rule as Ctrl+Q. Ctrl+Q stops the local
 node only when the desktop started it; a remote node and its jobs keep
 running. Every window has a menu bar with at least a Window menu. See
 docs/design/windows.md, section 7.
+**Ergonomics: everything is configurable** (2026-12-03, decided by the
+owner): everything is a panel, anywhere and as many times as its kind
+allows; panels link through declared bus contracts and form networks,
+independent of layout; **a focus is a network of panels, and windows are
+containers** (this revises "one window is one focus" above); each network
+has a core panel and a home window, and a panel opens at its remembered
+place, else beside its network's core in the home window, never in a
+closed or hidden window. Drag and drop is declared at both levels, panel
+and element, the most specific target winning. Closing a network's home
+window closes the network; closing the last network quits. Not decided:
+whether the Import wizard and profile editor are a focus screen or an
+inspector panel, and whether the Activity jobs list merges with
+egui-pop's Jobs panel. The principles, the current state and the slices:
+docs/design/ergonomics.md.
 **The node and client split** (2026-11-12, decided by the owner): locally
 the node is a library embedded in the desktop process (zero copy kept),
 behind the same API as a remote node, and a separate `helios-node`
