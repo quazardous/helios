@@ -814,12 +814,15 @@ fn the_maps_promise_pauses_and_resumes_through_the_activity_focus() {
     });
     assert!(h.query_by_label("Resume").is_none());
     in_detail(&h, "Pause").click();
-    let (v, id) = (vault.clone(), map_id.clone());
+    // The node writes the promise, then runs the pauser: wait for both, as
+    // the click is served on the node's thread.
+    let (v, id, log) = (vault.clone(), map_id.clone(), paused.clone());
     until(&mut h, "the map's promise paused, asked", move |_| {
         v.promise(&id)
             .unwrap()
             .and_then(|p| p.paused)
             .is_some_and(|w| w.wait == Wait::Asked)
+            && log.lock().unwrap().len() == 1
     });
     assert_eq!(*paused.lock().unwrap(), vec![true]);
     // Its work saying it waits keeps it paused.
@@ -831,11 +834,12 @@ fn the_maps_promise_pauses_and_resumes_through_the_activity_focus() {
     assert!(h.query_by_label("Pause").is_none());
     assert!(shown(&h, helios_gui::activity::MARK).is_none());
     in_detail(&h, "Resume").click();
-    let (v, id) = (vault.clone(), map_id.clone());
+    let (v, id, log) = (vault.clone(), map_id.clone(), paused.clone());
     until(&mut h, "the map's promise going on", move |_| {
         v.promise(&id)
             .unwrap()
             .is_some_and(|p| p.paused.is_none() && !p.state.is_settled())
+            && log.lock().unwrap().len() == 2
     });
     assert_eq!(*paused.lock().unwrap(), vec![true, false]);
     until(&mut h, "Pause again, no pause mark", |h| {
