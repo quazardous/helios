@@ -1,0 +1,186 @@
+//! One layer for every read of a photo's bytes (docs/design/photo-access.md).
+//!
+//! A consumer asks for a photo's **rendition** (a thumbnail, the large
+//! thumbnail, the embedded preview, the original, a byte stream) on the
+//! bus ([`points`]); the layer collects what each **driver** can offer
+//! for the photo's copies ([`Driver`]: the cache, a local disk, a card,
+//! another node, a connector), ranks the offers ([`driver::rank`]) and has
+//! the best one served. Image bytes never go on the bus: the answer is a
+//! [`Handle`] (a path, a cache slot, or a stream ticket on the driver's
+//! own channel), and a photo with no picture says why with a [`Reason`].
+//!
+//! This module holds the contract only: the types, the points and their
+//! facts, and the suite every driver passes ([`contract`]). The service
+//! that answers the asks, and the drivers, come in their own slices.
+
+pub mod contract;
+pub mod driver;
+pub mod points;
+pub mod reason;
+
+use std::path::PathBuf;
+
+use serde::{Deserialize, Serialize};
+
+pub use driver::{Availability, Cost, Driver, Limits, Offer, ServeError, Serving, Tier};
+pub use reason::{Reason, ReasonKind};
+
+/// What a consumer wants of a photo.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+pub enum Rendition {
+    /// The 256 px thumbnail.
+    #[serde(rename = "thumb.256")]
+    Thumb256,
+    /// The 1024 px thumbnail.
+    #[serde(rename = "thumb.1024")]
+    Thumb1024,
+    /// The largest preview embedded in the file.
+    #[serde(rename = "preview")]
+    Preview,
+    /// The original file, kept as a local copy (a path or a cache slot).
+    #[serde(rename = "original")]
+    Original,
+    /// The original's bytes, read once on the driver's channel: no local
+    /// copy kept (the CLI to stdout, an export straight to its target).
+    #[serde(rename = "stream")]
+    Stream,
+}
+
+impl Rendition {
+    /// Every rendition, smallest first.
+    pub const ALL: [Self; 5] = [
+        Self::Thumb256,
+        Self::Thumb1024,
+        Self::Preview,
+        Self::Original,
+        Self::Stream,
+    ];
+
+    /// Its name on the bus and in the CLI (`thumb.256`).
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Thumb256 => "thumb.256",
+            Self::Thumb1024 => "thumb.1024",
+            Self::Preview => "preview",
+            Self::Original => "original",
+            Self::Stream => "stream",
+        }
+    }
+
+    /// The rendition named `name` (`thumb.1024`).
+    pub fn parse(name: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|r| r.as_str() == name)
+    }
+
+    /// Whether it is the original's bytes, not a picture derived from them.
+    pub fn is_original(self) -> bool {
+        matches!(self, Self::Original | Self::Stream)
+    }
+}
+
+/// How soon a consumer needs it: the priority class of its ask.
+#[derive(
+    Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize,
+)]
+#[serde(rename_all = "snake_case")]
+pub enum Purpose {
+    /// On screen now: served first.
+    Show,
+    /// Likely next (a neighbour of the photo shown).
+    Near,
+    /// Background work (filling the cache).
+    #[default]
+    Fill,
+}
+
+/// A fetch under way, named in a `coming` answer and in the facts that
+/// follow it until it ends.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[serde(transparent)]
+pub struct Ticket(pub String);
+
+/// An entry of the cache service (`helios-cache`), on its disk tier.
+#[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub struct CacheSlot {
+    /// The cache kind (`thumb.256`, `photo.original`).
+    pub kind: String,
+    /// The entry's key in that kind (the photo's id for content identity).
+    pub key: String,
+}
+
+/// Where a served rendition's bytes are: never the bytes themselves,
+/// which stay off the bus (the design note, section 3.2: no shared
+/// memory).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "handle", rename_all = "snake_case")]
+pub enum Handle {
+    /// A file on this machine: the copy itself, or a file the layer wrote.
+    Path { path: PathBuf },
+    /// An entry of the cache service.
+    Slot { slot: CacheSlot },
+    /// The bytes, read once from `driver`'s own channel under `ticket`; no
+    /// local copy kept.
+    Stream { driver: String, ticket: Ticket },
+}
+
+/// The answer to one photo of an ask, known at once without waiting on
+/// I/O: the ask's listener reads the cache and the availability facts
+/// only, and any fetch becomes [`Answer::Coming`].
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "answer", rename_all = "snake_case")]
+pub enum Answer {
+    /// Here now.
+    Ready { handle: Handle },
+    /// Being fetched: `helios.photo.rendition.ready` or `.unavailable`
+    /// names `ticket` when it ends.
+    Coming { ticket: Ticket },
+    /// It cannot come, and why.
+    Unavailable { reason: Reason },
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn renditions_are_named_as_the_bus_and_the_cli_name_them() {
+        for r in Rendition::ALL {
+            assert_eq!(Rendition::parse(r.as_str()), Some(r));
+            assert_eq!(serde_json::to_value(r).unwrap(), json!(r.as_str()));
+        }
+        assert_eq!(Rendition::parse("thumb.512"), None);
+        assert!(Rendition::Stream.is_original() && !Rendition::Preview.is_original());
+    }
+
+    #[test]
+    fn show_comes_before_near_before_fill() {
+        assert!(Purpose::Show < Purpose::Near && Purpose::Near < Purpose::Fill);
+    }
+
+    #[test]
+    fn answers_and_handles_carry_their_tag() {
+        let ready = Answer::Ready {
+            handle: Handle::Path {
+                path: "/photos/a.nef".into(),
+            },
+        };
+        assert_eq!(
+            serde_json::to_value(&ready).unwrap(),
+            json!({ "answer": "ready", "handle": { "handle": "path", "path": "/photos/a.nef" } })
+        );
+        let stream = Answer::Coming {
+            ticket: Ticket("t1".into()),
+        };
+        let back: Answer = serde_json::from_value(serde_json::to_value(&stream).unwrap()).unwrap();
+        assert_eq!(back, stream);
+        let slot = Handle::Slot {
+            slot: CacheSlot {
+                kind: "thumb.1024".into(),
+                key: "ab".into(),
+            },
+        };
+        let back: Handle = serde_json::from_value(serde_json::to_value(&slot).unwrap()).unwrap();
+        assert_eq!(back, slot);
+    }
+}

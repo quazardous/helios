@@ -2841,6 +2841,16 @@ param-whitebalance-mode.description 77db9e6e2dc50b71
 param-whitebalance-mode.label fb7fa70993198320
 param-whitebalance-red.description 722fa3ef16bb771a
 param-whitebalance-red.label c52ebe3823cca04a
+photo-reason-awaiting d9d9b36f51cdbd47
+photo-reason-coming f029591fb5afbeb3
+photo-reason-coming-percent 85fabbb5b56727bb
+photo-reason-fetch-failed f619a6c45c42e081
+photo-reason-no-copy d77cbeac9bca8ceb
+photo-reason-no-preview e3d1cd3caee1ba20
+photo-reason-node-offline 754b1011de88354d
+photo-reason-signed-out 6b31b114d5ca52ba
+photo-reason-unreadable 5ce7c74b1d68efba
+photo-reason-volume-unplugged 203b643b7c117fd1
 plugin-egui-pop-imaging.title 219716cbb2031449
 plugin-egui-pop-notices.title 221679b021efde7c
 plugin-egui-pop-windows.title 560516975f81d2b8
