@@ -192,6 +192,7 @@ pub const WORKERS: &[Worker] = &[
     wakes("helios-import-watch"),
     wakes("helios-library-read"),
     wakes("helios-library-undo"),
+    wakes("helios-node-thumbnails"),
     wakes("helios-preview"),
     wakes("helios-queue-read"),
     nothing("helios-quit-"),

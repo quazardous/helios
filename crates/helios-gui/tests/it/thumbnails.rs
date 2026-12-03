@@ -62,7 +62,7 @@ fn an_offline_photo_shows_its_cached_thumbnail_and_a_file_without_preview_its_pl
     let mut shell = Shell::new(helios_panels(), None);
     shell.set_library(entries);
     let files = vec![("junk".to_string(), junk)];
-    let loader = helios_gui::thumbnails::start(&shell, Some(cache), &files, |_| {});
+    let loader = helios_gui::thumbnails::start(&shell, Some(cache), &files);
     let mut h = headless::harness(shell, vec2(1024.0, 700.0));
     let deadline = Instant::now() + Duration::from_secs(30);
     loop {
@@ -108,7 +108,7 @@ fn a_node_photo_placeholder_turns_into_its_thumbnail_when_it_arrives() {
         ..Entry::default()
     }]);
     let files = vec![(id.clone(), remote)];
-    let loader = helios_gui::thumbnails::start(&shell, Some(cache), &files, |_| {});
+    let loader = helios_gui::thumbnails::start(&shell, Some(cache), &files);
     let mut h = headless::harness(shell, vec2(1024.0, 700.0));
     let wait = |h: &mut egui_kittest::Harness<'_, Shell>, done: &dyn Fn(&Shell) -> bool| {
         let deadline = Instant::now() + Duration::from_secs(30);
@@ -253,7 +253,7 @@ fn startup_does_not_wait_for_the_cache_index() {
     assert!(!h.state().library().has_thumbnail("seen"));
     assert!(!cache.listed());
     // The pool lists it, then the cell fills from it.
-    let loader = helios_gui::thumbnails::start(h.state(), Some(cache.clone()), &[], |_| {});
+    let loader = helios_gui::thumbnails::start(h.state(), Some(cache.clone()), &[]);
     let deadline = Instant::now() + Duration::from_secs(30);
     while !h.state().library().has_thumbnail("seen") {
         assert!(Instant::now() < deadline, "the thumbnail within 30 s");
@@ -294,7 +294,7 @@ fn compare_shows_the_large_entry_first() {
     shell
         .library_mut()
         .select_ids(&["a".to_string(), "b".to_string()]);
-    let loader = helios_gui::thumbnails::start(&shell, Some(cache), &[], |_| {});
+    let loader = helios_gui::thumbnails::start(&shell, Some(cache), &[]);
     let mut h = headless::harness(shell, vec2(1280.0, 800.0));
     h.state_mut()
         .run(
@@ -340,7 +340,7 @@ fn the_loupe_shows_the_large_entry_until_its_render_is_complete() {
         name: "a.jpg".into(),
         ..Entry::default()
     }]);
-    let loader = helios_gui::thumbnails::start(&shell, Some(cache), &[], |_| {});
+    let loader = helios_gui::thumbnails::start(&shell, Some(cache), &[]);
     let mut h = headless::harness(shell, vec2(1280.0, 800.0));
     h.state_mut()
         .run(
@@ -497,7 +497,7 @@ fn a_warm_cache_fills_a_screen_within_three_frames_with_the_pool() {
     let cache = Arc::new(ThumbCache::open_unlisted(&dir.join("thumbs"), 1 << 30).unwrap());
     let mut shell = Shell::new(helios_panels(), None);
     shell.set_library(entries);
-    let loader = helios_gui::thumbnails::start(&shell, Some(cache.clone()), &[], |_| {});
+    let loader = helios_gui::thumbnails::start(&shell, Some(cache.clone()), &[]);
     // The desktop lists the cache while its window opens.
     let deadline = Instant::now() + Duration::from_secs(30);
     while !cache.listed() {

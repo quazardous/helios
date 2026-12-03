@@ -50,6 +50,7 @@ use egui_pop::core::ui::{TextRole, UiPop as _};
 use egui_pop::core::widgets;
 use helios_ui::{Action, Scroll};
 
+use crate::no_picture::NoPicture;
 use crate::thumb_textures::Resident;
 use egui_pop::views::library::compare::{CompareView, Intent, Pane};
 
@@ -267,9 +268,14 @@ enum Arrival {
     Srgb(helios_thumbs::Rgb8),
     /// The cache's large entry (Compare's first paint), 8-bit sRGB.
     Large(helios_thumbs::Rgb8),
-    /// The file has no readable preview (or no copy at hand and nothing
-    /// cached): its cell shows the placeholder.
+    /// The file has no readable preview: its cell shows the placeholder.
     NoPreview,
+    /// No copy at hand and nothing cached (its file on another node): its
+    /// cell shows the placeholder, and why ([`Library::no_picture`]).
+    Unavailable,
+    /// The file could not be read: its cell shows the placeholder, and
+    /// why.
+    Failed(String),
 }
 
 /// What a sink needs to wake the window.
@@ -334,6 +340,19 @@ impl ThumbnailSink {
     /// library is gone.
     pub fn send_no_preview(&self, id: String) -> bool {
         self.arrive(id, Arrival::NoPreview).is_ok()
+    }
+
+    /// Says an image has no copy at hand and nothing cached: its cell
+    /// shows the placeholder, and Compare has its picture fetched from
+    /// its node when its file is there; `false` once the library is gone.
+    pub fn send_unavailable(&self, id: String) -> bool {
+        self.arrive(id, Arrival::Unavailable).is_ok()
+    }
+
+    /// Says an image's file could not be read (`reason`): its cell shows
+    /// the placeholder with why; `false` once the library is gone.
+    pub fn send_failed(&self, id: String, reason: String) -> bool {
+        self.arrive(id, Arrival::Failed(reason)).is_ok()
     }
 
     fn arrive(&self, id: String, arrival: Arrival) -> Result<(), SendError<(String, Arrival)>> {
@@ -2316,6 +2335,24 @@ pub struct Library {
     large_asked: HashSet<String>,
     /// Asked an image's large thumbnail.
     on_large: Option<Box<OnLarge>>,
+    /// Why an image shows no picture, for every display that draws it
+    /// (`crate::no_picture`).
+    no_pictures: HashMap<String, NoPicture>,
+    /// The images with no copy at hand and nothing cached.
+    unavailable: HashSet<String>,
+    /// The pictures of images on another node a display wants, for the
+    /// host to fetch ([`Library::take_picture_requests`]), and those
+    /// asked already.
+    pictures_wanted: Vec<String>,
+    pictures_asked: HashSet<String>,
+    /// The thumbnails of images on another node the grid's cells in view
+    /// want, for the host to fetch ([`Library::take_thumbnail_requests`]),
+    /// and those asked already.
+    thumbnails_wanted: Vec<String>,
+    thumbnails_asked: HashSet<String>,
+    /// The host fetches the pictures of images on another node
+    /// ([`Library::set_fetches_pictures`]).
+    fetches_pictures: bool,
     /// The grid's cells in view changed since the margin was asked.
     view_changed: std::cell::Cell<bool>,
     /// The placeholders' textures, by file type (`CR2`, `?`).
@@ -2554,6 +2591,13 @@ impl Default for Library {
             large_textures: HashMap::new(),
             large_asked: HashSet::new(),
             on_large: None,
+            no_pictures: HashMap::new(),
+            unavailable: HashSet::new(),
+            pictures_wanted: Vec::new(),
+            pictures_asked: HashSet::new(),
+            thumbnails_wanted: Vec::new(),
+            thumbnails_asked: HashSet::new(),
+            fetches_pictures: false,
             view_changed: std::cell::Cell::new(false),
             placeholders: HashMap::new(),
             in_view: RefCell::default(),
@@ -2745,6 +2789,8 @@ struct Items<'a> {
     heads: &'a HashMap<String, usize>,
     /// The volumes the vault knows: the disk an offline photo names.
     volumes: &'a HashMap<String, VolumeNote>,
+    /// Why photos show no picture (`crate::no_picture`).
+    no_pictures: &'a HashMap<String, NoPicture>,
 }
 
 impl Items<'_> {
@@ -2807,6 +2853,17 @@ impl LibraryItems<String> for Items<'_> {
                     Badge::icon("phosphor:link-break", &self.words.missing).tone(BadgeTone::Danger),
                 );
             }
+        }
+        // No picture to show, and why: fetching from its node, its node
+        // offline, the fetch or the read failed.
+        if let Some(no) = self.no_pictures.get(&entry.id) {
+            let said = crate::i18n::text(&self.words.ctx, no.message());
+            let tone = if no.failed() {
+                BadgeTone::Warning
+            } else {
+                BadgeTone::Info
+            };
+            badges.push(Badge::icon(no.icon(), said).tone(tone));
         }
         // Its file rewritten by another application, not acknowledged.
         if entry.changed_outside.is_some() {
@@ -3648,6 +3705,7 @@ impl Library {
             quick: &self.quick_set,
             heads: &self.head_counts,
             volumes: &self.volumes,
+            no_pictures: &self.no_pictures,
         };
         items
             .badges(0)
@@ -4147,6 +4205,9 @@ impl Library {
     pub fn set_on_large(&mut self, on_large: impl Fn(&str) + 'static) {
         self.on_large = Some(Box::new(on_large));
         self.large_asked.clear();
+        // A new pool: the pictures not fetched are asked again.
+        self.pictures_asked.clear();
+        self.thumbnails_asked.clear();
     }
 
     /// The thumbnails' textures budget, in bytes
@@ -4178,6 +4239,125 @@ impl Library {
         {
             on_large(id);
         }
+    }
+
+    /// Why image `id` shows no picture, when it does not and why is
+    /// known: what every display draws over its placeholder.
+    pub fn no_picture(&self, id: &str) -> Option<&NoPicture> {
+        self.no_pictures.get(id)
+    }
+
+    /// Records why image `id` shows no picture (`None`: it shows one, or
+    /// will). A new reason is logged once, and the displays redrawn.
+    pub fn set_no_picture(&mut self, id: &str, why: Option<NoPicture>) {
+        if self.no_pictures.get(id) == why.as_ref() {
+            return;
+        }
+        match why {
+            Some(why) => {
+                why.log(id);
+                self.no_pictures.insert(id.to_string(), why);
+            }
+            None => {
+                self.no_pictures.remove(id);
+            }
+        }
+        self.shown_changed();
+    }
+
+    /// The host fetches the pictures of images held on another node that a
+    /// display wants ([`Library::take_picture_requests`]); without it,
+    /// such an image says that nothing here fetches it.
+    pub fn set_fetches_pictures(&mut self, fetches: bool) {
+        self.fetches_pictures = fetches;
+    }
+
+    /// The images held on another node whose pictures a display wanted
+    /// since the last call: the host fetches each through its node and
+    /// says how it went ([`Library::picture_fetched`],
+    /// [`Library::set_no_picture`]).
+    pub fn take_picture_requests(&mut self) -> Vec<String> {
+        std::mem::take(&mut self.pictures_wanted)
+    }
+
+    /// A display shows image `id` and holds no picture of it: when its
+    /// file is on another node and nothing here holds a picture of it, it
+    /// is asked of the host, once.
+    fn want_picture(&mut self, id: &str) {
+        // Its large entry may be its node's thumbnail, enlarged: the
+        // original is fetched all the same.
+        let shown = self.heads.renders.contains_key(id);
+        if shown || !self.unavailable.contains(id) || self.on_node(id).is_none() {
+            return;
+        }
+        if !self.fetches_pictures {
+            self.set_no_picture(id, Some(NoPicture::NotHere));
+            return;
+        }
+        if self.pictures_asked.insert(id.to_string()) {
+            self.pictures_wanted.push(id.to_string());
+            self.set_no_picture(id, Some(NoPicture::Fetching { node: None }));
+        }
+    }
+
+    /// The images held on another node whose thumbnails the grid's cells
+    /// in view wanted since the last call: the host fetches them through
+    /// its node (`library.thumbs.fetch`) and says how it went
+    /// ([`Library::thumbnail_fetched`], [`Library::picture_not_fetched`]).
+    pub fn take_thumbnail_requests(&mut self) -> Vec<String> {
+        std::mem::take(&mut self.thumbnails_wanted)
+    }
+
+    /// The grid's cells in view awaiting their node's thumbnail are asked
+    /// of the host, once each.
+    fn want_thumbnails_in_view(&mut self) {
+        if !self.fetches_pictures {
+            return;
+        }
+        let ids: Vec<String> = self
+            .in_view
+            .borrow()
+            .iter()
+            .filter(|id| self.no_pictures.get(id.as_str()) == Some(&NoPicture::Awaiting))
+            .cloned()
+            .collect();
+        for id in ids {
+            if self.thumbnails_asked.insert(id.clone()) {
+                self.thumbnails_wanted.push(id.clone());
+                self.set_no_picture(&id, Some(NoPicture::Fetching { node: None }));
+            }
+        }
+    }
+
+    /// Image `id`'s thumbnail came from its node: its reason is cleared
+    /// and its placeholder forgotten, so its cell reads it. Compare still
+    /// fetches its original for a full picture.
+    pub fn thumbnail_fetched(&mut self, id: &str) {
+        self.forget_placeholder(id);
+        if matches!(
+            self.no_pictures.get(id),
+            Some(NoPicture::Fetching { .. } | NoPicture::Awaiting)
+        ) && !self.pictures_asked.contains(id)
+        {
+            self.set_no_picture(id, None);
+        }
+    }
+
+    /// Image `id`'s picture is at hand now (its original fetched from its
+    /// node): its reason is cleared and its placeholder forgotten, so its
+    /// thumbnail and large entry are read again.
+    pub fn picture_fetched(&mut self, id: &str) {
+        self.unavailable.remove(id);
+        self.large_asked.remove(id);
+        self.forget_placeholder(id);
+        self.set_no_picture(id, None);
+    }
+
+    /// A fetch of image `id`'s picture ended without it, for `why`: said
+    /// over its placeholder until the library is shown again (a new
+    /// thumbnail pool asks again).
+    pub fn picture_not_fetched(&mut self, id: &str, why: NoPicture) {
+        self.set_no_picture(id, Some(why));
     }
 
     /// The large thumbnail Compare draws for an image until its render
@@ -4973,6 +5153,7 @@ impl Library {
     }
 
     fn receive(&mut self, ctx: &egui::Context) {
+        self.want_thumbnails_in_view();
         let wake = &self.sink.wake;
         if wake.ctx.get().is_none() {
             let _ = wake.ctx.set(ctx.clone());
@@ -5015,7 +5196,27 @@ impl Library {
                     }
                     continue;
                 }
-                Arrival::NoPreview => {
+                Arrival::Unavailable | Arrival::Failed(_) | Arrival::NoPreview => {
+                    match arrival {
+                        Arrival::Unavailable => {
+                            self.unavailable.insert(id.clone());
+                            // On another node: its cell says so, until a
+                            // picture comes (a display may fetch it).
+                            if self.on_node(&id).is_some() && !self.no_pictures.contains_key(&id) {
+                                self.set_no_picture(&id, Some(NoPicture::Awaiting));
+                            }
+                        }
+                        Arrival::Failed(reason) => {
+                            self.set_no_picture(&id, Some(NoPicture::Unreadable { reason }));
+                        }
+                        _ => {}
+                    }
+                    // A picture shown already (the large entry missing
+                    // while the small one is there) stays.
+                    if self.textures.contains(&id) && !self.textures.is_shared(&id) {
+                        any = true;
+                        continue;
+                    }
                     let kind = self.file_type(&id);
                     let texture = self
                         .placeholders
@@ -5038,6 +5239,12 @@ impl Library {
                 turned(picture, self.turns(&id)),
                 egui::TextureOptions::LINEAR,
             );
+            // A thumbnail came (the node's, fetched by the link watch):
+            // nothing is awaited any more.
+            if self.no_pictures.get(&id) == Some(&NoPicture::Awaiting) {
+                self.unavailable.remove(&id);
+                self.set_no_picture(&id, None);
+            }
             self.textures.insert(id, texture, false, pass);
             any = true;
         }
@@ -6002,6 +6209,7 @@ impl Library {
                     &self.head_counts
                 },
                 volumes: &self.volumes,
+                no_pictures: &self.no_pictures,
             };
             let thumbs = Thumbs {
                 textures: &self.textures,
@@ -6474,6 +6682,7 @@ impl Library {
                 quick: &self.quick_set,
                 heads: &self.head_counts,
                 volumes: &self.volumes,
+                no_pictures: &self.no_pictures,
             };
             let thumbs = Thumbs {
                 textures: &self.textures,
@@ -6595,6 +6804,11 @@ impl Library {
             self.ask_heads(&keys, side.max(pane.y).ceil() as u32);
         }
         self.ask_compare_large(&keys);
+        // A photo held on another node with no picture here: fetched
+        // through its node, and why it shows none said over its pane.
+        for k in &keys {
+            self.want_picture(k);
+        }
         let out = {
             let thumbs = CompareThumbs {
                 heads: &self.heads.renders,
@@ -6618,6 +6832,11 @@ impl Library {
                 .show(ui, &mut cmp.view, &panes, &thumbs)
         };
         let active = cmp.active_index(keys.len());
+        for (k, area) in keys.iter().zip(&out.panes) {
+            if let Some(no) = self.no_pictures.get(k) {
+                crate::no_picture::symbol(ui, *area, no);
+            }
+        }
         if instance.is_none() {
             crate::name_rect(ui.ctx(), "helios.library.compare", out.response.rect);
             if let Some(area) = out.panes.get(active) {

@@ -78,6 +78,7 @@ pub mod notices;
 /// The node's volume watch, from the node's crate.
 pub use helios_node_core::volumes as node_volumes;
 pub mod forget;
+pub mod no_picture;
 pub mod node_events;
 pub mod params;
 pub mod persist;
@@ -97,6 +98,7 @@ pub mod rebuilt_history;
 pub mod recent_filters;
 pub mod relay;
 pub mod remote_original;
+pub mod remote_picture;
 pub mod report;
 pub mod reset;
 pub mod rule_editor;

@@ -342,6 +342,28 @@ fn a_miss_fills_the_large_entry_after() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// A large entry asked of a photo with no copy at hand and nothing cached
+/// (its file on another node) is said unavailable, never left unanswered:
+/// Compare then says why it shows no picture.
+#[test]
+fn a_large_entry_with_no_copy_and_nothing_cached_is_said_unavailable() {
+    let dir = scratch("large-unavailable");
+    let cache = std::sync::Arc::new(ThumbCache::open(&dir.join("cache"), 1 << 30).unwrap());
+    let (tx, rx) = std::sync::mpsc::channel();
+    let tx = std::sync::Mutex::new(tx);
+    let loader = Loader::start(Some(cache), 1, move |id, o| {
+        tx.lock().unwrap().send((id.to_string(), o)).is_ok()
+    });
+    loader.large("remote");
+    let (id, outcome) = rx.recv_timeout(Duration::from_secs(30)).unwrap();
+    assert_eq!(id, "remote");
+    assert!(
+        matches!(outcome, Outcome::Unavailable),
+        "unavailable, not {outcome:?}"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 #[test]
 fn opening_the_cache_does_not_list_it_the_pool_does() {
     let dir = scratch("unlisted");

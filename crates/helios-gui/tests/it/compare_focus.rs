@@ -338,7 +338,7 @@ fn shown_in_colour(h: &mut Harness<'static, Shell>) -> helios_thumbs::Loader {
             .put(&ThumbKey::preview(*id), helios_thumbs::LARGE, &large)
             .unwrap();
     }
-    let loader = helios_gui::thumbnails::start(h.state(), Some(cache), &[], |_| {});
+    let loader = helios_gui::thumbnails::start(h.state(), Some(cache), &[]);
     let deadline = Instant::now() + Duration::from_secs(30);
     loop {
         h.step();

@@ -177,6 +177,7 @@ pub fn command<S: Store>(
             && s.id != library::IMPORT
             && s.id != library::AGAIN
             && s.id != crate::shared::ORIGINAL_FETCH
+            && s.id != crate::shared::THUMBS_FETCH
             && !cursor::handles(s.id.as_str())
             && !promises::handles(s.id.as_str())
     }) else {
@@ -424,6 +425,10 @@ impl<S: Store + Send + 'static> VaultService<S> {
     fn run(&self, id: &str, params: &Value, call: &Call) -> Result<Value, String> {
         let origin = origin_of(params).to_string();
         // A photo's original brought here, as a job of the node's.
+        // Thumbnails of other nodes' photos brought here now.
+        if id == crate::shared::THUMBS_FETCH {
+            return crate::shared::fetch_thumbnails(&self.vault, self.originals.as_deref(), params);
+        }
         if id == crate::shared::ORIGINAL_FETCH {
             return crate::shared::fetch_original(
                 &self.vault,

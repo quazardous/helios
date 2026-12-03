@@ -52,12 +52,7 @@ pub fn source(nodes: Option<&Path>, id: &str, path: Option<&PathBuf>) -> Option<
 /// budget) are read again from the cache when they come back in view;
 /// Compare asks the cache's large entries for its first paint. The pool
 /// stops when the returned loader is dropped.
-pub fn start(
-    shell: &Shell,
-    cache: Option<Arc<ThumbCache>>,
-    files: &[(String, PathBuf)],
-    warn: impl Fn(&str) + Send + Sync + 'static,
-) -> Loader {
+pub fn start(shell: &Shell, cache: Option<Arc<ThumbCache>>, files: &[(String, PathBuf)]) -> Loader {
     let sink = shell.library_thumbnails();
     let cache_for_frames = cache.clone();
     // The thumbnails fetched from other nodes, for their photos.
@@ -70,11 +65,11 @@ pub fn start(
         move |id, outcome| match outcome {
             Outcome::Thumb(rgb) => sink.send_srgb(id.to_string(), rgb),
             Outcome::Large(rgb) => sink.send_large(id.to_string(), rgb),
-            Outcome::NoPreview | Outcome::Unavailable => sink.send_no_preview(id.to_string()),
-            Outcome::Failed(e) => {
-                warn(&format!("no thumbnail for {id}: {e}"));
-                sink.send_no_preview(id.to_string())
-            }
+            Outcome::NoPreview => sink.send_no_preview(id.to_string()),
+            // Said over the placeholder and logged once by the library
+            // (`crate::no_picture`).
+            Outcome::Unavailable => sink.send_unavailable(id.to_string()),
+            Outcome::Failed(e) => sink.send_failed(id.to_string(), e),
         },
     );
     let mut library = shell.library_mut();

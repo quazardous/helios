@@ -131,8 +131,10 @@ impl Loader {
 
     /// Asks an image's [`LARGE`] thumbnail (Compare's and the loupe's
     /// first paint), before any other job: from the cache, else read from
-    /// its file and stored. Sent as [`Outcome::Large`]; nothing is sent
-    /// when there is none.
+    /// its file and stored. Sent as [`Outcome::Large`]; with no copy at
+    /// hand and nothing cached, [`Outcome::Unavailable`]; a file that
+    /// cannot be read, [`Outcome::Failed`]; nothing for a file with no
+    /// preview.
     pub fn large(&self, id: &str) {
         large(&self.shared, id);
     }
@@ -255,7 +257,7 @@ fn work(shared: &Shared) {
                 true
             }
             Task::ShowLarge => match show_large(shared, &job) {
-                Some(rgb) => (shared.sink)(&job.id, Outcome::Large(rgb)),
+                Some(outcome) => (shared.sink)(&job.id, outcome),
                 None => true,
             },
             Task::Small => (shared.sink)(&job.id, small(shared, &job)),
@@ -346,17 +348,27 @@ fn fill_large(shared: &Shared, job: &Job) {
 }
 
 /// A [`LARGE`] thumbnail to show: from the cache, else read from the file
-/// (and stored).
-fn show_large(shared: &Shared, job: &Job) -> Option<Rgb8> {
+/// (and stored). Never silent when it cannot come: no copy at hand and
+/// nothing cached is [`Outcome::Unavailable`], a file that cannot be read
+/// [`Outcome::Failed`]; a file with no preview says nothing (its small
+/// thumbnail already said so).
+fn show_large(shared: &Shared, job: &Job) -> Option<Outcome> {
     let key = key_of(&job.id);
     if let Some(cache) = &shared.cache
         && let Some(rgb) = cached(cache, job, &key, LARGE)
     {
-        return Some(rgb);
+        return Some(Outcome::Large(rgb));
     }
-    let thumb = read::read(job.path.as_ref()?, LARGE).ok()??;
+    let Some(path) = job.path.as_ref() else {
+        return Some(Outcome::Unavailable);
+    };
+    let thumb = match read::read(path, LARGE) {
+        Ok(Some(thumb)) => thumb,
+        Ok(None) => return None,
+        Err(e) => return Some(Outcome::Failed(e)),
+    };
     if let Some(cache) = &shared.cache {
         let _ = cache.put(&key, LARGE, &thumb);
     }
-    Some(thumb)
+    Some(Outcome::Large(thumb))
 }

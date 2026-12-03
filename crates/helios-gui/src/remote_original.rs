@@ -27,7 +27,7 @@ use std::time::Duration;
 use egui_pop::api::jobs::JobsService;
 use helios_core::Message;
 use helios_inspect::client::Client;
-use helios_node_core::shared::{ORIGINAL_FETCH, original_job};
+use helios_node_core::shared::{ORIGINAL_FETCH, THUMBS_FETCH, original_job};
 use helios_vault::ImageId;
 use serde_json::{Value, json};
 
@@ -42,9 +42,18 @@ pub const CACHE_MAX: &str = helios_node_core::shared::CACHE_MAX;
 /// The kind of the node's job a fetch reports as.
 pub const JOB_KIND: &str = helios_node_core::shared::ORIGINAL_JOB;
 
-/// Where a photo's original comes from: the seam the node's client
-/// fills ([`NodeSource`]) and a test's source stands in for. It is
-/// asked on the fetch's thread.
+/// Where the pictures of a photo not at hand come from: the one access
+/// seam of the desktop for them, which the node's client fills
+/// ([`NodeSource`]) and a test's source stands in for. The node resolves
+/// each ask: a copy at hand, its cache, or the node holding the photo.
+/// Every display goes through it:
+/// - the darkroom asks the original ([`Fetch`], `library.original.fetch`);
+/// - Compare asks the original too (`crate::remote_picture`);
+/// - the grid asks the node's thumbnails ([`OriginalSource::thumbnails`],
+///   `library.thumbs.fetch`).
+///
+/// The thumbnail pool reads what it brings, as any photo's file. It is
+/// asked off the window's thread.
 pub trait OriginalSource: Send + Sync {
     /// The name of the node holding `photo`, when it is on another one.
     fn node(&self, photo: &ImageId) -> Option<String>;
@@ -59,6 +68,32 @@ pub trait OriginalSource: Send + Sync {
         photo: &ImageId,
         progress: &mut dyn FnMut(u64, u64),
     ) -> Result<PathBuf, String>;
+
+    /// The thumbnails of `photos` (ids, hex), fetched from the nodes that
+    /// hold them: each photo's file, or why it did not come (`on <node>,
+    /// offline` when its node is not reached). None by default: nothing
+    /// here fetches them.
+    fn thumbnails(&self, photos: &[String]) -> Vec<(String, Result<PathBuf, String>)> {
+        photos
+            .iter()
+            .map(|p| (p.clone(), Err("nothing here fetches it".to_string())))
+            .collect()
+    }
+}
+
+/// One photo's answer of `library.thumbs.fetch`: its file, or why not.
+fn thumbnail_of(answer: &Value) -> Result<PathBuf, String> {
+    if answer["offline"] == true {
+        let node = answer["node"].as_str().unwrap_or("?");
+        return Err(format!("on {node}, offline"));
+    }
+    if let Some(path) = answer["path"].as_str() {
+        return Ok(PathBuf::from(path));
+    }
+    Err(answer["error"]
+        .as_str()
+        .unwrap_or("its node answered no thumbnail")
+        .to_string())
 }
 
 /// The desktop's source: its node, asked through its client
@@ -97,6 +132,19 @@ fn fetched(answer: &Value) -> Result<PathBuf, String> {
 }
 
 impl OriginalSource for NodeSource {
+    fn thumbnails(&self, photos: &[String]) -> Vec<(String, Result<PathBuf, String>)> {
+        match self.node.request(THUMBS_FETCH, json!({ "photos": photos })) {
+            Ok(answer) => photos
+                .iter()
+                .map(|p| (p.clone(), thumbnail_of(&answer["thumbnails"][p.as_str()])))
+                .collect(),
+            Err(e) => photos
+                .iter()
+                .map(|p| (p.clone(), Err(e.message.clone())))
+                .collect(),
+        }
+    }
+
     fn node(&self, photo: &ImageId) -> Option<String> {
         let answer = self
             .node
@@ -270,25 +318,7 @@ impl Fetch {
         ctx: &egui::Context,
         viewport: &mut crate::viewport::Viewport,
     ) -> Step {
-        let mut step = Step::Waiting;
-        loop {
-            match self.said.try_recv() {
-                Ok(Said::Node(node)) => self.node = Some(node),
-                Ok(Said::Bytes(held, total)) => {
-                    self.held = held;
-                    self.total = total;
-                }
-                Ok(Said::Done(done)) => {
-                    step = self.end(done);
-                    break;
-                }
-                Err(TryRecvError::Empty) => break,
-                Err(TryRecvError::Disconnected) => {
-                    step = self.end(Err("the fetch stopped (a panic)".into()));
-                    break;
-                }
-            }
-        }
+        let step = self.poll();
         match &step {
             Step::Waiting => {
                 viewport.set_notice(self.notice(ctx));
@@ -303,6 +333,25 @@ impl Fetch {
             Step::Ready(_) | Step::Failed(_) => viewport.set_notice(None),
         }
         step
+    }
+
+    /// Reads what the fetch said since the last call, with no viewport
+    /// (Compare's pictures, `crate::remote_picture`): where it is now.
+    pub fn poll(&mut self) -> Step {
+        loop {
+            match self.said.try_recv() {
+                Ok(Said::Node(node)) => self.node = Some(node),
+                Ok(Said::Bytes(held, total)) => {
+                    self.held = held;
+                    self.total = total;
+                }
+                Ok(Said::Done(done)) => return self.end(done),
+                Err(TryRecvError::Empty) => return Step::Waiting,
+                Err(TryRecvError::Disconnected) => {
+                    return self.end(Err("the fetch stopped (a panic)".into()));
+                }
+            }
+        }
     }
 
     fn end(&mut self, done: Result<PathBuf, String>) -> Step {
@@ -341,6 +390,20 @@ mod tests {
         assert_eq!(offline, Err("on cloudy, offline".to_string()));
         assert_eq!(offline_node(&offline.unwrap_err()), Some("cloudy"));
         assert!(fetched(&json!({ "photo": "ab" })).is_err());
+    }
+
+    #[test]
+    fn a_thumbnail_answer_is_a_file_its_node_offline_or_why() {
+        assert_eq!(
+            thumbnail_of(&json!({ "path": "/l/.helios/thumbs/nodes/ab.jpg" })),
+            Ok(PathBuf::from("/l/.helios/thumbs/nodes/ab.jpg"))
+        );
+        let offline = thumbnail_of(&json!({ "node": "cloudy", "offline": true }));
+        assert_eq!(offline_node(&offline.unwrap_err()), Some("cloudy"));
+        assert_eq!(
+            thumbnail_of(&json!({ "error": "refused" })),
+            Err("refused".to_string())
+        );
     }
 
     #[test]
