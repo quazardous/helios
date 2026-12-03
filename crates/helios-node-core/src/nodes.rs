@@ -9,8 +9,10 @@
 //!   also pins the certificate the node presented (or checks the one
 //!   given): every later link requires it.
 //! - `nodes.list` lists the known nodes, offline ones included: name,
-//!   reach, vault id, version, state, last seen and the supports they
-//!   published (none yet).
+//!   reach, vault id, version, state, last seen, latency, the supports
+//!   they published (none yet) and the latest status record each
+//!   answered (`status`, `crate::status`; `null` from a node older than
+//!   the record).
 //! - `nodes.join` (`library_id`) makes this node one of another node's
 //!   library, before it has exchanged with any; `nodes.library` shows
 //!   this node's library id and documents; `nodes.sync` (`id`) exchanges
@@ -29,11 +31,12 @@
 //!   plain reason (`not_granted`, `unknown_request`, `offline`,
 //!   `not_found`, `answered`). The target checks its own grants.
 //! - `nodes.ping` (`id`) reaches one now: `online`, `state` (`online`,
-//!   `offline`, `refused`), `latency_ms`, `version`, `vault_id`, and the
-//!   reason when it is not online. A node answering another vault id
+//!   `offline`, `refused`), `latency_ms`, `version`, `vault_id`, its
+//!   `status` record, and the reason when it is not online. The record
+//!   is published as the fact `helios.nodes.status`. A node answering another vault id
 //!   than the one recorded is refused.
 //! - `nodes.hello` (`token`) is what another node asks this one: it
-//!   answers this vault's id, version and crossable bus points
+//!   answers this vault's id, version, status record (`status`) and crossable bus points
 //!   (`crossable`: `[{point, version, private}]`, `crate::bus_link`) to
 //!   the right pairing token only. A ping keeps the list on the known
 //!   node's record.
@@ -290,6 +293,11 @@ pub fn run<S: Store>(vault: &Vault<S>, id: &str, params: &Value) -> Result<Value
                 .known_nodes()?
                 .into_iter()
                 .map(|(id, mut doc)| {
+                    // The latest record a ping learned, over the one
+                    // recorded; `null`: none (a node older than it).
+                    doc["status"] = crate::status::learned(&id)
+                        .or_else(|| doc.get("status").cloned())
+                        .unwrap_or(Value::Null);
                     doc["id"] = json!(id);
                     doc
                 })
@@ -302,6 +310,7 @@ pub fn run<S: Store>(vault: &Vault<S>, id: &str, params: &Value) -> Result<Value
                 return Err(format!("no known node `{id}`"));
             };
             vault.set_known_node(id, None)?;
+            crate::status::learn(id, None);
             link::registry().close(id);
             // A member of the library leaves it everywhere: the removal
             // travels with the library exchange (`crate::members`), and
@@ -382,15 +391,22 @@ pub fn run<S: Store>(vault: &Vault<S>, id: &str, params: &Value) -> Result<Value
     }
 }
 
-/// What [`HELLO`] answers: this vault's id, version and crossable bus
-/// points. Given to the right pairing token, or over TLS to a current
+/// What [`HELLO`] answers: this vault's id, version, crossable bus
+/// points and status record (`crate::status`). Given to the right pairing token, or over TLS to a current
 /// member of the library presenting its pinned certificate
 /// (`crate::link::answer_control_as`).
 pub(crate) fn hello_answer<S: Store>(vault: &Vault<S>) -> Result<Value, String> {
+    // What it is (`crate::status`): a record that cannot be read is left
+    // out, never a refused hello.
+    let status = crate::status::record(vault).unwrap_or_else(|e| {
+        log::warn!(target: "helios::node", "nodes.hello: no status record: {e}");
+        Value::Null
+    });
     Ok(json!({
         "vault_id": identity(vault)?["vault_id"],
         "version": env!("CARGO_PKG_VERSION"),
         "crossable": crate::bus_link::crossable_points(),
+        "status": status,
     }))
 }
 
@@ -528,7 +544,9 @@ fn add<S: Store>(
         "state": "online",
         "latency_ms": latency.as_millis(),
         "supports": [],
+        "status": hello.get("status").cloned().unwrap_or(Value::Null),
     });
+    crate::status::learn(&id, Some(doc["status"].clone()));
     if let Some(presented) = presented {
         // Pinned: every later link requires this certificate.
         doc["fingerprint"] = json!(presented);
@@ -599,6 +617,25 @@ fn ping<S: Store>(vault: &Vault<S>, id: &str) -> Result<Value, String> {
             answer["version"] = hello["version"].clone();
             answer["crossable"] = doc["crossable"].clone();
             answer["vault_id"] = hello["vault_id"].clone();
+            // What it says it is (`crate::status`; `null` from a node
+            // older than the record): kept in memory, recorded with the
+            // document's next write, published as a fact.
+            let status = hello.get("status").cloned().unwrap_or(Value::Null);
+            doc["status"] = status.clone();
+            crate::status::learn(id, Some(status.clone()));
+            answer["status"] = status.clone();
+            if let Some(bus) = vault.bus() {
+                bus.publish(
+                    "node",
+                    None,
+                    &crate::status::StatusLearned {
+                        id: id.to_string(),
+                        vault_id: doc["vault_id"].as_str().unwrap_or_default().to_string(),
+                        latency_ms: u64::try_from(latency.as_millis()).unwrap_or(u64::MAX),
+                        status,
+                    },
+                );
+            }
         }
         Ok(hello) => {
             link::registry().close(id);
@@ -681,7 +718,7 @@ pub const SEEN_EVERY: Duration = Duration::from_hours(1);
 pub const ASLEEP: &str = "asleep";
 
 /// Whether a known node's document `after` must be written over `before`
-/// at `now`: something but its latency and last sighting changed, or the
+/// at `now`: something but its latency, last sighting and status record changed, or the
 /// recorded sighting is older than [`SEEN_EVERY`].
 fn worth_writing(before: &Value, after: &Value, now: u64) -> bool {
     let strip = |doc: &Value| {
@@ -689,6 +726,9 @@ fn worth_writing(before: &Value, after: &Value, now: u64) -> bool {
         if let Some(fields) = doc.as_object_mut() {
             fields.remove("latency_ms");
             fields.remove("last_seen");
+            // Uptime and free space move at every ping: the latest is
+            // kept in memory (`crate::status::learn`).
+            fields.remove("status");
         }
         doc
     };

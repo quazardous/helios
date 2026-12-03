@@ -171,7 +171,11 @@ pub fn read_enrolment(path: &Path) -> Result<Enrolment, Message> {
 /// keeps it), `online`, `stateText` (online, or offline since a day, or
 /// asleep, or refused, or not reached yet), `stateIcon` (the state as an
 /// icon cell: its icon, tone and `stateText` as its tip), `tone` (`success` online, none otherwise), `listen` and
-/// `listenText`.
+/// `listenText`; and what its status record says (`kindIcon`,
+/// `versionIcon`, `healthIcon` as icon cells with their plain words as
+/// tips, `space` the fullest safe folder's share used with `spaceText`,
+/// `statusDetail` every line of it, `versionDiffers`), unknown for a
+/// node that sends none.
 pub fn node_row(t: &dyn Fn(Message) -> String, node: &Value) -> Value {
     let id = node["id"].as_str().unwrap_or_default();
     let state = node["state"].as_str().unwrap_or("offline");
@@ -213,7 +217,15 @@ pub fn node_row(t: &dyn Fn(Message) -> String, node: &Value) -> Value {
         .tone(tone)
         .tip(CellText::plain(&state_text));
     let listen = node["listen"] == true;
+    let what = status_cells(t, node, now_ms());
     json!({
+        "kindIcon": what.kind,
+        "versionIcon": what.version,
+        "healthIcon": what.health,
+        "space": what.space,
+        "spaceText": what.space_text,
+        "statusDetail": what.detail,
+        "versionDiffers": what.version_differs,
         "id": id,
         "name": node["name"].as_str().filter(|n| !n.is_empty()).unwrap_or(id),
         "reach": node["reach"],
@@ -229,6 +241,255 @@ pub fn node_row(t: &dyn Fn(Message) -> String, node: &Value) -> Value {
             String::new()
         },
     })
+}
+
+/// What a node's status record (`helios_node_core::status`, as
+/// `nodes.list` gives it) shows in its row: icon cells for its kind, its
+/// Helios version (warned when it differs from this computer's) and its
+/// health; a space share (the fullest safe folder) with its words; and
+/// the whole record in plain words, one line each.
+struct StatusCells {
+    kind: Value,
+    version: Value,
+    health: Value,
+    space: Value,
+    space_text: String,
+    detail: String,
+    version_differs: bool,
+}
+
+/// The version this computer runs.
+const OWN_VERSION: &str = env!("CARGO_PKG_VERSION");
+
+fn icon(name: &str, tone: Tone, tip: &str) -> Value {
+    serde_json::to_value(IconCell::new(name).tone(tone).tip(CellText::plain(tip)))
+        .unwrap_or_default()
+}
+
+/// How long ago `at` (milliseconds since the epoch) was, at `now`.
+fn ago(t: &dyn Fn(Message) -> String, at: u64, now: u64) -> String {
+    let minutes = now.saturating_sub(at) / 60_000;
+    match minutes {
+        0 => t(Message::new("gui-nodes-ago-now", "just now")),
+        1..60 => t(Message::new("gui-nodes-ago-minutes", "{ $n } min ago").with("n", minutes)),
+        60..1440 => t(Message::new("gui-nodes-ago-hours", "{ $n } h ago").with("n", minutes / 60)),
+        _ => t(Message::new("gui-nodes-ago-days", "{ $n } d ago").with("n", minutes / 1440)),
+    }
+}
+
+/// A safe folder's share used (0 to 1): its copies against its quota,
+/// else the disk's used space against its size.
+fn folder_share(folder: &Value) -> Option<f64> {
+    let used = folder["used"].as_u64().unwrap_or(0);
+    if let Some(quota) = folder["quota"].as_u64().filter(|q| *q > 0) {
+        return Some((used as f64 / quota as f64).clamp(0.0, 1.0));
+    }
+    let capacity = folder["capacity"].as_u64().filter(|c| *c > 0)?;
+    let free = folder["free"].as_u64()?.min(capacity);
+    Some((capacity - free) as f64 / capacity as f64)
+}
+
+/// A safe folder in words: its name, what is free (under its quota, or
+/// on its disk), and whether it is preferred or redundant.
+fn folder_text(t: &dyn Fn(Message) -> String, folder: &Value) -> String {
+    let name = folder["name"].as_str().unwrap_or_default().to_string();
+    let used = folder["used"].as_u64().unwrap_or(0);
+    let space = match (
+        folder["quota"].as_u64(),
+        folder["free"].as_u64(),
+        folder["capacity"].as_u64(),
+    ) {
+        (Some(quota), _, _) => t(Message::new(
+            "gui-nodes-folder-quota",
+            "{ $used } used of a { $quota } quota",
+        )
+        .with("used", helios_storage::capacity_text(used))
+        .with("quota", helios_storage::capacity_text(quota))),
+        (None, Some(free), Some(capacity)) => t(Message::new(
+            "gui-nodes-folder-free",
+            "{ $free } free of { $capacity }",
+        )
+        .with("free", helios_storage::capacity_text(free.min(capacity)))
+        .with("capacity", helios_storage::capacity_text(capacity))),
+        _ => t(Message::new("gui-nodes-folder-unknown", "space unknown")),
+    };
+    let mut marks = Vec::new();
+    if folder["preferred"] == true {
+        marks.push(t(Message::new("gui-nodes-folder-preferred", "preferred")));
+    }
+    if folder["class"] == "protected" {
+        marks.push(t(Message::new("gui-nodes-folder-redundant", "redundant")));
+    }
+    let marks = if marks.is_empty() {
+        String::new()
+    } else {
+        format!(" ({})", marks.join(", "))
+    };
+    format!("{name}: {space}{marks}")
+}
+
+fn status_cells(t: &dyn Fn(Message) -> String, node: &Value, now: u64) -> StatusCells {
+    let status = &node["status"];
+    let unknown = t(Message::new(
+        "gui-nodes-status-unknown",
+        "Unknown: this node does not say (an older Helios, or not reached yet)",
+    ));
+    let mut detail = Vec::new();
+    let kind = match status["kind"].as_str() {
+        Some("headless") => {
+            let text = t(Message::new(
+                "gui-nodes-kind-headless",
+                "Headless node (a server, a NAS)",
+            ));
+            detail.push(text.clone());
+            icon("phosphor:hard-drives", Tone::Info, &text)
+        }
+        Some("desktop") => {
+            let text = t(Message::new("gui-nodes-kind-desktop", "Desktop"));
+            detail.push(text.clone());
+            icon("phosphor:desktop", Tone::Info, &text)
+        }
+        _ => icon("phosphor:question", Tone::Muted, &unknown),
+    };
+    // The version it runs: the record's, else the one its hello gave.
+    let version = status["version"]
+        .as_str()
+        .or_else(|| node["version"].as_str())
+        .filter(|v| !v.is_empty());
+    let version_differs = version.is_some_and(|v| v != OWN_VERSION);
+    let version = match version {
+        Some(v) if version_differs => {
+            let text = t(Message::new(
+                "gui-nodes-version-differs",
+                "Helios { $version }: this computer runs { $own }",
+            )
+            .with("version", v.to_string())
+            .with("own", OWN_VERSION));
+            detail.push(text.clone());
+            icon("phosphor:seal-warning", Tone::Warning, &text)
+        }
+        Some(v) => {
+            let text = t(Message::new(
+                "gui-nodes-version-same",
+                "Helios { $version }, as this computer",
+            )
+            .with("version", v.to_string()));
+            detail.push(text.clone());
+            icon("phosphor:seal-check", Tone::Success, &text)
+        }
+        None => icon("phosphor:question", Tone::Muted, &unknown),
+    };
+    if let Some(os) = status["os"]["name"].as_str() {
+        let system = status["os"]["version"].as_str().unwrap_or(os);
+        let arch = status["os"]["arch"].as_str().unwrap_or_default();
+        detail.push(t(Message::new(
+            "gui-nodes-system",
+            "System: { $system } ({ $arch })",
+        )
+        .with("system", system.to_string())
+        .with("arch", arch.to_string())));
+    }
+    if let Some(up) = status["uptime_s"].as_u64() {
+        detail.push(t(Message::new(
+            "gui-nodes-uptime",
+            "Running for { $hours } h",
+        )
+        .with("hours", up / 3600)));
+    }
+    let health_of = &status["health"];
+    let checked = health_of["last_run"]
+        .as_u64()
+        .map(|at| {
+            t(Message::new("gui-nodes-health-checked", "checked { $ago }")
+                .with("ago", ago(t, at, now)))
+        })
+        .unwrap_or_default();
+    let attention = health_of["attention"].as_u64().unwrap_or(0);
+    let (name, tone, text) = match (health_of["ran"].as_bool(), health_of["level"].as_str()) {
+        (Some(true), Some("problem")) => (
+            "phosphor:warning-octagon",
+            Tone::Danger,
+            t(Message::new(
+                "gui-nodes-health-problem",
+                "Health: { $n } to look at, a problem among them; { $checked }",
+            )
+            .with("n", attention)
+            .with("checked", checked)),
+        ),
+        (Some(true), Some("warning")) => (
+            "phosphor:warning",
+            Tone::Warning,
+            t(Message::new(
+                "gui-nodes-health-warning",
+                "Health: { $n } warnings; { $checked }",
+            )
+            .with("n", attention)
+            .with("checked", checked)),
+        ),
+        (Some(true), _) => (
+            "phosphor:heartbeat",
+            Tone::Success,
+            t(
+                Message::new("gui-nodes-health-ok", "Health: all good; { $checked }")
+                    .with("checked", checked),
+            ),
+        ),
+        (Some(false), _) => (
+            "phosphor:hourglass",
+            Tone::Muted,
+            t(Message::new(
+                "gui-nodes-health-pending",
+                "Health: not checked yet",
+            )),
+        ),
+        (None, _) => ("phosphor:question", Tone::Muted, unknown.clone()),
+    };
+    if health_of.is_object() {
+        detail.push(text.clone());
+    }
+    let jobs = status["jobs"]["running"].as_u64().unwrap_or(0);
+    if jobs > 0 {
+        detail.push(t(Message::new(
+            "gui-nodes-jobs",
+            "{ $n } jobs running (scans, backups, imports)",
+        )
+        .with("n", jobs)));
+    }
+    let health = icon(name, tone, &text);
+    let folders: Vec<&Value> = status["folders"]
+        .as_array()
+        .map(|f| f.iter().collect())
+        .unwrap_or_default();
+    let fullest = folders
+        .iter()
+        .filter_map(|f| folder_share(f).map(|s| (s, *f)))
+        .max_by(|a, b| a.0.total_cmp(&b.0));
+    let texts: Vec<String> = folders.iter().map(|f| folder_text(t, f)).collect();
+    detail.extend(texts.iter().cloned());
+    let (space, space_text) = match fullest {
+        Some((share, folder)) => (json!(share), folder_text(t, folder)),
+        None if status.is_object() => (
+            Value::Null,
+            t(Message::new("gui-nodes-no-folders", "No safe folder")),
+        ),
+        None => (Value::Null, String::new()),
+    };
+    if let Some(ms) = node["latency_ms"].as_u64() {
+        detail.push(t(Message::new(
+            "gui-nodes-latency",
+            "Answers in { $ms } ms",
+        )
+        .with("ms", ms)));
+    }
+    StatusCells {
+        kind,
+        version,
+        health,
+        space,
+        space_text,
+        detail: detail.join("\n"),
+        version_differs,
+    }
 }
 
 /// A member's row: `vault_id`, `name`, `stateIcon` (a member, this node,
@@ -759,6 +1020,37 @@ mod tests {
             row["subtitle"],
             "Check that the other computer is on and on the same network."
         );
+    }
+
+    #[test]
+    fn a_node_row_flags_a_version_other_than_this_computers() {
+        let row = |version: &str| {
+            node_row(
+                &english,
+                &json!({ "id": "n", "state": "online",
+                         "status": { "kind": "desktop", "version": version } }),
+            )
+        };
+        let same = row(OWN_VERSION);
+        assert_eq!(same["versionDiffers"], false);
+        assert_eq!(same["versionIcon"]["icon"], "phosphor:seal-check");
+        assert_eq!(same["kindIcon"]["icon"], "phosphor:desktop");
+        let other = row("0.1.0-old");
+        assert_eq!(other["versionDiffers"], true);
+        assert_eq!(other["versionIcon"]["icon"], "phosphor:seal-warning");
+        assert_eq!(other["versionIcon"]["tone"], "warning");
+        assert!(
+            other["versionIcon"]["tip"]
+                .as_str()
+                .unwrap()
+                .contains(OWN_VERSION),
+            "{other}"
+        );
+        // A node that sends no record: unknown, no space shown.
+        let old = node_row(&english, &json!({ "id": "n", "state": "online" }));
+        assert_eq!(old["kindIcon"]["icon"], "phosphor:question");
+        assert_eq!(old["healthIcon"]["icon"], "phosphor:question");
+        assert_eq!(old["space"], Value::Null);
     }
 
     #[test]

@@ -135,6 +135,9 @@ pub struct Runner {
     waker: Waker,
     schedule: Arc<Mutex<Schedule>>,
     runs: Arc<AtomicU64>,
+    /// When the last run ended, in milliseconds since the epoch; 0: none
+    /// ended yet.
+    last_ended: Arc<AtomicU64>,
     /// No run starts any more (its owner stops).
     stopped: Arc<AtomicBool>,
 }
@@ -167,6 +170,7 @@ impl Runner {
             waker: Arc::default(),
             schedule: Arc::new(Mutex::new(schedule)),
             runs: Arc::default(),
+            last_ended: Arc::default(),
             stopped: Arc::default(),
         }
     }
@@ -195,6 +199,12 @@ impl Runner {
     /// How many runs started.
     pub fn runs(&self) -> u64 {
         self.runs.load(Ordering::SeqCst)
+    }
+
+    /// When the last run ended, in milliseconds since the epoch: `None`
+    /// before the first one ends.
+    pub fn last_ended_ms(&self) -> Option<u64> {
+        Some(self.last_ended.load(Ordering::SeqCst)).filter(|ms| *ms > 0)
     }
 
     /// Whether a run is under way.
@@ -303,11 +313,12 @@ impl Runner {
         });
         // Shared with the report's progress, heard on the same thread.
         let report = report.map(Arc::new);
-        let (context, findings, running, waker) = (
+        let (context, findings, running, waker, last_ended) = (
             self.context.clone(),
             self.findings.clone(),
             self.running.clone(),
             self.waker.clone(),
+            self.last_ended.clone(),
         );
         let spawned = std::thread::Builder::new()
             .name("helios-health".into())
@@ -342,6 +353,10 @@ impl Runner {
                     r.progress(Progress::new().counts(total, total));
                     r.finished();
                 }
+                let ended = std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .map_or(1, |d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX));
+                last_ended.store(ended.max(1), Ordering::SeqCst);
                 running.end();
                 if let Some(wake) = waker
                     .lock()

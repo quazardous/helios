@@ -280,6 +280,8 @@ impl Health {
         if let Err(e) = spawned {
             log::warn!(target: "helios::node", "health: no thread for its schedule: {e}");
         }
+        // Its last run is told in the node's status record.
+        crate::status::follow_health(runner.clone());
         let health = Arc::new(Self { runner, stop });
         node.adopt(health.clone());
         health

@@ -1807,6 +1807,12 @@ impl<S: Store> Vault<S> {
         self
     }
 
+    /// The bus its changes are announced on, if any: what a crate working
+    /// on the vault publishes its own facts on.
+    pub fn bus(&self) -> Option<&std::sync::Arc<helios_core::Bus>> {
+        self.bus.as_ref()
+    }
+
     /// Runs `f` on the store in one transaction: committed when it
     /// succeeds, rolled back when it fails.
     pub(crate) fn transaction<T>(
