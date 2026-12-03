@@ -233,10 +233,10 @@ fn the_physical_tree_names_a_remote_node_and_its_volume_never_their_ids() {
         [(Some("uuid:55b9c0de"), "photo-pool", 2), (None, "", 1)]
     );
     // Folders named from the volume, or from the NAS's disk.
-    assert_eq!(nas.volumes[0].folders[0].name, "M20/20231001");
+    assert_eq!(nas.volumes[0].folders[0].name, "M20 / 20231001");
     assert_eq!(
         nas.volumes[1].folders[0].name,
-        "/red_leader/nas/photo/Japon/DCIM"
+        "red_leader / nas / photo / Japon / DCIM"
     );
 
     // Shown: the node's row with its glyph, the volume's, the folders'.
@@ -248,8 +248,8 @@ fn the_physical_tree_names_a_remote_node_and_its_volume_never_their_ids() {
         "reached: its tip, not said unavailable"
     );
     h.get_by_label("photo-pool, 2");
-    h.get_by_label("M20/20231001, 2");
-    h.get_by_label("/red_leader/nas/photo/Japon/DCIM, 1");
+    h.get_by_label("M20 / 20231001, 2");
+    h.get_by_label("red_leader / nas / photo / Japon / DCIM, 1");
     // No node key, anywhere a person or a screen reader meets it.
     for text in labels(&h) {
         assert!(
@@ -269,7 +269,7 @@ fn a_click_on_a_remote_folder_scopes_the_grid_with_no_error() {
     physical(&mut h, &mut persist);
     assert_eq!(grid(&h).len(), 4);
 
-    h.get_by_label("/red_leader/nas/photo/Japon/DCIM, 1")
+    h.get_by_label("red_leader / nas / photo / Japon / DCIM, 1")
         .click();
     settle(&mut h, &mut persist, 8.0);
     assert_eq!(errors(&h), Vec::<String>::new());
@@ -278,7 +278,7 @@ fn a_click_on_a_remote_folder_scopes_the_grid_with_no_error() {
     assert_eq!(h.state().library().folder(), Some(key));
 
     // On the volume: its two photos.
-    h.get_by_label("M20/20231001, 2").click();
+    h.get_by_label("M20 / 20231001, 2").click();
     settle(&mut h, &mut persist, 12.0);
     assert_eq!(errors(&h), Vec::<String>::new());
     assert_eq!(grid(&h), [id(2).hex(), id(3).hex()]);
@@ -365,8 +365,8 @@ fn an_offline_node_is_struck_and_dimmed_its_folders_still_listed() {
     // Still listed, dimmed (said unavailable).
     for label in [
         "photo-pool, 2",
-        "M20/20231001, 2",
-        "/red_leader/nas/photo/Japon/DCIM, 1",
+        "M20 / 20231001, 2",
+        "red_leader / nas / photo / Japon / DCIM, 1",
     ] {
         let row = h.get_by_label(label);
         let said = row.accesskit_node().description().unwrap_or_default();
@@ -379,5 +379,210 @@ fn an_offline_node_is_struck_and_dimmed_its_folders_still_listed() {
         );
     }
     drop((h, persist));
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+/// The owner's NAS as seen on 2026-12-03 (#5705): one `DCIM` reached in
+/// three spellings, on two volumes of `cloudy` beside it.
+/// - photos 10 to 13 in `112_PANA` to `115_PANA` on the volume mounted
+///   at `/`, by their path inside it (`red_leader/nas/…`);
+/// - photo 13 again in `115_PANA`, on no volume, by its absolute path
+///   (`/red_leader/nas/…`): the same folder, the same photo;
+/// - photo 14 in `116_PANA`, on no volume, its leading `/` lost
+///   (`red_leader/nas/…`, the data bug of #5704);
+/// - photos 2 and 3 on the ZFS volume, `M20/20231001`.
+fn owner_vault(dir: &Path) -> PathBuf {
+    let path = dir.join("vault.db");
+    let mut store = SqliteStore::open(&path).unwrap();
+    for n in [2, 3, 10, 11, 12, 13, 14] {
+        store
+            .add_to_library(&Image {
+                id: id(n),
+                size: 10,
+                partial: ContentHash([n; 32]),
+            })
+            .unwrap();
+    }
+    let dcim = "red_leader/nas/photo/Japon/DCIM";
+    for (n, pana) in [(10, 112), (11, 113), (12, 114), (13, 115)] {
+        store
+            .put_location(
+                &id(n),
+                &on_nas("uuid:root", &format!("{dcim}/{pana}_PANA/p{n}.jpg"), true),
+            )
+            .unwrap();
+    }
+    let disk = format!("node:{NAS}");
+    let loose = [
+        (13, format!("/{dcim}/115_PANA/p13.jpg")),
+        (14, format!("{dcim}/116_PANA/p14.jpg")),
+    ];
+    for (n, at) in loose {
+        store
+            .put_location(&id(n), &on_nas(&disk, &at, true))
+            .unwrap();
+    }
+    for (n, name) in [(2, "M20/20231001/b.jpg"), (3, "M20/20231001/c.jpg")] {
+        store
+            .put_location(&id(n), &on_nas("uuid:55b9c0de", name, true))
+            .unwrap();
+    }
+    let seen = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_millis()
+        - 60_000;
+    Vault::new(store)
+        .set_known_node(
+            "n1",
+            Some(&json!({
+                "name": "cloudy",
+                "vault_id": NAS,
+                "state": "online",
+                "last_seen": u64::try_from(seen).unwrap(),
+            })),
+        )
+        .unwrap();
+    path
+}
+
+/// The owner's window: [`window`], the NAS's root volume known too,
+/// last mounted at `/` there.
+fn owner_window(root: &Path) -> (Harness<'static, Shell>, Persist<SqliteStore>) {
+    let path = owner_vault(root);
+    let (mut h, mut persist) = window(root, &path);
+    let volume = |id: &str, name: &str, mount: Option<&str>| Volume {
+        id: VolumeId(id.into()),
+        identified_by: Identity::Uuid,
+        name: name.into(),
+        label: Some(name.into()),
+        kind: VolumeKind::Internal,
+        last_seen: Some(helios_storage::LastSeen {
+            at: 1_700_000_000,
+            node: NAS.into(),
+            mount: mount.map(PathBuf::from),
+        }),
+        ..Volume::remote("x", "y", name)
+    };
+    h.state_mut().library_mut().set_volumes(&[
+        volume("uuid:root", "System", Some("/")),
+        volume("uuid:55b9c0de", "photo-pool", None),
+    ]);
+    physical(&mut h, &mut persist);
+    (h, persist)
+}
+
+const DCIM_ROW: &str = "red_leader / nas / photo / Japon / DCIM, 5";
+
+#[test]
+fn the_owner_dcim_spelt_three_ways_is_one_folder_with_its_five_children() {
+    let root = temp("owner-dcim");
+    let (h, persist) = owner_window(&root);
+
+    let nodes = h.state().library().node_tree().expect("counted");
+    let nas = &nodes[1];
+    let vols: Vec<_> = nas
+        .volumes
+        .iter()
+        .map(|v| (v.id.as_deref(), v.name.as_str(), v.count))
+        .collect();
+    assert_eq!(
+        vols,
+        [
+            (Some("uuid:root"), "System", 5),
+            (Some("uuid:55b9c0de"), "photo-pool", 2)
+        ],
+        "the folders on no volume placed on the volume mounted at `/`: \
+         no `Other folders` beside it, photo 13 counted once"
+    );
+    let system = &nas.volumes[0];
+    assert_eq!(system.folders.len(), 1, "{:#?}", system.folders);
+    let dcim = &system.folders[0];
+    assert_eq!(
+        (dcim.name.as_str(), dcim.count),
+        ("red_leader / nas / photo / Japon / DCIM", 5),
+        "the chain with no photo of its own compacted down to DCIM"
+    );
+    assert_eq!(dcim.full, "red_leader/nas/photo/Japon/DCIM", "its tip");
+    let chain: Vec<&str> = dcim.chain.iter().map(|(name, _)| name.as_str()).collect();
+    assert_eq!(chain, ["red_leader", "nas", "photo", "Japon", "DCIM"]);
+    let panas: Vec<_> = dcim
+        .children
+        .iter()
+        .map(|c| (c.name.as_str(), c.count))
+        .collect();
+    assert_eq!(
+        panas,
+        [
+            ("112_PANA", 1),
+            ("113_PANA", 1),
+            ("114_PANA", 1),
+            ("115_PANA", 1),
+            ("116_PANA", 1)
+        ]
+    );
+    // The volume's other folder, compacted too.
+    h.get_by_label("M20 / 20231001, 2");
+    h.get_by_label(DCIM_ROW);
+    for pana in ["112_PANA, 1", "116_PANA, 1"] {
+        h.get_by_label(pana);
+    }
+    drop((h, persist));
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+#[test]
+fn a_click_on_the_merged_dcim_through_accesskit_scopes_the_grid_to_it() {
+    let root = temp("owner-click");
+    let (mut h, mut persist) = owner_window(&root);
+    assert_eq!(grid(&h).len(), 7);
+
+    h.get_by_label(DCIM_ROW).click_accesskit();
+    settle(&mut h, &mut persist, 8.0);
+    assert_eq!(errors(&h), Vec::<String>::new());
+    let key = format!("helios-node:{NAS}/uuid:root/red_leader/nas/photo/Japon/DCIM");
+    assert_eq!(
+        h.state().library().folder(),
+        Some(key),
+        "the folder in the volume's own spelling"
+    );
+    // The copies recorded in that spelling: 116_PANA's photo is recorded
+    // only without its leading `/` (#5704) and joins once that is fixed.
+    assert_eq!(
+        grid(&h),
+        [id(10).hex(), id(11).hex(), id(12).hex(), id(13).hex()]
+    );
+    // A child scopes to itself.
+    h.get_by_label("112_PANA, 1").click_accesskit();
+    settle(&mut h, &mut persist, 12.0);
+    assert_eq!(grid(&h), [id(10).hex()]);
+    drop((h, persist));
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+/// The Physical tree of two volumes on the NAS, as drawn
+/// (`tests/snapshots/explore-physical-two-volumes-pop-dark-1x.png`,
+/// regenerated by the box's `gui-snapshots` job with
+/// `test=remote_folders`).
+#[test]
+fn explore_physical_two_volumes_snapshot() {
+    use crate::shot::Shots as _;
+    let root = temp("owner-shot");
+    let (mut h, persist) = owner_window(&root);
+    let rows = [
+        "This computer",
+        "cloudy",
+        "photo-pool, 2",
+        DCIM_ROW,
+        "116_PANA, 1",
+    ];
+    let cut = rows
+        .iter()
+        .map(|label| h.get_by_label(label).rect())
+        .reduce(egui::Rect::union)
+        .expect("rows");
+    let mut results = egui_kittest::SnapshotResults::new();
+    results.add(h.try_shot_of("explore-physical-two-volumes-pop-dark-1x", cut.expand(4.0)));
+    drop((h, persist, results));
     let _ = std::fs::remove_dir_all(&root);
 }

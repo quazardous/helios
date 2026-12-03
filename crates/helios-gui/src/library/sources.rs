@@ -32,6 +32,7 @@ use super::explorer::{DateNode, DraggedVFolder, Explorer, VFolderRow, move_refus
 use super::keywords::{
     DraggedKeyword, KEYWORD_COMMAND, KEYWORD_MERGE_COMMAND, children, keyword_menu,
 };
+use super::path_tree;
 use super::{
     AlbumTree, COLLECTION_COMMAND, COLLECTION_CREATE_COMMAND, DropOn, FOLDER_COMMAND, FolderCounts,
     FolderNode, IMPORT_SESSION_COMMAND, Library, NodeTree, QUICK_CREATE_COMMAND, VolumeNode,
@@ -798,6 +799,8 @@ fn folder_item(
 ) -> PlaceItem {
     let id = format!("folder:{}", node.path);
     let item = PlaceItem::new(id.clone(), node.name.clone())
+        // Its full path on hover, as Visual Studio Code's explorer.
+        .detail(node.full.clone())
         .badge(count(node.count))
         .open_at_first(top)
         .dimmed(!online)
@@ -817,32 +820,59 @@ fn folder_item(
     item
 }
 
-/// The virtual folders in `parent` (none: the root), each with its
-/// recursive count and the folders below it; one whose photos are all
-/// offline (`greyed`: its symbol and reason) dimmed, the symbol before
-/// its name and the reason in its tip.
+/// The virtual folders under the root as the shared tree model draws
+/// them ([`path_tree`]): each with its recursive count and the folders
+/// below it, a chain of folders each holding one folder and no photo of
+/// its own compacted into one row (`home / david`), as Visual Studio
+/// Code's explorer; one whose photos are all offline (`greyed`: its
+/// symbol and reason) dimmed, the symbol before its name and the reason
+/// in its tip.
 fn vfolder_items(
     after: &Counts<'_>,
     rows: &[VFolderRow],
-    parent: Option<u64>,
     greyed: &HashMap<u64, (&'static str, String)>,
     out: &mut HashMap<String, Row>,
 ) -> Vec<PlaceItem> {
-    rows.iter()
-        .filter(|r| match parent {
-            Some(p) => r.parent == Some(p),
-            None => r.parent.is_none_or(|p| !rows.iter().any(|o| o.id == p)),
-        })
-        .map(|r| {
+    let by_id: HashMap<u64, &VFolderRow> = rows.iter().map(|r| (r.id, r)).collect();
+    let tree = path_tree::build(
+        rows.iter().map(|r| path_tree::PathEntry {
+            segments: r
+                .path
+                .split('/')
+                .filter(|s| !s.is_empty())
+                .map(String::from)
+                .collect(),
+            form: 0,
+            total: r.recursive,
+            item: r.id,
+        }),
+        true,
+    );
+    vfolder_nodes(after, &tree.children, &by_id, greyed, out)
+}
+
+/// The items of [`vfolder_items`]'s rows.
+fn vfolder_nodes(
+    after: &Counts<'_>,
+    nodes: &[path_tree::PathNode<u64>],
+    by_id: &HashMap<u64, &VFolderRow>,
+    greyed: &HashMap<u64, (&'static str, String)>,
+    out: &mut HashMap<String, Row>,
+) -> Vec<PlaceItem> {
+    nodes
+        .iter()
+        .filter_map(|n| {
+            // Every virtual folder is a row of its own: each level is named.
+            let r = by_id.get(n.item()?)?;
             let id = format!("vfolder:{}", r.path);
             out.insert(id.clone(), Row::VFolder(r.path.clone()));
             let item = after
-                .folder(PlaceItem::new(id, r.name.clone()), r)
-                .children(vfolder_items(after, rows, Some(r.id), greyed, out));
-            match greyed.get(&r.id) {
+                .folder(PlaceItem::new(id, n.label()), r)
+                .children(vfolder_nodes(after, &n.children, by_id, greyed, out));
+            Some(match greyed.get(&r.id) {
                 Some((icon, reason)) => item.icon(*icon).dimmed(true).detail(reason.clone()),
                 None => item.detail(absolute(&r.path)),
-            }
+            })
         })
         .collect()
 }
@@ -904,7 +934,7 @@ fn vfolder_root(
                 "The Library's root: every photo",
             )))
             .open_at_first(true)
-            .children(vfolder_items(after, rows, None, greyed, out)),
+            .children(vfolder_items(after, rows, greyed, out)),
     );
     items
 }
@@ -1279,7 +1309,11 @@ mod tests {
         assert_eq!(items[0].detail.as_deref(), Some("/home/david"));
         assert_eq!(items[1].name, "/");
         assert_eq!(items[1].badge.as_deref(), Some("7"));
-        assert_eq!(items[1].children[0].detail.as_deref(), Some("/home"));
+        // `home` holds `david` alone: one row, as Visual Studio Code
+        // compacts it; its tip, the whole path.
+        assert_eq!(items[1].children[0].name, "home / david");
+        assert_eq!(items[1].children[0].detail.as_deref(), Some("/home/david"));
+        assert!(items[1].children[0].children.is_empty());
         assert!(matches!(out.get(VROOT), Some(Row::VRoot)));
         assert!(
             vfolder_root(&Counts::none(&ctx), &[], None, 0, &HashMap::new(), &mut out).is_empty(),
