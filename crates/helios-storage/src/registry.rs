@@ -75,6 +75,40 @@ pub fn holding<'a>(volumes: &'a [Volume], path: &Path) -> Option<&'a Volume> {
         .max_by_key(|v| v.mount.as_ref().map_or(0, |m| m.components().count()))
 }
 
+/// How stale (seconds) a volume's recorded sighting may grow before a
+/// scan that finds nothing else new writes it again. A scan runs every
+/// few minutes: writing each one kept a NAS's disks from ever idling.
+pub const SEEN_EVERY: u64 = 3600;
+
+/// The change of free space (bytes) a scan that finds nothing else new
+/// leaves for the next sighting it writes.
+pub const FREE_SLACK: u64 = 1_000_000_000;
+
+/// Whether `new`, the record of a volume a scan at `now` found, is worth
+/// writing over `old`, the one stored: something besides its sighting
+/// time and a small change of free space differs, or the sighting is
+/// older than [`SEEN_EVERY`].
+fn worth_writing(old: &Volume, new: &Volume, now: u64) -> bool {
+    let Some(seen) = &old.last_seen else {
+        return true;
+    };
+    if now.saturating_sub(seen.at) >= SEEN_EVERY {
+        return true;
+    }
+    let free_close = match (old.free, new.free) {
+        (Some(a), Some(b)) => a.abs_diff(b) < FREE_SLACK,
+        (a, b) => a == b,
+    };
+    // The stored record has no mount point (its sighting keeps it).
+    let mut same = new.clone();
+    if let Some(sighting) = &mut same.last_seen {
+        sighting.at = seen.at;
+    }
+    same.free = old.free;
+    same.mount.clone_from(&old.mount);
+    !free_close || same != *old
+}
+
 /// Records a scan made on `node` at `now` (seconds since the epoch):
 /// returns every known volume, those online first (with their mount
 /// point), then the offline ones, each by name. `library` is the library
@@ -101,11 +135,19 @@ pub fn record<S: Store>(
             });
             if let Some(old) = known.remove(&seen.id) {
                 // The user's: its name, roles and flags.
-                volume.name = old.name;
-                volume.roles = old.roles;
+                volume.name.clone_from(&old.name);
+                volume.roles.clone_from(&old.roles);
                 volume.off_site = old.off_site;
                 volume.raid = old.raid;
-                volume.support = old.support;
+                volume.support.clone_from(&old.support);
+                if !worth_writing(&old, &volume, now) {
+                    // As stored, with the mount point it is at now.
+                    online.push(Volume {
+                        mount: volume.mount,
+                        ..old
+                    });
+                    continue;
+                }
             } else {
                 volume.roles = seen.default_roles();
                 if holder.as_ref() == Some(&seen.id) {
@@ -382,6 +424,42 @@ mod tests {
         let photos_now = all.iter().find(|v| v.id.as_str() == "uuid:photos").unwrap();
         assert_eq!(photos_now.node.as_deref(), Some("studio"));
         assert_eq!(known(&vault).unwrap().len(), 4);
+    }
+
+    /// A scan every few minutes that finds the same volumes writes
+    /// nothing until the sighting is an hour old, or something changed
+    /// (an owner report: a NAS node's scans kept its disks from idling).
+    #[test]
+    fn a_scan_that_finds_nothing_new_writes_the_sighting_once_an_hour() {
+        let vault = Vault::new(MemoryStore::default());
+        let mut photos = disk("uuid:photos", "/mnt/photos", VolumeKind::Internal);
+        photos.free = Some(500_000_000_000);
+        let seen_at =
+            |vault: &Vault<MemoryStore>| known(vault).unwrap()[0].last_seen.as_ref().map(|s| s.at);
+        record(&vault, std::slice::from_ref(&photos), "nas", 100, None).unwrap();
+        // Five minutes later, a few MB less free: nothing written.
+        photos.free = Some(499_990_000_000);
+        let all = record(&vault, std::slice::from_ref(&photos), "nas", 400, None).unwrap();
+        assert_eq!(seen_at(&vault), Some(100), "not written");
+        assert_eq!(all[0].last_seen.as_ref().map(|s| s.at), Some(100));
+        assert!(all[0].online(), "still online, its mount kept");
+        // An hour after the sighting written: written again.
+        record(
+            &vault,
+            std::slice::from_ref(&photos),
+            "nas",
+            100 + SEEN_EVERY,
+            None,
+        )
+        .unwrap();
+        assert_eq!(seen_at(&vault), Some(100 + SEEN_EVERY));
+        // A real change is written at once: 2 GB less free, a new mount.
+        photos.free = Some(497_000_000_000);
+        record(&vault, std::slice::from_ref(&photos), "nas", 3_800, None).unwrap();
+        assert_eq!(known(&vault).unwrap()[0].free, Some(497_000_000_000));
+        photos.mount = Some("/srv/photos".into());
+        record(&vault, std::slice::from_ref(&photos), "nas", 3_810, None).unwrap();
+        assert_eq!(seen_at(&vault), Some(3_810));
     }
 
     #[test]
