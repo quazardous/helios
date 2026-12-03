@@ -56,6 +56,10 @@ pub const VAULT_PREFIXES: &[&str] = &[
 /// (`namespaces_in_code` in `helios-vault`'s `scope.rs`).
 const VAULT_CALLS: &[&str] = &["set_document(", "library_document(", "\"ns\": "];
 
+/// The desktop's crates whose threads `helios-shell`'s `handback::WORKERS`
+/// lists (its `WORKER_CRATES`; a test keeps the two in step).
+pub const WORKER_CRATES: &[&str] = &["helios-gui", "helios-storage-ui", "helios-health"];
+
 /// The registries and their guards.
 pub const GUARDS: &[Guard] = &[
     Guard {
@@ -97,6 +101,11 @@ pub const GUARDS: &[Guard] = &[
         what: "a bus fact of the desktop",
         job: "test-crate crate=helios-gui test=lib filter=host::tests::every_kind_the_host_publishes_and_the_desktop_holds_is_declared_once",
         fires: |path, line| path.starts_with("crates/helios-gui/src/") && declares_a_point(line),
+    },
+    Guard {
+        what: "a desktop thread",
+        job: "test-crate crate=helios-shell test=lib filter=handback",
+        fires: names_a_desktop_thread,
     },
     Guard {
         what: "a bus point",
@@ -198,6 +207,20 @@ fn adds_a_node_verb(path: &str, line: &str) -> bool {
 /// A command's English title: every desktop command has one.
 fn adds_a_desktop_command(path: &str, line: &str) -> bool {
     path == "i18n/en/commands.ftl" && line.starts_with("command-")
+}
+
+/// A thread named in one of the desktop's crates ([`WORKER_CRATES`]): a
+/// `thread::Builder` or its `.name(…)`, which `handback::WORKERS` must
+/// list (the guard lives in `helios-shell`, outside the crate a gui-only
+/// manifest runs).
+fn names_a_desktop_thread(path: &str, line: &str) -> bool {
+    let t = line.trim();
+    rust_source(path)
+        && WORKER_CRATES
+            .iter()
+            .any(|c| path.starts_with(&format!("crates/{c}/src/")))
+        && !t.starts_with("//")
+        && (t.contains("thread::Builder::new()") || t.starts_with(".name("))
 }
 
 /// A bus point or fact declared.
@@ -587,6 +610,44 @@ mod tests {
                 crate::manifest::parse(&body, &benchfile)
             );
         }
+    }
+
+    #[test]
+    fn a_named_desktop_thread_triggers_the_handback_guard() {
+        // #848's line: a new render thread in helios-gui
+        let d = diff(
+            "crates/helios-gui/src/head_render.rs",
+            &[
+                "    std::thread::Builder::new()",
+                "        .name(\"helios-version-render\".into())",
+            ],
+        );
+        assert_eq!(
+            missing_lines(&["test-crate crate=helios-gui test=it filter=versions"], &d),
+            ["test-crate crate=helios-shell test=lib filter=handback"]
+        );
+        assert!(missing_lines(&["test-crate crate=helios-shell test=lib"], &d).is_empty());
+        // a thread outside the desktop's crates, or a comment, is not listed
+        let node = diff(
+            "crates/helios-node/src/serve.rs",
+            &["    std::thread::Builder::new()"],
+        );
+        assert!(missing_lines(&[], &node).is_empty());
+        let comment = diff("crates/helios-health/src/lib.rs", &["    // .name(\"x\")"]);
+        assert!(missing_lines(&[], &comment).is_empty());
+    }
+
+    #[test]
+    fn the_worker_crates_follow_the_handback_list() {
+        let handback =
+            std::fs::read_to_string(crate::root().join("crates/helios-shell/src/handback.rs"))
+                .expect("handback.rs");
+        let line = handback
+            .lines()
+            .find(|l| l.starts_with("pub const WORKER_CRATES"))
+            .expect("WORKER_CRATES in handback.rs");
+        let theirs: Vec<&str> = line.split('"').skip(1).step_by(2).collect();
+        assert_eq!(theirs, WORKER_CRATES, "update WORKER_CRATES to handback's");
     }
 
     #[test]
