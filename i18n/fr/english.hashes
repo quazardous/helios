@@ -1291,6 +1291,9 @@ gui-library-label-purple-tip 5f688e495b6aa435
 gui-library-label-red-tip 7f042a0506f39190
 gui-library-label-yellow-tip 62cc215e815f93c3
 gui-library-mark-keys 8c63c9f20182ce08
+gui-library-marks-copy 6c1efca1a9b88ad0
+gui-library-marks-paste f223eb36e8357bc4
+gui-library-marks-paste-overwrite 6f55d1823e6754b1
 gui-library-meta-camera 2084bc593dd90bf4
 gui-library-meta-copyright 36d0e0602bc00fc4
 gui-library-meta-copyright-tip 9b7c5fe7f8d93b29
@@ -1379,6 +1382,12 @@ gui-library-scope-folder 7e6c253765de694e
 gui-library-scope-import d6b6d3a804970998
 gui-library-scope-set 93b27a643a28f669
 gui-library-search fddceff6dbd31d81
+gui-library-select a6f774910f3c64ed
+gui-library-select-invert 433651b321c965bf
+gui-library-select-none 6e7597f858f4b521
+gui-library-select-similar 42389666b1d7d31a
+gui-library-select-similar-day c7edd98759e9fff5
+gui-library-select-similar-stack f9f66ec739e4aa99
 gui-library-set-delete 40f1e74389fd36cc
 gui-library-set-delete-all ef418a379bdaeaa0
 gui-library-set-hint 6b5f76f75206e4ba
@@ -2428,6 +2437,7 @@ look-mixed-cameras 61c1f4f88fb09915
 look-render-failed 1464794c5194db67
 menu-app-menu-window.label 091ff0a5b7d5ed9d
 menu-helios-file-importFrom.label 2605aaed9c91a322
+menu-helios-library-selectSimilar.label 42389666b1d7d31a
 menu-helios-masks-row-add.label ea5be6af4dfc4a82
 menu-helios-system-profiles.label 493fa9da88311dbf
 menu-helios-system-recent.label 570a956d04ae773e

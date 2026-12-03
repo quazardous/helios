@@ -106,6 +106,10 @@ pub use batch::{
     TrashAsk, Turn,
 };
 pub use batch::{DUPLICATE_COMMAND, DUPLICATE_ORIGINAL_COMMAND};
+pub use batch::{
+    MARKS_LIST, MenuEntry, SELECT_LIST, SIMILAR_LIST, SIMILAR_MENU, marks_entries, select_entries,
+    similar_entries,
+};
 pub use explorer::BROWSE_COMMAND;
 pub use gallery::{
     DETAILS_PANEL, EXPLORE_PANEL, EXPLORER, Explorer, FILTERS_PANEL, Gallery, GalleryOptions,
@@ -6159,6 +6163,10 @@ impl Library {
                 Message::new("gui-library-rotate-reset", "Reset Rotation"),
             )),
             crate::dialogs::MenuItem::Separator,
+        ]);
+        items.extend(self.select_and_marks_items(ctx));
+        items.extend(vec![
+            crate::dialogs::MenuItem::Separator,
             crate::dialogs::MenuItem::command(DUPLICATE_COMMAND).labeled(crate::i18n::text(
                 ctx,
                 Message::new("gui-library-duplicate", "Duplicate"),
@@ -6210,6 +6218,47 @@ impl Library {
             )),
         ]);
         crate::dialogs::request(ctx, crate::dialogs::Request::menu(ctx, at, items));
+    }
+
+    /// The photo menu's Select ▸ submenu (Select None, Invert Selection,
+    /// Select Similar ▸) and the marks entries, as the Edit menu has them:
+    /// greyed when they cannot act (nothing selected, nothing shown,
+    /// nothing copied, no photo under the cursor).
+    fn select_and_marks_items(&self, ctx: &egui::Context) -> Vec<crate::dialogs::MenuItem> {
+        use crate::dialogs::MenuItem;
+        let entry = |(label, command, args): MenuEntry, on: bool| {
+            MenuItem::run(command, args)
+                .labeled(crate::i18n::text(ctx, label))
+                .enabled(on)
+        };
+        let selected = !self.view.state.selection().is_empty();
+        let shown = !self.view.order.is_empty();
+        let [none, invert] = select_entries();
+        let similar = similar_entries()
+            .into_iter()
+            .map(|e| entry(e, selected))
+            .collect();
+        let [copy, paste, replace] = marks_entries();
+        let copied = self.copied_marks().is_some();
+        vec![
+            MenuItem::Submenu {
+                label: crate::i18n::text(ctx, Message::new("gui-library-select", "Select")),
+                items: vec![
+                    entry(none, selected),
+                    entry(invert, shown),
+                    MenuItem::Submenu {
+                        label: crate::i18n::text(
+                            ctx,
+                            Message::new("gui-library-select-similar", "Select Similar"),
+                        ),
+                        items: similar,
+                    },
+                ],
+            },
+            entry(copy, self.cursor().is_some() || selected),
+            entry(paste, copied && selected),
+            entry(replace, copied && selected),
+        ]
     }
 
     /// The Filmstrip panel: one row, the grid's selection.

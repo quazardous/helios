@@ -94,6 +94,9 @@ menu-app-menu-window =
 menu-helios-file-importFrom =
     .label = Import from
 
+menu-helios-library-selectSimilar =
+    .label = Select Similar
+
 menu-helios-masks-row-add =
     .label = Add
 
