@@ -1,3 +1,0 @@
-kind: internal
-
-`cargo xtask manifest check` refuses a `test=` target that builds only with a feature (a `[[test]]` with `required-features`, such as helios-node's `stability`) unless the job turns that feature on, naming the feature; a gate or a train removes and prunes a stale `target/gate` worktree a killed gate left behind instead of failing until `git worktree prune`. Every `cargo xtask` command works on the checkout of the current directory instead of the one its binary was built in (warning when they differ), so a shared `CARGO_TARGET_DIR` no longer makes a gate merge and land in another worktree.
