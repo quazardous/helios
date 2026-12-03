@@ -164,7 +164,8 @@ impl Networks {
             }
         }
         for s in fresh {
-            let index = (1..)
+            // One more number than there are networks: one is free.
+            let index = (1..=next.len() + 1)
                 .find(|i| {
                     !next
                         .iter()
