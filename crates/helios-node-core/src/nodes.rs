@@ -1146,7 +1146,13 @@ pub struct Watching {
     /// write) shows as a running job: the node's jobs, so its status
     /// record and the power-off script see it.
     pub jobs: Option<helios_core::jobs::Jobs>,
+    /// Told, after each round, the known nodes that came online or went
+    /// offline since the last ([`PeerStates`]).
+    pub peers: Option<PeersChanged>,
 }
+
+/// Told the known nodes whose state changed ([`Watching::peers`]).
+pub type PeersChanged = Box<dyn FnMut(&[PeerChange]) + Send>;
 
 /// Told the photos (ids, hex) whose thumbnails an exchange fetched
 /// ([`Watching::arrived`]).
@@ -1159,6 +1165,7 @@ impl Default for Watching {
             max_busy_skip: shared::MAX_BUSY_SKIP,
             arrived: None,
             jobs: None,
+            peers: None,
         }
     }
 }
@@ -1173,6 +1180,107 @@ pub struct ThumbsArrived {
 
 impl helios_core::Event for ThumbsArrived {
     const KIND: &'static str = "helios.node.thumbs.arrived";
+}
+
+/// A known node came online: reached by a ping or over its object link.
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct PeerOnline {
+    /// The known node's id.
+    pub node: String,
+    /// Its name.
+    pub name: String,
+    /// When this node saw it change, in milliseconds since the epoch.
+    pub since: u64,
+}
+
+impl helios_core::Event for PeerOnline {
+    const KIND: &'static str = "helios.node.peer.online";
+}
+
+/// A known node went offline: not reached, refused, or asleep.
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct PeerOffline {
+    /// The known node's id.
+    pub node: String,
+    /// Its name.
+    pub name: String,
+    /// Its state, as the known node's document says it (`offline`,
+    /// `refused`, `asleep`), and why when it says.
+    pub reason: String,
+    /// When this node saw it change, in milliseconds since the epoch.
+    pub since: u64,
+}
+
+impl helios_core::Event for PeerOffline {
+    const KIND: &'static str = "helios.node.peer.offline";
+}
+
+/// A known node's state change, as [`PeerStates`] tells it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum PeerChange {
+    Online(PeerOnline),
+    Offline(PeerOffline),
+}
+
+impl PeerChange {
+    /// Publishes it on `bus`.
+    pub fn publish(&self, bus: &helios_core::Bus) {
+        match self {
+            Self::Online(online) => bus.publish("node", None, online),
+            Self::Offline(offline) => bus.publish("node", None, offline),
+        };
+    }
+}
+
+/// What the known nodes' states were at the last look, to tell what
+/// changed: the vault keeps each node's `state` (written by a ping, and
+/// by the object link going up or down), and this turns its changes into
+/// [`PeerChange`]s. A node with no state yet (never pinged) says
+/// nothing; a node forgotten is dropped silently.
+#[derive(Debug, Default)]
+pub struct PeerStates {
+    online: std::collections::BTreeMap<String, bool>,
+}
+
+impl PeerStates {
+    /// The changes since the last look, given the known nodes now (id
+    /// and document) at `now` (milliseconds since the epoch). At the
+    /// first look, every node with a state is said.
+    pub fn changes(&mut self, nodes: &[(String, Value)], now: u64) -> Vec<PeerChange> {
+        let mut changes = Vec::new();
+        let mut seen = std::collections::BTreeMap::new();
+        for (id, doc) in nodes {
+            let Some(state) = doc["state"].as_str() else {
+                continue;
+            };
+            let online = state == "online";
+            seen.insert(id.clone(), online);
+            if self.online.get(id) == Some(&online) {
+                continue;
+            }
+            let name = doc["name"].as_str().unwrap_or(id).to_string();
+            changes.push(if online {
+                PeerChange::Online(PeerOnline {
+                    node: id.clone(),
+                    name,
+                    since: now,
+                })
+            } else {
+                let reason = match doc["reason"].as_str() {
+                    Some(why) => format!("{state}: {why}"),
+                    None => state.to_string(),
+                };
+                PeerChange::Offline(PeerOffline {
+                    node: id.clone(),
+                    name,
+                    reason,
+                    since: now,
+                })
+            });
+        }
+        self.online = seen;
+        changes
+    }
 }
 
 /// How long the node's quit waits for its link watch: the exchange in
@@ -1295,7 +1403,19 @@ pub fn watch_with<S: Store + Send + 'static>(
                 max_busy_skip,
                 mut arrived,
                 jobs,
+                mut peers,
             } = watching;
+            let mut states = PeerStates::default();
+            // Says the known nodes whose state changed since the last look.
+            let mut say_peers = |vault: &Vault<S>| {
+                if let Some(peers) = peers.as_mut() {
+                    let nodes = vault.known_nodes().unwrap_or_default();
+                    let changes = states.changes(&nodes, now_ms());
+                    if !changes.is_empty() {
+                        peers(&changes);
+                    }
+                }
+            };
             // This node's own thumbnail cache, beside the one of the nodes'.
             let mut own: Option<helios_thumbs::ThumbCache> = None;
             let pace = shared::Pace {
@@ -1332,6 +1452,8 @@ pub fn watch_with<S: Store + Send + 'static>(
                     if let Some(job) = job {
                         job.end(published, None);
                     }
+                    // The object link may have gone up or down meanwhile.
+                    say_peers(&vault);
                     continue;
                 }
                 // Its photos imported since the last round get their
@@ -1394,6 +1516,7 @@ pub fn watch_with<S: Store + Send + 'static>(
                         Err(e) => log::warn!(target: "helios::node", "pinging node {id}: {e}"),
                     }
                 }
+                say_peers(&vault);
             }
         });
     if let Err(e) = spawned {
@@ -1640,6 +1763,86 @@ mod tests {
                 .as_array()
                 .unwrap()
                 .is_empty()
+        );
+    }
+
+    #[test]
+    fn peer_states_say_each_change_once() {
+        let node = |state: Option<&str>, reason: Option<&str>| {
+            let mut doc = json!({ "name": "cloudy" });
+            if let Some(state) = state {
+                doc["state"] = json!(state);
+            }
+            if let Some(reason) = reason {
+                doc["reason"] = json!(reason);
+            }
+            doc
+        };
+        let mut states = PeerStates::default();
+        // The first look says each node with a state; a node never
+        // pinged says nothing.
+        let first = states.changes(
+            &[
+                ("n1".into(), node(Some("online"), None)),
+                ("n2".into(), node(None, None)),
+            ],
+            10,
+        );
+        assert_eq!(
+            first,
+            [PeerChange::Online(PeerOnline {
+                node: "n1".into(),
+                name: "cloudy".into(),
+                since: 10,
+            })]
+        );
+        // Nothing changed: nothing said.
+        let same = [("n1".into(), node(Some("online"), None))];
+        assert!(states.changes(&same, 20).is_empty());
+        // Its object link cut: offline, with why.
+        let cut = [(
+            "n1".into(),
+            node(Some("offline"), Some("its object link is cut")),
+        )];
+        assert_eq!(
+            states.changes(&cut, 30),
+            [PeerChange::Offline(PeerOffline {
+                node: "n1".into(),
+                name: "cloudy".into(),
+                reason: "offline: its object link is cut".into(),
+                since: 30,
+            })]
+        );
+        // Refused then asleep: still offline, said once.
+        assert!(
+            states
+                .changes(&[("n1".into(), node(Some("refused"), None))], 40)
+                .is_empty()
+        );
+        let back = states.changes(&same, 50);
+        assert!(matches!(&back[..], [PeerChange::Online(o)] if o.since == 50));
+        // Forgotten, then known again: said again.
+        assert!(states.changes(&[], 60).is_empty());
+        assert_eq!(states.changes(&same, 70).len(), 1);
+    }
+
+    #[test]
+    fn peer_changes_go_on_the_bus_as_their_facts() {
+        use helios_core::Event as _;
+        let bus = helios_core::Bus::new();
+        let heard = bus.subscribe_kinds(&[PeerOnline::KIND, PeerOffline::KIND], None);
+        PeerChange::Offline(PeerOffline {
+            node: "n1".into(),
+            name: "cloudy".into(),
+            reason: "asleep".into(),
+            since: 5,
+        })
+        .publish(&bus);
+        let fact = heard.try_recv().unwrap();
+        assert_eq!(fact.kind, "helios.node.peer.offline");
+        assert_eq!(
+            fact.payload,
+            json!({ "node": "n1", "name": "cloudy", "reason": "asleep", "since": 5 })
         );
     }
 }

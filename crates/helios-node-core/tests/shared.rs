@@ -775,6 +775,7 @@ fn the_desktop_link_watch_brings_in_the_nas_photos_and_their_thumbnails() {
     let first = pair.nas_imports(&[("a.cr3", b"photo a"), ("b.cr3", b"photo b")]);
     let bus = Arc::new(helios_core::Bus::new());
     let arrived = bus.subscribe_kinds(&[nodes::ThumbsArrived::KIND], None);
+    let peers = bus.subscribe_kinds(&[nodes::PeerOnline::KIND], None);
     let desktop = pair.desktop(bus);
     desktop.quit_on(Arc::new(egui_pop_hooks::Kernel::new()));
     let watch = desktop.watch_links(
@@ -818,6 +819,9 @@ fn the_desktop_link_watch_brings_in_the_nas_photos_and_their_thumbnails() {
     for id in first.iter().chain(&later) {
         assert!(said.contains(&id.hex()), "{} said in {said:?}", id.hex());
     }
+    // The NAS was said online, once.
+    let online: Vec<_> = peers.try_iter().collect();
+    assert_eq!(online.len(), 1, "{online:?}");
     // The node's quit stops the watch, as one of its listeners.
     let link = desktop.link();
     let client = desktop.connect();

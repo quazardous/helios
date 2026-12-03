@@ -493,7 +493,9 @@ impl<S: Store + 'static> LocalNode<S> {
     /// `arrived` the node's): every `every`, each online node's library
     /// exchanged and its photos' thumbnails fetched into `thumbs`. The
     /// photos whose thumbnails came are said on the node's bus
-    /// ([`crate::nodes::ThumbsArrived`]). The node's quit stops it
+    /// ([`crate::nodes::ThumbsArrived`]), and so are the known nodes
+    /// coming online or going offline ([`crate::nodes::PeerOnline`],
+    /// [`crate::nodes::PeerOffline`]). The node's quit stops it
     /// (`helios.node.quit.links`).
     pub fn watch_links(
         &self,
@@ -505,7 +507,13 @@ impl<S: Store + 'static> LocalNode<S> {
         S: Send,
     {
         let bus = self.bus.clone();
+        let peers_bus = self.bus.clone();
         let watching = crate::nodes::Watching {
+            peers: Some(Box::new(move |changes: &[crate::nodes::PeerChange]| {
+                for change in changes {
+                    change.publish(&peers_bus);
+                }
+            })),
             arrived: Some(Box::new(move |photos: &[String]| {
                 bus.publish(
                     "node",
