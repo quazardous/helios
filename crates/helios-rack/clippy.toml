@@ -16,8 +16,8 @@ doc-valid-idents = ["SQLite", "OpenAI", "JUnit", "ColorChecker", "GretagMacbeth"
 # shell drew none of them. Each reason names what to use instead; an
 # exception is an `#[expect(clippy::disallowed_methods, reason = "..")]` on
 # the one item that needs it. Families that still have callers (widths,
-# literal colours, egui-pop's toasts and Library search field) join the
-# list in the slice that moves their last caller.
+# literal colours, egui-pop's Library search field) join the list in the
+# slice that moves their last caller.
 disallowed-methods = [
     { path = "egui::Ui::label", reason = "use egui-pop's text roles (UiPop::text_role, muted, meta)" },
     { path = "egui::Ui::weak", reason = "use UiPop::muted" },
@@ -48,6 +48,11 @@ disallowed-methods = [
     { path = "egui::Response::on_hover_text", reason = "use egui-pop's tip (TooltipExt::tip)" },
     { path = "egui::Response::on_hover_text_at_pointer", reason = "use egui-pop's tip (TooltipExt::tip)" },
     { path = "egui::Response::on_disabled_hover_text", reason = "use egui-pop's disabled tip (TooltipExt::disabled_tip)" },
+    # Errors are reported once, through the notice router (`report`),
+    # which decides where they show: a toast raised by hand skips the
+    # history. The router itself holds the one `#[expect]`.
+    { path = "egui_pop_api::toasts::Toasts::notify", reason = "report it through the notice router (`report`), which raises the toast" },
+    { path = "egui_pop_api::toasts::Toasts::notify_in", reason = "report it through the notice router (`report`), which raises the toast" },
     # Hand painting (2026-11-30): Helios paints nothing either. A painter,
     # a hand-sized rect or a shape is a hand-made row, divider, badge or
     # split; egui-pop has the part. Drawing over the image (the viewport,

@@ -2,3 +2,11 @@
 
 # Product names written as words in docs, not code.
 doc-valid-idents = ["SQLite", "OpenAI", "JUnit", "ColorChecker", "GretagMacbeth", ".."]
+
+# A red label is an error shown outside the notice router, cut to a line
+# and not copyable: report it (`report`), or show it with egui-pop's Note.
+# The UI crates hold their own clippy.toml, which bans it with the other
+# raw widgets; this covers the developer tools.
+disallowed-methods = [
+    { path = "egui::Ui::colored_label", reason = "report the error through the notice router, or show it with egui-pop's Note" },
+]

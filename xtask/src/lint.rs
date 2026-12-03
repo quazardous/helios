@@ -2,8 +2,8 @@
 //! of the project in one command.
 //!
 //! rustfmt, clippy, `deps-worlds` (see `deps_worlds.rs`), `raw-egui
-//! --check` (see `raw_egui.rs`) and `bus --check` (see `bus.rs`) always
-//! run.
+//! --check` (see `raw_egui.rs`), `bus --check` (see `bus.rs`) and
+//! `error-sites --check` (see `error_sites.rs`) always run.
 //! The other tools run when installed and
 //! are reported as skipped otherwise: cargo-deny (licenses, advisories,
 //! sources), cargo-machete (unused dependencies), taplo (TOML formatting),
@@ -192,6 +192,16 @@ pub fn run(root: &Path, args: &[&str]) -> Option<ExitCode> {
     }
     if !bus.is_empty() {
         lint.failed.push("bus".into());
+    }
+    // An exact allowlist, not a backlog: the full check on a pull request
+    // too (a change that removes a site lowers it in the same change).
+    println!("\n==> error-sites");
+    let errors = crate::error_sites::problems(root);
+    for p in &errors {
+        eprintln!("error-sites: {p}");
+    }
+    if !errors.is_empty() {
+        lint.failed.push("error-sites".into());
     }
     if lint.has(&CARGO_DENY) {
         lint.run("cargo-deny", &["cargo", "deny", "check"]);
