@@ -250,10 +250,11 @@ command-library-importSource.title b212d23cfe694c9e
 command-library-importWindow.title 5cf073c01aa7d73f
 command-library-importWith.title 8da42d005844e0c1
 command-library-keyword-add.title b9c64b8e194fbcdc
-command-library-keyword-list.title 072f8cb9add84067
+command-library-keyword-list.title bb9770668469b2c0
 command-library-keyword-merge.title 2a90d11060058061
 command-library-keyword-remove.title b44f70bfc2929a3d
 command-library-keyword-rename.title e3a2909847019f10
+command-library-keyword-synonyms.title bd2737ec49d9d542
 command-library-keyword.title 5763bfe022f91409
 command-library-marks-copy.title 110f7a1c6333475d
 command-library-marks-paste.title d7524ecd5be40fab
@@ -840,6 +841,7 @@ gui-history-edit 5b6637fb898a9632
 gui-history-import 54b5fc5f7ff45a8e
 gui-history-keyword-merge 8d90a6f88a22da1b
 gui-history-keyword-rename 39132524591bba3a
+gui-history-keyword-synonyms 2313bb1a6f946acd
 gui-history-library-redoing cbdd377051a38b0a
 gui-history-library-refused e7ec99b9ac78555d
 gui-history-library-remove 316eba503a12d95b
@@ -1284,6 +1286,11 @@ gui-library-keyword-remove 934528c56c8da9f0
 gui-library-keyword-rename d18d5eae53db6fcd
 gui-library-keyword-rename-title e266210071ee809b
 gui-library-keyword-rename-verb 81224e15032bac73
+gui-library-keyword-synonyms 398b3988b53bad45
+gui-library-keyword-synonyms-field bd15f89683a433d9
+gui-library-keyword-synonyms-title dad1440ad8bfab8e
+gui-library-keyword-synonyms-verb 835b5f8f6d37f13e
+gui-library-keyword-tip-synonyms 9924010c62b3ab3a
 gui-library-keywords 3a2949d46a7b5995
 gui-library-keywords-none 43f670bbd66a8ef3
 gui-library-label-blue-tip 64bf2c9bb1f3ebc7

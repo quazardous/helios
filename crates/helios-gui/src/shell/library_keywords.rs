@@ -1,7 +1,8 @@
 //! The Library's keyword commands (`docs/design/library.md`, L12): the
 //! Keywords section's scope, tagging and untagging, and a branch renamed
 //! or merged on every photo (asked in a form or a chooser when the new
-//! path is not given), each a step Undo takes back.
+//! path is not given), and a keyword's synonyms set (asked in a form
+//! when not given), each a step Undo takes back.
 
 use egui_pop::api::dialogs::{self, Choose, ChooseOption};
 use egui_pop::model::ids::CommandId;
@@ -11,7 +12,7 @@ use serde_json::{Value, json};
 use super::Shell;
 use crate::library::{
     KEYWORD_ADD_COMMAND, KEYWORD_COMMAND, KEYWORD_LIST_COMMAND, KEYWORD_MERGE_COMMAND,
-    KEYWORD_REMOVE_COMMAND, KEYWORD_RENAME_COMMAND,
+    KEYWORD_REMOVE_COMMAND, KEYWORD_RENAME_COMMAND, KEYWORD_SYNONYMS_COMMAND,
 };
 
 /// The commands, with their titles (category Library).
@@ -38,7 +39,11 @@ pub(super) const COMMANDS: &[(&str, &str)] = &[
     ),
     (
         KEYWORD_LIST_COMMAND,
-        "List the keyword branches (`path`, levels joined with `|`) with how many photos have a keyword of each (`count`)",
+        "List the keyword branches (`path`, levels joined with `|`) with how many photos have a keyword of each (`count`), and their `synonyms` when they have some",
+    ),
+    (
+        KEYWORD_SYNONYMS_COMMAND,
+        "Set a keyword's synonyms (`keyword`; `synonyms`: a list, or one text with commas; empty for none): its photos are found under them too. Without `synonyms`, asks them; Ctrl+Z takes it back",
     ),
 ];
 
@@ -129,7 +134,40 @@ impl Shell {
                     .iter()
                     .map(|(path, count)| json!({ "path": path, "count": count }))
                     .collect();
+                let list: Vec<Value> = list
+                    .into_iter()
+                    .map(|mut k| {
+                        let path = k["path"].as_str().unwrap_or_default().to_string();
+                        let synonyms = lib.synonyms_of(&path);
+                        if !synonyms.is_empty() {
+                            k["synonyms"] = json!(synonyms);
+                        }
+                        k
+                    })
+                    .collect();
                 Ok(json!({ "keywords": list, "shown": lib.keyword() }))
+            }
+            KEYWORD_SYNONYMS_COMMAND => {
+                let keyword = text("keyword").ok_or("`keyword`: no keyword named")?;
+                let synonyms: Vec<String> = match args.get("synonyms") {
+                    None | Some(Value::Null) => {
+                        self.keyword_synonyms_form(&keyword)?;
+                        return Ok(Value::Null);
+                    }
+                    Some(Value::String(text)) => text.split(',').map(String::from).collect(),
+                    Some(Value::Array(list)) => list
+                        .iter()
+                        .map(|v| v.as_str().map(String::from))
+                        .collect::<Option<_>>()
+                        .ok_or("`synonyms`: a list of texts")?,
+                    Some(other) => return Err(format!("`synonyms`: {other} is not a list")),
+                };
+                let kept = self
+                    .focus
+                    .library
+                    .borrow_mut()
+                    .ask_keyword_synonyms(&keyword, &synonyms)?;
+                Ok(json!({ "keyword": helios_vault::keywords::path(&keyword)?, "synonyms": kept }))
             }
             other => Err(format!("no keyword command `{other}`")),
         }
@@ -160,6 +198,34 @@ impl Shell {
             crate::dialogs::value(&helios_core::Value::Text(from.clone())),
         );
         form.args = json!({ "from": from });
+        self.open_dialog(form);
+        Ok(())
+    }
+
+    /// The form a keyword's synonyms are edited in: one field, the
+    /// synonyms separated by commas, starting from those it has.
+    fn keyword_synonyms_form(&mut self, keyword: &str) -> Result<(), String> {
+        let keyword = helios_vault::keywords::path(keyword)?;
+        let now = self.focus.library.borrow().synonyms_of(&keyword).join(", ");
+        let command = CommandId::new(KEYWORD_SYNONYMS_COMMAND).map_err(|e| e.to_string())?;
+        let title = self.text(
+            Message::new(
+                "gui-library-keyword-synonyms-title",
+                "Synonyms of “{ $name }”",
+            )
+            .with("name", keyword.as_str()),
+        );
+        let verb = self.text(Message::new("gui-library-keyword-synonyms-verb", "Save"));
+        let label = self.text(Message::new(
+            "gui-library-keyword-synonyms-field",
+            "Synonyms, separated by commas",
+        ));
+        let mut form = dialogs::Form::new(&title, &verb, command).field_at(
+            "synonyms",
+            crate::dialogs::descriptor(&helios_values::Descriptor::text(&label, &now)),
+            crate::dialogs::value(&helios_core::Value::Text(now.clone())),
+        );
+        form.args = json!({ "keyword": keyword });
         self.open_dialog(form);
         Ok(())
     }

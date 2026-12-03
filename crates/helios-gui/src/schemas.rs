@@ -252,6 +252,9 @@ pub fn schema(command: &str) -> Option<Json> {
         "library.keyword.rename" => {
             object(&["from"], &[("from", string()), ("to", string_or_null())])
         }
+        "library.keyword.synonyms" => {
+            object(&["keyword"], &[("keyword", string()), ("synonyms", any())])
+        }
         // Marks and metadata.
         "library.marks.copy" => object(&[], &[("image", any())]),
         "library.marks.paste" => object(

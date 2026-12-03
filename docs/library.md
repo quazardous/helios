@@ -731,7 +731,14 @@ into…" (or a branch dropped onto another) change the branch on every
 photo at once, through the node's `library.keywords.rename` and
 `.merge` (docs/protocol.md): one step of the Library's history, which
 Undo takes back. `library.keyword.list` lists the branches with their
-counts. Not yet: synonyms.
+counts and synonyms. "Synonyms…" in a branch's menu (or
+`library.keyword.synonyms`) gives a keyword other names, separated by
+commas: its photos are then found under them too (`tag:hound`,
+`keyword:hound` or the word `hound` finds the photos tagged
+`Animals|Dog` once `hound` is one of its synonyms), and the row's tip
+lists them. They are kept beside the keywords, not on the photos, follow
+a rename or a merge, and Undo takes a change back. Not yet: writing them
+to XMP sidecars.
 
 **Metadata** (2026-11-15): the Metadata section of the Library (the
 main window's panel and the Library window) replaces the marks row. It

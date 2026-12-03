@@ -524,7 +524,7 @@ command-library-keyword-add =
     .title = Tag photos with a keyword (`keyword`, levels joined with `|`; `images`: ids, else the selection), a mark as `library.tag` makes it
 
 command-library-keyword-list =
-    .title = List the keyword branches (`path`, levels joined with `|`) with how many photos have a keyword of each (`count`)
+    .title = List the keyword branches (`path`, levels joined with `|`) with how many photos have a keyword of each (`count`), and their `synonyms` when they have some
 
 command-library-keyword-merge =
     .title = Merge a keyword branch into another photos have, on every photo (`from`, `into`); without `into`, asks it; Ctrl+Z takes it back
@@ -534,6 +534,9 @@ command-library-keyword-remove =
 
 command-library-keyword-rename =
     .title = Rename a keyword branch on every photo, the keywords below it along (`from`, `to`: a keyword no photo has yet); without `to`, asks it; Ctrl+Z takes it back
+
+command-library-keyword-synonyms =
+    .title = Set a keyword's synonyms (`keyword`; `synonyms`: a list, or one text with commas; empty for none): its photos are found under them too. Without `synonyms`, asks them; Ctrl+Z takes it back
 
 command-library-marks-copy =
     .title = Copy a photo's marks: rating, colour labels, tags and title (`image`: an id, else the photo under the cursor). Answers them

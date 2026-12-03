@@ -166,6 +166,7 @@ pub const COMMAND_ICONS: &[(&str, &str)] = &[
     ("library.keyword.merge", "phosphor:arrows-merge"),
     ("library.keyword.remove", "phosphor:x-circle"),
     ("library.keyword.rename", "phosphor:pencil-simple"),
+    ("library.keyword.synonyms", "phosphor:tag"),
     ("library.marks.copy", "phosphor:copy-simple"),
     ("library.metadata.get", "phosphor:info"),
     ("library.metadata.set", "phosphor:note-pencil"),
