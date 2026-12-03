@@ -1640,6 +1640,9 @@ gui-modules-open-hint f040da17abef89f9
 gui-modules-restore-hint c8974d4a6ead1982
 gui-modules-save-workshop 360647b3705a6d87
 gui-modules-save-workshop-hint 981d350acee1fa9d
+gui-network-chip ca18eee1a3acb62a
+gui-network-chip-tip 7e428b5fb5b1a112
+gui-network-library 58b30756c4c6b322
 gui-new-workspace-created 6ffa8013c877eae5
 gui-new-workspace-dialog 82856ca0e97dacc0
 gui-new-workspace-directory 790976655fc2525e

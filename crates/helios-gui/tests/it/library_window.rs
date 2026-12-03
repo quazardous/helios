@@ -624,7 +624,7 @@ fn the_two_libraries_are_two_networks_on_the_bus_and_their_panels_show_their_chi
     assert_eq!(chip.name.as_deref(), Some("Network Library 1"));
     let [x, y, w, hh] = chip.rect;
     let around = egui::Rect::from_min_size(egui::pos2(x, y), egui::vec2(w, hh)).expand(6.0);
-    h.try_shot_of("network-chip", around).unwrap();
+    h.try_shot_of("network-chip-pop-dark-1x", around).unwrap();
     // The window closes: one network again, the chip gone.
     let app = h.state().app().handle().clone();
     app.close_window(&WindowId::new(LIBRARY_WINDOW));
