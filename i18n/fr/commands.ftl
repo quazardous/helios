@@ -917,7 +917,7 @@ command-library-quick-target =
     .title = Faire d’une collection rapide (`id`) la cible : B et les dépôts sur elle y mettent les photos
 
 command-library-select-none =
-    .title = Ne sélectionner aucune photo, le curseur retiré aussi
+    .title = Ne sélectionner aucune photo, le curseur retiré aussi (`view` : la galerie d’une vue de la bibliothèque, main ou l’identifiant d’un volet ; sans : celle en cours)
 
 command-library-select-invert =
     .title = Inverser la sélection : les photos affichées qui n’étaient pas sélectionnées
@@ -1035,3 +1035,12 @@ command-library-emptyTrash =
 
 command-library-restore =
     .title = Restaurer : les photos de la corbeille de la bibliothèque remises dans la bibliothèque (`images` : identifiants, sinon les photos choisies dans la vue Corbeille d’Explorer)
+
+command-library-pane-copy =
+    .title = Copier des photos vers l’autre volet de grille, comme le F5 d’un gestionnaire de fichiers à deux volets : elles sont ajoutées à l’album, à la collection rapide ou au dossier virtuel que ce volet montre (`images` : identifiants, sinon la sélection ; `pane` : le volet d’où elles viennent, main ou l’identifiant d’un volet, sans : celui en cours). Les fichiers ne bougent jamais sur le disque. Un volet qui ne montre aucun tel endroit ne prend rien, et la réponse dit pourquoi
+
+command-library-pane-move =
+    .title = Déplacer des photos vers l’autre volet de grille, comme le F6 d’un gestionnaire de fichiers à deux volets : dans l’album, la collection rapide ou le dossier virtuel que ce volet montre, hors de celui de ce volet, une seule étape d’annulation (`images` : identifiants, sinon la sélection ; `pane` : le volet d’où elles viennent, sans : celui en cours). Les fichiers ne bougent jamais sur le disque
+
+command-library-pane-switch =
+    .title = Passer le clavier à l’autre volet de grille, qui devient le volet en cours, comme la touche Tab d’un gestionnaire de fichiers à deux volets

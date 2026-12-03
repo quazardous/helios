@@ -3963,3 +3963,11 @@ gui-decisions-asks = { $count ->
 }
 
 gui-decisions-ask-close = Ranger : { $text }
+
+gui-library-pane-none = Aucun autre volet : Fenêtre › Studio › Compare panes en ouvre deux
+gui-library-pane-album-gone = L’album du volet n’existe plus
+gui-library-pane-disk-folder = Pas vers un dossier sur le disque : les fichiers ne bougent jamais. Montrez-y un album ou un dossier virtuel
+gui-library-pane-no-target = Le volet ne montre aucun album, collection rapide ou dossier virtuel où mettre des photos
+gui-library-pane-same = Les deux volets montrent le même endroit
+gui-library-pane-move-no-source = Ce volet ne montre aucun album, collection rapide ou dossier virtuel d’où sortir des photos : F5 les copie
+gui-history-pane-move = Déplacer { $count } photos vers l’autre volet

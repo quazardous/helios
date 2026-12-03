@@ -264,6 +264,9 @@ command-library-metadata-template-delete.title fc2d4a679eb25c9e
 command-library-metadata-template-list.title 2149b7bd7111254e
 command-library-metadata-template-save.title 3677f07a65b3ea92
 command-library-openFolder.title 79525ab3a42262e5
+command-library-pane-copy.title 6884fbf1f39525b2
+command-library-pane-move.title bfc6fdea0f56ae6b
+command-library-pane-switch.title 6b49f970c2211e3e
 command-library-pasteFiles.title 32720099d2eaa870
 command-library-quick-add.title eeb5b557f0af89ce
 command-library-quick-clear.title fda9bb60f1f6cd81
@@ -286,7 +289,7 @@ command-library-rotateRight.title f7027caee8e98de5
 command-library-runWorkshop.title 15e12bcf44446cfc
 command-library-scanFolder.title 65e0df53774b720b
 command-library-select-invert.title 9fabaf6253c7fd7d
-command-library-select-none.title cf5dfbd241a5672e
+command-library-select-none.title ac5584dd2b620845
 command-library-select-similar.title 341f6a0f2b867360
 command-library-show.title dd85a206815c4d00
 command-library-sort.title ac723c2319de076f
@@ -843,6 +846,7 @@ gui-history-library-remove 316eba503a12d95b
 gui-history-library-undoing 5993072ff069be28
 gui-history-meta-set f8e7426870bcee52
 gui-history-pair-files d4be8e17ae3ed040
+gui-history-pane-move 505471d12ea6ab2c
 gui-history-preview-applied e4ec2cb3e00f5ea8
 gui-history-preview-bypassed 02942dd0aa53a222
 gui-history-preview-param e503ef0b7a4a3ed8
@@ -1336,6 +1340,12 @@ gui-library-offline-unknown c646373072f8d849
 gui-library-pair-conflicts 4799a36df65d0aa5
 gui-library-pair-files 2e9dd2658209ab45
 gui-library-pair-not-changed d5458e17dea5880f
+gui-library-pane-album-gone f2f952ba9d03125d
+gui-library-pane-disk-folder 3d7afef8913e7170
+gui-library-pane-move-no-source 5a730fcda9c65802
+gui-library-pane-no-target 15defd65e9794f41
+gui-library-pane-none 37262993f1b8eb45
+gui-library-pane-same b9286aa5d5dee414
 gui-library-pane-second ac07e015ddd84271
 gui-library-plug-in 58e5adccf754ef76
 gui-library-quick 7d8a2d33871d5c6e

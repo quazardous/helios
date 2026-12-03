@@ -223,7 +223,7 @@ pub fn schema(command: &str) -> Option<Json> {
         "library.quick.add" | "library.quick.remove" => {
             object(&[], &[("id", any()), ("images", images())])
         }
-        "library.quick.list" | "photo.commit" => object(&[], &[]),
+        "library.quick.list" | "photo.commit" | "library.pane.switch" => object(&[], &[]),
         "library.quick.move" => object(
             &["from"],
             &[("from", string()), ("id", any()), ("images", images())],
@@ -338,7 +338,9 @@ pub fn schema(command: &str) -> Option<Json> {
         "library.select.similar" => object(&[], &[("by", any())]),
         "library.view.open" => object(&[], &[("place", string_or_null()), ("strip", boolean())]),
         "library.view.close" => object(&["view"], &[("view", string())]),
-        "library.view.selection" => object(&[], &[("view", string_or_null())]),
+        "library.view.selection" | "library.select.none" => {
+            object(&[], &[("view", string_or_null())])
+        }
         "library.view.link" => object(&["view"], &[("view", string()), ("linked", boolean())]),
         "library.view.set" => object(
             &[],
@@ -349,6 +351,9 @@ pub fn schema(command: &str) -> Option<Json> {
                 ("sort", any()),
             ],
         ),
+        "library.pane.copy" | "library.pane.move" => {
+            object(&[], &[("pane", string_or_null()), ("images", images())])
+        }
         "photo.show" => object(
             &[],
             &[

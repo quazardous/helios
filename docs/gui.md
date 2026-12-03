@@ -1143,7 +1143,8 @@ document shipped with Helios (`helios-gui/keymaps/*.json`), added to the
 user's layer by `keymap.package` (`name`) before the user's own keys,
 which keep winning, and taken away by `keymap.package.remove`. Its
 clauses name the default map's scopes (`${library}`, `${culling}`,
-`${image}`, `${darkroom}`, `${viewport}`), so it follows them. Keyboard
+`${image}`, `${darkroom}`, `${viewport}`, `${library_window}`,
+`${commander}`), so it follows them. Keyboard
 packages and egui-pop's pointer profiles are chosen separately.
 
 *darktable classic* (`darktable-classic`) gives darktable's exact keys
@@ -1155,7 +1156,10 @@ keeps `Ctrl+Shift+P`), `L` for the library, and `Ctrl+Shift+L`,
 bottom panel, `Ctrl+E` for the export (`library.export`, which
 `Ctrl+Shift+E` runs too, as in Lightroom), and `Ctrl+D` and
 `Ctrl+Shift+D` in the library for Duplicate and Duplicate Original
-(darktable's "duplicate" and "duplicate virgin"). What it leaves out, and why (listed in the package too):
+(darktable's "duplicate" and "duplicate virgin"). `F5` stays the purple
+label everywhere, as in darktable, also between the Compare panes
+template's two grids: there the file commander's copy and move are `F7`
+and `F8` (`F5` and `F6` with the default map). What it leaves out, and why (listed in the package too):
 
 | darktable | What | Why not |
 |---|---|---|

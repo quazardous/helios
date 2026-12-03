@@ -33,6 +33,16 @@ pub fn library() -> String {
     )
 }
 
+/// A grid pane focused while two or more are open (the Compare panes
+/// template): the file commander's keys (F5, F6, Tab), not while a text
+/// field is typed in.
+pub fn commander() -> String {
+    format!(
+        "focusedPanelKind == 'helios.vault' && {} && !textInputFocus",
+        crate::library::commander::PANES_CONTEXT
+    )
+}
+
 /// In the Compare place: the arrow keys move the active photo.
 pub fn comparison() -> String {
     format!("place == '{COMPARISON}'")
@@ -145,10 +155,15 @@ pub fn defaults() -> Vec<Binding> {
     // The Library window shows the library alone: its keys there, with
     // no focus test (its gallery is the window).
     let in_library_window = library_window();
+    let commander = commander();
     for (k, command) in &culling_keys {
         for when in [&library, &culling] {
             let when = if matches!(k.as_str(), "Left" | "Right") {
                 format!("({when}) && !({arrows})")
+            } else if k == "F5" {
+                // Between two grid panes F5 copies (below), as in a file
+                // commander; 9's neighbours keep the labels at hand.
+                format!("({when}) && !({commander})")
             } else {
                 when.clone()
             };
@@ -227,6 +242,17 @@ pub fn defaults() -> Vec<Binding> {
             behind_no_picker(&in_library_window)
         ),
     );
+    // The file commander's keys between the Compare panes template's
+    // two grids (Total Commander, Midnight Commander): F5 copies the
+    // selection to the other pane's album or folder, F6 moves it there,
+    // Tab hands the keyboard to the other pane.
+    for (k, command) in [
+        ("F5", crate::library::commander::COPY_COMMAND),
+        ("F6", crate::library::commander::MOVE_COMMAND),
+        ("Tab", crate::library::commander::SWITCH_COMMAND),
+    ] {
+        bind_in(MAIN, k, command, &behind_no_picker(&commander));
+    }
     // Rotate Left and Right, as Lightroom's and darktable's Ctrl+[ and
     // Ctrl+] in the library (darktable's package keeps them: its keys).
     for (k, command) in [
