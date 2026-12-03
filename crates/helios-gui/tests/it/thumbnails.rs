@@ -89,6 +89,62 @@ fn an_offline_photo_shows_its_cached_thumbnail_and_a_file_without_preview_its_pl
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// A photo held only on another node shows its placeholder until the
+/// link watch fetches its thumbnail; then the cell shows the thumbnail,
+/// with no restart (an owner report: the NAS's photos stayed "JPG"
+/// placeholders).
+#[test]
+fn a_node_photo_placeholder_turns_into_its_thumbnail_when_it_arrives() {
+    let dir = scratch("arrived");
+    let cache = Arc::new(ThumbCache::open(&dir.join("thumbs"), 1 << 30).unwrap());
+    let nodes = helios_node_core::shared::thumbs_dir_of(cache.dir());
+    std::fs::create_dir_all(&nodes).unwrap();
+    let id = "ab".repeat(32);
+    let remote = PathBuf::from(format!("helios-node:nas/uuid:p/2026/{id}.jpg"));
+    let mut shell = Shell::new(helios_panels(), None);
+    shell.set_library(vec![Entry {
+        id: id.clone(),
+        name: "nas.jpg".into(),
+        ..Entry::default()
+    }]);
+    let files = vec![(id.clone(), remote)];
+    let loader = helios_gui::thumbnails::start(&shell, Some(cache), &files, |_| {});
+    let mut h = headless::harness(shell, vec2(1024.0, 700.0));
+    let wait = |h: &mut egui_kittest::Harness<'_, Shell>, done: &dyn Fn(&Shell) -> bool| {
+        let deadline = Instant::now() + Duration::from_secs(30);
+        loop {
+            h.settle();
+            if done(h.state()) {
+                return;
+            }
+            assert!(Instant::now() < deadline, "within 30 s");
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    };
+    // Not fetched yet: the placeholder.
+    wait(&mut h, &|s| s.library().has_placeholder(&id));
+    // The link watch fetches it (`helios.node.thumbs.arrived`).
+    picture_jpeg(
+        &helios_node_core::shared::remote_thumb(&nodes, &id),
+        320,
+        240,
+    );
+    let asked = helios_gui::thumbnails::arrived(h.state_mut(), &loader, &nodes, &[id.clone()]);
+    assert_eq!(asked, 1);
+    wait(&mut h, &|s| {
+        let library = s.library();
+        library.has_thumbnail(&id) && !library.has_placeholder(&id)
+    });
+    // A photo not in the Library, or with nothing fetched, is not asked.
+    let other = "cd".repeat(32);
+    assert_eq!(
+        helios_gui::thumbnails::arrived(h.state_mut(), &loader, &nodes, &[other]),
+        0
+    );
+    drop(loader);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// The mean absolute difference of two pictures of one size, per channel.
 fn mean_difference(a: &egui::ColorImage, b: &egui::ColorImage) -> f64 {
     assert_eq!(a.size, b.size);

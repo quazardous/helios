@@ -488,6 +488,40 @@ impl<S: Store + 'static> LocalNode<S> {
         self.link.quit_on(bus);
     }
 
+    /// Runs the link watch with the nodes this one is paired with
+    /// ([`crate::nodes::watch_with`], `watching` as it says, its
+    /// `arrived` the node's): every `every`, each online node's library
+    /// exchanged and its photos' thumbnails fetched into `thumbs`. The
+    /// photos whose thumbnails came are said on the node's bus
+    /// ([`crate::nodes::ThumbsArrived`]). The node's quit stops it
+    /// (`helios.node.quit.links`).
+    pub fn watch_links(
+        &self,
+        every: Duration,
+        thumbs: Option<std::path::PathBuf>,
+        watching: crate::nodes::Watching,
+    ) -> crate::nodes::LinkWatch
+    where
+        S: Send,
+    {
+        let bus = self.bus.clone();
+        let watching = crate::nodes::Watching {
+            arrived: Some(Box::new(move |photos: &[String]| {
+                bus.publish(
+                    "node",
+                    None,
+                    &crate::nodes::ThumbsArrived {
+                        photos: photos.to_vec(),
+                    },
+                );
+            })),
+            ..watching
+        };
+        let watch = crate::nodes::watch_with(&self.vault, every, thumbs, watching);
+        self.link.adopt(Arc::new(watch.clone()));
+        watch
+    }
+
     /// The vault the node owns, for the clients in its process.
     pub fn vault(&self) -> &Arc<Vault<S>> {
         &self.vault

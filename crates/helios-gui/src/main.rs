@@ -128,6 +128,21 @@ fn show_thumbnails(shell: &mut Shell, files: &[(String, std::path::PathBuf)]) {
         .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(loader);
 }
 
+/// Reads again the thumbnails of the photos `ids`, fetched from other
+/// nodes since their cells were drawn (their placeholder shown).
+fn thumbnails_arrived(shell: &mut Shell, ids: &[String]) {
+    let Some(cache) = THUMB_CACHE.get().cloned().flatten() else {
+        return;
+    };
+    let nodes = helios_node_core::shared::thumbs_dir_of(cache.dir());
+    let loader = THUMB_LOADER
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    if let Some(loader) = loader.as_ref() {
+        helios_gui::thumbnails::arrived(shell, loader, &nodes, ids);
+    }
+}
+
 /// The thumbnail cache of the library opened (none without a vault, or
 /// when its folder cannot be made).
 static THUMB_CACHE: std::sync::OnceLock<Option<Arc<helios_thumbs::ThumbCache>>> =
@@ -1998,6 +2013,11 @@ impl eframe::App for App {
             if let Some(files) = persist.take_filled() {
                 show_thumbnails(&mut self.shell, &files);
             }
+            // Thumbnails fetched from other nodes: their cells reloaded.
+            let arrived = persist.take_thumbs_arrived();
+            if !arrived.is_empty() {
+                thumbnails_arrived(&mut self.shell, &arrived);
+            }
             // A call still with the node (a write, a read of the library):
             // its answer is picked up at a coming frame.
             if persist.busy() {
@@ -3294,6 +3314,24 @@ fn boot(from: BootFrom) -> Booted {
     // (`helios.node.quit`): its jobs and the library's close as listeners.
     if let Some(node) = &node {
         node.quit_on(hooks.clone());
+    }
+    // The nodes paired with this one, exchanged with on a period
+    // (`HELIOS_NODES_PING_S`, 30 s; 0: never), as `helios-node` does:
+    // their photos and their thumbnails come in, the Library's cells
+    // reloaded as these arrive. The node's quit stops it.
+    if let (Some(node), Some(file)) = (&node, library_file.as_deref()) {
+        let every = std::env::var("HELIOS_NODES_PING_S")
+            .ok()
+            .and_then(|s| s.parse::<u64>().ok())
+            .unwrap_or(30);
+        if every > 0 {
+            let file = std::path::absolute(file).unwrap_or_else(|_| file.to_path_buf());
+            node.watch_links(
+                std::time::Duration::from_secs(every),
+                Some(helios_node_core::shared::thumbs_dir(&file)),
+                helios_node_core::nodes::Watching::default(),
+            );
+        }
     }
     // The originals fetched from other nodes are kept beside the
     // catalogue (`library.original.fetch`).

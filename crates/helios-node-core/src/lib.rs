@@ -76,6 +76,9 @@ pub const FACTS: &[helios_core::FactDecl] = {
             "The node's quit ended: each listener finished, late (cut or not) or failed",
         )
         .relayable(),
+        FactDecl::of::<nodes::ThumbsArrived>(
+            "The thumbnails of other nodes' photos came, fetched by the link watch",
+        ),
         // Their typed points are this crate's own (`volumes::POINTS`).
         FactDecl::of::<volumes::Mounted>(
             "A volume mounted: plugged in, or there at the first look",

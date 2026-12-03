@@ -4095,6 +4095,8 @@ node-end-jobs = Stopping background jobs
 
 node-end-jobs-waiting = Waiting for { $count } running jobs to finish
 
+node-end-links = Stopping the exchanges with the other nodes
+
 node-end-map = Stopping the image map
 
 node-end-mirror = Saving the progress of the jobs

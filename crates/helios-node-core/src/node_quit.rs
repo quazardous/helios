@@ -7,7 +7,7 @@
 //! own deadline:
 //!
 //! - one per adopter of [`crate::node::NodeJobs`], named after it
-//!   ([`listener_of`]): the backups, the image map, the health check, the
+//!   ([`listener_of`]): the exchanges with the other nodes, the backups, the image map, the health check, the
 //!   exports, the job mirror, then any other jobs; each cancels its jobs
 //!   and waits for them up to its [`crate::node::NodeJobs::stop_within`];
 //! - [`VAULT`], the library closed (its last flush, the clean-shutdown
@@ -49,6 +49,7 @@ pub const JOBS: &str = "helios.node.quit.jobs";
 /// The order the node's listeners run in: the ones named here first, in
 /// this order, any other after them, the library's close last.
 pub const ORDER: &[&str] = &[
+    "helios.node.quit.links",
     "helios.node.quit.backups",
     "helios.node.quit.map",
     "helios.node.quit.health",

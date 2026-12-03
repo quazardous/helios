@@ -173,6 +173,9 @@ pub struct Persist<S: Store> {
     /// Where the images of the library the host asked read can be read,
     /// once shown ([`Persist::take_filled`]).
     filled: Option<Files>,
+    /// The photos whose thumbnails came from other nodes since the host
+    /// last asked ([`Persist::take_thumbs_arrived`]).
+    thumbs_arrived: Vec<String>,
     /// The search filters' queries being run, by gallery: the photos
     /// each takes and the facet counts.
     searching: Vec<(String, Receiver<Result<Searched, String>>)>,
@@ -1629,6 +1632,7 @@ impl<S: Store + 'static> Persist<S> {
             reader,
             reads,
             filled: None,
+            thumbs_arrived: Vec::new(),
             searching: Vec::new(),
             asked: Arc::default(),
         }
@@ -2368,6 +2372,13 @@ impl<S: Store + 'static> Persist<S> {
     /// ([`Persist::ask_fill`]) can be read, once shown.
     pub fn take_filled(&mut self) -> Option<Vec<(String, PathBuf)>> {
         self.filled.take()
+    }
+
+    /// The photos whose thumbnails came from other nodes since the last
+    /// call (the link watch's `helios.node.thumbs.arrived`): the host
+    /// reads their cells again.
+    pub fn take_thumbs_arrived(&mut self) -> Vec<String> {
+        std::mem::take(&mut self.thumbs_arrived)
     }
 
     /// Shows a read of the library; returns where each image can be read.
@@ -3205,6 +3216,13 @@ impl<S: Store + 'static> Persist<S> {
         while let Ok(event) = self.events.try_recv() {
             if let Some(kind) = Kind::of_event(event.kind) {
                 change.add(kind, BY_VAULT);
+            } else if event.kind
+                == <helios_node_core::nodes::ThumbsArrived as helios_core::Event>::KIND
+            {
+                if let Some(photos) = event.payload["photos"].as_array() {
+                    self.thumbs_arrived
+                        .extend(photos.iter().filter_map(|p| p.as_str().map(str::to_string)));
+                }
             } else if event.kind == "helios.vault.field_changed" {
                 let p = &event.payload;
                 if let (Some(image), Some(field)) = (p["image"].as_str(), p["field"].as_str()) {

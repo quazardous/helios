@@ -4332,6 +4332,17 @@ impl Library {
         self.textures.contains(id)
     }
 
+    /// Drops the placeholder this image's cell shows, if any: a thumbnail
+    /// came for it since (fetched from another node), read next. Whether
+    /// it had one.
+    pub fn forget_placeholder(&mut self, id: &str) -> bool {
+        let had = self.textures.is_shared(id);
+        if had {
+            self.textures.forget(id);
+        }
+        had
+    }
+
     pub fn take_changes(&mut self) -> Vec<Change> {
         std::mem::take(&mut self.changes)
     }

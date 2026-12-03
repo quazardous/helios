@@ -14,6 +14,10 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, OnceLock};
 
+use std::time::{Duration, Instant};
+
+use helios_core::Event as _;
+use helios_node_core::node::{LocalNode, NodeJobs as _};
 use helios_node_core::{nodes, objects, shared};
 use helios_storage::{Identity, Role, Volume, VolumeId, VolumeKind, detect, registry, strategy};
 use helios_vault::{ImageId, Location, MemoryStore, Presence, Vault};
@@ -193,6 +197,27 @@ impl Pair {
             )
             .unwrap(),
         );
+    }
+
+    /// Answers the NAS's control socket (`nodes.hello`): what a ping
+    /// reaches, as the `helios-node` binary serves it.
+    fn answer_hellos(&self) {
+        let _ = std::fs::remove_file(&self.command);
+        let listener = std::os::unix::net::UnixListener::bind(&self.command).unwrap();
+        let nas = self.nas.clone();
+        std::thread::spawn(move || {
+            for stream in listener.incoming().flatten() {
+                let nas = nas.clone();
+                std::thread::spawn(move || helios_node_core::link::answer_control(&*nas, stream));
+            }
+        });
+    }
+
+    /// The desktop's node on the PC's vault, its facts on `bus`: the PC's
+    /// vault moves into it (the pair keeps an empty one).
+    fn desktop(&mut self, bus: Arc<helios_core::Bus>) -> LocalNode<MemoryStore> {
+        let pc = std::mem::replace(&mut self.pc, Vault::new(MemoryStore::default()));
+        LocalNode::own(pc, bus, Duration::from_hours(1))
     }
 
     /// Stops the NAS.
@@ -671,4 +696,178 @@ fn a_purge_reaches_the_other_node_now_or_when_it_reconnects_and_deletes_its_copy
     assert!(!nas_file("q.jpg").exists(), "deleted once reconnected");
     assert!(photo_trash::is_purged(&*pair.nas, &ids[1]).unwrap());
     trash::redirect(None);
+}
+
+/// Polls `check` until it holds, at most `within`.
+fn until(within: Duration, mut check: impl FnMut() -> bool) -> bool {
+    let end = Instant::now() + within;
+    while Instant::now() < end {
+        if check() {
+            return true;
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    check()
+}
+
+/// The desktop's node runs the link watch (an owner report: the desktop
+/// never exchanged again after pairing, so it held a quarter of the NAS's
+/// photos and none of their thumbnails): the NAS's photos and thumbnails
+/// come in with no sync asked, the photos are said on the node's bus for
+/// the Library, and the node's quit stops the watch.
+#[test]
+fn the_desktop_link_watch_brings_in_the_nas_photos_and_their_thumbnails() {
+    let mut pair = Pair::new(true);
+    pair.answer_hellos();
+    let first = pair.nas_imports(&[("a.cr3", b"photo a"), ("b.cr3", b"photo b")]);
+    let bus = Arc::new(helios_core::Bus::new());
+    let arrived = bus.subscribe_kinds(&[nodes::ThumbsArrived::KIND], None);
+    let desktop = pair.desktop(bus);
+    desktop.quit_on(Arc::new(egui_pop_hooks::Kernel::new()));
+    let watch = desktop.watch_links(
+        Duration::from_millis(100),
+        Some(pair.thumbs()),
+        nodes::Watching {
+            // The box may be loaded: this test is not about the load.
+            busy: Box::new(|_| false),
+            ..nodes::Watching::default()
+        },
+    );
+    let pc = desktop.vault().clone();
+    let holds = |ids: &[ImageId]| {
+        let library: Vec<ImageId> = pc.images().unwrap().iter().map(|i| i.id).collect();
+        ids.iter().all(|id| {
+            library.contains(id) && shared::remote_thumb(&pair.thumbs(), &id.hex()).is_file()
+        })
+    };
+    assert!(
+        until(Duration::from_secs(20), || holds(&first)),
+        "the watch brought the NAS's photos and thumbnails"
+    );
+    // The NAS imports more later: they come too, with no restart.
+    let later = pair.nas_imports(&[("c.cr3", b"photo c")]);
+    assert!(
+        until(Duration::from_secs(20), || holds(&later)),
+        "a later import came too"
+    );
+    // Each photo whose thumbnail came was said, for the Library's cells.
+    let said: Vec<String> = arrived
+        .try_iter()
+        .flat_map(|e| {
+            e.payload["photos"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|p| p.as_str().unwrap().to_owned())
+                .collect::<Vec<_>>()
+        })
+        .collect();
+    for id in first.iter().chain(&later) {
+        assert!(said.contains(&id.hex()), "{} said in {said:?}", id.hex());
+    }
+    // The node's quit stops the watch, as one of its listeners.
+    let link = desktop.link();
+    let client = desktop.connect();
+    link.quit_cancelling_jobs();
+    drop(client);
+    assert!(
+        link.wait_stopped(Duration::from_secs(20)),
+        "the node stopped"
+    );
+    let ended = link.quit_ended().expect("the node's quit ended");
+    assert!(
+        ended.finished.iter().any(|l| l == "helios.node.quit.links"),
+        "{ended:?}"
+    );
+    assert!(watch.ended(), "the watch's thread ended");
+    desktop.stop();
+}
+
+/// The NAS published a photo before its volume scan bound it to its
+/// support (an owner report: the same folder twice under the NAS, one
+/// with a leading slash): once its bound document arrives, the PC keeps a
+/// single place for it, in the support's folder.
+#[test]
+fn an_unbound_photo_then_its_bound_document_leave_a_single_folder() {
+    let pair = Pair::new(true);
+    let mount = pair.dir.join("disk");
+    let folder = mount.join("Photos/2026");
+    std::fs::create_dir_all(&folder).unwrap();
+    let path = folder.join("u.cr3");
+    std::fs::write(&path, b"photo u").unwrap();
+    pair.nas.import(&folder, 10).unwrap();
+    let (id, mut location) = pair.nas.at_path(&path).unwrap().unwrap();
+    assert_eq!(location.volume, None, "not bound yet");
+    pair.sync().unwrap();
+    let folders = |pc: &Vault<MemoryStore>| -> Vec<(Option<VolumeId>, String)> {
+        pc.folders(&helios_vault::fields::Query::default())
+            .unwrap()
+            .into_iter()
+            .flat_map(|(volume, tree)| {
+                tree.into_iter()
+                    .filter(|(_, n)| *n > 0)
+                    .map(move |(f, _)| (volume.clone(), f))
+            })
+            .filter(|(_, f)| f.ends_with("Photos/2026"))
+            .collect()
+    };
+    assert_eq!(pair.pc.locations(&id).unwrap().len(), 1);
+    assert_eq!(folders(&pair.pc).len(), 1, "{:?}", folders(&pair.pc));
+    // The volume scan binds it: the bound document replaces the other.
+    location.volume = Some(VolumeId(SUPPORT.into()));
+    location.rel_path = Some(PathBuf::from("Photos/2026/u.cr3"));
+    pair.nas
+        .update_locations(&[(id, path.clone(), location)])
+        .unwrap();
+    pair.sync().unwrap();
+    let locations = pair.pc.locations(&id).unwrap();
+    assert_eq!(locations.len(), 1, "{locations:?}");
+    assert_eq!(locations[0].volume, Some(VolumeId(SUPPORT.into())));
+    let folders = folders(&pair.pc);
+    assert_eq!(
+        folders,
+        [(Some(VolumeId(SUPPORT.into())), "Photos/2026".to_owned())],
+        "a single folder, on the support"
+    );
+}
+
+/// A machine always busy still exchanges: rounds are skipped at most
+/// `max_busy_skip` in a row, then one goes (an owner report: a desktop
+/// building all day would never sync).
+#[test]
+fn a_busy_machine_still_lets_a_round_through_after_the_cap() {
+    let mut pair = Pair::new(true);
+    pair.answer_hellos();
+    let ids = pair.nas_imports(&[("a.cr3", b"photo a")]);
+    let pc = Arc::new(std::mem::replace(
+        &mut pair.pc,
+        Vault::new(MemoryStore::default()),
+    ));
+    let asked = Arc::new(AtomicU32::new(0));
+    let counted = asked.clone();
+    let watch = nodes::watch_with(
+        &pc,
+        Duration::from_millis(50),
+        Some(pair.thumbs()),
+        nodes::Watching {
+            // Always busy.
+            busy: Box::new(move |_| {
+                counted.fetch_add(1, Ordering::SeqCst);
+                true
+            }),
+            max_busy_skip: Duration::from_millis(500),
+            ..nodes::Watching::default()
+        },
+    );
+    let here = |pc: &Vault<MemoryStore>| pc.images().unwrap().iter().any(|i| i.id == ids[0]);
+    assert!(
+        until(Duration::from_secs(20), || here(&pc)),
+        "a round went past the cap, busy as the machine is"
+    );
+    assert!(
+        asked.load(Ordering::SeqCst) >= 2,
+        "the rounds before were skipped"
+    );
+    watch.cancel_all();
+    assert!(watch.wait(nodes::LINKS_STOP), "stopped within its deadline");
 }
