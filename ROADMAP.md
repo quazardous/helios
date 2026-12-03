@@ -608,7 +608,9 @@ caches, `$XDG_CACHE_HOME/helios/` (usually `~/.cache/helios`) for a
 user's. Nothing that is not a cache lives there, and no cache lives
 anywhere else (today's `.helios/thumbs` and `.helios/originals` move,
 with a one-time migration). The photo-access layer's single cache owner
-applies the rule.
+applies the rule. The written policy, with the five kinds of files, their
+places on the user and library sides, the naming rules and what moves, is
+[docs/file-layout.md](docs/file-layout.md).
 
 **Identity by content, not by path.**
 
