@@ -1412,6 +1412,10 @@ pub struct Watching {
     /// Told, after each round, the known nodes that came online or went
     /// offline since the last ([`PeerStates`]).
     pub peers: Option<PeersChanged>,
+    /// Whether the publish (and its thumbnail catch-up) owed after a
+    /// write may run now: a power-aware node defers it while no client
+    /// is connected (`crate::power_aware`). None: always.
+    pub may_publish: Option<Box<dyn FnMut() -> bool + Send>>,
 }
 
 /// Told the known nodes whose state changed ([`Watching::peers`]).
@@ -1429,6 +1433,7 @@ impl Default for Watching {
             arrived: None,
             jobs: None,
             peers: None,
+            may_publish: None,
         }
     }
 }
@@ -1667,6 +1672,7 @@ pub fn watch_with<S: Store + Send + 'static>(
                 mut arrived,
                 jobs,
                 mut peers,
+                mut may_publish,
             } = watching;
             let mut states = PeerStates::default();
             // Says the known nodes whose state changed since the last look.
@@ -1699,7 +1705,10 @@ pub fn watch_with<S: Store + Send + 'static>(
                     return;
                 }
                 let Some(vault) = vault.upgrade() else { return };
-                let changed = !unchanged(settled, vault.change_mark());
+                // A write owes a publish, unless it is deferred: it is
+                // owed again on the next round.
+                let changed = !unchanged(settled, vault.change_mark())
+                    && may_publish.as_mut().is_none_or(|may| may());
                 let job = changed.then(|| Publishing::start(jobs.as_ref(), &vault));
                 // Published on the rounds after a write: the stamps follow
                 // the writes.

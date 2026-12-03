@@ -649,6 +649,7 @@ fn node_process() {
             schedule,
             clock,
             hooks: Arc::new(egui_pop_hooks::Kernel::new()),
+            power_aware: helios_node_core::power_aware::PowerAware::off(),
         },
     );
     let link = node.link();

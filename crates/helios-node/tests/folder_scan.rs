@@ -64,6 +64,7 @@ fn node(p: &Place) -> VaultNode {
             ),
             clock: Duration::from_secs(1),
             hooks: Arc::new(egui_pop_hooks::Kernel::new()),
+            power_aware: helios_node_core::power_aware::PowerAware::off(),
         },
     )
 }

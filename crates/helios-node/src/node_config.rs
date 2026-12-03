@@ -24,6 +24,8 @@
 //!
 //! [power]
 //! busy_flag = "/run/helios/busy"
+//! aware = true            # defer non-urgent work while no client is connected
+//! window = "02:00-05:00"  # when deferred work runs without a client (local time)
 //!
 //! [lan]
 //! discovery = true  # announce this node on the LAN, find known ones there
@@ -41,6 +43,9 @@
 //! while it does real work (a backup received or verified, a scan, an
 //! import, an object transfer): a script that powers an idle machine off
 //! skips its turn while the file is there (`docs/cli.md`).
+//! `[power] aware` (off by default) makes the node defer its non-urgent
+//! background work while no client is connected, to run it in one batch
+//! when one connects or in `window` (`helios_node_core::power_aware`).
 //!
 //! `[lan] discovery` (on by default) announces a listening node on the
 //! LAN (`mDNS` `_helios._tcp`, its id and key fingerprint, never a secret)
@@ -589,6 +594,10 @@ enum FileListen {
 #[serde(deny_unknown_fields)]
 struct FilePower {
     busy_flag: Option<PathBuf>,
+    #[serde(default)]
+    aware: Option<bool>,
+    #[serde(default)]
+    window: Option<String>,
 }
 
 /// The file's `[lan]` table.
@@ -709,6 +718,8 @@ pub struct NodeConfig {
     /// Whether the node announces itself on the LAN and browses for
     /// known nodes (`[lan] discovery`); on by default.
     pub lan_discovery: Sourced<bool>,
+    /// The power-aware mode (`[power] aware`, `window`); off by default.
+    pub power_aware: Sourced<helios_node_core::power_aware::Terms>,
     /// The catalogue snapshots' schedule and retention (`[catalogue]`).
     pub catalogue: Sourced<helios_node_core::catalogue::Terms>,
     /// The file's `[settings]` table, as TOML text.
@@ -970,6 +981,23 @@ impl NodeConfig {
             Some(on) => Sourced::new(on, Origin::File),
             None => Sourced::new(true, Origin::Default),
         };
+        let power_aware = match &file.power {
+            Some(p) if p.aware.is_some() || p.window.is_some() => {
+                let mut terms = helios_node_core::power_aware::Terms {
+                    enabled: p.aware.unwrap_or(false),
+                    ..Default::default()
+                };
+                if let Some(w) = &p.window {
+                    terms.window = helios_node_core::power_aware::Window::parse(w)
+                        .map_err(|e| format!("[power] window: {e}"))?;
+                }
+                Sourced::new(terms, Origin::File)
+            }
+            _ => Sourced::new(
+                helios_node_core::power_aware::Terms::default(),
+                Origin::Default,
+            ),
+        };
         let catalogue = match &file.catalogue {
             None => Sourced::new(
                 helios_node_core::catalogue::Terms::default(),
@@ -1015,6 +1043,7 @@ impl NodeConfig {
             tls,
             busy_flag,
             lan_discovery,
+            power_aware,
             catalogue,
             settings,
         })
@@ -1241,6 +1270,17 @@ impl NodeConfig {
                 self.lan_discovery.origin,
             );
         }
+        let _ = writeln!(
+            out,
+            "power.aware = {} window={}  ({})",
+            if self.power_aware.value.enabled {
+                "on"
+            } else {
+                "off"
+            },
+            self.power_aware.value.window,
+            self.power_aware.origin.name()
+        );
         let _ = writeln!(
             out,
             "folders = {}  ({})",

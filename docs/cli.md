@@ -636,6 +636,8 @@ class = "unsafe"           # a USB disk
 
 [power]
 busy_flag = "/run/helios/busy"   # there only while the node works (off by default)
+aware = true                     # defer non-urgent work while no client is connected (off by default)
+window = "02:00-05:00"           # when deferred work runs without a client (local time)
 
 [lan]
 discovery = true       # announce this node on the LAN, find known ones there (on by default)
@@ -655,6 +657,7 @@ discovery = true       # announce this node on the LAN, find known ones there (o
 | `listen` | `--listen ADDRESS`, once per kind (`--socket PATH` for the socket) | `node.sock` under the library root, no TLS port |
 | `[power] busy_flag` | `--busy-flag FILE` | none |
 | `[lan] discovery` | none | `true` |
+| `[power] aware`, `window` | (file only) | off; `"02:00-05:00"` |
 | `[settings]` | `--global FILE` (not both) | the defaults |
 
 - `[lan] discovery` announces a node that has a `tls://` port on the LAN
@@ -1112,6 +1115,20 @@ helios-node status --busy --config /etc/helios/node.toml && exit 0
 - **Idle means quiet disks.** With nothing to do the node writes nothing
   to its vault: pings of the other nodes record a change of state, and
   the last sighting at most once an hour.
+- **Power-aware** (`[power] aware = true`, off by default). While no
+  client is connected (no other node linked over the bus link, which a
+  desktop running Helios keeps up), the node defers its non-urgent work:
+  the daily full volume pass, and the library publish with its
+  thumbnail catch-up after a write (the hourly sightings wake one). It
+  runs that work in one batch when a client connects, or in the daily
+  `[power] window` (`"02:00-05:00"` local time by default). Urgent work
+  always runs at once: a client's requests, a backup received, a watched
+  folder's change scan, a volume mounted or unmounted, and the first
+  volume pass at start. The first deferral of each kind and each batch
+  log one line (what, and how many times it was deferred); the batch
+  counts as work for `status --busy`, and the `power` entity shows the
+  mode under `power_aware` (on or off, the window, whether deferred work
+  may run now and why, the clients, what is deferred).
 - **A clean stop.** SIGTERM or SIGINT (`systemctl stop`, `poweroff`)
   stops the node within 50 s (set the unit's `TimeoutStopSec=60`):
   clients no longer find it, the other nodes it knows are told it goes

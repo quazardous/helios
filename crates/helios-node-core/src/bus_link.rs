@@ -1372,6 +1372,23 @@ impl Mesh {
         }
     }
 
+    /// The vault ids of the nodes linked now, either way (sorted, once
+    /// each): the clients a power-aware node waits for
+    /// (`crate::power_aware`). Reads memory only.
+    pub fn linked(&self) -> Vec<String> {
+        let state = self.lock();
+        let mut ids: Vec<String> = state
+            .outbound
+            .values()
+            .filter(|o| o.link.stats().connected)
+            .map(|o| o.vault_id.clone())
+            .chain(state.inbound.iter().map(|i| i.vault_id.clone()))
+            .collect();
+        ids.sort();
+        ids.dedup();
+        ids
+    }
+
     /// Closes every link, both ways, and refuses new ones.
     pub fn close(&self) {
         let outbound = {
@@ -2267,8 +2284,14 @@ mod tests {
         assert!(!a.yields_to("c"));
         let status = a.status();
         assert_eq!(status["answered"][0]["vault_id"], "c", "{status}");
+        assert_eq!(
+            a.linked(),
+            vec!["c".to_string()],
+            "a link answered is a client"
+        );
         drop(from_c);
         assert_eq!(a.status()["answered"], json!([]));
+        assert!(a.linked().is_empty(), "its link gone, no client");
         // Closing: nothing more admitted.
         a.close();
         assert!(a.closing());

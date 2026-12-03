@@ -6,9 +6,14 @@
 //!   (a backup received or verified, a scan, an import, a health run), a
 //!   promise at work, or an object transfer, served or sent
 //!   ([`helios_node_core::objects::transfers`]), or a catalogue snapshot
-//!   taken or placed ([`helios_node_core::catalogue::Snapshots::busy`]).
-//!   Clients connected and
-//!   pings are not work.
+//!   taken or placed ([`helios_node_core::catalogue::Snapshots::busy`]),
+//!   or a power-aware batch running
+//!   ([`helios_node_core::power_aware::PowerAware::running`]). Clients
+//!   connected and pings are not work.
+//! - **The power-aware mode** (`[power] aware`, off by default) is shown
+//!   in the same entity (`power_aware`): on or off, its window, whether
+//!   deferred work may run now and why, the clients connected, and what
+//!   is deferred.
 //! - **`helios-node status --busy`** ([`ask_busy`]) asks the running node
 //!   through its local socket (the inspect entity [`ENTITY`]): exit 0
 //!   while it is busy, 1 when it is idle or no node answers.
@@ -28,6 +33,7 @@ use helios_core::Describe;
 use helios_core::jobs::Jobs;
 use helios_inspect::transport::{Address, request_within};
 use helios_node_core::catalogue::Snapshots;
+use helios_node_core::power_aware::PowerAware;
 use helios_node_core::promises::Promises;
 use helios_vault_sqlite::SqliteStore;
 use serde_json::{Value, json};
@@ -47,6 +53,7 @@ pub struct Work {
     jobs: Jobs,
     promises: Option<Arc<Promises<SqliteStore>>>,
     snapshots: Option<Arc<Snapshots<SqliteStore>>>,
+    power_aware: PowerAware,
 }
 
 impl Work {
@@ -55,7 +62,15 @@ impl Work {
             jobs,
             promises,
             snapshots: None,
+            power_aware: PowerAware::off(),
         }
+    }
+
+    /// Counts a power-aware batch running as work, and shows the mode.
+    #[must_use]
+    pub fn with_power_aware(mut self, power_aware: PowerAware) -> Self {
+        self.power_aware = power_aware;
+        self
     }
 
     /// Counts the catalogue's snapshots, taken or placed, as work.
@@ -79,7 +94,7 @@ impl Work {
     /// Whether the node does real work now.
     pub fn busy(&self) -> bool {
         let (jobs, transfers, promises, snapshot) = self.now();
-        !jobs.is_empty() || transfers > 0 || promises || snapshot
+        !jobs.is_empty() || transfers > 0 || promises || snapshot || self.power_aware.running()
     }
 }
 
@@ -87,11 +102,16 @@ impl Describe for Work {
     fn describe(&self) -> Value {
         let (jobs, transfers, promises, snapshot) = self.now();
         json!({
-            "busy": !jobs.is_empty() || transfers > 0 || promises || snapshot,
+            "busy": !jobs.is_empty()
+                || transfers > 0
+                || promises
+                || snapshot
+                || self.power_aware.running(),
             "jobs": jobs,
             "transfers": transfers,
             "promises": promises,
             "snapshot": snapshot,
+            "power_aware": self.power_aware.describe(),
         })
     }
 }
@@ -173,6 +193,26 @@ mod tests {
         assert_eq!(work.describe()["jobs"], json!(["scan"]));
         job.finished();
         assert!(jobs.running().is_empty(), "an ended job is not work");
+    }
+
+    #[test]
+    fn the_power_aware_mode_shows_in_the_entity_off_by_default() {
+        let jobs = Jobs::new(Arc::new(helios_core::Bus::new()));
+        let off = Work::new(jobs.clone(), None).describe();
+        assert_eq!(off["power_aware"]["enabled"], false);
+        assert_eq!(off["power_aware"]["open"], "off");
+        let on = Work::new(jobs, None)
+            .with_power_aware(PowerAware::new(
+                helios_node_core::power_aware::Terms {
+                    enabled: true,
+                    ..Default::default()
+                },
+                Box::new(|| 12 * 60),
+            ))
+            .describe();
+        assert_eq!(on["power_aware"]["enabled"], true);
+        assert_eq!(on["power_aware"]["open"], "closed", "{on}");
+        assert_eq!(on["power_aware"]["window"], "02:00-05:00");
     }
 
     #[test]

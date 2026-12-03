@@ -241,6 +241,9 @@ pub struct Options {
     /// The node's bus (`bus-contract`), where its health checks listen:
     /// the application's choice, built by the node's `main`.
     pub hooks: Arc<dyn bus_contract::Bus>,
+    /// The power-aware mode (`[power] aware`): the daily full volume
+    /// pass waits for a client or the window. Off by default.
+    pub power_aware: helios_node_core::power_aware::PowerAware,
 }
 
 impl Options {
@@ -252,6 +255,7 @@ impl Options {
             schedule: Schedule::desktop(Instant::now()),
             clock: HEALTH_CLOCK,
             hooks,
+            power_aware: helios_node_core::power_aware::PowerAware::off(),
         }
     }
 }
@@ -302,14 +306,31 @@ impl VaultNode {
         // event, before the listeners that read the locations, the
         // backups' among them); a photo folder when its files change
         // (watched, the unwatched ones hourly). An idle node reads nothing
-        // on its own, so a NAS's disks can sleep.
+        // on its own, so a NAS's disks can sleep. A power-aware node
+        // defers the daily pass while no client is connected, to its
+        // next batch.
+        let power = options.power_aware.clone();
+        let pace = if power.enabled() {
+            let gate = power.clone();
+            helios_storage::scan::Pace::default()
+                .deferring(move || gate.may_run(helios_node_core::power_aware::Deferred::FullScan))
+        } else {
+            helios_storage::scan::Pace::default()
+        };
         let scanner = node.library().scan_volumes(
             options.volumes.clone(),
             helios_storage::node(),
-            helios_storage::scan::Pace::default(),
+            pace,
             |outcome| match outcome {
                 Ok(report) => log::debug!(target: "helios::node", "volumes scanned: {report:?}"),
                 Err(e) => log::warn!(target: "helios::node", "volumes: the scan failed: {e}"),
+            },
+        );
+        let batch = scanner.scan_now_handle();
+        power.on_batch(
+            helios_node_core::power_aware::Deferred::FullScan,
+            move || {
+                batch.scan(&helios_storage::scan::Scope::All);
             },
         );
         if let Err(e) = helios_node_core::volumes::listen_scan(&*options.hooks, scanner) {

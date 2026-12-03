@@ -2832,10 +2832,20 @@ fn serve(args: &Args, stopper: &Stopper) -> ExitCode {
     }
     let relay: Arc<dyn bus_contract_crossing::Relay> = kernel.clone();
     let hooks: Arc<dyn bus_contract::Bus> = kernel;
+    // The power-aware mode (`[power] aware`, off by default): while no
+    // client is connected, non-urgent work waits for one or the window.
+    let power_aware = helios_node_core::power_aware::PowerAware::new(
+        args.node
+            .as_ref()
+            .map(|setup| setup.power_aware.value)
+            .unwrap_or_default(),
+        Box::new(helios_node_core::power_aware::local_minute),
+    );
     // The node owns the vault and runs its jobs: the volume watch, the
     // backups, the health check.
     let held = vault.zip(args.vault.as_ref()).map(|(vault, file)| {
         let mut options = VaultNodeOptions::system(hooks.clone());
+        options.power_aware = power_aware.clone();
         // The config's storage folders, over the machine's volumes.
         if let Some(setup) = &args.node {
             options.volumes = setup.volumes(options.volumes);
@@ -3029,7 +3039,8 @@ fn serve(args: &Args, stopper: &Stopper) -> ExitCode {
         node.jobs.clone(),
         node.importer.as_ref().map(|i| i.promises().clone()),
     )
-    .with_snapshots(node.snapshots.clone());
+    .with_snapshots(node.snapshots.clone())
+    .with_power_aware(power_aware.clone());
     if let Some(flag) = args.node.as_ref().and_then(|n| n.busy_flag.value.clone()) {
         helios_node::power::keep_flag(work.clone(), flag.clone());
         stopper.busy_flag(flag);
@@ -3044,6 +3055,10 @@ fn serve(args: &Args, stopper: &Stopper) -> ExitCode {
     let mut inspector = inspector;
     if let Some(service) = &bus_service {
         inspector = inspector.with(helios_node::bus_link::ENTITY, service.mesh().clone());
+        // A client connected, for the power-aware mode: a node linked
+        // either way (a desktop running Helios keeps its link up).
+        let mesh = std::sync::Arc::downgrade(service.mesh());
+        power_aware.clients_from(move || mesh.upgrade().map(|m| m.linked()).unwrap_or_default());
     }
     let inspector = inspector
         .with(helios_node::power::ENTITY, Arc::new(work))
@@ -3177,10 +3192,26 @@ fn serve(args: &Args, stopper: &Stopper) -> ExitCode {
                     // A round that reads the whole library shows in the
                     // node's jobs (the status record, the busy flag).
                     jobs: Some(node.jobs.clone()),
+                    // Deferred while no client is connected, on a
+                    // power-aware node.
+                    may_publish: power_aware.enabled().then(|| {
+                        let gate = power_aware.clone();
+                        Box::new(move || {
+                            gate.may_run(helios_node_core::power_aware::Deferred::Publish)
+                        }) as Box<dyn FnMut() -> bool + Send>
+                    }),
                     ..helios_node::nodes::Watching::default()
                 },
             );
         }
+    }
+    if power_aware.enabled() {
+        log::info!(
+            target: "helios::node",
+            "power-aware: on, non-urgent work waits for a client or the window {}",
+            power_aware.terms().window
+        );
+        power_aware.start(helios_node_core::power_aware::TICK);
     }
     // The photos' bytes, for the nodes paired with this one, on a socket
     // beside the batch one (`objects::socket_of`).
