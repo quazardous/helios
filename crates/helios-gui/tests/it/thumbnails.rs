@@ -129,7 +129,8 @@ fn a_node_photo_placeholder_turns_into_its_thumbnail_when_it_arrives() {
         320,
         240,
     );
-    let asked = helios_gui::thumbnails::arrived(h.state_mut(), &loader, &nodes, &[id.clone()]);
+    let asked =
+        helios_gui::thumbnails::arrived(h.state_mut(), &loader, &nodes, std::slice::from_ref(&id));
     assert_eq!(asked, 1);
     wait(&mut h, &|s| {
         let library = s.library();
