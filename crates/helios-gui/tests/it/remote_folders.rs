@@ -579,7 +579,7 @@ fn explore_physical_two_volumes_snapshot() {
     let cut = rows
         .iter()
         .map(|label| h.get_by_label(label).rect())
-        .reduce(|a, b| a.union(b))
+        .reduce(egui::Rect::union)
         .expect("rows");
     let mut results = egui_kittest::SnapshotResults::new();
     results.add(h.try_shot_of("explore-physical-two-volumes-pop-dark-1x", cut.expand(4.0)));
