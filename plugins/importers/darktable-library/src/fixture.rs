@@ -10,9 +10,11 @@
 //!
 //! - `a.jpg`: 3 stars, red, tags `places|France|Lyon` (synonyms
 //!   `Lugdunum, Lyons,, lugdunum`) and `darktable|format|jpg` (synonym
-//!   `jpeg`), title "Low tide", creator "Ann"; a duplicate (version 1)
-//!   with 5 stars, blue and `people|Ann` (synonyms empty);
-//! - `b.jpg`: rejected with its 2 stars kept, green, description "Rocks";
+//!   `jpeg`), title "Low tide", creator "Ann", taken at 45.764 N,
+//!   4.8357 E, 170 m ([`A_POSITION`]); a duplicate (version 1) with
+//!   5 stars, blue and `people|Ann` (synonyms empty);
+//! - `b.jpg`: rejected with its 2 stars kept, green, description "Rocks",
+//!   a latitude out of range (`95`, a position Helios refuses);
 //! - `c.jpg`: no star (0), nothing else;
 //! - any other file: 1 star;
 //! - `gone.cr2`, in the missing folder: 4 stars.
@@ -71,6 +73,9 @@ const LDR: i64 = 32;
 const CREATOR: i64 = 0;
 const TITLE: i64 = 2;
 const DESCRIPTION: i64 = 3;
+
+/// Where `a.jpg` was taken: latitude, longitude, altitude.
+pub const A_POSITION: (f64, f64, f64) = (45.764, 4.8357, 170.0);
 
 /// The folder a library's second film roll names, which does not exist.
 pub fn missing_folder(photos: &Path) -> PathBuf {
@@ -144,6 +149,12 @@ pub fn build(out: &Path, schema: Schema, photos: &Path, options: &Options) -> ru
             [imgid, color],
         )
     };
+    let place = |imgid: i64, (lat, lon, alt): (f64, f64, f64)| {
+        con.execute(
+            "UPDATE main.images SET latitude = ?2, longitude = ?3, altitude = ?4 WHERE id = ?1",
+            params![imgid, lat, lon, alt],
+        )
+    };
     let text = |imgid: i64, key: i64, value: &str| {
         con.execute(
             "INSERT INTO main.meta_data VALUES (?1, ?2, ?3)",
@@ -177,6 +188,7 @@ pub fn build(out: &Path, schema: Schema, photos: &Path, options: &Options) -> ru
                 tag(a, "darktable|format|jpg", &mut tags)?;
                 text(a, TITLE, "Low tide")?;
                 text(a, CREATOR, "Ann")?;
+                place(a, A_POSITION)?;
                 let dup = image(1, name, 5 | LDR, 1)?;
                 label(dup, BLUE)?;
                 tag(dup, "people|Ann", &mut tags)?;
@@ -185,6 +197,7 @@ pub fn build(out: &Path, schema: Schema, photos: &Path, options: &Options) -> ru
                 let b = image(1, name, 2 | REJECTED | LDR, 0)?;
                 label(b, GREEN)?;
                 text(b, DESCRIPTION, "Rocks")?;
+                place(b, (95.0, 4.8, 0.0))?;
             }
             "c.jpg" => {
                 image(1, name, LDR, 0)?;

@@ -41,4 +41,4 @@ pub use import::{
     import, import_text, import_with,
 };
 pub use layout::{Layouts, decode, encode};
-pub use sidecar::{HistoryItem, Sidecar};
+pub use sidecar::{Gps, HistoryItem, Sidecar};

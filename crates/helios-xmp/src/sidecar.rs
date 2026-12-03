@@ -91,12 +91,87 @@ pub struct Sidecar {
     pub iop_order_list: Option<String>,
     /// The name darktable shows for this version of the image, if any.
     pub version_name: Option<String>,
+    /// Where the photo was taken (`exif:GPSLatitude`, `exif:GPSLongitude`,
+    /// `exif:GPSAltitude`), when the sidecar says it and it can be read;
+    /// the ranges are not checked here.
+    pub gps: Option<Gps>,
     pub history: Vec<HistoryItem>,
     /// The drawn masks' history (`darktable:masks_history`), every form
     /// of every item that changed them (see [`crate::drawn::in_force`]).
     pub masks: Vec<crate::drawn::Form>,
     /// Why the masks' history could not be read, if it could not.
     pub masks_unreadable: Option<String>,
+}
+
+/// A position a sidecar holds: latitude and longitude in decimal degrees,
+/// north and east positive, the altitude in metres above sea level.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize)]
+pub struct Gps {
+    pub lat: f64,
+    pub lon: f64,
+    pub alt: Option<f64>,
+}
+
+impl Gps {
+    /// The position in a `rdf:Description`'s attributes, as darktable
+    /// writes it (`dt_set_xmp_exif_geotag`) and reads it
+    /// (`dt_util_gps_string_to_number`); `None` without a latitude and a
+    /// longitude it can read.
+    fn of(attrs: &[(String, String)]) -> Option<Gps> {
+        let lat = gps_coordinate(get(attrs, "exif:GPSLatitude")?)?;
+        let lon = gps_coordinate(get(attrs, "exif:GPSLongitude")?)?;
+        let alt = get(attrs, "exif:GPSAltitude")
+            .and_then(|a| gps_altitude(a, get(attrs, "exif:GPSAltitudeRef")));
+        Some(Gps { lat, lon, alt })
+    }
+}
+
+/// An XMP GPS coordinate (`exif:GPSLatitude`): `DDD,MM.mmk` (what
+/// darktable writes), `DDD,MM,SSk` or plain decimal degrees, where `k`
+/// is the hemisphere, `S` and `W` negative; `None` when it is none of
+/// these.
+pub fn gps_coordinate(text: &str) -> Option<f64> {
+    let text = text.trim();
+    let (number, negative) = match text.chars().last()?.to_ascii_uppercase() {
+        'N' | 'E' => (&text[..text.len() - 1], false),
+        'S' | 'W' => (&text[..text.len() - 1], true),
+        _ => (text, false),
+    };
+    let parts: Vec<f64> = number
+        .split(',')
+        .map(|p| p.trim().parse::<f64>().ok().filter(|v| v.is_finite()))
+        .collect::<Option<_>>()?;
+    let value = match parts.as_slice() {
+        [d] => *d,
+        [d, m] if (0.0..60.0).contains(m) => d + m / 60.0,
+        [d, m, s] if (0.0..60.0).contains(m) && (0.0..60.0).contains(s) => {
+            d + m / 60.0 + s / 3600.0
+        }
+        _ => return None,
+    };
+    Some(if negative { -value } else { value })
+}
+
+/// An XMP GPS altitude (`exif:GPSAltitude`), a rational such as
+/// `1702/10` or a plain number, in metres; below sea level when its
+/// reference (`exif:GPSAltitudeRef`) is `1`. `None` when unreadable.
+pub fn gps_altitude(text: &str, reference: Option<&str>) -> Option<f64> {
+    let text = text.trim();
+    let value = match text.split_once('/') {
+        Some((n, d)) => {
+            let (n, d) = (n.trim().parse::<f64>().ok()?, d.trim().parse::<f64>().ok()?);
+            (d != 0.0).then(|| n / d)?
+        }
+        None => text.parse::<f64>().ok()?,
+    };
+    if !value.is_finite() {
+        return None;
+    }
+    Some(if reference.map(str::trim) == Some("1") {
+        -value.abs()
+    } else {
+        value
+    })
 }
 
 /// darktable's params encoding: hex, or `gz` + two digits + base64 of zlib data.
@@ -267,6 +342,7 @@ impl Sidecar {
                         get(&attrs, "darktable:iop_order_list").map(str::to_string);
                     sidecar.version_name =
                         get(&attrs, "darktable:version_name").map(str::to_string);
+                    sidecar.gps = Gps::of(&attrs);
                 }
                 Event::Start(e) if e.name().as_ref() == "darktable:history" => in_history = true,
                 Event::End(e) if e.name().as_ref() == "darktable:history" => in_history = false,
@@ -359,5 +435,57 @@ impl Sidecar {
     /// The items in force, in the order darktable runs them.
     pub fn in_pipe_order(&self) -> crate::iop_order::Arranged<'_> {
         crate::iop_order::arrange(self)
+    }
+}
+
+#[cfg(test)]
+mod gps_tests {
+    use super::*;
+
+    fn close(a: Option<f64>, b: f64) -> bool {
+        a.is_some_and(|a| (a - b).abs() < 1e-9)
+    }
+
+    #[test]
+    fn coordinates_read_in_the_forms_darktable_writes_and_reads() {
+        // darktable's own: degrees, then minutes with a fraction.
+        assert!(close(gps_coordinate("45,30.123000N"), 45.0 + 30.123 / 60.0));
+        assert!(close(
+            gps_coordinate("4,50.142000W"),
+            -(4.0 + 50.142 / 60.0)
+        ));
+        assert!(close(
+            gps_coordinate("33,52,30S"),
+            -(33.0 + 52.0 / 60.0 + 0.5 / 60.0)
+        ));
+        assert!(close(gps_coordinate("45.764"), 45.764));
+        for bad in ["", "N", "45,61N", "a,b", "1,2,3,4N"] {
+            assert_eq!(gps_coordinate(bad), None, "{bad}");
+        }
+    }
+
+    #[test]
+    fn an_altitude_is_a_rational_below_sea_level_by_its_reference() {
+        assert!(close(gps_altitude("1702/10", Some("0")), 170.2));
+        assert!(close(gps_altitude("25/10", Some("1")), -2.5));
+        assert!(close(gps_altitude("12", None), 12.0));
+        assert_eq!(gps_altitude("5/0", None), None);
+        assert_eq!(gps_altitude("high", None), None);
+    }
+
+    #[test]
+    fn a_sidecar_gives_its_position() {
+        let xml = r#"<x:xmpmeta xmlns:x="adobe:ns:meta/"><rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#">
+  <rdf:Description rdf:about="" xmlns:exif="http://ns.adobe.com/exif/1.0/" xmp:Rating="2"
+   exif:GPSVersionID="2.2.0.0" exif:GPSLongitude="4,50.142000E" exif:GPSLatitude="45,45.840000N"
+   exif:GPSAltitudeRef="0" exif:GPSAltitude="1700/10" xmlns:xmp="http://ns.adobe.com/xap/1.0/"/>
+ </rdf:RDF></x:xmpmeta>"#;
+        let gps = Sidecar::parse(xml).unwrap().gps.unwrap();
+        assert!(close(Some(gps.lat), 45.764));
+        assert!(close(Some(gps.lon), 4.8357));
+        assert!(close(gps.alt, 170.0));
+        // None without both coordinates.
+        let half = xml.replace(r#"exif:GPSLatitude="45,45.840000N""#, "");
+        assert_eq!(Sidecar::parse(&half).unwrap().gps, None);
     }
 }

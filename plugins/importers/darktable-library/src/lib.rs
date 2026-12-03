@@ -6,8 +6,9 @@
 //! beside it, and lists each photo file the library holds with what
 //! darktable knows of it: stars, reject, colour labels, tags (the whole
 //! `a|b|c` path, darktable's own `darktable|…` tags left out, with the
-//! synonyms of those carried), title and
-//! description, and each duplicate's edit: rebuilt from the library's
+//! synonyms of those carried), title and description, its position
+//! (`images.latitude`, `longitude` and `altitude`, as `gps`), and each
+//! duplicate's edit: rebuilt from the library's
 //! `history`, `masks_history` and `module_order`, or the `.xmp` beside
 //! the photo when it is the newer one (see [`choose`]). Helios imports
 //! the files itself and maps the edits as it maps a sidecar's.
@@ -100,7 +101,19 @@ const OWN_KEYS: [&str; 3] = [
 /// The columns read, checked before anything is read.
 const LIBRARY_COLUMNS: &[(&str, &[&str])] = &[
     ("film_rolls", &["id", "folder"]),
-    ("images", &["id", "film_id", "filename", "version", "flags"]),
+    (
+        "images",
+        &[
+            "id",
+            "film_id",
+            "filename",
+            "version",
+            "flags",
+            "latitude",
+            "longitude",
+            "altitude",
+        ],
+    ),
     ("color_labels", &["imgid", "color"]),
     ("tagged_images", &["imgid", "tagid"]),
     ("meta_data", &["id", "key", "value"]),
@@ -432,6 +445,24 @@ struct Row {
     folder: String,
     history_end: Option<i64>,
     write_timestamp: Option<i64>,
+    /// `{lat, lon, alt}`, when darktable knows where the photo was taken.
+    gps: Option<Value>,
+}
+
+/// A position as Helios reads it: latitude and longitude in decimal
+/// degrees, the altitude in metres when known; `None` without both
+/// coordinates (darktable writes NULL, its NaN, for none). Helios
+/// checks the ranges.
+pub fn gps(lat: Option<f64>, lon: Option<f64>, alt: Option<f64>) -> Option<Value> {
+    let (lat, lon) = (
+        lat.filter(|v| v.is_finite())?,
+        lon.filter(|v| v.is_finite())?,
+    );
+    let mut out = json!({ "lat": lat, "lon": lon });
+    if let Some(alt) = alt.filter(|v| v.is_finite()) {
+        out["alt"] = json!(alt);
+    }
+    Some(out)
 }
 
 /// darktable's allowance between a sidecar's time and the library's
@@ -754,7 +785,7 @@ fn read(
 ) -> Result<Value, ScanError> {
     let mut stmt = con.prepare(
         "SELECT i.id, i.film_id, i.filename, i.flags, f.folder, i.version, i.history_end, \
-         i.write_timestamp \
+         i.write_timestamp, i.latitude, i.longitude, i.altitude \
          FROM main.images AS i JOIN main.film_rolls AS f ON f.id = i.film_id \
          WHERE i.filename IS NOT NULL AND f.folder IS NOT NULL \
          ORDER BY i.film_id, i.filename, i.version, i.id",
@@ -770,6 +801,11 @@ fn read(
                 version: r.get::<_, Option<i64>>(5)?.unwrap_or_default(),
                 history_end: r.get(6)?,
                 write_timestamp: r.get(7)?,
+                gps: gps(
+                    r.get::<_, Option<f64>>(8)?,
+                    r.get::<_, Option<f64>>(9)?,
+                    r.get::<_, Option<f64>>(10)?,
+                ),
             })
         })?
         .collect::<Result<_, _>>()?;
@@ -946,6 +982,10 @@ fn read(
             {
                 entry[field] = json!(value);
             }
+        }
+        // the original's, else the first duplicate's that has one
+        if let Some(gps) = versions.iter().find_map(|v| v.gps.clone()) {
+            entry["gps"] = gps;
         }
         let found = edits(con, versions)?;
         if !found.is_empty() {
