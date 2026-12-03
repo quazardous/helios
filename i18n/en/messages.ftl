@@ -1758,6 +1758,7 @@ gui-library-keep-best = Keep the best: pick it, reject the others
 gui-library-key-date = Capture date
 
 gui-library-key-keyword = Keyword
+gui-library-key-gps = Has a position
 
 gui-library-key-tag = Tag
 
@@ -1820,6 +1821,10 @@ gui-library-meta-camera = Camera
 gui-library-meta-copyright = Copyright
 
 gui-library-meta-copyright-tip = The photos' copyright notice; Enter sets it on every selected photo
+gui-library-meta-location = Location
+gui-library-meta-location-tip = Where the photos were taken, as latitude, longitude (45.764, 4.8357 or 45°45'50"N, 4°50'9"E); Enter sets it on every selected photo
+gui-library-meta-no-location = No position
+gui-library-meta-location-clear = Clear Location
 
 gui-library-meta-creator = Creator
 
@@ -2948,6 +2953,7 @@ gui-rule-field-clip-black = crushed shadows (share)
 gui-rule-field-clip-white = blown highlights (share)
 
 gui-rule-field-cull = culling state
+gui-rule-field-gps = has a position
 
 gui-rule-field-description = description
 

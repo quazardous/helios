@@ -846,6 +846,7 @@ impl MemoryStore {
                 rules::backup_states(c.text()).contains(&self.backup_state(id, &rule))
             }
             RuleKind::Cull => self.cull_states(id).contains(&c.text()),
+            RuleKind::Gps => field(c.field.field).is_some() == (c.text() == "yes"),
             RuleKind::Words => {
                 let w = fields::fold_case(c.text());
                 fields::fold_case(&self.shown_name(id)).contains(&w)

@@ -37,6 +37,35 @@ pub struct Capture {
     pub height: Option<u32>,
     /// The EXIF orientation, 1 to 8.
     pub orientation: Option<u8>,
+    /// Where it was taken (the GPS block): latitude and longitude in
+    /// decimal degrees, north and east positive.
+    pub gps_lat: Option<f64>,
+    pub gps_lon: Option<f64>,
+    /// Metres above sea level (below: negative).
+    pub gps_alt: Option<f64>,
+}
+
+/// Degrees, minutes and seconds as decimal degrees, negative for a
+/// reference of `S` or `W`; `None` past 180 degrees.
+pub fn degrees(dms: [f64; 3], reference: Option<&str>) -> Option<f64> {
+    let [d, m, s] = dms;
+    let v = d + m / 60.0 + s / 3600.0;
+    let negative = reference
+        .map(str::trim)
+        .is_some_and(|r| r.eq_ignore_ascii_case("S") || r.eq_ignore_ascii_case("W"));
+    (v.is_finite() && (0.0..=180.0).contains(&v)).then_some(if negative { -v } else { v })
+}
+
+/// A position's latitude, longitude and altitude, each kept only when the
+/// pair is in range.
+pub(crate) fn position(c: &mut Capture, lat: Option<f64>, lon: Option<f64>, alt: Option<f64>) {
+    if let (Some(lat), Some(lon)) = (lat, lon)
+        && (-90.0..=90.0).contains(&lat)
+    {
+        c.gps_lat = Some(lat);
+        c.gps_lon = Some(lon);
+        c.gps_alt = alt.filter(|a| a.is_finite());
+    }
 }
 
 fn some(text: &str) -> Option<String> {
@@ -108,6 +137,28 @@ pub fn capture(path: &Path) -> Result<Capture, String> {
             }
         },
     );
+    if let Ok(m) = decoder.raw_metadata(&source, &params)
+        && let Some(gps) = &m.exif.gps
+    {
+        let rational = |r: &rawler::formats::tiff::Rational| {
+            (r.d != 0).then(|| f64::from(r.n) / f64::from(r.d))
+        };
+        let dms = |v: &Option<[rawler::formats::tiff::Rational; 3]>| {
+            let [d, m, s] = v.as_ref()?;
+            Some([rational(d)?, rational(m)?, rational(s)?])
+        };
+        let lat = dms(&gps.gps_latitude).and_then(|v| degrees(v, gps.gps_latitude_ref.as_deref()));
+        let lon =
+            dms(&gps.gps_longitude).and_then(|v| degrees(v, gps.gps_longitude_ref.as_deref()));
+        let alt = gps.gps_altitude.as_ref().and_then(rational).map(|a| {
+            if gps.gps_altitude_ref == Some(1) {
+                -a
+            } else {
+                a
+            }
+        });
+        position(&mut c, lat, lon, alt);
+    }
     // A dummy image: its geometry without its photosites.
     if let Ok(raw) = decoder.raw_image(&source, &params, true)
         && let Ok((_, _, w, h)) = crop(&raw)
@@ -187,6 +238,49 @@ mod tests {
         b
     }
 
+    /// A little-endian Exif block whose IFD0 points to a GPS directory:
+    /// 33°51'24.48" `lat_ref`, 151°12'55.08" `lon_ref`, 12.5 m with the
+    /// altitude reference `below` (1: below sea level).
+    fn gps_block(lat_ref: &str, lon_ref: &str, below: u8) -> Vec<u8> {
+        let mut b = b"II\x2a\x00\x08\x00\x00\x00".to_vec();
+        let entry = |tag: u16, kind: u16, count: u32, value: u32| {
+            let mut e = tag.to_le_bytes().to_vec();
+            e.extend(kind.to_le_bytes());
+            e.extend(count.to_le_bytes());
+            e.extend(value.to_le_bytes());
+            e
+        };
+        // IFD0 at 8: one entry, the GPS pointer.
+        let gps_at = 8 + 2 + 12 + 4;
+        b.extend(1u16.to_le_bytes());
+        b.extend(entry(0x8825, 4, 1, gps_at as u32));
+        b.extend(0u32.to_le_bytes());
+        // The GPS directory: 6 entries, then its rationals.
+        let data = gps_at + 2 + 6 * 12 + 4;
+        let ascii = |r: &str| u32::from(r.as_bytes()[0]);
+        b.extend(6u16.to_le_bytes());
+        b.extend(entry(1, 2, 2, ascii(lat_ref)));
+        b.extend(entry(2, 5, 3, data as u32));
+        b.extend(entry(3, 2, 2, ascii(lon_ref)));
+        b.extend(entry(4, 5, 3, (data + 24) as u32));
+        b.extend(entry(5, 1, 1, u32::from(below)));
+        b.extend(entry(6, 5, 1, (data + 48) as u32));
+        b.extend(0u32.to_le_bytes());
+        for (n, d) in [
+            (33u32, 1u32),
+            (51, 1),
+            (2448, 100),
+            (151, 1),
+            (12, 1),
+            (5508, 100),
+            (25, 2),
+        ] {
+            b.extend(n.to_le_bytes());
+            b.extend(d.to_le_bytes());
+        }
+        b
+    }
+
     #[test]
     fn an_exif_block_says_how_a_picture_was_taken() {
         let c = crate::colour::exif_capture(&block());
@@ -201,6 +295,21 @@ mod tests {
         assert_eq!(c.aperture, Some(2.8));
         assert_eq!(c.focal_length, Some(35.0));
         assert_eq!(crate::colour::exif_capture(b"junk"), Capture::default());
+    }
+
+    #[test]
+    fn a_gps_block_gives_the_position_south_and_west_negative() {
+        let c = crate::colour::exif_capture(&gps_block("S", "W", 1));
+        let (lat, lon) = (c.gps_lat.unwrap(), c.gps_lon.unwrap());
+        assert!((lat + 33.8568).abs() < 1e-4, "{lat}");
+        assert!((lon + 151.2153).abs() < 1e-4, "{lon}");
+        assert_eq!(c.gps_alt, Some(-12.5));
+        let c = crate::colour::exif_capture(&gps_block("N", "E", 0));
+        assert!(c.gps_lat.unwrap() > 0.0 && c.gps_lon.unwrap() > 0.0);
+        assert_eq!(c.gps_alt, Some(12.5));
+        // Out of range: no position.
+        assert_eq!(degrees([200.0, 0.0, 0.0], Some("E")), None);
+        assert_eq!(degrees([45.0, 30.0, 0.0], Some("W")), Some(-45.5));
     }
 
     #[test]

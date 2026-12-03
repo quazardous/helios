@@ -122,6 +122,26 @@ pub const FIELDS: &[FieldSpec] = &[
         about: "quarter turns clockwise the user gave the photo, on top of its EXIF orientation",
         read_only: false,
     },
+    // Where it was taken: read from the file's GPS block, editable
+    // (`crate::capture::Position`), checked in range by `normalize`.
+    FieldSpec {
+        name: crate::capture::GPS_LAT,
+        kind: FieldKind::Number,
+        about: "latitude where it was taken, decimal degrees, north positive (-90 to 90)",
+        read_only: false,
+    },
+    FieldSpec {
+        name: crate::capture::GPS_LON,
+        kind: FieldKind::Number,
+        about: "longitude where it was taken, decimal degrees, east positive (-180 to 180)",
+        read_only: false,
+    },
+    FieldSpec {
+        name: crate::capture::GPS_ALT,
+        kind: FieldKind::Number,
+        about: "altitude where it was taken, metres above sea level",
+        read_only: false,
+    },
     // What the file says of how it was taken (`docs/design/library.md`,
     // L2): read-only, indexed like every field (`(name, number)`).
     FieldSpec {
@@ -296,10 +316,24 @@ pub fn normalize(name: &str, value: &Value) -> Result<Value, String> {
         (FieldKind::Text, Value::String(s)) => Ok(Value::from(s.clone())),
         (FieldKind::Bool, Value::Bool(b)) => Ok(Value::from(*b)),
         (FieldKind::Number, Value::Number(n)) => match n.as_f64() {
-            Some(v) if v.is_finite() => Ok(Value::Number(n.clone())),
+            Some(v) if v.is_finite() => match bounds(name) {
+                Some((min, max)) if !(min..=max).contains(&v) => {
+                    Err(format!("`{name}`: {n} is not in [{min}, {max}]"))
+                }
+                _ => Ok(Value::Number(n.clone())),
+            },
             _ => Err(format!("`{name}`: {n} is not a finite number")),
         },
         (_, other) => Err(format!("`{name}`: {other} has the wrong type")),
+    }
+}
+
+/// The range a number field takes, when it has one.
+fn bounds(name: &str) -> Option<(f64, f64)> {
+    match name {
+        crate::capture::GPS_LAT => Some((-90.0, 90.0)),
+        crate::capture::GPS_LON => Some((-180.0, 180.0)),
+        _ => None,
     }
 }
 

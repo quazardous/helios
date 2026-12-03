@@ -80,6 +80,7 @@ pub fn check<S: Store>(make: impl Fn() -> S) {
     culling_fields_filter_count_sort_and_rule(make());
     a_rotation_turns_resets_and_undoes(make());
     a_group_edit_is_one_step_mixed_fields_kept(make());
+    a_position_is_read_once_edited_searched_and_undone(make());
     keyword_branches_filter_rename_merge_and_undo(make());
     a_keyword_is_found_under_its_synonyms(make());
     a_duplicate_is_a_new_head_beside_its_source(make());
@@ -160,6 +161,7 @@ fn capture_fields_are_read_only_and_a_date_range_is_one_query<S: Store>(s: S) {
         height: Some(5504),
         orientation: Some(1),
         file_type: Some("nef".into()),
+        gps: None,
     };
     let gone = ImageId(ContentHash([99; 32]));
     let progress = Backfill {
@@ -169,6 +171,7 @@ fn capture_fields_are_read_only_and_a_date_range_is_one_query<S: Store>(s: S) {
         read: 2,
         kept: 1,
         finished: false,
+        gps: true,
     };
     let written = v
         .set_captures(
@@ -3673,6 +3676,69 @@ fn a_group_edit_is_one_step_mixed_fields_kept<S: Store>(s: S) {
         "the same edit again changes nothing"
     );
     assert!(v.audit(&ids[1]).unwrap().iter().any(|e| e.field == CREATOR));
+}
+
+/// The position (L13): a file's position is written only where the photo
+/// has none, a group edit sets or clears it as one step (checked in
+/// range), and `gps:yes` / `gps:no` select in one query.
+fn a_position_is_read_once_edited_searched_and_undone<S: Store>(s: S) {
+    use crate::capture::{Capture, Position};
+    use crate::meta::{Labels, commands};
+    let v = Vault::new(with_images(s, 3));
+    let ids: Vec<ImageId> = (1..=3).map(|i| image(i).id).collect();
+    let lyon = Position::checked(45.764, 4.8357, Some(170.0)).unwrap();
+    let read = Capture {
+        model: Some("Z 8".into()),
+        gps: Some(lyon),
+        ..Capture::default()
+    };
+    v.set_captures(&[(ids[0], read.clone())], None).unwrap();
+    assert_eq!(v.positions_of(&ids).unwrap(), vec![Some(lyon), None, None]);
+    let searched = |text: &str| {
+        let c = v
+            .open_cursor(Query {
+                rules: Some(crate::rules::parse_text(text).unwrap()),
+                ..Query::default()
+            })
+            .unwrap();
+        let mut found = v.cursor_ids(c.id, 0, 100).unwrap();
+        v.close_cursor(c.id);
+        found.sort();
+        found
+    };
+    let mut others = vec![ids[1], ids[2]];
+    others.sort();
+    assert_eq!(searched("gps:yes"), vec![ids[0]]);
+    assert_eq!(searched("gps:no"), others);
+    // A group edit on all three, as one step.
+    let none = |_: &ImageId| Vec::new();
+    let mut set = serde_json::Map::new();
+    set.insert("gps".into(), json!({ "lat": -33.8568, "lon": 151.2153 }));
+    let edit = commands(&ids, &set, &[], &[], &Labels::default(), &none).unwrap();
+    let step = v.set_meta(&edit, "user", 5).unwrap();
+    assert_eq!(step.images.len(), 3, "one step over the three photos");
+    let sydney = Position::checked(-33.8568, 151.2153, None).unwrap();
+    assert_eq!(v.positions_of(&ids).unwrap(), vec![Some(sydney); 3]);
+    assert_eq!(searched("gps:no"), Vec::<ImageId>::new());
+    // A file read again never overwrites an edit.
+    v.set_captures(&[(ids[0], read)], None).unwrap();
+    assert_eq!(v.positions_of(&ids[..1]).unwrap(), vec![Some(sydney)]);
+    v.revert(&step).unwrap();
+    assert_eq!(v.positions_of(&ids).unwrap(), vec![Some(lyon), None, None]);
+    // Cleared as one, and out of range refused with the reason.
+    let mut clear = serde_json::Map::new();
+    clear.insert("gps".into(), serde_json::Value::Null);
+    let edit = commands(&ids[..1], &clear, &[], &[], &Labels::default(), &none).unwrap();
+    v.set_meta(&edit, "user", 6).unwrap();
+    assert_eq!(v.positions_of(&ids[..1]).unwrap(), vec![None]);
+    let mut far = serde_json::Map::new();
+    far.insert("gps".into(), json!({ "lat": 95.0, "lon": 4.0 }));
+    let edit = commands(&ids[..1], &far, &[], &[], &Labels::default(), &none).unwrap();
+    let refused = v.set_meta(&edit, "user", 7).unwrap_err();
+    assert!(refused.contains("gps_lat"), "{refused}");
+    let mut half = serde_json::Map::new();
+    half.insert("gps".into(), json!({ "lat": 45.0 }));
+    assert!(commands(&ids[..1], &half, &[], &[], &Labels::default(), &none).is_err());
 }
 
 /// Hierarchical keywords (L12): a branch filters its path and those

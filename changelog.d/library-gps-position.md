@@ -1,0 +1,3 @@
+kind: added
+
+Photos now have a position. It is read from the file's GPS block at import (JPEG, TIFF, PNG and raws), and a one-time background job in the jobs centre fills it in for photos already in the Library. The Metadata section has a Location row: it shows the position the selected photos share, "‹mixed›" or "No position". You can type a position as latitude, longitude, in decimal degrees or in degrees, minutes and seconds, and it is set on every selected photo as one undoable step. "Clear Location" removes it. Reading the file again never overwrites a position you set. The search takes `gps:yes` and `gps:no`, smart albums included. A position names a place, so it is private data: agents not allowed private data see it masked and may not search with `gps:`.

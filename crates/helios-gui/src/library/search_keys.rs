@@ -184,6 +184,8 @@ impl SearchKeys {
             key("folder", Message::new("gui-library-folders", "Folders")),
             key("collection", Message::new("gui-library-albums", "Albums")),
             key("import", Message::new("gui-library-imports", "Imports")),
+            key("gps", Message::new("gui-library-key-gps", "Has a position"))
+                .finite(&helios_vault::rules::YES_NO),
         ])
     }
 

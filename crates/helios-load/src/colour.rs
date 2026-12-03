@@ -411,6 +411,34 @@ pub(crate) fn exif_capture(block: &[u8]) -> crate::capture::Capture {
         c.focal_length = number(e, 0x920A).filter(|v| *v > 0.0);
         c.lens = ascii(e, 0xA434);
     }
+    // The GPS directory: latitude (2) and longitude (4) as three
+    // RATIONALs with their references (1, 3: N/S, E/W), altitude (6) with
+    // its reference (5: 1 below sea level).
+    if let Some(g) = t.pointer(ifd0, 0x8825) {
+        let dms = |tag: u16| -> Option<[f64; 3]> {
+            let (kind, count, at) = t.entry(g, tag)?;
+            (kind == 5 && count == 3).then_some(())?;
+            let start = t.u32(at)? as usize;
+            let mut out = [0.0; 3];
+            for (i, v) in out.iter_mut().enumerate() {
+                let (n, d) = (t.u32(start + 8 * i)?, t.u32(start + 8 * i + 4)?);
+                *v = if d == 0 {
+                    0.0
+                } else {
+                    f64::from(n) / f64::from(d)
+                };
+            }
+            Some(out)
+        };
+        let lat = dms(2).and_then(|v| crate::capture::degrees(v, ascii(g, 1).as_deref()));
+        let lon = dms(4).and_then(|v| crate::capture::degrees(v, ascii(g, 3).as_deref()));
+        let below = t
+            .entry(g, 5)
+            .and_then(|(kind, _, at)| (kind == 1).then(|| t.b.get(at).copied())?)
+            == Some(1);
+        let alt = number(g, 6).map(|a| if below { -a } else { a });
+        crate::capture::position(&mut c, lat, lon, alt);
+    }
     c
 }
 

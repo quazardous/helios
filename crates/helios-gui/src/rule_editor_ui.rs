@@ -529,6 +529,7 @@ pub(crate) fn field_message(name: &str) -> Message {
         "presence" => Message::new("gui-rule-field-presence", "presence"),
         "backup" => Message::new("gui-rule-field-backup", "backup"),
         "cull" => Message::new("gui-rule-field-cull", "culling state"),
+        "gps" => Message::new("gui-rule-field-gps", "has a position"),
         "text" => Message::new("gui-rule-field-text", "name or tag"),
         "keyword" => Message::new("gui-rule-field-keyword", "keyword"),
         other => Message::plain(other),

@@ -37,6 +37,7 @@ use egui_pop::views::library::tags::TagInput;
 use egui_pop::views::library::{Flag, Marks};
 use helios_core::Message;
 use helios_ui::Action;
+use helios_vault::capture::Position;
 use helios_vault::meta::{COPYRIGHT, CREATOR, DESCRIPTION, TEXT_FIELDS, TITLE};
 use serde_json::{Map, Value, json};
 
@@ -59,6 +60,9 @@ pub const TEMPLATE_APPLY_COMMAND: &str = "library.metadata.template.apply";
 pub const TEMPLATE_DELETE_COMMAND: &str = "library.metadata.template.delete";
 /// Lists the templates.
 pub const TEMPLATE_LIST_COMMAND: &str = "library.metadata.template.list";
+
+/// The Location row's draft key.
+const GPS_DRAFT: &str = "gps";
 
 /// The text fields a template keeps (a title is a photo's own).
 const TEMPLATE_FIELDS: [&str; 3] = [DESCRIPTION, CREATOR, COPYRIGHT];
@@ -278,6 +282,11 @@ impl Library {
         out.insert("labels".into(), json!({ "all": all, "some": some }));
         let (all, some) = shared_names(entries.iter().map(|e| e.tags.as_slice()));
         out.insert("keywords".into(), json!({ "all": all, "some": some }));
+        let gps = Shared::of(entries.iter().map(|e| e.position()));
+        out.insert(
+            "gps".into(),
+            gps.map_or(Value::Null, |s| s.json(|p| json!(p))),
+        );
         out.insert("photos".into(), json!(entries.len()));
         Ok(Value::Object(out))
     }
@@ -578,6 +587,10 @@ impl Library {
                 edit.fields.insert(field.into(), value);
             }
         }
+        let gps = Shared::of(entries.iter().map(Entry::position));
+        if let Some(value) = self.location_row(ui, gps, &mixed) {
+            edit.fields.insert("gps".into(), value);
+        }
         // Keywords: those every photo has; one added goes on all, one
         // taken off leaves all.
         let all: Vec<String> = first
@@ -687,6 +700,79 @@ impl Library {
         if !r.has_focus() && !done {
             // Not typing: show what the photos hold now.
             *draft = shown;
+        }
+        out
+    }
+
+    /// The Location row: the position the photos share as text, "‹mixed›"
+    /// or "No position" as a hint; typed as `lat, lon` (decimal or
+    /// degrees, minutes and seconds), set on every photo once typed, and
+    /// "Clear Location" taking it off. The value to set (`null` clears),
+    /// none while unchanged or not a position (the reason as the field's
+    /// tooltip).
+    fn location_row(
+        &mut self,
+        ui: &mut Ui,
+        shared: Option<Shared<Option<Position>>>,
+        mixed: &str,
+    ) -> Option<Value> {
+        let ctx = ui.ctx().clone();
+        let word = |m: Message| crate::i18n::text(&ctx, m);
+        let name = word(Message::new("gui-library-meta-location", "Location"));
+        let tip = word(Message::new(
+            "gui-library-meta-location-tip",
+            "Where the photos were taken, as latitude, longitude (45.764, 4.8357 or 45°45'50\"N, 4°50'9\"E); Enter sets it on every selected photo",
+        ));
+        let shown = match &shared {
+            Some(Shared::Same(Some(p))) => p.text(),
+            _ => String::new(),
+        };
+        let draft = self
+            .view
+            .meta
+            .drafts
+            .entry(GPS_DRAFT)
+            .or_insert_with(|| shown.clone());
+        let mut out = None;
+        ui.text_role(TextRole::Body, &name);
+        let placeholder = match &shared {
+            Some(Shared::Mixed) => mixed.to_string(),
+            _ => word(Message::new("gui-library-meta-no-location", "No position")),
+        };
+        let typed_now = draft.trim().to_string();
+        let refused = (!typed_now.is_empty() && typed_now != shown)
+            .then(|| Position::parse(&typed_now).err())
+            .flatten();
+        let r = Input::text(draft, &name)
+            .id_salt("helios.library.meta.location")
+            .placeholder(&placeholder)
+            .show(ui)
+            .response
+            .tip(refused.as_deref().unwrap_or(tip.as_str()));
+        let done = r.lost_focus();
+        if done {
+            let typed = draft.trim().to_string();
+            let untouched = matches!(shared, Some(Shared::Mixed)) && typed.is_empty();
+            if typed != shown && !untouched {
+                if typed.is_empty() {
+                    out = Some(Value::Null);
+                } else if let Ok(p) = Position::parse(&typed) {
+                    out = Some(json!({ "lat": p.lat, "lon": p.lon }));
+                }
+            }
+        }
+        if !r.has_focus() && !done {
+            *draft = shown;
+        }
+        let some = matches!(shared, Some(Shared::Mixed | Shared::Same(Some(_))));
+        if some {
+            let clear = word(Message::new(
+                "gui-library-meta-location-clear",
+                "Clear Location",
+            ));
+            if helios_ui::row_action(ui, Action::Danger, &clear).clicked() {
+                out = Some(Value::Null);
+            }
         }
         out
     }

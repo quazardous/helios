@@ -93,6 +93,7 @@ pub const KEYS: &[(&str, &str)] = &[
     ("focus", "focus"),
     ("clip_white", "clip_white"),
     ("clip_black", "clip_black"),
+    ("gps", "gps"),
     ("text", "text"),
 ];
 
@@ -601,7 +602,7 @@ fn condition(
             };
             c("has", json!(v))
         }
-        RuleKind::Flag | RuleKind::Presence | RuleKind::Backup | RuleKind::Cull => {
+        RuleKind::Flag | RuleKind::Presence | RuleKind::Backup | RuleKind::Cull | RuleKind::Gps => {
             let v = if kind == RuleKind::Backup && lower == "ok" {
                 "met".to_string()
             } else {
