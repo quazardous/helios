@@ -21,6 +21,10 @@
 //! field, one step of the library's history; the views turn the
 //! thumbnails they hold, no picture decoded again.
 //!
+//! "Save Metadata to Files" (L14, Ctrl+S, as Lightroom) writes the
+//! selection's metadata into each copy's XMP sidecar through the node's
+//! `library.sidecars.write`: a journaled job, its end said in the bell.
+//!
 //! "Move to Trash…" and "Delete rejected…" (L8) send photos' files to the
 //! system trash: asked first (the node plans the job, the host asks with
 //! the count and the place), then run by the node's
@@ -70,6 +74,12 @@ pub const ROTATE_RIGHT_COMMAND: &str = "library.rotateRight";
 /// Turns photos back to their file's orientation (`images`, else the
 /// selection; darktable's "reset rotation").
 pub const RESET_ROTATION_COMMAND: &str = "library.resetRotation";
+
+/// Writes photos' metadata into their XMP sidecars (`images`, else the
+/// selection; Lightroom's "Save Metadata to File", Ctrl+S): the node's
+/// `library.sidecars.write`, a journaled job, not a step of the library's
+/// history.
+pub const SAVE_METADATA_COMMAND: &str = "library.metadata.save";
 
 /// Makes a new version of photos from their current edit (`images`,
 /// else the selection; Lightroom's "Create Virtual Copy", Ctrl+',
@@ -451,6 +461,28 @@ impl Library {
         Ok(count)
     }
 
+    /// Queues `images` (those shown), else the selection, to have their
+    /// metadata saved to their sidecars by the host (`library.write`);
+    /// how many.
+    ///
+    /// # Errors
+    /// No photo to save.
+    pub fn save_metadata(&mut self, images: Option<Vec<String>>) -> Result<usize, String> {
+        let keys = match images {
+            Some(ids) => {
+                let keys: Vec<String> = ids.into_iter().filter(|i| self.holds(i)).collect();
+                if keys.is_empty() {
+                    return Err("none of the `images` is in the library".into());
+                }
+                keys
+            }
+            None => self.targets()?,
+        };
+        let count = keys.len();
+        self.ask_write(WriteAsk::SaveMetadata(keys));
+        Ok(count)
+    }
+
     /// Queues `images` (those shown), else the selection, to be
     /// duplicated by the host (`library.write`); how many.
     ///
@@ -684,6 +716,21 @@ mod tests {
         assert_eq!(lib.heads_of("b"), Some(2));
         lib.set_heads_of("b", 1);
         assert_eq!(lib.heads_of("b"), None, "one head: no badge");
+    }
+
+    #[test]
+    fn save_metadata_queues_the_selection_or_the_photos_named() {
+        let mut lib = library();
+        lib.select_none();
+        assert!(lib.save_metadata(None).is_err(), "nothing selected");
+        lib.select_ids(&["a".into(), "c".into()]);
+        assert_eq!(lib.save_metadata(None), Ok(2));
+        assert!(lib.save_metadata(Some(vec!["zz".into()])).is_err());
+        assert_eq!(lib.save_metadata(Some(vec!["d".into()])), Ok(1));
+        assert_eq!(
+            lib.asked_metadata_saves(),
+            [vec!["a".to_string(), "c".into()], vec!["d".to_string()]]
+        );
     }
 
     #[test]

@@ -319,6 +319,7 @@ pub fn schema(command: &str) -> Option<Json> {
         | "library.duplicateOriginal"
         | "library.rotateLeft"
         | "library.rotateRight"
+        | "library.metadata.save"
         | "library.remove"
         | "library.restore"
         | "library.resetRotation" => object(&[], &[("images", images())]),
