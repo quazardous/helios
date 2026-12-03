@@ -2375,6 +2375,9 @@ pub struct Synced {
     pub sent: usize,
     /// Thumbnails fetched.
     pub thumbs: usize,
+    /// The photos (their ids, hex) whose thumbnails were fetched: the
+    /// Library's cells that can show them now.
+    pub arrived: Vec<String>,
     /// Writes received and refused (a relay or a signature refused).
     pub refused: usize,
 }
@@ -2428,7 +2431,8 @@ pub fn sync<S: Store>(
     })?;
     crate::nodes::link_up(vault, remote)?;
     if let Some(dir) = thumbs {
-        synced.thumbs = fetch_thumbs(vault, remote, &remote_vault, dir)?;
+        synced.arrived = fetch_thumbs(vault, remote, &remote_vault, dir)?;
+        synced.thumbs = synced.arrived.len();
     }
     Ok(synced)
 }
@@ -2519,7 +2523,15 @@ pub struct Pace {
     /// The load per CPU above which the machine is busy (1.0: every CPU
     /// at work).
     pub busy_load: f64,
+    /// The longest time rounds are skipped in a row while the machine is
+    /// busy: past it, one round goes all the same, so a machine that is
+    /// always busy (a desktop building all day) still replicates.
+    pub max_busy_skip: std::time::Duration,
 }
+
+/// The longest time a busy machine skips its rounds in a row
+/// ([`Pace::max_busy_skip`]).
+pub const MAX_BUSY_SKIP: std::time::Duration = std::time::Duration::from_mins(5);
 
 impl Pace {
     /// The watch's default: back off up to 16 periods, busy above 0.75
@@ -2529,6 +2541,34 @@ impl Pace {
             every,
             max_backoff: 16,
             busy_load: 0.75,
+            max_busy_skip: MAX_BUSY_SKIP,
+        }
+    }
+
+    /// Whether the round due at `now` is skipped, the machine being
+    /// `busy`, rounds skipped since `skipping` (kept by the caller): a
+    /// busy machine skips, never longer than [`Pace::max_busy_skip`] in a
+    /// row; the round that goes ends the run of skips.
+    pub fn skip(
+        &self,
+        busy: bool,
+        now: std::time::Instant,
+        skipping: &mut Option<std::time::Instant>,
+    ) -> bool {
+        if !busy {
+            *skipping = None;
+            return false;
+        }
+        match *skipping {
+            None => {
+                *skipping = Some(now);
+                true
+            }
+            Some(since) if now.saturating_duration_since(since) >= self.max_busy_skip => {
+                *skipping = None;
+                false
+            }
+            Some(_) => true,
         }
     }
 
@@ -2568,14 +2608,14 @@ impl Pace {
 }
 
 /// Fetches the thumbnails of `remote`'s photos this node does not hold
-/// yet into `dir`: how many came. One that fails is left for the next
-/// sync.
+/// yet into `dir`: the photos whose thumbnails came. One that fails is
+/// left for the next sync.
 fn fetch_thumbs<S: Store>(
     vault: &Vault<S>,
     remote: &str,
     remote_vault: &str,
     dir: &Path,
-) -> Result<usize, String> {
+) -> Result<Vec<String>, String> {
     let held: BTreeSet<String> = vault
         .shared_documents(THUMBS)?
         .into_iter()
@@ -2595,10 +2635,10 @@ fn fetch_thumbs<S: Store>(
         })
         .collect();
     if wanted.is_empty() {
-        return Ok(0);
+        return Ok(Vec::new());
     }
     std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
-    let mut fetched = 0;
+    let mut fetched = Vec::new();
     for (thumb, photo) in wanted {
         let part = dir.join(format!("{}.part", thumb.hex()));
         // By the photo's id: what the Library's thumbnail pool looks for
@@ -2608,7 +2648,7 @@ fn fetch_thumbs<S: Store>(
             Ok(_) => {
                 std::fs::rename(&part, &file).map_err(|e| format!("{}: {e}", file.display()))?;
                 record_thumb(vault, &thumb, &photo, &file, false)?;
-                fetched += 1;
+                fetched.push(photo);
             }
             Err(e) => {
                 log::info!(target: "helios::node", "thumbnail {} from {remote}: {e}", thumb.hex());

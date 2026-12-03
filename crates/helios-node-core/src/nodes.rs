@@ -1110,41 +1110,208 @@ pub fn fetch_with<S: Store>(
 }
 
 /// Pings every known node every `every`, on a thread of its own, until
-/// the vault is dropped; with each node found online, exchanges the
-/// library documents (`shared::sync`) and fetches its photos' thumbnails
-/// into `thumbs`, when given. Before each round, the thumbnails of the
-/// photos this node imported since are rendered into its own cache
-/// (`thumbs`' parent) and published (`shared::render_thumbnails`).
+/// the vault is dropped or the watch is stopped ([`LinkWatch::stop`]);
+/// with each node found online, exchanges the library documents
+/// (`shared::sync`) and fetches its photos' thumbnails into `thumbs`,
+/// when given. Before each round, the thumbnails of the photos this node
+/// imported since are rendered into its own cache (`thumbs`' parent) and
+/// published (`shared::render_thumbnails`).
 ///
 /// Replication is gentle (`shared::Pace`): this node's own changes are
 /// published every round, but a node whose exchanges bring nothing is
 /// exchanged with less and less often (twice the wait after each quiet
 /// one, up to 16 periods), and no exchange starts while the machine is
-/// busy (its load above 0.75 of its CPUs).
+/// busy (its load above 0.75 of its CPUs), for at most
+/// [`shared::MAX_BUSY_SKIP`] in a row.
 pub fn watch<S: Store + Send + 'static>(
     vault: &Arc<Vault<S>>,
     every: Duration,
     thumbs: Option<PathBuf>,
-) {
+) -> LinkWatch {
+    watch_with(vault, every, thumbs, Watching::default())
+}
+
+/// What a link watch is told and asks besides its period
+/// ([`watch_with`]).
+pub struct Watching {
+    /// Whether the machine is busy now: its load average by default
+    /// (`shared::Pace::busy_now`).
+    pub busy: Box<dyn FnMut(&shared::Pace) -> bool + Send>,
+    /// The longest time rounds are skipped in a row while busy.
+    pub max_busy_skip: Duration,
+    /// Told, after an exchange, the photos (ids, hex) whose thumbnails
+    /// it fetched: the Library reloads their cells.
+    pub arrived: Option<Arrived>,
+}
+
+/// Told the photos (ids, hex) whose thumbnails an exchange fetched
+/// ([`Watching::arrived`]).
+pub type Arrived = Box<dyn FnMut(&[String]) + Send>;
+
+impl Default for Watching {
+    fn default() -> Self {
+        Self {
+            busy: Box::new(shared::Pace::busy_now),
+            max_busy_skip: shared::MAX_BUSY_SKIP,
+            arrived: None,
+        }
+    }
+}
+
+/// The thumbnails of other nodes' photos came, fetched by the link
+/// watch: the Library's cells of these photos can show them now.
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct ThumbsArrived {
+    /// The photos' ids (hex).
+    pub photos: Vec<String>,
+}
+
+impl helios_core::Event for ThumbsArrived {
+    const KIND: &'static str = "helios.node.thumbs.arrived";
+}
+
+/// How long the node's quit waits for its link watch: the exchange in
+/// progress, if any, is cut past it (a write it tries once the library
+/// closed is refused).
+pub const LINKS_STOP: Duration = Duration::from_secs(2);
+
+/// A link watch running ([`watch`]): stopped by the node's quit as one of
+/// its jobs (`helios.node.quit.links`), or when the vault is dropped.
+#[derive(Clone, Default)]
+pub struct LinkWatch(Arc<WatchLife>);
+
+#[derive(Default)]
+struct WatchLife {
+    /// (stop asked, the thread ended).
+    state: std::sync::Mutex<(bool, bool)>,
+    changed: std::sync::Condvar,
+}
+
+impl WatchLife {
+    fn lock(&self) -> std::sync::MutexGuard<'_, (bool, bool)> {
+        self.state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    /// Sleeps `period`, or less when a stop is asked: whether it was.
+    fn sleep(&self, period: Duration) -> bool {
+        let state = self.lock();
+        let (state, _) = self
+            .changed
+            .wait_timeout_while(state, period, |s| !s.0)
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        state.0
+    }
+
+    fn stopping(&self) -> bool {
+        self.lock().0
+    }
+}
+
+/// Marks the watch's thread ended as it returns, or panics.
+struct Ended(Arc<WatchLife>);
+
+impl Drop for Ended {
+    fn drop(&mut self) {
+        self.0.lock().1 = true;
+        self.0.changed.notify_all();
+    }
+}
+
+impl LinkWatch {
+    /// Asks the watch to stop: it does between two steps of its round,
+    /// an exchange in progress first finished.
+    pub fn stop(&self) {
+        self.0.lock().0 = true;
+        self.0.changed.notify_all();
+    }
+
+    /// Waits until the watch's thread ended, at most `deadline`: whether
+    /// it did.
+    pub fn wait(&self, deadline: Duration) -> bool {
+        let state = self.0.lock();
+        let (state, _) = self
+            .0
+            .changed
+            .wait_timeout_while(state, deadline, |s| !s.1)
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        state.1
+    }
+
+    /// Whether the watch's thread ended.
+    pub fn ended(&self) -> bool {
+        self.0.lock().1
+    }
+}
+
+impl crate::node::NodeJobs for LinkWatch {
+    fn name(&self) -> helios_core::Message {
+        helios_core::Message::new(
+            "node-end-links",
+            "Stopping the exchanges with the other nodes",
+        )
+    }
+
+    /// None: the watch is the node's own, never a job a quit asks about.
+    fn running(&self) -> Vec<String> {
+        Vec::new()
+    }
+
+    fn cancel_all(&self) {
+        self.stop();
+    }
+
+    fn wait(&self, deadline: Duration) -> bool {
+        LinkWatch::wait(self, deadline)
+    }
+
+    fn stop_within(&self) -> Duration {
+        LINKS_STOP
+    }
+}
+
+/// [`watch`], with what `watching` says.
+pub fn watch_with<S: Store + Send + 'static>(
+    vault: &Arc<Vault<S>>,
+    every: Duration,
+    thumbs: Option<PathBuf>,
+    watching: Watching,
+) -> LinkWatch {
+    let handle = LinkWatch::default();
+    let life = handle.0.clone();
     let vault: Weak<Vault<S>> = Arc::downgrade(vault);
-    std::thread::Builder::new()
+    let spawned = std::thread::Builder::new()
         .name("helios-node-links".into())
         .spawn(move || {
+            let _ended = Ended(life.clone());
+            let Watching {
+                mut busy,
+                max_busy_skip,
+                mut arrived,
+            } = watching;
             // This node's own thumbnail cache, beside the one of the nodes'.
             let mut own: Option<helios_thumbs::ThumbCache> = None;
-            let pace = shared::Pace::new(every);
+            let pace = shared::Pace {
+                max_busy_skip,
+                ..shared::Pace::new(every)
+            };
+            // Since when rounds are skipped, the machine busy.
+            let mut skipping: Option<Instant> = None;
             // Per node: the exchanges in a row that brought nothing, and
             // when the next one is due.
-            let mut quiet: std::collections::BTreeMap<String, (u32, std::time::Instant)> =
+            let mut quiet: std::collections::BTreeMap<String, (u32, Instant)> =
                 std::collections::BTreeMap::new();
             loop {
-                std::thread::sleep(every);
+                if life.sleep(every) {
+                    return;
+                }
                 let Some(vault) = vault.upgrade() else { return };
                 // Published every round: the stamps follow the writes.
                 if let Err(e) = shared::publish(&vault) {
                     log::warn!(target: "helios::node", "library publish: {e}");
                 }
-                if pace.busy_now() {
+                if pace.skip(busy(&pace), Instant::now(), &mut skipping) {
                     continue;
                 }
                 // Its photos imported since the last round get their
@@ -1168,7 +1335,10 @@ pub fn watch<S: Store + Send + 'static>(
                     .map(|(id, _)| id)
                     .collect();
                 for id in ids {
-                    let now = std::time::Instant::now();
+                    if life.stopping() {
+                        return;
+                    }
+                    let now = Instant::now();
                     let (idle, due) = quiet.get(&id).copied().unwrap_or((0, now));
                     if due > now {
                         continue;
@@ -1176,12 +1346,18 @@ pub fn watch<S: Store + Send + 'static>(
                     match ping(&vault, &id) {
                         Ok(answer) if answer["online"] == json!(true) => {
                             let idle = match shared::sync(&vault, &id, thumbs.as_deref()) {
-                                Ok(synced)
-                                    if synced.received + synced.sent + synced.thumbs == 0 =>
-                                {
-                                    idle + 1
+                                Ok(synced) => {
+                                    if let Some(arrived) = arrived.as_mut()
+                                        && !synced.arrived.is_empty()
+                                    {
+                                        arrived(&synced.arrived);
+                                    }
+                                    if synced.received + synced.sent + synced.thumbs == 0 {
+                                        idle + 1
+                                    } else {
+                                        0
+                                    }
                                 }
-                                Ok(_) => 0,
                                 Err(e) => {
                                     log::warn!(target: "helios::node", "library with node {id}: {e}");
                                     idle + 1
@@ -1194,11 +1370,12 @@ pub fn watch<S: Store + Send + 'static>(
                     }
                 }
             }
-        })
-        .map_or_else(
-            |e| log::warn!(target: "helios::node", "no link watch: {e}"),
-            drop,
-        );
+        });
+    if let Err(e) = spawned {
+        log::warn!(target: "helios::node", "no link watch: {e}");
+        handle.0.lock().1 = true;
+    }
+    handle
 }
 
 /// Why a node did not answer.

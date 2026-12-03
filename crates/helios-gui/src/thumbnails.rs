@@ -83,6 +83,21 @@ pub fn start(
     library.set_thumb_cache(cache_for_frames);
     let paths: std::collections::HashMap<&str, &PathBuf> =
         files.iter().map(|(id, p)| (id.as_str(), p)).collect();
+    // A placeholder shown for a photo whose thumbnail came from its node
+    // since (an exchange while the pool was away) is read again.
+    let came: Vec<String> = match nodes.as_deref() {
+        Some(dir) => library
+            .entries
+            .iter()
+            .filter(|e| library.has_placeholder(&e.id))
+            .filter(|e| helios_node_core::shared::remote_thumb(dir, &e.id).is_file())
+            .map(|e| e.id.clone())
+            .collect(),
+        None => Vec::new(),
+    };
+    for id in &came {
+        library.forget_placeholder(id);
+    }
     let jobs: Vec<Job> = library
         .entries
         .iter()
@@ -98,6 +113,35 @@ pub fn start(
     library.set_on_view(loader.preferrer());
     library.set_on_large(loader.larger());
     loader
+}
+
+/// Reads again the thumbnails of the photos `ids`, fetched from other
+/// nodes into `nodes` (the link watch's `helios.node.thumbs.arrived`):
+/// a cell that shows its placeholder, or nothing yet, gets the
+/// thumbnail, with no restart. How many were asked.
+pub fn arrived(shell: &mut Shell, loader: &Loader, nodes: &Path, ids: &[String]) -> usize {
+    let mut library = shell.library_mut();
+    let jobs: Vec<Job> = ids
+        .iter()
+        .filter(|id| library.entry(id).is_some())
+        .filter_map(|id| {
+            let file = helios_node_core::shared::remote_thumb(nodes, id);
+            file.is_file().then(|| Job {
+                id: id.clone(),
+                path: Some(file),
+            })
+        })
+        .collect();
+    for job in &jobs {
+        library.forget_placeholder(&job.id);
+    }
+    let jobs: Vec<Job> = jobs
+        .into_iter()
+        .filter(|j| !library.has_thumbnail(&j.id))
+        .collect();
+    let asked = jobs.len();
+    loader.load(jobs);
+    asked
 }
 
 #[cfg(test)]

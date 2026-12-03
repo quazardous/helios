@@ -1652,6 +1652,8 @@ node-end-jobs = Arrêt des tâches de fond
 
 node-end-jobs-waiting = Attente de la fin de { $count } tâches en cours
 
+node-end-links = Arrêt des échanges avec les autres nœuds
+
 node-end-map = Arrêt de la carte des images
 
 node-end-mirror = Enregistrement de l’avancement des tâches

@@ -444,6 +444,31 @@ fn replication_backs_off_while_quiet_and_waits_while_busy() {
 }
 
 #[test]
+fn a_busy_machine_skips_rounds_at_most_the_cap_in_a_row() {
+    let pace = shared::Pace::new(Duration::from_secs(30));
+    assert_eq!(pace.max_busy_skip, shared::MAX_BUSY_SKIP);
+    assert_eq!(shared::MAX_BUSY_SKIP, Duration::from_mins(5));
+    let start = std::time::Instant::now();
+    let mut skipping = None;
+    assert!(
+        !pace.skip(false, start, &mut skipping),
+        "idle: the round goes"
+    );
+    assert!(pace.skip(true, start, &mut skipping), "busy: skipped");
+    let at = |s: u64| start + Duration::from_secs(s);
+    assert!(pace.skip(true, at(60), &mut skipping));
+    assert!(pace.skip(true, at(299), &mut skipping));
+    assert!(!pace.skip(true, at(300), &mut skipping), "5 min: one goes");
+    // The count starts again after the round that went.
+    assert!(pace.skip(true, at(330), &mut skipping));
+    assert!(!pace.skip(true, at(630), &mut skipping));
+    // A quiet moment ends the run of skips.
+    assert!(pace.skip(true, at(700), &mut skipping));
+    assert!(!pace.skip(false, at(710), &mut skipping));
+    assert!(pace.skip(true, at(990), &mut skipping), "counted from 990");
+}
+
+#[test]
 fn a_folder_id_reused_after_a_delete_never_takes_the_deleted_folders_key() {
     let (a, b, c) = three();
     let ids = a.imports(&[("one.jpg", b"first photo"), ("two.jpg", b"second photo")]);
