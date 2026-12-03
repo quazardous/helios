@@ -264,3 +264,106 @@ fn find_missing_folder_relinks_by_prefix_then_by_content() {
     );
     assert!(relink(&vault, &dir.join("old"), &dir.join("nowhere"), &[], 3).is_err());
 }
+
+/// A copy to another disk that comes out short.
+fn short_copy(from: &Path, to: &Path) -> Result<(), String> {
+    let bytes = std::fs::read(from).map_err(|e| e.to_string())?;
+    std::fs::write(to, &bytes[..bytes.len() / 2]).map_err(|e| e.to_string())
+}
+
+/// A copy to another disk with one byte changed.
+fn corrupt_copy(from: &Path, to: &Path) -> Result<(), String> {
+    let mut bytes = std::fs::read(from).map_err(|e| e.to_string())?;
+    bytes[0] ^= 0xff;
+    std::fs::write(to, &bytes).map_err(|e| e.to_string())
+}
+
+#[test]
+fn a_bad_copy_to_another_disk_keeps_the_original_and_fails_the_file() {
+    for copy in [short_copy as Copy, corrupt_copy] {
+        let dir = temp("bad-copy");
+        let vault = vault(&dir);
+        let a = photo(&vault, &dir.join("in"), "a.jpg", b"original bytes");
+        let to = dir.join("other-disk");
+        let job = start(
+            &vault,
+            &[a],
+            Action::Move { folder: to.clone() },
+            &[],
+            "t",
+            2,
+        )
+        .unwrap();
+        let job = work_with(&vault, &job.id, &[], None, 3, Some(copy)).unwrap();
+        assert!(!job.done);
+        assert_eq!(job.count(Outcome::Failed), 1);
+        assert!(
+            job.steps[0]
+                .reason
+                .as_deref()
+                .unwrap_or_default()
+                .contains("does not match"),
+            "{:?}",
+            job.steps[0].reason
+        );
+        assert_eq!(
+            std::fs::read(dir.join("in/a.jpg")).unwrap(),
+            b"original bytes",
+            "the original survives"
+        );
+        assert!(!to.join("a.jpg").exists());
+        assert!(
+            !to.join(".a.jpg.helios-part").exists(),
+            "no partial copy left"
+        );
+        assert_eq!(path_of(&vault, &a), dir.join("in/a.jpg"));
+    }
+}
+
+#[test]
+fn a_good_copy_to_another_disk_lands_and_only_then_the_original_goes() {
+    let dir = temp("good-copy");
+    let vault = vault(&dir);
+    let a = photo(&vault, &dir.join("in"), "a.jpg", b"original bytes");
+    std::fs::write(dir.join("in/a.jpg.xmp"), b"<x/>").unwrap();
+    let to = dir.join("other-disk");
+    let job = start(
+        &vault,
+        &[a],
+        Action::Move { folder: to.clone() },
+        &[],
+        "t",
+        2,
+    )
+    .unwrap();
+    let job = work_with(&vault, &job.id, &[], None, 3, Some(std_copy)).unwrap();
+    assert!(job.done, "{job:?}");
+    assert_eq!(std::fs::read(to.join("a.jpg")).unwrap(), b"original bytes");
+    assert!(to.join("a.jpg.xmp").exists());
+    assert!(!dir.join("in/a.jpg").exists());
+    assert!(!to.join(".a.jpg.helios-part").exists());
+    assert_eq!(path_of(&vault, &a), to.join("a.jpg"));
+}
+
+#[test]
+fn a_move_stopped_between_copy_and_delete_finishes_by_deleting_the_original() {
+    let dir = temp("copy-stop");
+    let vault = vault(&dir);
+    let a = photo(&vault, &dir.join("in"), "a.jpg", b"same");
+    let to = dir.join("out");
+    let job = start(
+        &vault,
+        &[a],
+        Action::Move { folder: to.clone() },
+        &[],
+        "t",
+        2,
+    )
+    .unwrap();
+    std::fs::create_dir_all(&to).unwrap();
+    std::fs::copy(dir.join("in/a.jpg"), to.join("a.jpg")).unwrap();
+    let job = work(&vault, &job.id, &[], None, 3).unwrap();
+    assert!(job.done, "{job:?}");
+    assert!(!dir.join("in/a.jpg").exists());
+    assert_eq!(path_of(&vault, &a), to.join("a.jpg"));
+}

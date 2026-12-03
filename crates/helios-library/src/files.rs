@@ -487,32 +487,105 @@ pub fn reverse<S: Store>(vault: &Vault<S>, of: &str, by: &str, now: u64) -> Resu
     Ok(undo)
 }
 
-/// Moves one file, across disks if need be (copied, then the original
-/// deleted). Refuses a taken place.
-fn move_file(from: &Path, to: &Path) -> Result<(), String> {
+/// How a file is copied to another disk: [`std_copy`], or in tests a
+/// copy that goes wrong.
+type Copy = fn(&Path, &Path) -> Result<(), String>;
+
+/// The plain copy of a file.
+fn std_copy(from: &Path, to: &Path) -> Result<(), String> {
+    std::fs::copy(from, to)
+        .map(|_| ())
+        .map_err(|e| format!("{} to {}: {e}", from.display(), to.display()))
+}
+
+/// The size and content hash (blake3, streamed) of a file.
+fn fingerprint(path: &Path) -> Result<(u64, blake3::Hash), String> {
+    let mut file = std::fs::File::open(path).map_err(|e| format!("{}: {e}", path.display()))?;
+    let mut hasher = blake3::Hasher::new();
+    let size =
+        std::io::copy(&mut file, &mut hasher).map_err(|e| format!("{}: {e}", path.display()))?;
+    Ok((size, hasher.finalize()))
+}
+
+/// Whether two files hold the same bytes (size, then content hash).
+fn same_content(a: &Path, b: &Path) -> Result<bool, String> {
+    Ok(fingerprint(a)? == fingerprint(b)?)
+}
+
+/// Moves `from` to another disk: copied to a temporary name beside `to`,
+/// synced, checked against the original (size and content hash), renamed
+/// into place, and only then the original deleted. A copy that does not
+/// match is removed and the original kept: the step fails, never loses
+/// the file.
+fn copy_across(from: &Path, to: &Path, copy: Copy) -> Result<(), String> {
+    let name = to
+        .file_name()
+        .map_or_else(String::new, |n| n.to_string_lossy().into_owned());
+    let part = to.with_file_name(format!(".{name}.helios-part"));
+    let _ = std::fs::remove_file(&part);
+    let checked = (|| {
+        copy(from, &part)?;
+        std::fs::File::open(&part)
+            .and_then(|f| f.sync_all())
+            .map_err(|e| format!("{}: {e}", part.display()))?;
+        if !same_content(from, &part)? {
+            return Err(format!(
+                "the copy of {} to {} does not match the original: the original is kept",
+                from.display(),
+                to.display()
+            ));
+        }
+        if to.exists() {
+            return Err(format!("{} already exists", to.display()));
+        }
+        std::fs::rename(&part, to).map_err(|e| format!("{}: {e}", to.display()))
+    })();
+    if let Err(e) = checked {
+        let _ = std::fs::remove_file(&part);
+        return Err(e);
+    }
+    if let Some(dir) = to.parent()
+        && let Ok(d) = std::fs::File::open(dir)
+    {
+        // The new name made durable before the original goes.
+        let _ = d.sync_all();
+    }
+    std::fs::remove_file(from).map_err(|e| format!("{}: {e}", from.display()))
+}
+
+/// Moves one file: renamed on the same disk, else (another disk, or
+/// `across` given) copied and checked first ([`copy_across`]). Refuses
+/// a taken place.
+fn move_file(from: &Path, to: &Path, across: Option<Copy>) -> Result<(), String> {
     if to.exists() {
         return Err(format!("{} already exists", to.display()));
     }
     if let Some(dir) = to.parent() {
         std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
     }
-    if std::fs::rename(from, to).is_ok() {
-        return Ok(());
+    match across {
+        Some(copy) => copy_across(from, to, copy),
+        None if std::fs::rename(from, to).is_ok() => Ok(()),
+        None => copy_across(from, to, std_copy),
     }
-    std::fs::copy(from, to).map_err(|e| format!("{} to {}: {e}", from.display(), to.display()))?;
-    std::fs::remove_file(from).map_err(|e| format!("{}: {e}", from.display()))
 }
 
-/// Moves a step's file and sidecars; a file already at its new place
-/// (moved before a stop) counts as moved.
-fn move_step(step: &Step) -> Result<(), String> {
+/// Moves a step's file and sidecars. A file already at its new place
+/// (moved before a stop) counts as moved; one at both places (stopped
+/// between the copy and the delete) has its original deleted once the
+/// two are the same bytes.
+fn move_step(step: &Step, across: Option<Copy>) -> Result<(), String> {
     let pairs = std::iter::once((&step.from, &step.to))
         .chain(step.sidecars.iter().map(|c| (&c.from, &c.to)));
     for (from, to) in pairs {
-        if !from.exists() && to.exists() {
+        if to.exists() && !from.exists() {
             continue;
         }
-        move_file(from, to)?;
+        if to.exists() && from.exists() && step.from != step.to && same_content(from, to)? {
+            std::fs::remove_file(from).map_err(|e| format!("{}: {e}", from.display()))?;
+            continue;
+        }
+        move_file(from, to, across)?;
     }
     Ok(())
 }
@@ -556,6 +629,18 @@ pub fn work<S: Store>(
     jobs: Option<&Jobs>,
     now: u64,
 ) -> Result<Job, String> {
+    work_with(vault, id, volumes, jobs, now, None)
+}
+
+/// [`work`], every file copied by `across` as to another disk when given.
+fn work_with<S: Store>(
+    vault: &Vault<S>,
+    id: &str,
+    volumes: &[Volume],
+    jobs: Option<&Jobs>,
+    now: u64,
+    across: Option<Copy>,
+) -> Result<Job, String> {
     let mut job = get(vault, id)?.ok_or_else(|| format!("no file job {id}"))?;
     let todo: Vec<usize> = (0..job.steps.len())
         .filter(|&i| matches!(job.steps[i].outcome, Outcome::Pending | Outcome::Failed))
@@ -586,7 +671,7 @@ pub fn work<S: Store>(
         }
         let step = job.steps[i].clone();
         let image = ImageId::from_hex(&step.image)?;
-        let outcome = match move_step(&step) {
+        let outcome = match move_step(&step, across) {
             Ok(()) => {
                 let old = vault
                     .locations(&image)?
