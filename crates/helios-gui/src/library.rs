@@ -121,7 +121,8 @@ pub use gallery::{
 pub use grouping::{GROUP_COMMAND, STACK_TOP_COMMAND, StackAsk, UNGROUP_COMMAND};
 pub use keywords::{
     DraggedKeyword, KEYWORD_ADD_COMMAND, KEYWORD_COMMAND, KEYWORD_LIST_COMMAND,
-    KEYWORD_MERGE_COMMAND, KEYWORD_REMOVE_COMMAND, KEYWORD_RENAME_COMMAND, KeywordAsk,
+    KEYWORD_MERGE_COMMAND, KEYWORD_REMOVE_COMMAND, KEYWORD_RENAME_COMMAND,
+    KEYWORD_SYNONYMS_COMMAND, KeywordAsk,
 };
 pub use metadata::{
     META_GET_COMMAND, META_SET_COMMAND, MetaEdit, TEMPLATE_APPLY_COMMAND, TEMPLATE_DELETE_COMMAND,
@@ -2271,6 +2272,12 @@ pub struct Library {
     /// section), built from the photos' tags; none until built again
     /// after they change.
     keyword_counts: Option<std::collections::BTreeMap<String, u64>>,
+    /// The keywords' synonyms, as last read from the library; none until
+    /// the host reads them.
+    keyword_synonyms: Option<helios_vault::keywords::Synonyms>,
+    /// Whether the host is to read the synonyms (at the start, after a
+    /// change, an undo or a redo).
+    synonyms_wanted: Wanted,
     /// The metadata templates, once read from the library.
     templates: Option<Vec<Template>>,
     /// Whether the host is to read the templates.
@@ -2520,6 +2527,8 @@ impl Default for Library {
             versions_wanted: Vec::new(),
             versions_asked: Vec::new(),
             keyword_counts: None,
+            keyword_synonyms: None,
+            synonyms_wanted: Wanted::Yes,
             templates: None,
             templates_wanted: Wanted::Yes,
             meta_panel: metadata::MetaPanel::default(),
@@ -3476,6 +3485,7 @@ impl Library {
     /// so the Library read again would not).
     pub fn ask_albums(&mut self) {
         self.albums_wanted = Wanted::Yes;
+        self.synonyms_wanted = Wanted::Yes;
         self.forget_vfolders();
     }
 

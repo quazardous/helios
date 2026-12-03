@@ -916,6 +916,18 @@ another) move a branch on every photo through the node's
 history. Not yet: synonyms and keywords as entities (the "B extras"),
 a keyword field in the metadata panel (L13).
 
+Synonyms built (2026-12-03, L-C7 C): library documents beside the path
+tags, one per keyword (`library/keywords/synonyms`, keyed by the path,
+so each change undoes on its own). Each store widens a query's `tag:`,
+`keyword:` and word terms through them when it resolves the query, so
+the search, the smart albums and the facets agree in both stores. Set
+through `library.keywords.synonyms.set` (one step of the library
+history), carried by a rename or a merge, edited from a branch's menu
+("Synonyms…"). Not yet: their XMP export (flat in `dc:subject`, never in
+`lr:hierarchicalSubject`, as Lightroom does), which waits for the
+metadata write-back (L14), and the importers' synonyms (darktable's
+`tags.synonyms`, Lightroom's keyword synonyms).
+
 **L13. Metadata panel.** EXIF read-only (from L2 and the loader),
 editable title, description, creator, copyright, keywords; templates
 (Photo Mechanic's stamp) applied on the selection and at import. Test:

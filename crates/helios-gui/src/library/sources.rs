@@ -581,12 +581,25 @@ impl Library {
     fn keyword_section(&mut self, ctx: &egui::Context, out: &mut Sources) {
         let word = |m: Message| crate::i18n::text(ctx, m);
         let counts = self.keyword_counts().clone();
+        // A branch's tip: its path, and its synonyms when it has some.
+        let synonyms = self.keyword_synonyms().cloned().unwrap_or_default();
+        let detail = |path: &str| match synonyms.get(path) {
+            Some(list) => word(
+                Message::new(
+                    "gui-library-keyword-tip-synonyms",
+                    "{ $path } (also { $synonyms })",
+                )
+                .with("path", path)
+                .with("synonyms", list.join(", ")),
+            ),
+            None => path.to_string(),
+        };
         let section = PlaceSection::new(KEYWORDS, String::new())
             .empty(word(Message::new(
                 "gui-library-keywords-none",
                 "No keyword yet: write levels with | (Animals|Dog)",
             )))
-            .items(keyword_items(&counts, None, &mut out.rows));
+            .items(keyword_items(&counts, None, &detail, &mut out.rows));
         out.sections.push(section);
     }
 
@@ -1025,6 +1038,7 @@ impl Counts<'_> {
 fn keyword_items(
     counts: &BTreeMap<String, u64>,
     parent: Option<&str>,
+    detail: &dyn Fn(&str) -> String,
     rows: &mut HashMap<String, Row>,
 ) -> Vec<PlaceItem> {
     children(counts, parent)
@@ -1034,8 +1048,8 @@ fn keyword_items(
             rows.insert(id.clone(), Row::Keyword(path.to_string()));
             PlaceItem::new(id, keywords::leaf(path))
                 .badge(count(n))
-                .detail(path)
-                .children(keyword_items(counts, Some(path), rows))
+                .detail(detail(path))
+                .children(keyword_items(counts, Some(path), detail, rows))
         })
         .collect()
 }

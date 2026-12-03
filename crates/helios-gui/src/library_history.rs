@@ -352,6 +352,10 @@ pub fn keyword_label(ask: &crate::library::KeywordAsk) -> Label {
             "gui-history-keyword-merge",
             "Merge keyword { $from } into { $to }",
         ),
+        KeywordAsk::Synonyms { .. } => Message::new(
+            "gui-history-keyword-synonyms",
+            "Set synonyms of keyword { $from }",
+        ),
     }
     .with("from", from)
     .with("to", to);

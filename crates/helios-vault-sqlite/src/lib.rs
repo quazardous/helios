@@ -1413,10 +1413,15 @@ fn folders_sql_with(query: &Query, sep: char) -> Result<(String, Vec<Sql>), Stri
 
 impl SqliteStore {
     /// A query as this store runs it: a smart album's rules in place of
-    /// its id ([`helios_vault::rules::resolve`]).
+    /// its id ([`helios_vault::rules::resolve`]), its keyword terms
+    /// widened through their synonyms
+    /// ([`helios_vault::keywords::with_synonyms`]).
     fn resolved<'a>(&self, query: &'a Query) -> Result<std::borrow::Cow<'a, Query>, String> {
-        helios_vault::rules::resolve(query, || {
+        let query = helios_vault::rules::resolve(query, || {
             helios_vault::Store::documents(self, helios_vault::collections::COLLECTIONS)
+        })?;
+        helios_vault::keywords::with_synonyms(query, || {
+            helios_vault::Store::documents(self, helios_vault::keywords::SYNONYMS_NS)
         })
     }
 

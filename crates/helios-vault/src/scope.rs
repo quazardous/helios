@@ -389,6 +389,12 @@ pub const SCOPES: &[Entry] = &[
     ),
     ns("library/meta", Library, GUI, "the metadata templates"),
     ns(
+        "library/keywords/synonyms",
+        Library,
+        VAULT,
+        "the keywords' synonyms, one document per keyword path",
+    ),
+    ns(
         "library/scan/known",
         Node,
         NODE,

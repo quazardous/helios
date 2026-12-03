@@ -399,6 +399,26 @@ desktop's Ctrl+Z), and announce each photo as `helios.vault.field_changed`:
 {"id": 15, "result": {"photos": 3, "changes": {…}}}
 ```
 
+A keyword's synonyms are its other names, kept as library documents
+beside the photos' tags (namespace `library/keywords/synonyms`, one per
+keyword path), never on the photos. A query's `tag:`, `keyword:` and
+plain words also take the keywords they are a synonym of (whatever the
+case; a word, any synonym holding it), in every store, for the search,
+the smart albums and the facets alike. `library.keywords.synonyms.set`
+(`keyword`, `synonyms`: a list, empty for none) answers them as kept
+(trimmed, one of each) and `changes`, the step the vault's revert undoes;
+a synonym holding `|`, or the keyword's own name, is refused.
+`library.keywords.synonyms.get` answers every keyword's. A rename or a
+merge carries a branch's synonyms along, in the same step:
+
+```json
+{"id": 16, "method": "library.keywords.synonyms.set",
+ "params": {"keyword": "Animals|Dog", "synonyms": ["hound"]}}
+{"id": 16, "result": {"synonyms": ["hound"], "changes": {…}}}
+{"id": 17, "method": "library.keywords.synonyms.get", "params": {}}
+{"id": 17, "result": {"synonyms": {"Animals|Dog": ["hound"]}}}
+```
+
 A group edit of metadata (`docs/design/library.md`, L13):
 `library.meta.set` sets fields on every photo of `images` in one step.
 `fields` holds a value per field set on all of them: `title`,

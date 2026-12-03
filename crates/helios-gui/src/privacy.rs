@@ -90,6 +90,7 @@ pub const PRIVATE: &[&str] = &[
     "library.keyword.merge",
     "library.keyword.remove",
     "library.keyword.rename",
+    "library.keyword.synonyms",
     "library.marks.copy",
     "library.marks.paste",
     "library.metadata.get",

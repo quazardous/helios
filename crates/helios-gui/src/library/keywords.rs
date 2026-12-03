@@ -16,6 +16,11 @@
 //!   menu, or dropped on the other), on every photo at once, through the
 //!   node (`library.keywords.rename`, `.merge`): one step of the
 //!   library's history.
+//! - **Synonyms**: a keyword's other names (its menu's "Synonyms…", or
+//!   `library.keyword.synonyms`), kept beside the path tags by the node
+//!   (`library.keywords.synonyms.set`): the search finds its photos
+//!   under them too; one step of the library's history. The row's tip
+//!   lists them.
 
 use std::collections::BTreeMap;
 
@@ -41,6 +46,9 @@ pub const KEYWORD_RENAME_COMMAND: &str = "library.keyword.rename";
 pub const KEYWORD_MERGE_COMMAND: &str = "library.keyword.merge";
 /// Lists the keyword branches with how many photos carry each.
 pub const KEYWORD_LIST_COMMAND: &str = "library.keyword.list";
+/// Sets a keyword's synonyms (`keyword`, `synonyms`); without
+/// `synonyms`, asks them.
+pub const KEYWORD_SYNONYMS_COMMAND: &str = "library.keyword.synonyms";
 
 /// A keyword branch dragged out of the Keywords section (its path): the
 /// grid's photos and the other branches take it.
@@ -54,14 +62,21 @@ pub enum KeywordAsk {
     Rename { from: String, to: String },
     /// Merge the branch `from` into `into`.
     Merge { from: String, into: String },
+    /// Set the synonyms of `keyword` (none: it has none left).
+    Synonyms {
+        keyword: String,
+        synonyms: Vec<String>,
+    },
 }
 
 impl KeywordAsk {
-    /// The branch it moves, and where to.
+    /// The branch it moves, and where to (a synonyms change moves none:
+    /// its keyword, twice).
     pub fn paths(&self) -> (&str, &str) {
         match self {
             Self::Rename { from, to } => (from, to),
             Self::Merge { from, into } => (from, into),
+            Self::Synonyms { keyword, .. } => (keyword, keyword),
         }
     }
 }
@@ -100,6 +115,62 @@ impl Library {
             self.keyword_counts = Some(counts);
         }
         self.keyword_counts.as_ref().expect("just built")
+    }
+
+    /// A keyword's synonyms, as last read (none read yet: none).
+    pub fn synonyms_of(&self, path: &str) -> &[String] {
+        self.keyword_synonyms
+            .as_ref()
+            .and_then(|all| all.get(path))
+            .map_or(&[], Vec::as_slice)
+    }
+
+    /// Every keyword's synonyms, once read.
+    pub fn keyword_synonyms(&self) -> Option<&keywords::Synonyms> {
+        self.keyword_synonyms.as_ref()
+    }
+
+    /// Shows the synonyms read from the library.
+    pub fn set_keyword_synonyms(&mut self, all: keywords::Synonyms) {
+        self.shown_changed();
+        self.keyword_synonyms = Some(all);
+    }
+
+    /// Whether the host is to read the synonyms, once.
+    pub fn take_synonyms_wanted(&mut self) -> bool {
+        std::mem::replace(&mut self.synonyms_wanted, super::Wanted::No) == super::Wanted::Yes
+    }
+
+    /// Asks the host to read the synonyms again (one was set).
+    pub fn ask_synonyms(&mut self) {
+        self.synonyms_wanted = super::Wanted::Yes;
+    }
+
+    /// Asks `keyword`'s synonyms set to `synonyms` (cleaned: trimmed, one
+    /// of each); answers them as asked.
+    ///
+    /// # Errors
+    /// Not a keyword path, a synonym holding `|`, or one that is the
+    /// keyword's own name.
+    pub fn ask_keyword_synonyms(
+        &mut self,
+        keyword: &str,
+        synonyms: &[String],
+    ) -> Result<Vec<String>, String> {
+        let keyword = keywords::path(keyword)?;
+        let synonyms = keywords::clean_synonyms(synonyms.iter().map(String::as_str))?;
+        let own = keywords::leaf(&keyword).to_lowercase();
+        if let Some(s) = synonyms.iter().find(|s| s.to_lowercase() == own) {
+            return Err(format!("“{s}” is the keyword's own name, not a synonym"));
+        }
+        self.ask_write(WriteAsk::Keyword(
+            KeywordAsk::Synonyms {
+                keyword,
+                synonyms: synonyms.clone(),
+            },
+            crate::library_history::current_batch(),
+        ));
+        Ok(synonyms)
     }
 
     /// The keyword branch the filter is scoped to (its `keyword:` term).
@@ -309,7 +380,7 @@ impl Library {
 }
 
 /// A keyword row's context menu: tag or untag the selected photos
-/// (greyed with none), rename or merge the branch.
+/// (greyed with none), rename or merge the branch, edit its synonyms.
 pub(super) fn keyword_menu(row: &egui::Response, path: &str, selection: bool) {
     use crate::dialogs::MenuItem;
     if !row.secondary_clicked() {
@@ -340,6 +411,14 @@ pub(super) fn keyword_menu(row: &egui::Response, path: &str, selection: bool) {
             MenuItem::run(KEYWORD_MERGE_COMMAND, branch).labeled(word(Message::new(
                 "gui-library-keyword-merge",
                 "Merge into…",
+            ))),
+            MenuItem::run(
+                KEYWORD_SYNONYMS_COMMAND,
+                serde_json::json!({ "keyword": path }),
+            )
+            .labeled(word(Message::new(
+                "gui-library-keyword-synonyms",
+                "Synonyms…",
             ))),
         ],
     );

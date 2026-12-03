@@ -3649,6 +3649,7 @@ gui-library-window = Bibliothèque
 gui-library-window-elsewhere = La bibliothèque est ouverte dans sa propre fenêtre
 gui-history-keyword-merge = Fusionner le mot-clé { $from } dans { $to }
 gui-history-keyword-rename = Renommer le mot-clé { $from } en { $to }
+gui-history-keyword-synonyms = Définir les synonymes du mot-clé { $from }
 
 gui-history-library-redoing = Rétablissement de « { $step } »…
 
@@ -3665,6 +3666,11 @@ gui-library-keyword-remove = Retirer des photos sélectionnées
 gui-library-keyword-rename = Renommer…
 gui-library-keyword-rename-title = Renommer « { $name } »
 gui-library-keyword-rename-verb = Renommer
+gui-library-keyword-synonyms = Synonymes…
+gui-library-keyword-synonyms-field = Synonymes, séparés par des virgules
+gui-library-keyword-synonyms-title = Synonymes de « { $name } »
+gui-library-keyword-synonyms-verb = Enregistrer
+gui-library-keyword-tip-synonyms = { $path } (aussi { $synonyms })
 gui-library-keywords = Mots-clés
 gui-library-keywords-none = Aucun mot-clé : écrivez les niveaux avec | (Animaux|Chien)
 

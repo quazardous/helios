@@ -80,6 +80,8 @@ pub const IDS: &[&str] = &[
     STACKS_UNGROUP,
     KEYWORDS_RENAME,
     KEYWORDS_MERGE,
+    KEYWORDS_SYNONYMS_GET,
+    KEYWORDS_SYNONYMS_SET,
     META_SET,
     PAIRS_PAIR,
     PAIRS_UNPAIR,
@@ -176,6 +178,15 @@ pub const KEYWORDS_RENAME: &str = "library.keywords.rename";
 /// Merges a keyword branch (`from`) into another one photos carry
 /// (`into`); answers how many photos and the step (`changes`).
 pub const KEYWORDS_MERGE: &str = "library.keywords.merge";
+
+/// Every keyword's synonyms (`synonyms`: by path, a list each); a photo
+/// is found under its keywords' synonyms.
+pub const KEYWORDS_SYNONYMS_GET: &str = "library.keywords.synonyms.get";
+
+/// Sets a keyword's synonyms (`keyword`: a path; `synonyms`: the list,
+/// empty for none); answers them as kept and the step (`changes`) the
+/// vault's revert undoes.
+pub const KEYWORDS_SYNONYMS_SET: &str = "library.keywords.synonyms.set";
 
 /// Sets photos' metadata as a group (`docs/design/library.md`, L13): the
 /// fields named set on every photo (`fields`: title, description,
@@ -648,6 +659,24 @@ pub fn specs() -> Vec<CommandSpec> {
         .params(object(&[
             ("from", keyword_path("the branch merged"), true),
             ("into", keyword_path("the branch it goes into, carried by photos"), true),
+        ])),
+        library(
+            KEYWORDS_SYNONYMS_GET,
+            "List every keyword's synonyms, by path",
+        )
+        .params(object(&[])),
+        library(
+            KEYWORDS_SYNONYMS_SET,
+            "Set a keyword's synonyms, under which its photos are found too; undoable",
+        )
+        .params(object(&[
+            ("keyword", keyword_path("the keyword"), true),
+            (
+                "synonyms",
+                json!({ "type": "array", "items": { "type": "string" },
+                        "description": "its other names (no `|`), empty for none" }),
+                true,
+            ),
         ])),
         library(
             META_SET,
@@ -1925,6 +1954,24 @@ pub fn run<S: Store>(
             };
             moved.map(|m| json!({ "photos": m.photos, "changes": to_json(&m.changes) }))
         }
+        KEYWORDS_SYNONYMS_GET => vault
+            .keyword_synonyms()
+            .map(|all| json!({ "synonyms": all })),
+        KEYWORDS_SYNONYMS_SET => {
+            let list: Vec<String> = params["synonyms"]
+                .as_array()
+                .ok_or("`synonyms`: a list of texts")?
+                .iter()
+                .map(|v| {
+                    v.as_str()
+                        .map(String::from)
+                        .ok_or("`synonyms`: a list of texts")
+                })
+                .collect::<Result<_, _>>()?;
+            vault
+                .set_keyword_synonyms(text(params, "keyword"), &list)
+                .map(|(kept, changes)| json!({ "synonyms": kept, "changes": to_json(&changes) }))
+        }
         META_SET => {
             let ids = named(vault, params, "images")?;
             if ids.is_empty() {
@@ -2308,6 +2355,8 @@ mod tests {
             json!({ "images": ["0a"] }),
             json!({ "from": "Animals", "to": "Fauna" }),
             json!({ "from": "Animals|Dog", "into": "Pets|Dog" }),
+            json!({}),
+            json!({ "keyword": "Animals|Dog", "synonyms": ["hound"] }),
             json!({ "images": ["0a", "0b"], "fields": { "creator": "Ann", "rating": 4, "flag": "pick" },
                     "keywords": { "add": ["Trips|2026"], "remove": ["Animals"] },
                     "labels": { "add": ["red"] } }),
@@ -2751,6 +2800,37 @@ mod tests {
             )
             .is_err()
         );
+        // Synonyms: the photo is found under them, the step undone.
+        let found = |text: &str| {
+            vault
+                .open_cursor(helios_vault::Query {
+                    rules: Some(helios_vault::rules::parse_text(text).unwrap()),
+                    ..helios_vault::Query::default()
+                })
+                .unwrap()
+                .count
+        };
+        assert_eq!(found("tag:hound"), 0);
+        let set = call(
+            KEYWORDS_SYNONYMS_SET,
+            json!({ "keyword": "Animals|Dog", "synonyms": ["hound", " Hound "] }),
+        )
+        .unwrap();
+        assert_eq!(set["synonyms"], json!(["hound"]), "{set}");
+        assert_eq!(
+            call(KEYWORDS_SYNONYMS_GET, json!({})).unwrap()["synonyms"],
+            json!({ "Animals|Dog": ["hound"] })
+        );
+        assert_eq!(found("tag:hound"), 1);
+        assert!(
+            call(
+                KEYWORDS_SYNONYMS_SET,
+                json!({ "keyword": "Animals|Dog", "synonyms": ["a|b"] })
+            )
+            .is_err()
+        );
+        undo(&set);
+        assert_eq!(found("tag:hound"), 0, "undone");
         // A group edit over both photos: one step, keywords per keyword.
         let field = |i: usize, name: &str| {
             call(

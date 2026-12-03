@@ -81,6 +81,7 @@ pub fn check<S: Store>(make: impl Fn() -> S) {
     a_rotation_turns_resets_and_undoes(make());
     a_group_edit_is_one_step_mixed_fields_kept(make());
     keyword_branches_filter_rename_merge_and_undo(make());
+    a_keyword_is_found_under_its_synonyms(make());
     a_duplicate_is_a_new_head_beside_its_source(make());
     a_copy_is_picked_as_current_removed_and_brought_back(make());
     promises_are_created_progressed_settled_and_listed(make());
@@ -3758,6 +3759,125 @@ fn keyword_branches_filter_rename_merge_and_undo<S: Store>(s: S) {
     v.revert(&renamed.changes).unwrap();
     assert_eq!(tags(&v, &ids[0]), Some(json!(["Animals|Dog", "sea"])));
     assert_eq!(tags(&v, &ids[1]), Some(json!(["Animals|Cat"])));
+}
+
+/// Keyword synonyms (L12, L-C7 C): a photo is found under its keywords'
+/// synonyms (`tag:`, `keyword:`, a word, a smart album's rule and the
+/// facets alike); setting them is one step the vault's revert undoes,
+/// and a rename carries them along.
+fn a_keyword_is_found_under_its_synonyms<S: Store>(s: S) {
+    use crate::keywords::SYNONYMS_NS;
+    let mut s = with_images(s, 3);
+    let ids: Vec<ImageId> = (1..=3).map(|i| image(i).id).collect();
+    s.set_field(&ids[0], TAGS, Some(&json!(["Animals|Dog"])))
+        .unwrap();
+    s.set_field(&ids[1], TAGS, Some(&json!(["Animals|Dog|Puppy"])))
+        .unwrap();
+    s.set_field(&ids[2], TAGS, Some(&json!(["hounds", "Cats"])))
+        .unwrap();
+    let v = Vault::new(s);
+    let typed = |v: &Vault<S>, text: &str| {
+        let rules = crate::rules::parse_text(text).unwrap();
+        v.read(|s| {
+            s.select(&Query {
+                rules: Some(rules),
+                ..Query::default()
+            })
+        })
+        .unwrap()
+    };
+    assert_eq!(
+        typed(&v, "tag:hound"),
+        Vec::<ImageId>::new(),
+        "no synonym yet"
+    );
+
+    let (kept, set) = v
+        .set_keyword_synonyms(
+            "Animals|Dog",
+            &[" hound ".into(), "Hound".into(), String::new()],
+        )
+        .unwrap();
+    assert_eq!(kept, ["hound"], "trimmed, one of each");
+    assert!(
+        v.set_keyword_synonyms("Animals|Dog", &["a|b".into()])
+            .is_err(),
+        "a synonym is no path"
+    );
+    assert!(
+        v.set_keyword_synonyms("Animals|Dog", &["dog".into()])
+            .is_err(),
+        "nor the keyword's own name"
+    );
+    assert_eq!(typed(&v, "tag:hound"), vec![ids[0]], "the tag itself");
+    assert_eq!(typed(&v, "tag:HOUND"), vec![ids[0]], "whatever its case");
+    assert_eq!(
+        typed(&v, "keyword:hound"),
+        vec![ids[0], ids[1]],
+        "the branch, below it too"
+    );
+    assert_eq!(
+        typed(&v, "hound"),
+        vec![ids[0], ids[1], ids[2]],
+        "a word: the tags holding it and the synonyms"
+    );
+    assert_eq!(
+        typed(&v, "-tag:hound"),
+        vec![ids[1], ids[2]],
+        "kept out too"
+    );
+    let plain = v
+        .read(|s| {
+            s.select(&Query {
+                tags: vec!["hound".into()],
+                ..Query::default()
+            })
+        })
+        .unwrap();
+    assert_eq!(plain, vec![ids[0]], "a query's own tags");
+    let counted = v
+        .facets(
+            &Query {
+                keywords: vec!["hound".into()],
+                ..Query::default()
+            },
+            None,
+        )
+        .unwrap();
+    assert_eq!(
+        counted.count("rating", "0"),
+        2,
+        "the facets count the same photos: {counted:?}"
+    );
+
+    v.revert(&set).unwrap();
+    assert!(typed(&v, "tag:hound").is_empty(), "undone");
+    assert!(v.keyword_synonyms().unwrap().is_empty());
+    v.replay(&set).unwrap();
+    assert_eq!(typed(&v, "tag:hound"), vec![ids[0]], "redone");
+
+    // A rename carries the synonyms; its undo brings them back.
+    let renamed = v.rename_keyword("Animals", "Fauna", "user", 1).unwrap();
+    assert_eq!(
+        v.keyword_synonyms().unwrap(),
+        [("Fauna|Dog".to_string(), vec!["hound".to_string()])].into()
+    );
+    assert_eq!(typed(&v, "tag:hound"), vec![ids[0]]);
+    v.revert(&renamed.changes).unwrap();
+    assert!(
+        v.library_document("keywords/synonyms", "Animals|Dog")
+            .unwrap()
+            .is_some()
+    );
+    assert_eq!(
+        v.read(|s| s.document(SYNONYMS_NS, "Fauna|Dog")).unwrap(),
+        None
+    );
+
+    // No synonym left: the document goes.
+    let (_, cleared) = v.set_keyword_synonyms("Animals|Dog", &[]).unwrap();
+    assert!(!cleared.is_empty());
+    assert!(typed(&v, "tag:hound").is_empty());
 }
 
 /// "Duplicate" (L10): a copy of the newest head's edit, or of no edit,

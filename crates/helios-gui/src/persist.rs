@@ -209,6 +209,8 @@ enum Asked {
     Versions(String),
     /// The metadata templates (`library.documents.get`).
     Templates,
+    /// The keywords' synonyms (`library.keywords.synonyms.get`).
+    Synonyms,
     /// A photo's capture details, for the Metadata section
     /// (`library.fields.get`).
     Exif(String),
@@ -374,6 +376,10 @@ impl Write {
                     KeywordAsk::Merge { from, into } => (
                         helios_node_core::library::KEYWORDS_MERGE,
                         json!({ "from": from, "into": into }),
+                    ),
+                    KeywordAsk::Synonyms { keyword, synonyms } => (
+                        helios_node_core::library::KEYWORDS_SYNONYMS_SET,
+                        json!({ "keyword": keyword, "synonyms": synonyms }),
                     ),
                 }
             }
@@ -1254,6 +1260,7 @@ fn show_asked(shell: &mut Shell, asked: &Asked, answer: Result<Value, helios_ins
                 | Asked::Albums
                 | Asked::Versions(_)
                 | Asked::Templates
+                | Asked::Synonyms
                 | Asked::Exif(_) => {
                     unreadable(shell, e.message);
                 }
@@ -1324,6 +1331,14 @@ fn show_asked(shell: &mut Shell, asked: &Asked, answer: Result<Value, helios_ins
             shell
                 .library_mut()
                 .set_templates(crate::library::Template::list_of(doc));
+        }
+        Asked::Synonyms => {
+            match serde_json::from_value::<helios_vault::keywords::Synonyms>(
+                answer["synonyms"].clone(),
+            ) {
+                Ok(all) => shell.library_mut().set_keyword_synonyms(all),
+                Err(e) => unreadable(shell, format!("the keywords' synonyms: {e}")),
+            }
         }
         Asked::Exif(image) => {
             let fields = answer["rows"][0]["fields"]
@@ -1928,6 +1943,8 @@ impl<S: Store + 'static> Persist<S> {
             (Write::Keyword(ask, at, batch), Ok(answer)) => {
                 // The step the node made, recorded so Ctrl+Z moves the
                 // branch back; the vault's events show the photos' tags.
+                // The synonyms are read again: a move carries them along.
+                shell.library_mut().ask_synonyms();
                 match serde_json::from_value::<helios_vault::Changes>(answer["changes"].clone()) {
                     Ok(changes) if changes.is_empty() => {}
                     Ok(changes) => {
@@ -3060,6 +3077,12 @@ impl<S: Store + 'static> Persist<S> {
                 json!({ "ns": TEMPLATES_NS, "key": TEMPLATES_KEY }),
             );
             held(&self.asked).push((Asked::Templates, pending));
+        }
+        if shell.library_mut().take_synonyms_wanted() {
+            let pending = self
+                .node
+                .call(helios_node_core::library::KEYWORDS_SYNONYMS_GET, json!({}));
+            held(&self.asked).push((Asked::Synonyms, pending));
         }
     }
 

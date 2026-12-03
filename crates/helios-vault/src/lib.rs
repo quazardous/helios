@@ -863,9 +863,11 @@ impl MemoryStore {
         positive == matches!(c.op, "has" | "is" | "in" | "contains")
     }
 
-    /// A query as this store runs it ([`rules::resolve`]).
+    /// A query as this store runs it ([`rules::resolve`]), its keyword
+    /// terms widened through their synonyms ([`keywords::with_synonyms`]).
     fn resolved<'a>(&self, query: &'a Query) -> Result<std::borrow::Cow<'a, Query>, String> {
-        rules::resolve(query, || self.documents(collections::COLLECTIONS))
+        let query = rules::resolve(query, || self.documents(collections::COLLECTIONS))?;
+        keywords::with_synonyms(query, || self.documents(keywords::SYNONYMS_NS))
     }
 }
 

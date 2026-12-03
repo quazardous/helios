@@ -3591,6 +3591,98 @@ fn the_keyword_tree_counts_scopes_tags_by_drag_and_renames_and_merges_with_undo(
     let _ = std::fs::remove_dir_all(&root);
 }
 
+/// A keyword's synonyms set from its row's menu (through AccessKit): the
+/// search finds its photos under them, the branch's tip lists them, and
+/// Undo takes them back.
+#[test]
+fn a_keyword_s_synonyms_are_set_from_its_menu_found_and_undone() {
+    use egui_pop::api::history::{Answer, Request};
+    let root = temp("synonyms");
+    let path = vault_file(&root);
+    {
+        let mut store = SqliteStore::open(&path).unwrap();
+        store
+            .set_field(&id(1), "tags", Some(&json!(["Animals|Dog"])))
+            .unwrap();
+        store
+            .set_field(&id(2), "tags", Some(&json!(["Animals|Cat"])))
+            .unwrap();
+    }
+    let (mut h, mut persist) = window(&root, &path);
+    let history = h.state().library_history();
+    {
+        let vault = persist.vault().clone();
+        history.set_apply(Arc::new(move |changes, forward| {
+            if forward {
+                vault.replay(changes)
+            } else {
+                vault.revert(changes)
+            }
+        }));
+    }
+    let request = Request::new(helios_gui::library_history::LIBRARY);
+    let user = egui_pop::model::commands::Origin::User;
+    let search = |h: &mut Harness<'static, Shell>, persist: &mut Persist<SqliteStore>, at: f64| {
+        answer(h, "library.filter.clear", json!({}));
+        settle(h, persist, at);
+        answer(h, "library.filter.set", json!({ "query": "tag:hound" }));
+        settle(h, persist, at + 0.5);
+        grid(h)
+    };
+
+    h.get_by_label("Keywords").click();
+    settle(&mut h, &mut persist, 1.0);
+    h.get_by_label("Show or hide Animals").click();
+    settle(&mut h, &mut persist, 2.0);
+    assert!(
+        search(&mut h, &mut persist, 3.0).is_empty(),
+        "no synonym yet"
+    );
+    answer(&mut h, "library.filter.clear", json!({}));
+    settle(&mut h, &mut persist, 4.0);
+
+    // The branch's menu asks its synonyms in a form of one field.
+    row_menu(&mut h, "Dog, 1");
+    h.get_by_label("Synonyms…").click();
+    settle(&mut h, &mut persist, 5.0);
+    h.get(
+        egui_kittest::kittest::By::new()
+            .role(egui::accesskit::Role::TextInput)
+            .label("Synonyms, separated by commas"),
+    );
+    run(
+        &mut h,
+        "dialog.answer",
+        json!({ "values": { "synonyms": " hound, Mutt, hound " } }),
+    );
+    settle(&mut h, &mut persist, 6.0);
+    settle(&mut h, &mut persist, 6.5);
+    let listed = answer(&mut h, "library.keyword.list", json!({}));
+    let dog = listed["keywords"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|k| k["path"] == "Animals|Dog")
+        .cloned()
+        .unwrap();
+    assert_eq!(dog["synonyms"], json!(["hound", "Mutt"]), "{listed}");
+    assert_eq!(
+        steps(&h).last().map(String::as_str),
+        Some("Set synonyms of keyword Animals|Dog")
+    );
+    assert_eq!(search(&mut h, &mut persist, 7.0), ["a.jpg"]);
+
+    // Undone: the synonyms go, the search no longer finds the photo.
+    let undone = history.undo(&request, &user);
+    assert!(matches!(undone, Answer::Done(Ok(_))), "{undone:?}");
+    assert!(search(&mut h, &mut persist, 8.0).is_empty(), "undone");
+    let redone = history.redo(&request, &user);
+    assert!(matches!(redone, Answer::Done(Ok(_))), "{redone:?}");
+    assert_eq!(search(&mut h, &mut persist, 9.0), ["a.jpg"], "redone");
+    drop((h, persist));
+    let _ = std::fs::remove_dir_all(&root);
+}
+
 /// A photo's field, as the vault holds it.
 fn field_of(persist: &Persist<SqliteStore>, n: u8, name: &str) -> Value {
     let rows = persist.vault().fields_of(&[id(n)], &[name]).unwrap();

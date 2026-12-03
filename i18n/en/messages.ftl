@@ -893,6 +893,8 @@ gui-history-keyword-merge = Merge keyword { $from } into { $to }
 
 gui-history-keyword-rename = Rename keyword { $from } to { $to }
 
+gui-history-keyword-synonyms = Set synonyms of keyword { $from }
+
 gui-history-library-redoing = Redoing “{ $step }”…
 
 gui-history-library-refused = Undo refused: { $reason }
@@ -1780,6 +1782,16 @@ gui-library-keyword-rename = Rename…
 gui-library-keyword-rename-title = Rename “{ $name }”
 
 gui-library-keyword-rename-verb = Rename
+
+gui-library-keyword-synonyms = Synonyms…
+
+gui-library-keyword-synonyms-field = Synonyms, separated by commas
+
+gui-library-keyword-synonyms-title = Synonyms of “{ $name }”
+
+gui-library-keyword-synonyms-verb = Save
+
+gui-library-keyword-tip-synonyms = { $path } (also { $synonyms })
 
 gui-library-keywords = Keywords
 
