@@ -297,7 +297,7 @@ fn a_node_fetch_in_flight_survives_the_cache_listing_and_evicting() {
     let dir = scratch("nodes-race");
     let nodes = dir.join(NODES);
     std::fs::create_dir_all(&nodes).unwrap();
-    let held = write(&nodes, "held.jpg", &[1u8; 50 * 1024]);
+    let held = write(&nodes, "held.jpg", &vec![1u8; 50 * 1024]);
     // The node's fetch: a `.part` written in chunks, renamed once whole,
     // while the desktop lists its cache and evicts.
     let part = nodes.join("abcd.part");
