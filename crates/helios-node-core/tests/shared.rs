@@ -504,6 +504,59 @@ fn the_original_fetch_command_runs_as_a_node_job_and_says_its_node_offline() {
     );
 }
 
+/// A display asks the thumbnails of photos held on the NAS at once
+/// (`library.thumbs.fetch`), rather than wait for the link watch: each
+/// comes into `.helios/thumbs/nodes` beside the originals' cache, or its
+/// node is said offline.
+#[test]
+fn the_thumbs_fetch_command_brings_a_node_photo_thumbnail_or_says_its_node_offline() {
+    let mut pair = Pair::new(true);
+    let ids = pair.nas_imports(&[("a.jpg", b"photo a")]);
+    pair.sync().unwrap();
+    let photo = ids[0].hex();
+    let helios = pair.dir.join("lib").join(".helios");
+    let originals = helios.join("originals");
+    let answer = shared::fetch_thumbnails(
+        &pair.pc,
+        Some(&originals),
+        &json!({ "photos": [photo.clone(), "ff".repeat(32)] }),
+    )
+    .unwrap();
+    let file = std::path::PathBuf::from(answer["thumbnails"][&photo]["path"].as_str().unwrap());
+    assert_eq!(
+        file,
+        shared::remote_thumb(&helios.join("thumbs").join("nodes"), &photo)
+    );
+    assert_eq!(
+        std::fs::read(&file).unwrap(),
+        b"\xFF\xD8 thumbnail of photo a"
+    );
+    assert!(
+        answer["thumbnails"]["ff".repeat(32)]["error"].is_string(),
+        "a photo with no published thumbnail says why: {answer}"
+    );
+
+    // Not here yet and the NAS down: its node named offline.
+    std::fs::remove_file(&file).unwrap();
+    pair.stop();
+    assert!(pair.sync().is_err());
+    let offline = shared::fetch_thumbnails(
+        &pair.pc,
+        Some(&originals),
+        &json!({ "photos": [photo.clone()] }),
+    )
+    .unwrap();
+    assert_eq!(
+        (
+            &offline["thumbnails"][&photo]["offline"],
+            &offline["thumbnails"][&photo]["node"]
+        ),
+        (&json!(true), &json!("nas"))
+    );
+    // A node keeping nothing from other nodes refuses.
+    assert!(shared::fetch_thumbnails(&pair.pc, None, &json!({ "photos": [photo] })).is_err());
+}
+
 #[test]
 fn the_originals_cache_evicts_the_least_recently_used_past_its_limit() {
     let pair = Pair::new(true);

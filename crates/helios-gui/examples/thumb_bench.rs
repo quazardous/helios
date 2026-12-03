@@ -267,7 +267,7 @@ fn grid(files: &[PathBuf], n: usize, frames: usize, cache_dir: &Path, start_kind
     let paths: Vec<(String, PathBuf)> = (0..n)
         .map(|i| (format!("{i:016x}"), files[i % files.len()].clone()))
         .collect();
-    let loader = helios_gui::thumbnails::start(&shell, Some(cache.clone()), &paths, |_| {});
+    let loader = helios_gui::thumbnails::start(&shell, Some(cache.clone()), &paths);
 
     let mut h = headless::harness(shell, vec2(WINDOW[0], WINDOW[1]));
     h.state_mut()

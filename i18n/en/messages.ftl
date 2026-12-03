@@ -2689,6 +2689,16 @@ gui-params-values = { $count } values
 
 gui-pick-choose-folder = Choose the library folder
 
+gui-picture-awaiting = On another node: its thumbnail comes from there
+
+gui-picture-fetch-failed = Its node could not give its picture: { $reason }
+
+gui-picture-fetching = On another node: fetching its picture…
+
+gui-picture-not-here = On another node: nothing here fetches its picture
+
+gui-picture-unreadable = Its file could not be read: { $reason }
+
 gui-plugin-setting-file-dialog = Choose the file for { $setting }
 
 gui-plugin-setting-folder-dialog = Choose the folder for { $setting }

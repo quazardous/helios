@@ -122,7 +122,7 @@ fn show_thumbnails(shell: &mut Shell, files: &[(String, std::path::PathBuf)]) {
     // A new pool replaces the last (an import filled the library again):
     // the thumbnails already shown are not read again.
     let cache = THUMB_CACHE.get().cloned().flatten();
-    let loader = helios_gui::thumbnails::start(shell, cache, files, warn);
+    let loader = helios_gui::thumbnails::start(shell, cache, files);
     *THUMB_LOADER
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(loader);
@@ -1145,6 +1145,10 @@ struct App {
     /// A photo's original being fetched from another node, opened once
     /// it is at hand (`helios_gui::remote_original`).
     fetching: Option<helios_gui::remote_original::Fetch>,
+    /// The pictures of photos held on another node that Compare shows,
+    /// fetched through the node (`helios_gui::remote_picture`); made with
+    /// the library's node.
+    pictures: Option<helios_gui::remote_picture::Pictures>,
     /// The photos the darkroom shows and those near, said on the bus.
     photos: helios_node_core::warm::Lifecycle,
     /// Where the photos near are, for the warmer's recipe.
@@ -1292,6 +1296,39 @@ impl App {
                 self.shell.notify(helios_gui::dialogs::Level::Error, e);
                 false
             }
+        }
+    }
+
+    /// Fetches the pictures of photos held on another node that Compare
+    /// shows with none here (`helios_gui::remote_picture`), through the
+    /// library's node; each picture fetched is read into the thumbnails.
+    fn follow_pictures(&mut self, ctx: &egui::Context) {
+        if self.pictures.is_none() {
+            let Some(persist) = self.persist.as_ref() else {
+                return;
+            };
+            let cache_max = helios_gui::remote_original::cache_max(self.shell.app().handle());
+            let source = Arc::new(helios_gui::remote_original::NodeSource::new(
+                persist.node().clone(),
+                self.shell
+                    .app()
+                    .handle()
+                    .service(&egui_pop::api::jobs::JOBS),
+                cache_max,
+            ));
+            self.pictures = Some(helios_gui::remote_picture::Pictures::new(source));
+            self.shell.library_mut().set_fetches_pictures(true);
+        }
+        let Some(pictures) = self.pictures.as_mut() else {
+            return;
+        };
+        let loader = THUMB_LOADER
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let busy = pictures.follow(&mut self.shell.library_mut(), loader.as_ref());
+        drop(loader);
+        if busy {
+            ctx.request_repaint_after(std::time::Duration::from_millis(100));
         }
     }
 
@@ -1988,6 +2025,7 @@ impl eframe::App for App {
         self.render_heads();
         self.render_versions();
         self.follow_fetch(ui.ctx());
+        self.follow_pictures(ui.ctx());
         self.follow_photos(ui.ctx());
         // A photo opened in a gallery goes through `photo.show`, where
         // the double-click strategy picks its surface; one sent to the
@@ -3132,6 +3170,7 @@ fn main() -> Result<(), String> {
                 library_reading,
                 preparing: preparing.into_iter().collect(),
                 fetching: None,
+                pictures: None,
                 #[cfg(target_os = "macos")]
                 menu_bar: helios_gui::macos::MenuBar::new(),
                 boot,

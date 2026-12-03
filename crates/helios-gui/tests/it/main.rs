@@ -97,6 +97,7 @@ mod modules;
 mod node_events;
 mod node_jobs;
 mod node_link_baseline;
+mod node_pictures;
 mod node_volumes;
 mod normalized;
 mod notice_origins;

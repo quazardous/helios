@@ -3031,7 +3031,97 @@ pub fn original_job(photo: &str) -> String {
     format!("{ORIGINAL_JOB}-{photo}")
 }
 
-/// The commands on the originals: [`ORIGINAL_FETCH`].
+/// Brings the thumbnails of photos held on other nodes here, now: what
+/// a display showing them asks, rather than wait for the link watch, which
+/// fetches them only after its whole library exchange (hours, for a NAS's
+/// first one).
+pub const THUMBS_FETCH: &str = "library.thumbs.fetch";
+
+/// Fetches the thumbnails of the photos `params["photos"]` (ids, hex)
+/// from the nodes that hold them, into the thumbnails fetched from other
+/// nodes (`.helios/thumbs/nodes`, beside `originals`, the originals'
+/// cache: [`thumbs_dir`]). Answers, per photo, its file (`path`), its node
+/// offline (`node`, `offline`), or why it could not come (`error`).
+///
+/// # Errors
+/// No `photos`, this node keeps nothing from other nodes, or the vault's.
+pub fn fetch_thumbnails<S: Store>(
+    vault: &Vault<S>,
+    originals: Option<&Path>,
+    params: &Value,
+) -> Result<Value, String> {
+    let photos: Vec<String> = params["photos"]
+        .as_array()
+        .ok_or("`photos`: the photos' ids (hex)")?
+        .iter()
+        .filter_map(|p| p.as_str().map(str::to_string))
+        .collect();
+    let dir = originals
+        .and_then(Path::parent)
+        .map(|helios| helios.join("thumbs").join("nodes"))
+        .ok_or("this node keeps no thumbnails from other nodes")?;
+    let wanted: BTreeSet<&str> = photos.iter().map(String::as_str).collect();
+    // Each photo's node (its vault id) and published thumbnail.
+    let mut published: BTreeMap<String, (String, ImageId)> = BTreeMap::new();
+    for (_, d) in vault.shared_documents(DOCS)? {
+        let value = &d["value"];
+        if d["kind"] != PHOTO {
+            continue;
+        }
+        let (Some(image), Some(node), Some(thumb)) = (
+            value["image"].as_str(),
+            value["node"].as_str(),
+            value["thumb"].as_str(),
+        ) else {
+            continue;
+        };
+        if wanted.contains(image)
+            && let Ok(thumb) = ImageId::from_hex(thumb)
+        {
+            published.insert(image.to_string(), (node.to_string(), thumb));
+        }
+    }
+    let known = vault.known_nodes()?;
+    let mut answers = serde_json::Map::new();
+    for hex in photos {
+        let file = remote_thumb(&dir, &hex);
+        let answer = if file.is_file() {
+            json!({ "path": file })
+        } else if let Some((node_vault, thumb)) = published.get(&hex) {
+            match known
+                .iter()
+                .find(|(_, d)| d["vault_id"] == json!(node_vault))
+            {
+                None => json!({ "error": "on a node this one does not know" }),
+                Some((node, doc)) => {
+                    let name = doc["name"].as_str().unwrap_or(node).to_string();
+                    if doc["state"] == "online" {
+                        std::fs::create_dir_all(&dir)
+                            .map_err(|e| format!("{}: {e}", dir.display()))?;
+                        let part = dir.join(format!("{}.part", thumb.hex()));
+                        match crate::nodes::fetch(vault, node, thumb, &part) {
+                            Ok(_) => {
+                                std::fs::rename(&part, &file)
+                                    .map_err(|e| format!("{}: {e}", file.display()))?;
+                                record_thumb(vault, thumb, &hex, &file, false)?;
+                                json!({ "path": file })
+                            }
+                            Err(e) => json!({ "node": name, "error": e }),
+                        }
+                    } else {
+                        json!({ "node": name, "offline": true })
+                    }
+                }
+            }
+        } else {
+            json!({ "error": "its node has published no thumbnail of it yet" })
+        };
+        answers.insert(hex, answer);
+    }
+    Ok(json!({ "thumbnails": answers }))
+}
+
+/// The commands on the originals: [`ORIGINAL_FETCH`], [`THUMBS_FETCH`].
 pub fn original_specs() -> Vec<crate::commands::CommandSpec> {
     use crate::commands::{CommandSpec, Need, object};
     vec![
@@ -3056,6 +3146,18 @@ pub fn original_specs() -> Vec<crate::commands::CommandSpec> {
                     false,
                 ),
             ])),
+        CommandSpec::new(
+            THUMBS_FETCH,
+            "Fetch the thumbnails of photos held on other nodes",
+            "Library",
+        )
+        .needs(Need::Vault)
+        .params(object(&[(
+            "photos",
+            json!({ "type": "array", "items": { "type": "string" },
+                    "description": "the photos' ids (hex)" }),
+            true,
+        )])),
     ]
 }
 
