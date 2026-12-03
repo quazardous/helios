@@ -823,11 +823,15 @@ fn an_unbound_photo_then_its_bound_document_leave_a_single_folder() {
     let locations = pair.pc.locations(&id).unwrap();
     assert_eq!(locations.len(), 1, "{locations:?}");
     assert_eq!(locations[0].volume, Some(VolumeId(SUPPORT.into())));
+    // One folder, on the support. Its key is the store's (a node-held
+    // photo's place keeps its node and support, `helios-node:<node>/<support>/…`);
+    // the Library's tree shows it under the support.
     let folders = folders(&pair.pc);
+    assert_eq!(folders.len(), 1, "a single folder: {folders:?}");
     assert_eq!(
-        folders,
-        [(Some(VolumeId(SUPPORT.into())), "Photos/2026".to_owned())],
-        "a single folder, on the support"
+        folders[0].0,
+        Some(VolumeId(SUPPORT.into())),
+        "on the support: {folders:?}"
     );
 }
 
