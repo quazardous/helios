@@ -3173,8 +3173,16 @@ fn the_sources_fold_by_keyboard_and_keep_one_choice_per_section() {
     h.get_by_label("Physical").click();
     settle(&mut h, &mut persist, 4.0);
     let top = root.to_string_lossy().into_owned();
-    let folder = format!("{top}, 3");
-    // A row named by its whole path, wider than the side bar where the
+    // The top row compacts the chain of folders above the photos, its
+    // segments joined by ` / ` (Visual Studio Code's explorer).
+    let chain = root
+        .components()
+        .filter(|c| !matches!(c, std::path::Component::RootDir))
+        .map(|c| c.as_os_str().to_string_lossy().into_owned())
+        .collect::<Vec<_>>()
+        .join(" / ");
+    let folder = format!("{chain}, 3");
+    // A row named by its whole chain, wider than the side bar where the
     // temporary folder's path is long (Windows): chosen as assistive
     // technology does, not at its centre, which may lie past the bar.
     h.get_by_label(&folder).click_accesskit();
@@ -4708,7 +4716,11 @@ fn a_virtual_folder_whose_photos_are_all_offline_is_greyed_with_its_reason() {
     // Its photos all offline, the folders below it included: greyed, said
     // unavailable, then its tip, the reason (egui-pop 0.25 says a dimmed
     // row's tip after "Unavailable"); its symbol the plugs (a disk).
-    assert_eq!(said(&h, "Trip, 1"), "Unavailable, On uuid:card, unplugged");
+    // Trip holds Day alone and no photo of its own: one compacted row.
+    assert_eq!(
+        said(&h, "Trip / Day, 1"),
+        "Unavailable, On uuid:card, unplugged"
+    );
     // A folder not greyed is described by its tip, its absolute path from
     // the root, `/` (egui-pop's
     // places panel describes a row by its tip when it is not dimmed):
@@ -4804,6 +4816,9 @@ fn photos_and_folders_dropped_onto_a_virtual_folder_go_in_a_folder_not_into_itse
     for args in [
         json!({ "name": "Japan" }),
         json!({ "parent": "Japan", "name": "Kyoto" }),
+        // A second folder in Japan keeps it a row of its own: one holding
+        // a single folder is compacted with it ("Japan / Kyoto").
+        json!({ "parent": "Japan", "name": "Osaka" }),
         json!({ "name": "Best" }),
     ] {
         run(&mut h, "library.vfolder.create", args);
