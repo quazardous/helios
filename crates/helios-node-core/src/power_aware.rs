@@ -7,7 +7,8 @@
 //!   before, everything run as soon as it is due ([`PowerAware::off`]).
 //! - **Non-urgent work** ([`Deferred`]): the daily full volume pass, and
 //!   the library publish with its thumbnail catch-up after a write (the
-//!   hourly sightings of volumes and known nodes wake one). Urgent work is
+//!   hourly sightings of volumes and known nodes wake one), and the
+//!   declared folders' scheduled import scan (`[scan] every`). Urgent work is
 //!   never asked here and always runs at once: a client's request, a
 //!   backup received, a watched folder's change scan, a volume mounted or
 //!   unmounted.
@@ -46,6 +47,9 @@ pub enum Deferred {
     /// The library publish after a write, with the thumbnail catch-up
     /// that follows it (`crate::nodes::watch_with`).
     Publish,
+    /// The declared folders' scheduled import scan (`[scan] every`,
+    /// `helios-node`'s `folder_scan`).
+    FolderScan,
 }
 
 impl Deferred {
@@ -54,6 +58,7 @@ impl Deferred {
         match self {
             Deferred::FullScan => "full-scan",
             Deferred::Publish => "publish",
+            Deferred::FolderScan => "folder-scan",
         }
     }
 
@@ -61,6 +66,7 @@ impl Deferred {
         match self {
             Deferred::FullScan => "the daily full volume pass",
             Deferred::Publish => "the library publish and its thumbnail catch-up",
+            Deferred::FolderScan => "the declared folders' scheduled scan",
         }
     }
 }

@@ -4,7 +4,10 @@
 //!
 //! - **When**: once at start, then every [`ScanTerms::every`] (`[scan]
 //!   every`, 6 h by default; `off`: never on a schedule), and when asked
-//!   (`library.scan.now`).
+//!   (`library.scan.now`). A power-aware node defers the scheduled
+//!   scan while no client is connected ([`Scanner::deferring`],
+//!   `helios_node_core::power_aware`): the scan at start, the asked
+//!   ones and the watched paths still run at once.
 //! - **Watched** ([`ScanTerms::watch`], on by default): the folders are
 //!   watched (inotify, recursively, through `notify`); the paths touched
 //!   are scanned alone, all together, once none was touched for
@@ -264,6 +267,9 @@ pub struct Scanner {
     pub settle: Duration,
     status: Mutex<Status>,
     stop: Arc<AtomicBool>,
+    /// Whether the scheduled scan may run when due (a power-aware node
+    /// defers it); none: always.
+    may_run: Option<Box<dyn Fn() -> bool + Send + Sync>>,
 }
 
 impl Scanner {
@@ -284,7 +290,18 @@ impl Scanner {
             settle: SETTLE,
             status: Mutex::new(status),
             stop: Arc::new(AtomicBool::new(false)),
+            may_run: None,
         }
+    }
+
+    /// The scheduled scan runs when due only if `may_run` says yes;
+    /// otherwise it waits for the next period, or for a scan asked
+    /// ([`FolderScans::scan_now`], a power-aware batch). The scan at
+    /// start and the watched paths always run.
+    #[must_use]
+    pub fn deferring(mut self, may_run: impl Fn() -> bool + Send + Sync + 'static) -> Self {
+        self.may_run = Some(Box::new(may_run));
+        self
     }
 
     /// The scan's state now.
@@ -781,7 +798,7 @@ impl FolderScans {
                 let every = s.terms.every;
                 let mut next_full: Option<Instant> = None;
                 loop {
-                    match next(&s, &w, next_full) {
+                    match next(&s, &w, &mut next_full) {
                         Next::Stop => break,
                         Next::Full => {
                             let (_, settling) = s.run(None);
@@ -862,7 +879,7 @@ fn settle_later(wake: &Mutex<Wake>, settling: Vec<PathBuf>) {
 
 /// Waits for the scans' next work: a scan asked for, the schedule's
 /// (`next_full`), or the touched paths that settled.
-fn next(s: &Scanner, w: &(Mutex<Wake>, Condvar), next_full: Option<Instant>) -> Next {
+fn next(s: &Scanner, w: &(Mutex<Wake>, Condvar), next_full: &mut Option<Instant>) -> Next {
     let (state, cond) = w;
     let mut state = lock(state);
     loop {
@@ -870,6 +887,14 @@ fn next(s: &Scanner, w: &(Mutex<Wake>, Condvar), next_full: Option<Instant>) -> 
             return Next::Stop;
         }
         let now = Instant::now();
+        if !state.asked
+            && next_full.is_some_and(|t| now >= t)
+            && s.may_run.as_ref().is_some_and(|may| !may())
+        {
+            // Deferred: asked for again (the batch), or the next period.
+            *next_full = s.terms.every.map(|e| now + e);
+            continue;
+        }
         if state.asked || next_full.is_some_and(|t| now >= t) {
             state.asked = false;
             state.touched.clear();
@@ -885,7 +910,7 @@ fn next(s: &Scanner, w: &(Mutex<Wake>, Condvar), next_full: Option<Instant>) -> 
             return Next::Paths(ripe);
         }
         let settled = latest.map(|t| t + s.settle);
-        let deadline = match (next_full, settled) {
+        let deadline = match (*next_full, settled) {
             (Some(a), Some(b)) => Some(a.min(b)),
             (a, b) => a.or(b),
         };

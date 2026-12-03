@@ -271,6 +271,9 @@ pub struct VaultNode {
     auto_imports: Option<AutoImports>,
     folder_scans: Option<FolderScans>,
     photos: Option<Arc<helios_node_core::photo_access::Service>>,
+    /// The power-aware mode: the declared folders' scheduled scan waits
+    /// for a client or the window.
+    power_aware: helios_node_core::power_aware::PowerAware,
 }
 
 impl VaultNode {
@@ -388,6 +391,7 @@ impl VaultNode {
             auto_imports: None,
             folder_scans: None,
             photos,
+            power_aware: power,
         }
     }
 
@@ -407,8 +411,23 @@ impl VaultNode {
         terms: ScanTerms,
     ) -> Option<FolderScans> {
         if self.folder_scans.is_none() && !folders.is_empty() {
-            let scanner = Scanner::new(self.importer.clone(), folders, terms);
-            self.folder_scans = Some(FolderScans::start(scanner));
+            let mut scanner = Scanner::new(self.importer.clone(), folders, terms);
+            let power = self.power_aware.clone();
+            if power.enabled() {
+                let gate = power.clone();
+                scanner = scanner.deferring(move || {
+                    gate.may_run(helios_node_core::power_aware::Deferred::FolderScan)
+                });
+            }
+            let scans = FolderScans::start(scanner);
+            let batch = scans.clone();
+            power.on_batch(
+                helios_node_core::power_aware::Deferred::FolderScan,
+                move || {
+                    batch.scan_now();
+                },
+            );
+            self.folder_scans = Some(scans);
         }
         self.folder_scans.clone()
     }

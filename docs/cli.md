@@ -1118,12 +1118,13 @@ helios-node status --busy --config /etc/helios/node.toml && exit 0
 - **Power-aware** (`[power] aware = true`, off by default). While no
   client is connected (no other node linked over the bus link, which a
   desktop running Helios keeps up), the node defers its non-urgent work:
-  the daily full volume pass, and the library publish with its
-  thumbnail catch-up after a write (the hourly sightings wake one). It
+  the daily full volume pass, the library publish with its thumbnail
+  catch-up after a write (the hourly sightings wake one), and the
+  declared folders' scheduled scan (`[scan] every`). It
   runs that work in one batch when a client connects, or in the daily
   `[power] window` (`"02:00-05:00"` local time by default). Urgent work
   always runs at once: a client's requests, a backup received, a watched
-  folder's change scan, a volume mounted or unmounted, and the first
+  folder's change scan, a scan asked for (`library.scan.now`), a volume mounted or unmounted, and the first
   volume pass at start. The first deferral of each kind and each batch
   log one line (what, and how many times it was deferred); the batch
   counts as work for `status --busy`, and the `power` entity shows the
