@@ -25,11 +25,25 @@ fi
 mkdir -p "$root/var/lib/helios"
 chown helios:helios "$root/var/lib/helios"
 chmod 0750 "$root/var/lib/helios"
-# The config to the helios group on a first install only: an upgrade keeps
-# the group helios-node-setup gave it (a user mode runs in another one).
-if [ "$upgrade" = 0 ]; then
-  chgrp helios "$root/etc/helios" "$root/etc/helios/node.toml"
+# The config and its folder to the service's group: helios, or the Group=
+# helios-node-setup wrote in its drop-in (a user mode runs in another one).
+# A first install sets it. An upgrade keeps the group it finds, except
+# root: rpm gives the folder back the package's root:root on every upgrade,
+# and the config too when it lays down the new example over an unedited
+# one; dpkg keeps both. A service that cannot read its config does not
+# start.
+group=helios
+dropin=$root/etc/systemd/system/helios-node.service.d/user.conf
+if [ -f "$dropin" ]; then
+  named=$(sed -n 's/^Group=//p' "$dropin" | tail -n 1)
+  [ -z "$named" ] || group=$named
 fi
+for path in "$root/etc/helios" "$root/etc/helios/node.toml"; do
+  [ -e "$path" ] || continue
+  if [ "$upgrade" = 0 ] || [ "$(stat -c %g "$path")" = 0 ]; then
+    chgrp "$group" "$path"
+  fi
+done
 if [ -d "$root/run/systemd/system" ]; then
   systemctl daemon-reload || :
   if [ "$upgrade" = 1 ]; then
