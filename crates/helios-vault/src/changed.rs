@@ -143,6 +143,36 @@ impl<S: Store> Vault<S> {
         Ok(())
     }
 
+    /// Marks image `id` changed outside Helios at `at`, its content
+    /// unchanged: a file beside it (its sidecar) changed since Helios
+    /// last wrote it. The mark clears as any other
+    /// ([`Vault::acknowledge_changed`]).
+    ///
+    /// # Errors
+    /// No such image, or the store cannot be written.
+    pub fn mark_changed_outside(&self, id: &ImageId, at: u64) -> Result<(), String> {
+        self.transaction(|store| {
+            let image = store
+                .image(id)?
+                .ok_or_else(|| format!("no image {}", id.hex()))?;
+            let mut content = read(&*store, id)?.unwrap_or_else(|| Content {
+                current: Held {
+                    hash: id.hex(),
+                    size: image.size,
+                    partial: image.partial.to_string(),
+                    since: None,
+                    until: None,
+                },
+                changed_outside: None,
+                history: Vec::new(),
+            });
+            content.changed_outside = Some(at);
+            write(store, id, &content)
+        })?;
+        self.announce_changed(1);
+        Ok(())
+    }
+
     /// The Library's images marked changed outside Helios, with when it
     /// was found, oldest first.
     ///
@@ -275,6 +305,18 @@ mod tests {
         );
         assert_eq!(c.history[0].size, 100);
         assert!(v.image(&one).unwrap().is_some(), "the image stays");
+    }
+
+    #[test]
+    fn a_mark_alone_keeps_the_content() {
+        let v = vault();
+        let one = ImageId(h(1));
+        v.mark_changed_outside(&one, 700).unwrap();
+        assert_eq!(v.changed_outside_images().unwrap(), [(one, 700)]);
+        assert_eq!(v.content_of(&one).unwrap(), one);
+        assert!(v.content(&one).unwrap().unwrap().history.is_empty());
+        assert_eq!(v.acknowledge_changed(&[one]).unwrap(), 1);
+        assert!(v.mark_changed_outside(&ImageId(h(9)), 1).is_err());
     }
 
     #[test]

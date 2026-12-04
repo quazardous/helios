@@ -550,6 +550,9 @@ command-library-marks-paste =
 command-library-metadata-get =
     .title = Read the selection's metadata: each field's shared value, or `mixed`; the labels and keywords all or some photos have
 
+command-library-metadata-save =
+    .title = Save Metadata to Files: the photos' rating, labels, keywords, title, description, creator, copyright and turn written into each copy's XMP sidecar, darktable's history kept (`images`: ids, else the selection); a sidecar changed outside Helios is not overwritten, its photo marked changed outside
+
 command-library-metadata-set =
     .title = Set metadata on photos as a group (`fields`: title, description, creator, copyright, rating, flag; `keywords` and `labels`: `add`, `remove`; `images`: ids, else the selection); fields not named keep each photo's value; Ctrl+Z takes it back
 

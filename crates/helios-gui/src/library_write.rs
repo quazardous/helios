@@ -37,6 +37,8 @@ pub enum WriteAsk {
     Rotate(Vec<String>, Turn, Batch),
     /// Photos duplicated (`library.images.duplicate`).
     Duplicate(Vec<String>, helios_vault::versions::DuplicateFrom),
+    /// Photos' metadata saved to their sidecars (`library.sidecars.write`).
+    SaveMetadata(Vec<String>),
     /// Photos' files to the trash, confirmed or to ask first.
     Trash(TrashAsk),
     /// Photos put back from the Library trash (`library.images.restore`).
@@ -74,7 +76,7 @@ impl Point for LibraryWrite {
 /// The Library's write point, its contract with the application's bus:
 /// declared by [`declare`].
 pub const POINTS: &[PointDecl] = &[PointDecl::of::<LibraryWrite>(
-    "A write the Library asks of the vault (remove, turn, duplicate, trash, stacks, keywords, metadata, pairs, versions, albums, expansions, templates), with its undo batch: heard after the drawing, sent to the node in ask order",
+    "A write the Library asks of the vault (remove, turn, duplicate, save metadata to files, trash, stacks, keywords, metadata, pairs, versions, albums, expansions, templates), with its undo batch: heard after the drawing, sent to the node in ask order",
 )
 .fail_closed()];
 

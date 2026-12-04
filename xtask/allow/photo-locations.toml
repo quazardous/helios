@@ -47,6 +47,10 @@ path = "crates/helios-library/src/pairs.rs"
 reason = "pairing a raw with its JPEG reads the copies' names and extensions"
 
 [[allow]]
+path = "crates/helios-library/src/sidecars.rs"
+reason = "Save Metadata to Files writes an XMP sidecar beside each copy, none of its bytes read"
+
+[[allow]]
 path = "crates/helios-library/src/vfolders.rs"
 reason = "the folders are seeded from the place of each photo's copy"
 
