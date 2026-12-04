@@ -26,7 +26,7 @@ use std::collections::BTreeMap;
 
 use egui_pop::api::bus::drag::{self, Seen};
 use helios_core::Message;
-use helios_vault::keywords::{self, SEPARATOR};
+use helios_vault::keywords;
 
 use super::{DraggedPhotos, Library, quoted, tokens};
 use crate::library_write::WriteAsk;
@@ -129,31 +129,6 @@ impl KeywordAsk {
             Self::Rename { from, to } => (from, to),
             Self::Merge { from, into } => (from, into),
             Self::Synonyms { keyword, .. } => (keyword, keyword),
-        }
-    }
-}
-
-/// The branches below `parent` (none: the top), from the counts.
-pub fn children<'a>(
-    counts: &'a BTreeMap<String, u64>,
-    parent: Option<&str>,
-) -> Vec<(&'a str, u64)> {
-    let in_level = |path: &str, rest: &str| !rest.contains(SEPARATOR) && !path.is_empty();
-    match parent {
-        None => counts
-            .iter()
-            .filter(|(p, _)| in_level(p, p))
-            .map(|(p, n)| (p.as_str(), *n))
-            .collect(),
-        Some(parent) => {
-            let start = format!("{parent}{SEPARATOR}");
-            // `}` follows `|`: the range holds the paths below `parent`.
-            let end = format!("{parent}}}");
-            counts
-                .range(start.clone()..end)
-                .filter(|(p, _)| in_level(p, &p[start.len()..]))
-                .map(|(p, n)| (p.as_str(), *n))
-                .collect()
         }
     }
 }
@@ -350,7 +325,7 @@ impl Library {
         });
         // A rule moved anywhere else differs exactly when it names the
         // branch.
-        let elsewhere = format!("{from}{SEPARATOR}{SEPARATOR}");
+        let elsewhere = format!("{from}{sep}{sep}", sep = keywords::SEPARATOR);
         let smart_albums = self.albums().map_or(0, |list| {
             list.iter()
                 .filter_map(|a| a.rules.as_ref())
@@ -535,16 +510,6 @@ mod tests {
         assert_eq!(counts["Animals"], 2);
         assert_eq!(counts["Animals|Dog"], 2);
         assert_eq!(counts["Animals|Dog|Puppy"], 1);
-        assert_eq!(
-            children(&counts, None),
-            [("Animals", 2), ("sea", 1)],
-            "the top"
-        );
-        assert_eq!(
-            children(&counts, Some("Animals")),
-            [("Animals|Cat", 1), ("Animals|Dog", 2)]
-        );
-        assert_eq!(children(&counts, Some("Animals|Cat")), []);
         // A tag changes: built again.
         lib.show_field("c", "tags", Some(&serde_json::json!(["Animals|Bird"])));
         assert_eq!(lib.keyword_counts()["Animals"], 3);

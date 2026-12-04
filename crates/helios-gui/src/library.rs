@@ -1466,14 +1466,32 @@ pub struct ImportSession {
 }
 
 impl ImportSession {
+    /// When it ran, in local time.
+    fn local(&self) -> Option<chrono::DateTime<chrono::Local>> {
+        chrono::DateTime::from_timestamp(i64::try_from(self.when).unwrap_or(0), 0)
+            .map(|utc| utc.with_timezone(&chrono::Local))
+    }
+
+    /// The day it ran (`2026-12-01`, local time): its group in the
+    /// Imports tree.
+    pub fn day(&self) -> String {
+        self.local()
+            .map(|t| t.format("%Y-%m-%d").to_string())
+            .unwrap_or_default()
+    }
+
+    /// The time it ran (`14:32`, local time): its row under its day.
+    pub fn time(&self) -> String {
+        self.local()
+            .map(|t| t.format("%H:%M").to_string())
+            .unwrap_or_default()
+    }
+
     /// Its row: when, the source, how many photos.
     pub fn line(&self) -> String {
-        let when = chrono::DateTime::from_timestamp(i64::try_from(self.when).unwrap_or(0), 0)
-            .map(|utc| {
-                utc.with_timezone(&chrono::Local)
-                    .format("%Y-%m-%d %H:%M")
-                    .to_string()
-            })
+        let when = self
+            .local()
+            .map(|t| t.format("%Y-%m-%d %H:%M").to_string())
             .unwrap_or_default();
         format!("{when} · {} · {}", self.source, self.count)
     }
@@ -2127,8 +2145,7 @@ pub(crate) fn drop_hint(
     }
 }
 
-/// The albums as the Albums section shows them: each set's members, a
-/// collection whose set is not there at the top.
+/// The albums as the Albums section moves them: where each may go.
 struct AlbumTree<'a> {
     albums: &'a [helios_vault::collections::Album],
 }
@@ -2136,28 +2153,6 @@ struct AlbumTree<'a> {
 impl<'a> AlbumTree<'a> {
     fn of(albums: &'a [helios_vault::collections::Album]) -> Self {
         Self { albums }
-    }
-
-    /// Whether `id` names a set of the list.
-    fn is_set(&self, id: &str) -> bool {
-        self.albums.iter().any(|a| a.id == id && a.is_set())
-    }
-
-    /// The collections in the set `parent` (none: the top), sets first,
-    /// each kind by name as the vault lists them.
-    fn members(&self, parent: Option<&str>) -> Vec<&'a helios_vault::collections::Album> {
-        let mut list: Vec<_> = self
-            .albums
-            .iter()
-            .filter(|a| match (parent, a.set.as_deref()) {
-                (None, None) => true,
-                (None, Some(set)) => !self.is_set(set),
-                (Some(p), Some(set)) => p == set,
-                (Some(_), None) => false,
-            })
-            .collect();
-        list.sort_by_key(|a| !a.is_set());
-        list
     }
 
     /// Whether there is somewhere to move `album`: out of its set, or
