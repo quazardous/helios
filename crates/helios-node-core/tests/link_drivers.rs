@@ -292,7 +292,9 @@ fn over_tls_a_swapped_certificate_is_refused() {
     .unwrap();
     assert_ne!(swapped.fingerprint(), pinned);
     let mut doc = pc.known_node(&id).unwrap().unwrap();
+    // Its only address now: the old one is no hint any more.
     doc["reach"] = json!(format!("tls://{}", swapped.addr()));
+    doc[nodes::ADDRESSES] = json!([doc["reach"]]);
     pc.set_known_node(&id, Some(&doc)).unwrap();
 
     let ping = nodes::run(&pc, nodes::PING, &json!({ "id": id })).unwrap();
@@ -360,5 +362,124 @@ fn the_tls_control_channel_answers_hello_only() {
             .unwrap()
             .contains("not answered"),
         "{answer}"
+    );
+}
+
+/// A known node's addresses are hints: the NAS knows the PC at an
+/// address that went stale (its IP changed), learns the new one from the
+/// link the PC makes to it, matched by the PC's pinned key, and its next
+/// ping falls through to it, which then leads the list.
+#[test]
+fn over_tls_a_changed_address_is_learned_from_the_peers_own_link() {
+    let nas = Nas::new();
+    let pc = Nas::new();
+    let added = add(&pc.vault, &nas.reach(Driver::Tls), &nas.token()).unwrap();
+    let nas_id = added["id"].as_str().unwrap().to_string();
+
+    // The NAS knows the PC too, by its key, at an address it left.
+    let pairing = nodes::run(&pc.vault, nodes::PAIRING, &json!({})).unwrap();
+    let port = pc.tls.addr().port();
+    let stale = format!("tls://127.0.0.2:{port}");
+    let now = format!("tls://127.0.0.1:{port}");
+    nas.vault
+        .set_known_node(
+            "node-pc",
+            Some(&json!({
+                "format": nodes::FORMAT, "name": "pc", "reach": stale,
+                "addresses": [stale], "vault_id": pairing["vault_id"],
+                "fingerprint": pc.tls.fingerprint(), "state": "offline",
+            })),
+        )
+        .unwrap();
+    nas.vault.set_node_secret("node-pc", &pc.token()).unwrap();
+
+    // The PC sends the NAS a photo: its link presents its certificate, so
+    // the NAS hears where it is now.
+    let file = pc.dir.join("p.jpg");
+    std::fs::write(&file, b"photo").unwrap();
+    nodes::push(
+        &pc.vault,
+        &nas_id,
+        SUPPORT,
+        Path::new("Helios Backup/p.jpg"),
+        &file,
+    )
+    .unwrap();
+    let doc = nas.vault.known_node("node-pc").unwrap().unwrap();
+    assert_eq!(doc[nodes::ADDRESSES], json!([stale, now]), "{doc}");
+    assert_eq!(doc["reach"], stale, "a hint does not replace the reach");
+
+    // Pinging it, the stale address fails and the hint answers.
+    let ping = nodes::run(&nas.vault, nodes::PING, &json!({ "id": "node-pc" })).unwrap();
+    assert_eq!(ping["state"], "online", "{ping}");
+    assert_eq!(ping["address"], now, "{ping}");
+    let doc = nas.vault.known_node("node-pc").unwrap().unwrap();
+    assert_eq!(doc["reach"], now, "{doc}");
+    assert_eq!(doc[nodes::ADDRESSES], json!([now, stale]), "{doc}");
+
+    // A link from an address already known writes nothing.
+    nodes::push(
+        &pc.vault,
+        &nas_id,
+        SUPPORT,
+        Path::new("Helios Backup/p.jpg"),
+        &file,
+    )
+    .unwrap();
+    let again = nas.vault.known_node("node-pc").unwrap().unwrap();
+    assert_eq!(again[nodes::ADDRESSES], doc[nodes::ADDRESSES]);
+}
+
+/// A link presenting a key no known node is pinned to teaches nothing.
+#[test]
+fn over_tls_a_stranger_key_adds_no_hint() {
+    let nas = Nas::new();
+    let pc = Nas::new();
+    let added = add(&pc.vault, &nas.reach(Driver::Tls), &nas.token()).unwrap();
+    let nas_id = added["id"].as_str().unwrap().to_string();
+    let other = format!("tls://127.0.0.2:{}", pc.tls.addr().port());
+    nas.vault
+        .set_known_node(
+            "node-other",
+            Some(&json!({
+                "format": nodes::FORMAT, "name": "other", "reach": other,
+                "addresses": [other], "vault_id": "other",
+                "fingerprint": "0".repeat(64),
+            })),
+        )
+        .unwrap();
+    let file = pc.dir.join("p.jpg");
+    std::fs::write(&file, b"photo").unwrap();
+    nodes::push(
+        &pc.vault,
+        &nas_id,
+        SUPPORT,
+        Path::new("Helios Backup/p.jpg"),
+        &file,
+    )
+    .unwrap();
+    let doc = nas.vault.known_node("node-other").unwrap().unwrap();
+    assert_eq!(doc[nodes::ADDRESSES], json!([other]), "{doc}");
+}
+
+/// A known node recorded with one address, before the hints, gets it as
+/// its list at its next ping, once.
+#[test]
+fn a_single_stored_address_migrates_into_the_list() {
+    let nas = Nas::new();
+    let pc = Vault::new(MemoryStore::default());
+    let added = add(&pc, &nas.reach(Driver::Tls), &nas.token()).unwrap();
+    let id = added["id"].as_str().unwrap().to_string();
+    let mut doc = pc.known_node(&id).unwrap().unwrap();
+    doc.as_object_mut().unwrap().remove(nodes::ADDRESSES);
+    pc.set_known_node(&id, Some(&doc)).unwrap();
+
+    let ping = nodes::run(&pc, nodes::PING, &json!({ "id": id })).unwrap();
+    assert_eq!(ping["state"], "online", "{ping}");
+    let doc = pc.known_node(&id).unwrap().unwrap();
+    assert_eq!(
+        doc[nodes::ADDRESSES],
+        json!([nas.reach(Driver::Tls)]),
+        "{doc}"
     );
 }
