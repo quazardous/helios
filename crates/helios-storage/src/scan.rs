@@ -297,6 +297,8 @@ fn roots<S: Store>(vault: &Vault<S>, mounted: &[Volume]) -> Vec<(PathBuf, bool)>
 
 /// Says a folder's watch is refused ([`Pace::refusing`]).
 type Refuse = Arc<dyn Fn(&Path) -> bool + Send + Sync>;
+/// Says whether the daily full pass may run now ([`Pace::deferring`]).
+type MayRun = Arc<dyn Fn() -> bool + Send + Sync>;
 
 /// How often the [`Scanner`] scans on its own, and how it watches.
 #[derive(Clone)]
@@ -313,6 +315,9 @@ pub struct Pace {
     /// Refuses the watch of a folder, as the kernel would (a test's
     /// injected failure).
     refuse: Option<Refuse>,
+    /// Whether the daily full pass may run when due (a power-aware node
+    /// defers it); none: always.
+    may_run: Option<MayRun>,
 }
 
 impl Default for Pace {
@@ -324,6 +329,7 @@ impl Default for Pace {
             debounce: Duration::from_secs(3),
             watch: true,
             refuse: None,
+            may_run: None,
         }
     }
 }
@@ -343,6 +349,17 @@ impl Pace {
     #[must_use]
     pub fn refusing(mut self, refuse: impl Fn(&Path) -> bool + Send + Sync + 'static) -> Self {
         self.refuse = Some(Arc::new(refuse));
+        self
+    }
+
+    /// The daily full pass runs when due only if `may_run` says yes;
+    /// otherwise it is skipped until the next day, or until a full pass
+    /// is asked for ([`Scanner::poke`], [`ScanNow`]). The first pass, at
+    /// start, and the scans of volume events and watched folders always
+    /// run.
+    #[must_use]
+    pub fn deferring(mut self, may_run: impl Fn() -> bool + Send + Sync + 'static) -> Self {
+        self.may_run = Some(Arc::new(may_run));
         self
     }
 }
@@ -450,6 +467,7 @@ impl Scanner {
     fn run(once: &Mutex<ScanOnce>, roots: &Roots, wake: &Wake, pace: &Pace) {
         let mut watch = FolderWatch::start(pace, wake);
         let mut next_full = Instant::now();
+        let mut first = true;
         let mut next_fallback = Instant::now() + pace.fallback;
         loop {
             let due = {
@@ -459,8 +477,18 @@ impl Scanner {
                     if a.stop {
                         break Due::Stop;
                     }
+                    if !a.full
+                        && !first
+                        && now >= next_full
+                        && pace.may_run.as_ref().is_some_and(|may| !may())
+                    {
+                        // Deferred: asked for again, or due tomorrow.
+                        next_full = now + pace.full;
+                        continue;
+                    }
                     if a.full || now >= next_full {
                         a.full = false;
+                        first = false;
                         a.touched.clear();
                         a.last_touch = None;
                         next_full = now + pace.full;
@@ -530,6 +558,39 @@ impl Scanner {
     pub fn watching(&self) -> (usize, usize) {
         let a = asked(&self.wake);
         (a.watched, a.unwatched)
+    }
+
+    /// What runs a scan on the caller's thread, as [`Scanner::scan_now`],
+    /// for as long as this scanner lives (a power-aware node's batch).
+    pub fn scan_now_handle(&self) -> ScanNow {
+        ScanNow {
+            wake: Arc::downgrade(&self.wake),
+            once: Arc::downgrade(&self.once),
+        }
+    }
+}
+
+/// Runs a scan on the caller's thread while its [`Scanner`] lives
+/// ([`Scanner::scan_now_handle`]).
+#[derive(Clone)]
+pub struct ScanNow {
+    wake: std::sync::Weak<(Mutex<Asked>, Condvar)>,
+    once: std::sync::Weak<Mutex<ScanOnce>>,
+}
+
+impl ScanNow {
+    /// Scans `scope` now, as [`Scanner::scan_now`]: whether it ran (not
+    /// once the scanner is gone).
+    pub fn scan(&self, scope: &Scope) -> bool {
+        let (Some(once), Some(wake)) = (self.once.upgrade(), self.wake.upgrade()) else {
+            return false;
+        };
+        (once.lock().unwrap_or_else(PoisonError::into_inner))(scope);
+        if scope == &Scope::All {
+            asked(&wake).refresh = true;
+            wake.1.notify_all();
+        }
+        true
     }
 }
 
@@ -1070,6 +1131,57 @@ mod tests {
             rx.recv_timeout(Duration::from_millis(1_500)).is_err(),
             "no scan while idle"
         );
+        drop(scanner);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A power-aware node: the full pass due while no client is
+    /// connected is deferred (the first one at start still runs), and
+    /// runs once the batch asks it, on the caller's thread; a watched
+    /// folder's change still scans at once.
+    #[cfg(any(target_os = "linux", target_os = "macos", windows))]
+    #[test]
+    fn a_deferred_full_pass_waits_for_the_batch_and_changes_still_scan() {
+        use std::sync::atomic::{AtomicBool, AtomicUsize};
+        let dir = scratch("deferred");
+        write(&dir.join("2024/m.raf"), 12);
+        let allowed = Arc::new(AtomicBool::new(false));
+        let asked = Arc::new(AtomicUsize::new(0));
+        let (may, count) = (allowed.clone(), asked.clone());
+        let pace = Pace {
+            full: Duration::from_millis(50),
+            debounce: Duration::from_millis(100),
+            ..Pace::default()
+        }
+        .deferring(move || {
+            count.fetch_add(1, Ordering::SeqCst);
+            may.load(Ordering::SeqCst)
+        });
+        let (_vault, scanner, rx) = watched(&dir, pace);
+        assert_eq!(
+            next(&rx).scope,
+            Scope::All.to_string(),
+            "the first pass runs"
+        );
+        until("the full pass asked and deferred twice", || {
+            asked.load(Ordering::SeqCst) >= 2
+        });
+        until("the folder watched", || scanner.watching() == (1, 0));
+        // Urgent: a change in a watched folder scans at once.
+        write(&dir.join("2024/n.raf"), 13);
+        let changed = next(&rx);
+        assert_ne!(changed.scope, Scope::All.to_string(), "{changed:?}");
+        assert!(
+            rx.recv_timeout(Duration::from_millis(300)).is_err(),
+            "no full pass while deferred"
+        );
+        // The batch: the full pass on this thread, once.
+        let handle = scanner.scan_now_handle();
+        assert!(handle.scan(&Scope::All));
+        assert_eq!(next(&rx).scope, Scope::All.to_string());
+        // Allowed again (a client connected): due passes run.
+        allowed.store(true, Ordering::SeqCst);
+        assert_eq!(next(&rx).scope, Scope::All.to_string());
         drop(scanner);
         let _ = std::fs::remove_dir_all(&dir);
     }

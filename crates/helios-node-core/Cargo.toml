@@ -44,6 +44,8 @@ rustls.workspace = true
 sha2.workspace = true
 serde.workspace = true
 serde_json.workspace = true
+# MIT OR Apache-2.0: the local time of day of the power-aware window.
+chrono = { version = "0.4", default-features = false, features = ["clock"] }
 webpki.workspace = true
 
 [target.'cfg(target_os = "linux")'.dependencies]

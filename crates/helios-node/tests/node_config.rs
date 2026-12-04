@@ -1057,3 +1057,34 @@ fn a_default_test_node_starts_no_mdns_daemon() {
     let stdout = String::from_utf8_lossy(&out.stdout);
     assert_eq!(line(&stdout, "lan.discovery"), "lan.discovery = off  (env)");
 }
+
+/// `[power] aware` is off by default; on, with its window read (the
+/// nightly one when not given); a bad window is refused.
+#[test]
+fn the_power_aware_mode_is_off_by_default_and_read_from_the_file() {
+    use helios_node_core::power_aware::Window;
+    let p = Place::new("power-aware");
+    let with = |name: &str, text: &str| Flags {
+        config: Some(p.file(name, text)),
+        ..Flags::default()
+    };
+    let none = NodeConfig::resolve(&with("none.toml", "")).unwrap();
+    assert!(!none.power_aware.value.enabled, "off by default");
+    let on = NodeConfig::resolve(&with("on.toml", "[power]\naware = true\n")).unwrap();
+    assert!(on.power_aware.value.enabled);
+    assert_eq!(on.power_aware.value.window, Window::default(), "nightly");
+    assert!(
+        on.print(&[])
+            .contains("power.aware = on window=02:00-05:00  (file)"),
+        "{}",
+        on.print(&[])
+    );
+    let windowed = NodeConfig::resolve(&with(
+        "window.toml",
+        "[power]\naware = true\nwindow = \"23:00-01:30\"\n",
+    ))
+    .unwrap();
+    assert_eq!(windowed.power_aware.value.window.to_string(), "23:00-01:30");
+    let bad = NodeConfig::resolve(&with("bad.toml", "[power]\nwindow = \"later\"\n"));
+    assert!(bad.unwrap_err().contains("[power] window"));
+}

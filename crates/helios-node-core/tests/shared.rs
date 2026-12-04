@@ -1398,3 +1398,67 @@ fn a_copy_at_hand_still_beats_the_node_for_the_1024_thumbnail() {
     assert!(pair.nas_large().is_empty(), "the NAS was not asked");
     assert!(!pair.caches().node_thumb_large(&ids[0].hex()).exists());
 }
+
+/// A power-aware node with no client connected: the publish a write owes
+/// is deferred round after round (the library not read again), and runs
+/// once a client connects; with the mode off it runs at once.
+#[test]
+fn a_power_aware_link_watch_defers_the_publish_until_a_client_connects() {
+    use helios_node_core::power_aware::{Deferred, PowerAware, Terms, Window};
+    let dir = std::env::temp_dir().join(format!("hl-power-aware-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let photos = dir.join("photos");
+    std::fs::create_dir_all(&photos).unwrap();
+    std::fs::write(photos.join("a.cr3"), b"photo a").unwrap();
+    let store = helios_vault_sqlite::SqliteStore::open(&dir.join("library.helios")).unwrap();
+    let vault = Arc::new(Vault::new(store));
+    vault.import(&photos, 10).unwrap();
+    // Noon, outside the nightly window; no client yet.
+    let power = PowerAware::new(
+        Terms {
+            enabled: true,
+            window: Window::default(),
+        },
+        Box::new(|| 12 * 60),
+    );
+    let clients: Arc<std::sync::Mutex<Vec<String>>> = Arc::default();
+    let seen = clients.clone();
+    power.clients_from(move || seen.lock().unwrap().clone());
+    let gate = power.clone();
+    let watch = nodes::watch_with(
+        &vault,
+        Duration::from_millis(50),
+        None,
+        nodes::Watching {
+            busy: Box::new(|_| false),
+            may_publish: Some(Box::new(move || gate.may_run(Deferred::Publish))),
+            ..nodes::Watching::default()
+        },
+    );
+    let docs = |vault: &Vault<helios_vault_sqlite::SqliteStore>| {
+        vault
+            .shared_documents(helios_vault::shared::DOCS)
+            .unwrap()
+            .len()
+    };
+    assert!(
+        until(Duration::from_secs(10), || {
+            power.describe()["deferred"]["publish"]
+                .as_u64()
+                .is_some_and(|n| n >= 3)
+        }),
+        "the publish deferred round after round"
+    );
+    assert_eq!(docs(&vault), 0, "nothing published while no client");
+    // A client connects: the batch, then the next round publishes.
+    clients.lock().unwrap().push("desktop".into());
+    assert!(power.tick(), "the batch ran");
+    assert!(!power.tick(), "once");
+    assert!(
+        until(Duration::from_secs(20), || docs(&vault) > 0),
+        "the round after the client connected published the library"
+    );
+    watch.cancel_all();
+    assert!(watch.wait(nodes::LINKS_STOP), "stopped within its deadline");
+    let _ = std::fs::remove_dir_all(&dir);
+}

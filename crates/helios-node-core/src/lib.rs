@@ -44,6 +44,7 @@ pub mod objects;
 pub mod phases;
 pub mod photo_access;
 pub mod placement;
+pub mod power_aware;
 pub mod promises;
 pub mod quit;
 pub mod reads;
