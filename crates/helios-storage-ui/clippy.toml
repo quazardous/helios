@@ -100,10 +100,10 @@ disallowed-methods = [
     # own snapshot of a file here is banned, kept only to name a file
     # (`allow-invalid`: the UI crates below the desktop do not see it).
     # An export asks the `original` of each item too: the read order's own
-    # pick of a file, which its plan used, is banned here (its last
-    # readers below the UI, cull and the node's thumbnail publishing, move
-    # later). More entry points join as their consumers move onto the
-    # layer.
+    # pick of a file, which its plan used, is banned here as in the whole
+    # workspace (the root `clippy.toml`, since the culling and capture
+    # backfills moved). More entry points join as their consumers move
+    # onto the layer.
     { path = "helios_node_core::shared::remote_thumb", reason = "ask the photo-access layer (helios.photo.rendition.get, thumb.256); only its drivers name a node thumbnail's file" },
     { path = "helios_vault::Vault::place_to_open", reason = "ask the photo-access layer (helios.photo.rendition.get, original): it picks the copy to open, here or on another node" },
     { path = "helios_vault::Vault::file_to_read", reason = "ask the photo-access layer (helios.photo.rendition.get, original): it picks the copy to read, a card or another node included" },

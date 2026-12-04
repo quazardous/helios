@@ -97,6 +97,15 @@ pub struct Best {
     pub from: String,
 }
 
+/// Why a rendition is not at hand ([`Service::at_hand`]).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum NotHere {
+    /// It cannot be read now, and why.
+    Unavailable(Reason),
+    /// Its best copy is on another node (its name): an ask fetches it.
+    On(String),
+}
+
 /// The photo-access layer of a node.
 pub struct Service {
     copies: Copies,
@@ -306,6 +315,21 @@ impl Service {
             at_hand,
             from,
         })
+    }
+
+    /// Photo `photo`'s `want` when it is at hand now (a file read in
+    /// place, a card's while it is plugged in, a cache entry), for a
+    /// background run that fetches nothing: no serve, no fetch started.
+    ///
+    /// # Errors
+    /// [`NotHere::Unavailable`] with the layer's reason (no copy known,
+    /// its card unplugged, its node offline), or [`NotHere::On`] when the
+    /// best copy is on another node, which an ask would fetch.
+    pub fn at_hand(&self, photo: &ImageId, want: Rendition) -> Result<Handle, NotHere> {
+        let best = self.best(photo, want).map_err(NotHere::Unavailable)?;
+        self.driver(&best.offer.driver)
+            .and_then(|d| d.at_hand(&best.offer, want))
+            .ok_or(NotHere::On(best.from))
     }
 
     /// One photo's answer, from its ranked offers.

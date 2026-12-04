@@ -12,7 +12,7 @@ use helios_core::jobs::Jobs;
 use helios_library::cull::{self, Cull, Measurer};
 use helios_library::import::{self, Options};
 use helios_library::signals::{self, Signals};
-use helios_vault::{ImageId, MemoryStore, Vault};
+use helios_vault::{ImageId, MemoryStore, Store, Vault};
 use helios_vault_sqlite::SqliteStore;
 use serde_json::{Value, json};
 
@@ -53,6 +53,21 @@ fn picture(path: &Path, blur: i64, seed: u32) {
     })
     .save(path)
     .unwrap();
+}
+
+/// Stands in for the node's photo-access layer: a photo's first present
+/// copy here, in the vault's read order (the layer's own tests cover its
+/// choice of a copy).
+fn first_present<S: Store>(vault: &Vault<S>) -> impl Fn(&ImageId) -> Result<PathBuf, String> + '_ {
+    move |id| {
+        let mut copies = vault.locations(id)?;
+        vault.read_order()?.sort(&mut copies);
+        copies
+            .into_iter()
+            .find(|l| l.present() && !l.is_remote())
+            .map(|l| l.path)
+            .ok_or_else(|| "no copy at hand".to_string())
+    }
 }
 
 fn jobs() -> Jobs {
@@ -158,7 +173,15 @@ fn the_cull_backfill_fills_old_photos_and_resumes_where_it_stopped() {
         stop_after: 1,
         cancel: cancel.clone(),
     };
-    let first = cull::backfill_by(&vault, &jobs(), &measurer, Some(cancel), 2).unwrap();
+    let first = cull::backfill_by(
+        &vault,
+        &jobs(),
+        &measurer,
+        &first_present(&vault),
+        Some(cancel),
+        2,
+    )
+    .unwrap();
     assert!(!first.finished);
     assert_eq!((first.done, first.total, first.measured), (2, 5, 2));
     assert_eq!(first.after, Some(ids[1].hex()));
@@ -178,7 +201,8 @@ fn the_cull_backfill_fills_old_photos_and_resumes_where_it_stopped() {
         stop_after: usize::MAX,
         cancel: Arc::new(AtomicBool::new(false)),
     };
-    let rest = cull::backfill_by(&vault, &jobs(), &measurer, None, 2).unwrap();
+    let rest =
+        cull::backfill_by(&vault, &jobs(), &measurer, &first_present(&vault), None, 2).unwrap();
     assert!(rest.finished);
     assert_eq!((rest.done, rest.total), (5, 5));
     assert_eq!(measurer.measures.load(Ordering::SeqCst), 3);
@@ -203,7 +227,7 @@ fn the_cull_backfill_fills_old_photos_and_resumes_where_it_stopped() {
     assert!(near(stored.focus.unwrap(), direct.focus.unwrap()));
     assert!(near(stored.lum_mean.unwrap(), direct.lum_mean.unwrap()));
     // Finished: it does not run again.
-    let again = cull::backfill(&vault, &jobs(), &measurer, None).unwrap();
+    let again = cull::backfill(&vault, &jobs(), &measurer, &first_present(&vault), None).unwrap();
     assert_eq!(again, rest);
     assert_eq!(measurer.measures.load(Ordering::SeqCst), 3);
     // The culling fields followed the signals.
@@ -229,7 +253,7 @@ fn the_cull_backfill_fills_old_photos_and_resumes_where_it_stopped() {
             .unwrap();
     }
     let vault = Vault::new(SqliteStore::open(&path).unwrap());
-    let filled = cull::backfill(&vault, &jobs(), &measurer, None).unwrap();
+    let filled = cull::backfill(&vault, &jobs(), &measurer, &first_present(&vault), None).unwrap();
     assert!(filled.finished && filled.fields);
     assert_eq!(
         measurer.measures.load(Ordering::SeqCst),

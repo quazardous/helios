@@ -1448,9 +1448,24 @@ fn export_source(
 
 fn culled(vault: &Vault<MemoryStore>) -> (helios_library::cull::Backfill, Vec<PathBuf>) {
     let measurer = Noting(std::sync::Mutex::default());
-    let done =
-        helios_library::cull::backfill_by(vault, &Jobs::new(Arc::default()), &measurer, None, 8)
-            .unwrap();
+    // Stands in for the node's photo-access layer, whose local drivers
+    // rank the copies by the same read order (its own tests read cull
+    // through it).
+    let original = |id: &ImageId| {
+        vault
+            .file_to_read(id)?
+            .map(|l| l.path)
+            .ok_or_else(|| "no copy at hand".to_string())
+    };
+    let done = helios_library::cull::backfill_by(
+        vault,
+        &Jobs::new(Arc::default()),
+        &measurer,
+        &original,
+        None,
+        8,
+    )
+    .unwrap();
     (done, measurer.0.into_inner().unwrap())
 }
 

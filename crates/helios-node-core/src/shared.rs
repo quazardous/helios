@@ -2795,6 +2795,10 @@ pub fn remote_thumb(dir: &Path, photo: &str) -> PathBuf {
 ///
 /// # Errors
 /// The vault's.
+#[expect(
+    clippy::disallowed_methods,
+    reason = "thumbnail publishing reads this node's own copy to make the thumbnail it serves: kept out of the photo-access layer on purpose (docs/design/photo-access.md, 7.1)"
+)]
 pub fn render_thumbnails<S: Store>(
     vault: &Vault<S>,
     cache: &helios_thumbs::ThumbCache,
@@ -2859,6 +2863,10 @@ enum Source {
 /// Where photo `photo`'s original is: here (a file of this node, or the
 /// one fetched into `originals` from any node holding it), or on the
 /// known nodes holding a copy.
+#[expect(
+    clippy::disallowed_methods,
+    reason = "`library.original.fetch`, which predates the photo-access layer and is retired with its old reason types (docs/design/photo-access.md, 7.1, PR 12)"
+)]
 fn source<S: Store>(
     vault: &Vault<S>,
     photo: &ImageId,

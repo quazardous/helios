@@ -15,9 +15,14 @@ disallowed-methods = [
     # cache owner's, which carry the one `#[expect]` each; a consumer asks
     # `helios.photo.rendition.get` (`thumb.256`). The darkroom asks the
     # `original` the same way: the vault's pick of a place to open is
-    # banned (its pick of a file to read joins once its last readers,
-    # calibration and the workshops, move). More entry points join as
-    # their consumers move onto the layer.
+    # banned. The culling and capture backfills read the file the layer
+    # has at hand: the read order's own pick of a file is banned too, its
+    # exceptions the read order's own readers, the node's thumbnail
+    # publishing (kept out on purpose) and `library.original.fetch`. The
+    # vault's pick of a file to read joins once its last readers
+    # (calibration, the workshops, the workflow source) move. More entry
+    # points join as their consumers move onto the layer.
     { path = "helios_node_core::shared::remote_thumb", reason = "ask the photo-access layer (helios.photo.rendition.get, thumb.256); only its drivers name a node thumbnail's file" },
     { path = "helios_vault::Vault::place_to_open", reason = "ask the photo-access layer (helios.photo.rendition.get, original): it picks the copy to open, here or on another node" },
+    { path = "helios_vault::read_order::ReadOrder::file", reason = "ask the photo-access layer (helios.photo.rendition.get, original): it ranks the copies by the read order and reaches a card or another node too" },
 ]
