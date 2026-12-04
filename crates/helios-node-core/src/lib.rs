@@ -85,6 +85,14 @@ pub const FACTS: &[helios_core::FactDecl] = {
         FactDecl::of::<nodes::ThumbsArrived>(
             "The thumbnails of other nodes' photos came, fetched by the link watch",
         ),
+        FactDecl::of::<nodes::PeerOnline>(
+            "A known node came online: reached by a ping or over its object link",
+        )
+        .relayable(),
+        FactDecl::of::<nodes::PeerOffline>(
+            "A known node went offline (not reached, refused or asleep), and why",
+        )
+        .relayable(),
         // Their typed points are this crate's own (`volumes::POINTS`).
         FactDecl::of::<volumes::Mounted>(
             "A volume mounted: plugged in, or there at the first look",
