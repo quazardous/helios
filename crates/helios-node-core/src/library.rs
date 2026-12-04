@@ -597,6 +597,9 @@ pub fn specs() -> Vec<CommandSpec> {
                 false,
             ),
         ])),
+        library(SIDECARS_JOBS, "Read the sidecar jobs and each file's outcome")
+            .params(object(&[("job", string(), false)]))
+            .read_only(),
         library(FILES_RENAME, "Rename photos' files by a pattern, sidecars along, as a journaled job")
             .params(object(&[
                 ("images", images(), true),
@@ -642,9 +645,6 @@ pub fn specs() -> Vec<CommandSpec> {
                 ("from", string(), true),
                 ("to", string(), true),
             ])),
-        library(SIDECARS_JOBS, "Read the sidecar jobs and each file's outcome")
-            .params(object(&[("job", string(), false)]))
-            .read_only(),
         library("library.fields.get", "Read photos' fields")
             .params(object(&[
                 ("images", images(), true),
