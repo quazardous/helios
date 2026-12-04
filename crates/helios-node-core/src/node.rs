@@ -319,9 +319,11 @@ impl Link {
     /// (`helios.node.quit`, [`crate::node_quit`]): its jobs' listeners
     /// and the library's close run there, each within its deadline. The
     /// first bus handed is kept; without one, the node's stop leaves its
-    /// jobs and closes the library alone.
+    /// jobs and closes the library alone. The photo-access layer's points
+    /// are declared there too ([`crate::photo_access::points`]).
     pub fn quit_on(&self, bus: Arc<dyn bus_contract::Bus>) {
         crate::node_quit::declare(&*bus);
+        crate::photo_access::points::declare(&*bus);
         let _ = self.0.quit_bus.set(bus);
     }
 

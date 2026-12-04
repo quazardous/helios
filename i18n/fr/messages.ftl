@@ -1678,6 +1678,26 @@ node-path-not-absolute = { $path } : donnez un chemin absolu, le nœud ne sait p
 
 node-source-refused = `{ $name }` ne peut pas prendre l’image : { $error }
 
+photo-reason-awaiting = Sur { $node } : sa vignette vient de là-bas
+
+photo-reason-coming = Récupération depuis { $from }…
+
+photo-reason-coming-percent = Récupération depuis { $from }… { $percent } %
+
+photo-reason-fetch-failed = Impossible de la récupérer depuis { $driver } : { $detail }
+
+photo-reason-no-copy = Aucune copie connue de cette photo
+
+photo-reason-no-preview = Ce fichier ne contient aucune image à montrer
+
+photo-reason-node-offline = Sur { $node }, hors ligne
+
+photo-reason-signed-out = { $connector } : déconnecté
+
+photo-reason-unreadable = Son fichier est illisible : { $detail }
+
+photo-reason-volume-unplugged = Sur { $volume }, débranché
+
 report-anomalies-none = Aucune anomalie de dossier.
 
 report-anomaly-empty = vide sur le disque

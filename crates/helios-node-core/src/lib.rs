@@ -40,6 +40,7 @@ pub mod node_quit;
 pub mod nodes;
 pub mod objects;
 pub mod phases;
+pub mod photo_access;
 pub mod placement;
 pub mod promises;
 pub mod quit;
@@ -119,6 +120,18 @@ pub const FACTS: &[helios_core::FactDecl] = {
             "{ photo }",
             "The photo is neither shown nor near any more",
         ),
+        FactDecl::of::<photo_access::points::Ready>(
+            "A fetch of a photo's rendition ended with its bytes: their handle",
+        )
+        .relayable(),
+        FactDecl::of::<photo_access::points::Coming>(
+            "A fetch of a photo's rendition goes on: bytes done of total, coalesced",
+        )
+        .relayable(),
+        FactDecl::of::<photo_access::points::Unavailable>(
+            "A photo's rendition cannot come, or no longer can: why",
+        )
+        .relayable(),
         FactDecl::json(
             warm::facts::WARM_UNUSED,
             "{ photo }",

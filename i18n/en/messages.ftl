@@ -4233,6 +4233,26 @@ node-path-not-absolute = { $path }: give an absolute path, the node does not kno
 
 node-source-refused = `{ $name }` cannot take the image: { $error }
 
+photo-reason-awaiting = On { $node }: its thumbnail comes from there
+
+photo-reason-coming = Fetching from { $from }…
+
+photo-reason-coming-percent = Fetching from { $from }… { $percent }%
+
+photo-reason-fetch-failed = Could not fetch it from { $driver }: { $detail }
+
+photo-reason-no-copy = No copy of this photo is known
+
+photo-reason-no-preview = This file holds no picture to show
+
+photo-reason-node-offline = On { $node }, offline
+
+photo-reason-signed-out = { $connector }: signed out
+
+photo-reason-unreadable = Its file cannot be read: { $detail }
+
+photo-reason-volume-unplugged = On { $volume }, unplugged
+
 report-anomalies-none = No folder anomaly.
 
 report-anomaly-empty = empty on disk
