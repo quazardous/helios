@@ -341,7 +341,7 @@ pub fn schema(command: &str) -> Option<Json> {
         "library.select.similar" => object(&[], &[("by", any())]),
         "library.view.open" => object(&[], &[("place", string_or_null()), ("strip", boolean())]),
         "library.view.close" => object(&["view"], &[("view", string())]),
-        "library.select" => object(
+        "helios.library.select" => object(
             &["images"],
             &[("images", images()), ("view", string_or_null())],
         ),

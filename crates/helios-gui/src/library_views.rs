@@ -573,29 +573,25 @@ impl Views {
             .get("link")
             .and_then(Value::as_str)
             .map(String::from);
-        let followed = match link_of(link.as_deref()) {
-            Some(l) => Some(board.follow(key, PHOTO_IN_VIEW, &l)),
-            None => {
-                board.drop_consumer(key);
-                None
-            }
+        let followed = if let Some(l) = link_of(link.as_deref()) {
+            Some(board.follow(key, PHOTO_IN_VIEW, &l))
+        } else {
+            board.drop_consumer(key);
+            None
         };
         let given = followed
             .as_ref()
             .and_then(|f| f.provider.as_deref())
             .and_then(|p| board.read(p, PHOTO_IN_VIEW))
             .map(Kept::from_contract);
-        match given {
-            Some(given) => {
-                if self.followed.get(key) != Some(&given) {
-                    library.with_gallery(key, |lib| given.apply(lib));
-                    self.pending.remove(key);
-                    self.followed.insert(key.to_string(), given);
-                }
+        if let Some(given) = given {
+            if self.followed.get(key) != Some(&given) {
+                library.with_gallery(key, |lib| given.apply(lib));
+                self.pending.remove(key);
+                self.followed.insert(key.to_string(), given);
             }
-            None => {
-                self.followed.remove(key);
-            }
+        } else {
+            self.followed.remove(key);
         }
         if let Some(kept) = self.pending.get(key).cloned()
             && kept.ready(library)

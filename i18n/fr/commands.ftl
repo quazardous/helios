@@ -961,6 +961,9 @@ command-helios-library-choose =
 command-helios-library-retry =
     .title = Réessayer la bibliothèque introuvable : revenue, Helios redémarre dessus
 
+command-helios-library-select =
+    .title = Sélectionner des photos (`images` : les ids, le curseur sur la dernière ; `view` : la galerie d'une vue de la bibliothèque, main ou l'id d'un volet ; aucun : celle en cours). Répond combien sont sélectionnées
+
 command-helios-library-unreachable-state =
     .title = La bibliothèque introuvable : son dossier et pourquoi
 
@@ -992,7 +995,7 @@ command-library-view-open =
     .title = Ouvrir une autre vue de la bibliothèque (`place` : last, here ou une zone) : son propre filtre et son propre curseur, gardés avec la disposition. Répond son id (`view`). Avec `strip` : true, le bandeau de tri : une rangée sous la comparaison, liée à la vue principale, Espace y ajoutant ou en retirant sa photo
 
 command-library-view-link =
-    .title = Lier une vue de la bibliothèque à la vue principale, ou la délier (`view` ; `linked` : true ou false, aucun : l'inverse) : liée, elle suit la sélection de la vue principale
+    .title = Lier une vue de la bibliothèque à un autre affichage, ou la délier (`view` ; `provider` : main, l'id d'une autre vue, focus pour suivre le dernier affichage actif, ou null pour sa propre sélection ; sans lui, `linked` : true ou false, aucun : l'inverse, la lie à la vue principale) : liée, elle suit la sélection de cet affichage
 
 command-library-view-set =
     .title = Afficher un volet de la bibliothèque en vignettes, en liste ou en détails par colonnes, et le trier (`pane`, ou `view` : son id ou main ; aucun : celui en usage ; `mode` : thumbnails, list ou details ; `sort` : name, -name pour décroissant, ou by et descending ; `versions` : badge ou cells, les versions d'une photo comptées sur sa cellule ou chacune dans une cellule à elle), chacun gardé avec ce seul volet

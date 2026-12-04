@@ -38,7 +38,7 @@ pub use helios_vault::rotation::Turn;
 /// Library view's gallery, main or a pane's id; none: the one in use):
 /// how a panel showing photos of its own (the Stacks) selects them in the
 /// Library, through the bus rather than into the Library directly.
-pub const SELECT_COMMAND: &str = "library.select";
+pub const SELECT_COMMAND: &str = "helios.library.select";
 /// Selects nothing, the cursor gone too (darktable's Ctrl+Shift+A).
 pub const SELECT_NONE_COMMAND: &str = "library.select.none";
 /// Selects the photos shown that are not selected, and only them
