@@ -2480,8 +2480,10 @@ fn picking_node(
             handle.done(json!({ "report": { "added": 1 } }));
         },
     );
-    let service = helios_node_core::endpoint::VaultService::new(vault, bus, jobs, "test")
-        .with_promises(Arc::new(promises));
+    let service =
+        helios_node_core::endpoint::VaultService::new(vault.clone(), bus.clone(), jobs, "test")
+            .with_promises(Arc::new(promises));
+    let service = crate::node_layer::with_layer(service, &vault, &bus);
     Arc::new(helios_inspect::client::Client::in_process(Arc::new(service)).with_origin("user"))
 }
 

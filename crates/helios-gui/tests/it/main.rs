@@ -98,6 +98,7 @@ mod masks;
 mod modules;
 mod node_events;
 mod node_jobs;
+mod node_layer;
 mod node_link_baseline;
 mod node_pictures;
 mod node_volumes;

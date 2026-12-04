@@ -31,6 +31,7 @@ use serde_json::{Value, json};
 
 use super::{Done, at_hand, image_id, store_error};
 use crate::commands::{CommandSpec, Need, object};
+use crate::photo_access::Originals;
 
 pub mod defaults;
 pub mod together;
@@ -204,12 +205,13 @@ pub(crate) fn cancelled() -> Message {
 /// rendered. A refused fit is no error: it is answered with its gate.
 pub fn fit_with<S: Store>(
     vault: &Vault<S>,
+    originals: &dyn Originals,
     params: &Value,
     origin: &str,
     now: u64,
     shot_of: &dyn Fn(&Path) -> Result<Option<Shot>, Message>,
 ) -> Result<Done, Message> {
-    fit_with_progress(vault, params, origin, now, shot_of, &|_, _| true)
+    fit_with_progress(vault, originals, params, origin, now, shot_of, &|_, _| true)
 }
 
 /// [`fit_with`], its progress told to `step` before each photo (a job's
@@ -221,6 +223,7 @@ pub fn fit_with<S: Store>(
 /// cancelled.
 pub fn fit_with_progress<S: Store>(
     vault: &Vault<S>,
+    originals: &dyn Originals,
     params: &Value,
     origin: &str,
     now: u64,
@@ -240,7 +243,7 @@ pub fn fit_with_progress<S: Store>(
             origin,
             now,
         };
-        return together::fit(vault, &ask, shot_of, step);
+        return together::fit(vault, originals, &ask, shot_of, step);
     }
     let mut answers = Vec::new();
     let mut changes = Changes::default();
@@ -249,7 +252,7 @@ pub fn fit_with_progress<S: Store>(
         if !step(done, total) {
             return Err(cancelled());
         }
-        let path = at_hand(vault, &id)?;
+        let path = at_hand(originals, &id)?;
         let (mut session, head) =
             helios_vault::EditSession::open(vault, id).map_err(store_error)?;
         let before_edit = head.map_or(Value::Null, |v| v.edit);
@@ -314,6 +317,7 @@ mod tests {
     use helios_core::{Region, Value as Param};
     use helios_photo::Cfa;
     use helios_vault::MemoryStore;
+    use std::path::PathBuf;
 
     use super::*;
 
@@ -398,6 +402,24 @@ mod tests {
             .display
     }
 
+    /// Each photo's original as the layer would hand it: the file it was
+    /// imported from (`tests/originals_layer.rs` runs the real layer).
+    fn files(vault: &Vault<MemoryStore>) -> impl Fn(&ImageId) -> Result<PathBuf, Message> + '_ {
+        move |id| {
+            vault
+                .locations(id)
+                .ok()
+                .and_then(|l| l.first().map(|l| l.path.clone()))
+                .ok_or_else(|| Message::plain("no file"))
+        }
+    }
+
+    /// [`files`], as a background step reads them.
+    fn on_disk(vault: &Vault<MemoryStore>) -> impl Fn(&ImageId) -> Result<PathBuf, String> + '_ {
+        let files = files(vault);
+        move |id| files(id).map_err(|m| m.english)
+    }
+
     /// A vault holding one photo (a file at hand) and its id.
     fn vault(name: &str) -> (Vault<MemoryStore>, std::path::PathBuf, ImageId) {
         let dir =
@@ -463,7 +485,8 @@ mod tests {
             true
         };
         let params = json!({ "images": images, "together": true, "default": true });
-        let done = fit_with_progress(&vault, &params, "user", 30, &read, &step).unwrap();
+        let done =
+            fit_with_progress(&vault, &files(&vault), &params, "user", 30, &read, &step).unwrap();
         assert_eq!(*told.borrow(), vec![(0, 2), (1, 2), (2, 2)]);
         let answer = &done.answer;
         assert_eq!(answer["fitted"], 2, "{answer}");
@@ -509,7 +532,7 @@ mod tests {
         });
         let images: Vec<String> = ids.iter().map(ImageId::hex).collect();
         let params = json!({ "images": images, "together": true });
-        let refused = fit_with(&vault, &params, "user", 30, &read).unwrap_err();
+        let refused = fit_with(&vault, &files(&vault), &params, "user", 30, &read).unwrap_err();
         assert_eq!(refused.key, "look-mixed-cameras");
         assert!(
             refused.english.contains("synthetic other"),
@@ -519,8 +542,16 @@ mod tests {
         assert_eq!(head(&vault, ids[0]), None);
         // A cancelled fit writes nothing either.
         let params = json!({ "images": [ids[0].hex()], "together": true });
-        let stopped =
-            fit_with_progress(&vault, &params, "user", 30, &read, &|_, _| false).unwrap_err();
+        let stopped = fit_with_progress(
+            &vault,
+            &files(&vault),
+            &params,
+            "user",
+            30,
+            &read,
+            &|_, _| false,
+        )
+        .unwrap_err();
         assert_eq!(stopped.key, "look-fit-cancelled");
         let _ = std::fs::remove_dir_all(dir);
     }
@@ -532,6 +563,7 @@ mod tests {
         // The first photo fitted on its own, its look kept as the default.
         fit_with(
             &vault,
+            &files(&vault),
             &json!({ "images": [ids[0].hex()] }),
             "user",
             10,
@@ -570,7 +602,8 @@ mod tests {
             ],
             ..Changes::default()
         };
-        let put = default_on_import(&vault, &mut imported, 30, &camera_of).unwrap();
+        let put =
+            default_on_import(&vault, &mut imported, 30, &on_disk(&vault), &camera_of).unwrap();
         assert_eq!(put, 1);
         assert!(edit::applied(&head(&vault, ids[1]).unwrap()));
         assert_eq!(head(&vault, ids[2]), None);
@@ -588,7 +621,7 @@ mod tests {
             ..Changes::default()
         };
         assert_eq!(
-            default_on_import(&vault, &mut again, 40, &camera_of).unwrap(),
+            default_on_import(&vault, &mut again, 40, &on_disk(&vault), &camera_of).unwrap(),
             0
         );
         assert_eq!(vault.versions(&ids[1]).unwrap().len(), 1);
@@ -607,7 +640,8 @@ mod tests {
                     let mut changes = racing();
                     let (vault, camera_of_3) = (&vault, &camera_of_3);
                     s.spawn(move || {
-                        default_on_import(vault, &mut changes, 45, camera_of_3).unwrap()
+                        default_on_import(vault, &mut changes, 45, &on_disk(vault), camera_of_3)
+                            .unwrap()
                     })
                 })
                 .collect();
@@ -654,7 +688,7 @@ mod tests {
             }))
         };
         let params = json!({ "images": [id.hex()], "dry_run": true });
-        let dry = fit_with(&vault, &params, "agent:test", 10, &read).unwrap();
+        let dry = fit_with(&vault, &files(&vault), &params, "agent:test", 10, &read).unwrap();
         assert!(dry.changes.is_empty());
         assert_eq!(head(&vault, id), None, "a dry run writes nothing");
         let answer = &dry.answer["images"][0];
@@ -667,6 +701,7 @@ mod tests {
 
         let done = fit_with(
             &vault,
+            &files(&vault),
             &json!({ "images": [id.hex()] }),
             "agent:test",
             20,
@@ -710,7 +745,7 @@ mod tests {
             }))
         };
         let params = json!({ "images": [id.hex()], "dry_run": true });
-        let dry = fit_with(&vault, &params, "agent:test", 10, &read).unwrap();
+        let dry = fit_with(&vault, &files(&vault), &params, "agent:test", 10, &read).unwrap();
         let answer = &dry.answer["images"][0];
         // The gamut compression keeps the bright saturated patches under
         // white, their hue kept: the look is fitted or, short of the
@@ -731,7 +766,15 @@ mod tests {
                 preview: Some(small.clone()),
             }))
         };
-        let done = fit_with(&vault, &json!({ "images": [id.hex()] }), "user", 10, &read).unwrap();
+        let done = fit_with(
+            &vault,
+            &files(&vault),
+            &json!({ "images": [id.hex()] }),
+            "user",
+            10,
+            &read,
+        )
+        .unwrap();
         assert!(done.changes.is_empty());
         assert_eq!(head(&vault, id), None);
         let refused = &done.answer["images"][0]["refused"];
@@ -761,7 +804,15 @@ mod tests {
                 preview: Some(shown.clone()),
             }))
         };
-        let done = fit_with(&vault, &json!({ "images": [id.hex()] }), "user", 10, &read).unwrap();
+        let done = fit_with(
+            &vault,
+            &files(&vault),
+            &json!({ "images": [id.hex()] }),
+            "user",
+            10,
+            &read,
+        )
+        .unwrap();
         assert_eq!(done.answer["images"][0]["colour"], false, "{}", done.answer);
         let edit = head(&vault, id).unwrap();
         assert!(edit::applied(&edit), "the tone half on top of the chart");
@@ -775,6 +826,7 @@ mod tests {
         let (vault, dir, id) = vault("picture");
         let done = fit_with(
             &vault,
+            &files(&vault),
             &json!({ "images": [id.hex()] }),
             "user",
             10,

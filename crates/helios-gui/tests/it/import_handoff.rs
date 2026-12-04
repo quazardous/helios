@@ -83,7 +83,9 @@ fn node(dir: &Path, gate: &Arc<Gate>) -> Arc<Client> {
             std::thread::sleep(Duration::from_millis(10));
         }
     });
-    let service = VaultService::new(vault, bus, jobs, "test").with_promises(Arc::new(promises));
+    let service = VaultService::new(vault.clone(), bus.clone(), jobs, "test")
+        .with_promises(Arc::new(promises));
+    let service = crate::node_layer::with_layer(service, &vault, &bus);
     Arc::new(Client::in_process(Arc::new(service)).with_origin("user"))
 }
 

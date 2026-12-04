@@ -1025,8 +1025,17 @@ mod control {
         if helios_node::calibrate::PROFILE_IDS.contains(&id) {
             node.bus.publish(SOURCE, None, &CommandRan { id, origin });
             let vault = node.importer.as_ref().map(|i| i.vault().as_ref());
-            let mut answer = match helios_node::calibrate::run_as(vault, id, params, origin, now())
-            {
+            // Each photo's original read through the node's layer.
+            let originals =
+                helios_node_core::photo_access::Layer::new(node.photos.as_deref(), origin);
+            let mut answer = match helios_node::calibrate::run_with(
+                vault,
+                &originals,
+                id,
+                params,
+                origin,
+                now(),
+            ) {
                 Ok(done) => {
                     let mut answer = done.answer;
                     answer["ok"] = json!(true);
@@ -1554,8 +1563,17 @@ mod control {
             ControlRequest::CalibrateChart { .. } => {
                 let params = serde_json::to_value(&request).unwrap_or_default();
                 let vault = node.importer.as_ref().map(|i| i.vault().as_ref());
-                helios_node::calibrate::run(vault, helios_node::calibrate::CHART, &params, now())
-                    .map(|done| done.answer)
+                let originals =
+                    helios_node_core::photo_access::Layer::new(node.photos.as_deref(), "control");
+                helios_node::calibrate::run_with(
+                    vault,
+                    &originals,
+                    helios_node::calibrate::CHART,
+                    &params,
+                    "control",
+                    now(),
+                )
+                .map(|done| done.answer)
             }
             ControlRequest::CacheClear { kind } => Ok(json!({
                 "freed": helios_cache::Service::global().clear(kind.as_deref()),
@@ -2940,7 +2958,8 @@ fn serve(args: &Args, stopper: &Stopper) -> ExitCode {
     // Its relayable facts are served to the desktop on its subscribe
     // endpoint (`subscribe` with `relay`).
     let inspector = Inspector::new(bus.clone()).with_relay(relay);
-    // The library the extract runs read their photos from.
+    // Whether the node keeps a library, whose photos the extract runs
+    // read (through its photo-access layer).
     let library = vault.clone();
     // The runs last in the node's vault, or in `--runs-vault`'s.
     let runs_vault = match &args.runs_vault {
@@ -2979,12 +2998,16 @@ fn serve(args: &Args, stopper: &Stopper) -> ExitCode {
         inspector.instance(),
     ));
     match library {
-        Some(library) => extracts.set_opener(Box::new(move || {
-            let ai = helios_ai::Ai::open(helios_ai::store::Paths::default_for_user())
-                .map_err(|e| format!("the AI service: {e}"))?;
-            let source: Arc<dyn ImageSource + Send + Sync> =
-                Arc::new(LibraryPreviews::new(library.clone()));
-            Ok((Arc::new(ai), source))
+        Some(_) => extracts.set_opener(Box::new({
+            // Each photo's original read through the node's layer.
+            let photos = photos.clone();
+            move || {
+                let ai = helios_ai::Ai::open(helios_ai::store::Paths::default_for_user())
+                    .map_err(|e| format!("the AI service: {e}"))?;
+                let source: Arc<dyn ImageSource + Send + Sync> =
+                    Arc::new(LibraryPreviews::new(photos.clone()));
+                Ok((Arc::new(ai), source))
+            }
         })),
         None => extracts.set_unavailable(
             "this node has no library (--vault): extract runs cannot be worked here",

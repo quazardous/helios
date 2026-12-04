@@ -21,6 +21,7 @@ pub mod contract;
 pub mod driver;
 pub mod drivers;
 pub mod node_link;
+pub mod originals;
 pub mod points;
 pub mod reason;
 pub mod service;
@@ -30,6 +31,7 @@ use std::path::PathBuf;
 use serde::{Deserialize, Serialize};
 
 pub use driver::{Availability, Cost, Driver, Limits, Offer, ServeError, Serving, Tier};
+pub use originals::{Layer, NoLayer, Originals};
 pub use reason::{Reason, ReasonKind};
 pub use service::{Best, NotHere, Service};
 
@@ -61,6 +63,7 @@ where
         .map(Arc::new);
     let places: Arc<dyn drivers::Places> = Arc::new(drivers::VaultPlaces::new(vault.clone()));
     let linked = vault.clone();
+    let key = vault_key(&vault);
     let copies: service::Copies = Arc::new(move |id| vault.locations(id));
     let service = Service::new(copies, hooks, facts);
     service.set_caches(caches.clone());
@@ -80,7 +83,39 @@ where
         true,
         Some(jobs),
     )))?;
+    started()
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .insert(key, Arc::downgrade(&service));
     Ok(service)
+}
+
+/// The layers [`start`]ed in this process, by the vault they serve.
+fn started() -> &'static std::sync::Mutex<std::collections::HashMap<usize, std::sync::Weak<Service>>>
+{
+    static STARTED: std::sync::OnceLock<
+        std::sync::Mutex<std::collections::HashMap<usize, std::sync::Weak<Service>>>,
+    > = std::sync::OnceLock::new();
+    STARTED.get_or_init(Default::default)
+}
+
+/// A vault's key among the layers started: its address. A layer holds its
+/// vault, so while the layer lives no other vault takes that address.
+fn vault_key<S: helios_vault::Store>(vault: &helios_vault::Vault<S>) -> usize {
+    std::ptr::from_ref(vault).addr()
+}
+
+/// The layer [`start`]ed on `vault` in this process, while it runs: for a
+/// step that is handed the vault alone (an import's promise, run on its
+/// own thread).
+pub fn of_vault<S: helios_vault::Store>(
+    vault: &helios_vault::Vault<S>,
+) -> Option<std::sync::Arc<Service>> {
+    started()
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .get(&vault_key(vault))
+        .and_then(std::sync::Weak::upgrade)
 }
 
 /// The original of photo `photo` for a background run (the culling and
@@ -102,6 +137,21 @@ pub fn background_original(
         Err(NotHere::Unavailable(reason)) => Err(reason.message().english),
         Err(NotHere::On(node)) => Err(format!("On {node}, not fetched for a background run")),
     }
+}
+
+/// [`background_original`] on the layer `service`, when the node runs
+/// one; without it no photo is read.
+///
+/// # Errors
+/// As [`background_original`], or no layer.
+pub fn background_original_on(
+    service: Option<&Service>,
+    photo: &helios_vault::ImageId,
+) -> Result<PathBuf, String> {
+    service.map_or_else(
+        || Err("no photo access layer on this node".to_string()),
+        |service| background_original(service, photo),
+    )
 }
 
 /// What a consumer wants of a photo.
@@ -237,12 +287,14 @@ mod tests {
     /// in the UI crates (each reads its nearest `clippy.toml`), the layer's
     /// drivers carrying the one `#[expect]` each. The grid's thumbnails
     /// (`shared::remote_thumb`); the loupe, the darkroom and the warm-up
-    /// (`Vault::place_to_open`, and in the UI crates `Vault::file_to_read`,
-    /// whose last readers outside them move later); Compare's renders
-    /// (`Library::file`, in the UI crates); export, then the culling and
-    /// capture backfills (`ReadOrder::file`, in the whole workspace, with
-    /// reasoned exceptions: the read order's own readers, the node's
-    /// thumbnail publishing and `library.original.fetch`).
+    /// (`Vault::place_to_open`); Compare's renders (`Library::file`, in the
+    /// UI crates); export, then the culling and capture backfills
+    /// (`ReadOrder::file`, in the whole workspace, with reasoned
+    /// exceptions: the read order's own readers, the node's thumbnail
+    /// publishing and `library.original.fetch`); calibration, the
+    /// workshops, the camera looks at import and the workflow source
+    /// (`Vault::file_to_read`, in the whole workspace, its one exception
+    /// the read order's own test).
     #[test]
     fn clippy_bans_the_old_entry_points_outside_the_layer() {
         let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
@@ -259,6 +311,7 @@ mod tests {
             "helios_node_core::shared::remote_thumb",
             "helios_vault::Vault::place_to_open",
             "helios_vault::read_order::ReadOrder::file",
+            "helios_vault::Vault::file_to_read",
         ];
         bans("clippy.toml", &workspace);
         for ui in [
@@ -270,13 +323,7 @@ mod tests {
         ] {
             let file = format!("crates/{ui}/clippy.toml");
             bans(&file, &workspace);
-            bans(
-                &file,
-                &[
-                    "helios_vault::Vault::file_to_read",
-                    "helios_gui::library::Library::file",
-                ],
-            );
+            bans(&file, &["helios_gui::library::Library::file"]);
         }
         // The desktop's own picks of a copy are gone: it asks the layer.
         let desktop =
@@ -351,6 +398,52 @@ mod tests {
         };
         assert_eq!(excepted("crates/helios-vault/src/read_order.rs"), 3);
         assert_eq!(excepted("crates/helios-node-core/src/shared.rs"), 2);
+        // Calibration, the workshops, the camera looks at import and the
+        // workflow source read the original the layer hands them: no
+        // pick of a copy, no location filtered by hand. The interactive
+        // ones fetch a node's original, two at a time; the batch ones
+        // read only the file at hand.
+        let consumers = [
+            (
+                "crates/helios-node-core/src/calibrate.rs",
+                "originals.fetch(",
+            ),
+            (
+                "crates/helios-node-core/src/calibrate/look.rs",
+                "at_hand(originals",
+            ),
+            (
+                "crates/helios-node-core/src/calibrate/look/together.rs",
+                "at_hand(originals",
+            ),
+            (
+                "crates/helios-node-core/src/calibrate/look/defaults.rs",
+                "original(&image)",
+            ),
+            (
+                "crates/helios-node-core/src/workshops.rs",
+                "originals.fetch(",
+            ),
+            (
+                "crates/helios-node/src/workflow/library_source.rs",
+                "background_original_on(",
+            ),
+        ];
+        for (file, asks) in consumers {
+            let text = std::fs::read_to_string(root.join(file)).unwrap();
+            let code = text.split("#[cfg(test)]").next().unwrap();
+            for gone in ["file_to_read", "read_order()?.file", ".is_file()"] {
+                assert!(!code.contains(gone), "{file} uses no `{gone}`");
+            }
+            // The workshops read the locations for the photo's name only.
+            if !file.ends_with("workshops.rs") {
+                assert!(!code.contains("locations("), "{file} uses no `locations(`");
+            }
+            assert!(code.contains(asks), "{file} asks the layer (`{asks}`)");
+        }
+        assert_eq!(originals::AT_ONCE, 2, "Compare's and export's bound");
+        // `Vault::file_to_read`'s one exception: the read order's test.
+        assert_eq!(excepted("crates/helios-library/tests/library.rs"), 1);
         let layer = root.join("crates/helios-node-core/src/photo_access");
         let expects: usize = ["cache.rs", "node_link.rs"]
             .iter()

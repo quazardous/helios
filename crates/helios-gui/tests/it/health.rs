@@ -798,11 +798,15 @@ fn a_snapshot_by_hand_waits_for_a_held_catalogue_off_the_frame() {
     let lib = Library::new("snapshot-held");
     let bus = Arc::new(helios_core::Bus::new());
     let node = Arc::new(helios_inspect::client::Client::in_process(Arc::new(
-        helios_node_core::endpoint::VaultService::new(
-            lib.vault.clone(),
-            bus.clone(),
-            helios_core::jobs::Jobs::new(bus),
-            "test",
+        crate::node_layer::with_layer(
+            helios_node_core::endpoint::VaultService::new(
+                lib.vault.clone(),
+                bus.clone(),
+                helios_core::jobs::Jobs::new(bus.clone()),
+                "test",
+            ),
+            &lib.vault,
+            &bus,
         ),
     )));
     let mut other = helios_vault_sqlite::SqliteStore::open(&lib.file).unwrap();
@@ -838,14 +842,16 @@ fn catalogue_snapshots_taken_fill_the_check_with_their_copies_on_backup_disks() 
     let mounted = [lib.studio.clone(), lib.backup.clone()];
     // The strategy and the disks read through the library's node.
     let bus = Arc::new(helios_core::Bus::new());
-    let node = helios_inspect::client::Client::in_process(Arc::new(
+    let node = helios_inspect::client::Client::in_process(Arc::new(crate::node_layer::with_layer(
         helios_node_core::endpoint::VaultService::new(
             lib.vault.clone(),
             bus.clone(),
-            helios_core::jobs::Jobs::new(bus),
+            helios_core::jobs::Jobs::new(bus.clone()),
             "test",
         ),
-    ));
+        &lib.vault,
+        &bus,
+    )));
     let (taken, copies) = catalogue::take(&node, &mounted, &lib.file, "by-hand", 3).unwrap();
     assert_eq!(
         copies,

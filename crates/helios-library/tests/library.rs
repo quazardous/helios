@@ -1446,17 +1446,22 @@ fn export_source(
         .remove(0)
 }
 
+/// The copy the read order picks to read, as the node's photo-access
+/// layer's local drivers rank them (its own tests read through it).
+#[expect(
+    clippy::disallowed_methods,
+    reason = "this test checks the read order the photo-access layer's local drivers stand on: which copy of a card import is read"
+)]
+fn to_read(vault: &Vault<MemoryStore>, id: &ImageId) -> Result<Option<PathBuf>, String> {
+    Ok(vault.file_to_read(id)?.map(|l| l.path))
+}
+
 fn culled(vault: &Vault<MemoryStore>) -> (helios_library::cull::Backfill, Vec<PathBuf>) {
     let measurer = Noting(std::sync::Mutex::default());
     // Stands in for the node's photo-access layer, whose local drivers
     // rank the copies by the same read order (its own tests read cull
     // through it).
-    let original = |id: &ImageId| {
-        vault
-            .file_to_read(id)?
-            .map(|l| l.path)
-            .ok_or_else(|| "no copy at hand".to_string())
-    };
+    let original = |id: &ImageId| to_read(vault, id)?.ok_or_else(|| "no copy at hand".to_string());
     let done = helios_library::cull::backfill_by(
         vault,
         &Jobs::new(Arc::default()),
@@ -1481,7 +1486,7 @@ fn an_image_copied_from_a_card_is_read_from_its_library_copy() {
     assert!(on_card.is_file() && copy.is_file());
 
     // Both at hand: the library copy, for cull and a view.
-    assert_eq!(vault.file_to_read(&id).unwrap().unwrap().path, copy);
+    assert_eq!(to_read(&vault, &id).unwrap().unwrap(), copy);
     let (done, read) = culled(&vault);
     assert_eq!((done.measured, read), (1, vec![copy.clone()]));
     let rows = vault.library_rows(&[id], &[]).unwrap();
@@ -1490,11 +1495,11 @@ fn an_image_copied_from_a_card_is_read_from_its_library_copy() {
 
     // The library copy gone: the card's file.
     std::fs::remove_file(&copy).unwrap();
-    assert_eq!(vault.file_to_read(&id).unwrap().unwrap().path, on_card);
+    assert_eq!(to_read(&vault, &id).unwrap().unwrap(), on_card);
 
     // Neither: none to read.
     std::fs::remove_file(&on_card).unwrap();
-    assert_eq!(vault.file_to_read(&id).unwrap(), None);
+    assert_eq!(to_read(&vault, &id).unwrap(), None);
 }
 
 /// A photo turned in the library is exported turned: its batch item

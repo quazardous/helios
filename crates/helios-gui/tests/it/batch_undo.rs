@@ -111,13 +111,15 @@ fn desktop(root: &Path) -> Desktop {
     let ctx = h.ctx.clone();
     bridge.attach(h.state_mut(), &ctx);
     let bus = Arc::new(Bus::new());
+    let vault = Arc::new(Vault::new(MemoryStore::default()));
     let service = VaultService::new(
-        Arc::new(Vault::new(MemoryStore::default())),
+        vault.clone(),
         bus.clone(),
-        Jobs::new(bus),
+        Jobs::new(bus.clone()),
         "desktop-test",
     )
     .with_windows(Arc::new(bridge));
+    let service = crate::node_layer::with_layer(service, &vault, &bus);
     let agent = Arc::new(Client::in_process(Arc::new(service)).with_origin("agent:mcp"));
     let mut d = Desktop {
         h,

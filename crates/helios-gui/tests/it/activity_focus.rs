@@ -116,7 +116,9 @@ fn node(gate: &Arc<Gate>) -> (Arc<Client>, Arc<Promises<MemoryStore>>) {
         promises = promises.kind(kind, true, move |handle| run(&gate, &handle));
     }
     let promises = Arc::new(promises);
-    let service = VaultService::new(vault, bus, jobs, "test").with_promises(promises.clone());
+    let service =
+        VaultService::new(vault.clone(), bus.clone(), jobs, "test").with_promises(promises.clone());
+    let service = crate::node_layer::with_layer(service, &vault, &bus);
     let client = Arc::new(Client::in_process(Arc::new(service)).with_origin("user"));
     (client, promises)
 }

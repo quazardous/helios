@@ -366,10 +366,12 @@ impl<S: Store + 'static> Library<S> {
         changes: &mut helios_vault::Changes,
         now: u64,
     ) -> Result<usize, Message> {
+        let photos = self.photos.as_deref();
         crate::calibrate::look::default_on_import(
             &self.vault,
             changes,
             now,
+            &|id: &ImageId| crate::photo_access::background_original_on(photos, id),
             &crate::calibrate::look::raw_camera,
         )
     }

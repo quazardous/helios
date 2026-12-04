@@ -49,8 +49,6 @@ calibrate-default-no-camera = clearing a camera's default needs `camera`
 
 calibrate-export-failed = cannot write { $path }: { $error }
 
-calibrate-image-not-at-hand = no file of image { $image } is at hand
-
 calibrate-import-camera-key = the camera key “{ $key }” does not match the make and model “{ $make } { $model }”
 
 calibrate-import-format = the profile's format is { $found }; this Helios reads formats { $expected }
@@ -4270,6 +4268,10 @@ node-param-refused = cannot set { $node }.{ $param }: { $error }
 node-path-not-absolute = { $path }: give an absolute path, the node does not know where you are
 
 node-source-refused = `{ $name }` cannot take the image: { $error }
+
+photo-no-layer = This node runs no photo access layer: no photo can be read
+
+photo-on-node-not-fetched = On { $node }, not fetched yet
 
 photo-reason-awaiting = On { $node }: its thumbnail comes from there
 

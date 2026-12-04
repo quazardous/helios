@@ -44,6 +44,7 @@ use helios_vault::{Changes, ImageId, Store, Vault};
 use serde_json::{Value, json};
 
 use crate::commands::{CommandSpec, Need, object};
+use crate::photo_access::{NoLayer, Originals};
 
 /// Measures a chart shot, and saves its profile when asked.
 pub const CHART: &str = "calibrate.chart";
@@ -302,7 +303,8 @@ pub fn run<S: Store>(
 }
 
 /// [`run`] by `origin` (`user`, `cli`, `agent:<id>`…): who the edits'
-/// versions an apply saves name.
+/// versions an apply saves name. No photo is read: a command that reads
+/// one is refused ([`run_with`] reads them through the layer).
 ///
 /// # Errors
 /// The command refused, each reason keyed for translation.
@@ -313,31 +315,56 @@ pub fn run_as<S: Store>(
     origin: &str,
     now: u64,
 ) -> Result<Done, Message> {
+    run_with(vault, &NoLayer, id, params, origin, now)
+}
+
+/// [`run_as`], each photo's original read through `originals` (the
+/// node's photo-access layer): a copy here is read in place, one held
+/// only by another node is fetched (two at a time), and one that cannot
+/// come refuses the command with the layer's reason ("On Ann's card,
+/// unplugged").
+///
+/// # Errors
+/// The command refused, each reason keyed for translation.
+pub fn run_with<S: Store>(
+    vault: Option<&Vault<S>>,
+    originals: &dyn Originals,
+    id: &str,
+    params: &Value,
+    origin: &str,
+    now: u64,
+) -> Result<Done, Message> {
     if id == APPLY {
         let vault = vault.ok_or_else(needs_vault)?;
-        return apply_with(vault, params, origin, now, &photo);
+        return apply_with(vault, originals, params, origin, now, &photo);
     }
     if id == SET_DEFAULT {
         return set_default(vault.ok_or_else(needs_vault)?, params);
     }
     if id == LOOK_FIT {
         let vault = vault.ok_or_else(needs_vault)?;
-        return look::fit_with(vault, params, origin, now, &look::shot);
+        return look::fit_with(vault, originals, params, origin, now, &look::shot);
     }
     if id == LOOK_SET_DEFAULT {
         return look::set_default(vault.ok_or_else(needs_vault)?, params, now);
     }
     if id == CHART {
-        return chart(vault, params, now);
+        return chart(vault, originals, params, now);
     }
     if id == OFFER {
-        return offer(vault.ok_or_else(needs_vault)?, params).map(Done::read);
+        return offer(vault.ok_or_else(needs_vault)?, originals, params).map(Done::read);
     }
     if id == LOOK_DEFAULT {
         return look_default(vault.ok_or_else(needs_vault)?, params).map(Done::read);
     }
     if id == OPEN {
-        return open(vault.ok_or_else(needs_vault)?, params, origin, now);
+        return open(
+            vault.ok_or_else(needs_vault)?,
+            originals,
+            params,
+            origin,
+            now,
+        );
     }
     if id == EXPORT {
         return export(vault.ok_or_else(needs_vault)?, params);
@@ -446,19 +473,10 @@ fn image_id<S: Store>(vault: &Vault<S>, named: &str) -> Result<ImageId, Message>
     }
 }
 
-/// An image's file at hand.
-fn at_hand<S: Store>(vault: &Vault<S>, id: &ImageId) -> Result<PathBuf, Message> {
-    vault
-        .file_to_read(id)
-        .map_err(store_error)?
-        .map(|l| l.path)
-        .ok_or_else(|| {
-            Message::new(
-                "calibrate-image-not-at-hand",
-                "no file of image { $image } is at hand",
-            )
-            .with("image", id.hex())
-        })
+/// An image's original, as the layer hands it: read here, or fetched
+/// from the node holding it; else why not, in the layer's words.
+pub(crate) fn at_hand(originals: &dyn Originals, id: &ImageId) -> Result<PathBuf, Message> {
+    originals.fetch(id)
 }
 
 /// A saved profile, read as the calibration writes it.
@@ -540,6 +558,7 @@ fn auto<S: Store>(vault: &Vault<S>, image: &ImageId, photo: &Photo) -> Result<St
 /// camera, `auto` with no profile fitting.
 pub fn apply_with<S: Store>(
     vault: &Vault<S>,
+    originals: &dyn Originals,
     params: &Value,
     origin: &str,
     now: u64,
@@ -554,12 +573,12 @@ pub fn apply_with<S: Store>(
         let profile = match asked {
             "none" => None,
             "auto" => {
-                let photo = photo_of(&at_hand(vault, &id)?)?;
+                let photo = photo_of(&at_hand(originals, &id)?)?;
                 Some(auto(vault, &id, &photo)?)
             }
             given => {
                 let profile = profile_doc(vault, given)?;
-                let photo = photo_of(&at_hand(vault, &id)?)?;
+                let photo = photo_of(&at_hand(originals, &id)?)?;
                 if photo.camera != profile.camera.key {
                     return Err(Message::new(
                         "calibrate-other-camera",
@@ -811,6 +830,7 @@ pub enum OnOpen {
 /// The vault cannot be read or written.
 pub fn default_on_open<S: Store>(
     vault: &Vault<S>,
+    originals: &dyn Originals,
     image: ImageId,
     photo: &Photo,
     origin: &str,
@@ -837,7 +857,9 @@ pub fn default_on_open<S: Store>(
         Err(m) => return Err(m),
     };
     let params = json!({ "images": [image.hex()], "profile": picked });
-    let done = apply_with(vault, &params, origin, now, &|_: &Path| Ok(photo.clone()))?;
+    let done = apply_with(vault, originals, &params, origin, now, &|_: &Path| {
+        Ok(photo.clone())
+    })?;
     Ok(OnOpen::Applied {
         name: done.answer["images"][0]["name"]
             .as_str()
@@ -850,11 +872,17 @@ pub fn default_on_open<S: Store>(
 
 /// [`OFFER`]: the profiles of `camera` (as [`LIST`] lists them), its
 /// default look's preview (`look_default`, null without one) and, for
-/// `image`, the file it is read from (`path`, null when none is at hand).
+/// `image`, the file it is read from (`path`, null when none is at hand,
+/// with the layer's `reason`). The offer fetches nothing: the darkroom
+/// fetches the original it opens.
 ///
 /// # Errors
 /// The vault cannot be read, or `image` is no image id.
-pub fn offer<S: Store>(vault: &Vault<S>, params: &Value) -> Result<Value, Message> {
+pub fn offer<S: Store>(
+    vault: &Vault<S>,
+    originals: &dyn Originals,
+    params: &Value,
+) -> Result<Value, Message> {
     let camera = params["camera"].as_str().unwrap_or_default();
     let mut listed = run(Some(vault), LIST, &json!({ "camera": camera }), 0)?;
     let look_default = vault
@@ -862,25 +890,27 @@ pub fn offer<S: Store>(vault: &Vault<S>, params: &Value) -> Result<Value, Messag
         .map_err(store_error)?
         .and_then(|d| look::defaults::preview_of(&d))
         .map_or(Value::Null, |preview| json!({ "preview": preview }));
-    let path = match params["image"].as_str() {
+    let (path, reason) = match params["image"].as_str() {
         Some(named) => {
             let id = ImageId::from_hex(named).map_err(|_| unknown_image(named))?;
-            // No file at hand, or none to read: the header compares
-            // nothing.
-            vault
-                .file_to_read(&id)
-                .ok()
-                .flatten()
-                .map_or(Value::Null, |l| json!(l.path.to_string_lossy()))
+            // No file at hand: the header compares nothing, and says why.
+            match originals.here(&id) {
+                Ok(path) => (json!(path.to_string_lossy()), Value::Null),
+                Err(why) => (Value::Null, json!(why)),
+            }
         }
-        None => Value::Null,
+        None => (Value::Null, Value::Null),
     };
-    Ok(json!({
+    let mut answer = json!({
         "camera": camera,
         "profiles": listed.answer["profiles"].take(),
         "look_default": look_default,
         "path": path,
-    }))
+    });
+    if !reason.is_null() {
+        answer["reason"] = reason;
+    }
+    Ok(answer)
 }
 
 /// [`LOOK_DEFAULT`]: the default camera look of `camera`, as its two
@@ -905,6 +935,7 @@ pub fn look_default<S: Store>(vault: &Vault<S>, params: &Value) -> Result<Value,
 /// `name`, `refused` with the `reason`, `edited` or `none`).
 fn open<S: Store>(
     vault: &Vault<S>,
+    originals: &dyn Originals,
     params: &Value,
     origin: &str,
     now: u64,
@@ -918,7 +949,7 @@ fn open<S: Store>(
         camera: params["camera"].as_str().unwrap_or_default().to_string(),
         light,
     };
-    let (default, changes) = match default_on_open(vault, image, &photo, origin, now)? {
+    let (default, changes) = match default_on_open(vault, originals, image, &photo, origin, now)? {
         OnOpen::Applied {
             profile,
             name,
@@ -935,7 +966,7 @@ fn open<S: Store>(
         OnOpen::NoDefault => (json!({ "outcome": "none" }), Changes::default()),
     };
     Ok(Done {
-        answer: json!({ "offer": offer(vault, params)?, "default": default }),
+        answer: json!({ "offer": offer(vault, originals, params)?, "default": default }),
         changes,
     })
 }
@@ -947,7 +978,11 @@ struct Shot {
     image: Option<ImageId>,
 }
 
-fn shot<S: Store>(vault: Option<&Vault<S>>, params: &Value) -> Result<Shot, Message> {
+fn shot<S: Store>(
+    vault: Option<&Vault<S>>,
+    originals: &dyn Originals,
+    params: &Value,
+) -> Result<Shot, Message> {
     let path = params["path"].as_str().map(PathBuf::from);
     let named = params["image"].as_str();
     match (named, path) {
@@ -961,17 +996,7 @@ fn shot<S: Store>(vault: Option<&Vault<S>>, params: &Value) -> Result<Shot, Mess
                     .map(|(id, _)| id)
                     .ok_or_else(|| unknown_image(named))?,
             };
-            let path = vault
-                .file_to_read(&id)
-                .map_err(store_error)?
-                .map(|l| l.path)
-                .ok_or_else(|| {
-                    Message::new(
-                        "calibrate-image-not-at-hand",
-                        "no file of image { $image } is at hand",
-                    )
-                    .with("image", id.hex())
-                })?;
+            let path = at_hand(originals, &id)?;
             Ok(Shot {
                 path,
                 image: Some(id),
@@ -1028,6 +1053,7 @@ fn raw_front<S: Store>(
 /// solved as asked, or a save without a vault.
 pub fn chart<S: Store>(
     vault: Option<&Vault<S>>,
+    originals: &dyn Originals,
     params: &Value,
     now: u64,
 ) -> Result<Done, Message> {
@@ -1048,7 +1074,7 @@ pub fn chart<S: Store>(
         return Err(needs_vault());
     }
     args.dry_run = true;
-    let shot = shot(vault, params)?;
+    let shot = shot(vault, originals, params)?;
     let loaded = helios_load::load(&shot.path).map_err(|e| {
         Message::new(
             "calibrate-load-failed",

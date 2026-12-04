@@ -661,7 +661,13 @@ made, then reads `library.storage.get`, `storage.volumes` and
 what a photo's calibration header offers: the camera's `profiles` as
 `calibrate.profiles.list` lists them, its default camera look's
 `look_default` (`preview`, null without one) and the file the image is
-read from (`path`, null when none is at hand). `calibrate.open`
+read from (`path`, null when the photo-access layer has none at hand,
+with its `reason`: a message, `key` and `english`, such as "On Ann's
+card, unplugged"; the offer fetches nothing). The calibration commands
+that read a photo (`calibrate.apply`, `calibrate.chart` by `image`,
+`look.camera.fit`) ask the layer for its original: one held only by
+another node is fetched, two at a time, and one that cannot come refuses
+the command with the layer's reason. `calibrate.open`
 (`image`, `camera`, `light`: the as-shot light in CIE xy, or null) is
 what the desktop calls as a photo opens: a raw never edited gets its
 camera's default profile, saved as its first edit by the call's origin.
@@ -769,7 +775,7 @@ frame's:
 
 | Method | Params | Answers |
 |---|---|---|
-| `workshop.photo` | `image` | `head` (the photo's newest version, null: never edited), `file` (the file read, null: none at hand), `name` (its file name) and `rows` (the photo's rows, as a change holds them) |
+| `workshop.photo` | `image` | `head` (the photo's newest version, null: never edited), `file` (the original the photo-access layer hands, fetched from the node holding it when needed; null when it cannot come, with the layer's `reason`), `name` (its file name) and `rows` (the photo's rows, as a change holds them) |
 | `workshop.version.add` | `version` (id, image, parents, edit, origin, at, label, meta) | `change`: the photo's rows before and after the version, for the run's library step |
 | `workshop.book.get` | `workshop` (id@version) | `book`: its decision book, null when none |
 | `workshop.book.set` | `workshop`, `book` | `kept` |

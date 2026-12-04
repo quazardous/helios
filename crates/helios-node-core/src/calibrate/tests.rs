@@ -216,6 +216,12 @@ fn applied_vault(name: &str) -> (Vault<MemoryStore>, PathBuf, ImageId, String) {
     (vault, path, image, id)
 }
 
+/// The chart picture at `path` as every photo's original, as the layer
+/// would hand it (`tests/originals_layer.rs` runs the real layer).
+fn file(path: &Path) -> impl Fn(&ImageId) -> Result<PathBuf, Message> + '_ {
+    move |_| Ok(path.to_path_buf())
+}
+
 fn head(vault: &Vault<MemoryStore>, image: ImageId) -> Option<Value> {
     helios_vault::EditSession::open(vault, image)
         .unwrap()
@@ -227,10 +233,12 @@ fn head(vault: &Vault<MemoryStore>, image: ImageId) -> Option<Value> {
 fn applying_a_profile_turns_on_the_chart_profile_and_undo_takes_it_back() {
     let (vault, path, image, id) = applied_vault("apply");
     let params = json!({ "images": [image.hex()], "profile": id });
-    let dry = run(
+    let dry = run_with(
         Some(&vault),
+        &file(&path),
         APPLY,
         &json!({ "images": [path], "profile": id, "dry_run": true }),
+        "control",
         20,
     )
     .unwrap();
@@ -241,7 +249,7 @@ fn applying_a_profile_turns_on_the_chart_profile_and_undo_takes_it_back() {
         id.as_str()
     );
 
-    let done = run_as(Some(&vault), APPLY, &params, "agent:test", 20).unwrap();
+    let done = run_with(Some(&vault), &file(&path), APPLY, &params, "agent:test", 20).unwrap();
     assert_eq!(done.changes.images.len(), 1, "one step");
     let edit = head(&vault, image).unwrap();
     assert_eq!(apply::applied(&edit).as_deref(), Some(id.as_str()));
@@ -273,10 +281,12 @@ fn applying_a_profile_turns_on_the_chart_profile_and_undo_takes_it_back() {
     );
 
     // `none` turns it off, its values kept.
-    let off = run(
+    let off = run_with(
         Some(&vault),
+        &file(&path),
         APPLY,
         &json!({ "images": [image.hex()], "profile": "none" }),
+        "control",
         30,
     )
     .unwrap();
@@ -319,7 +329,15 @@ fn auto_picks_the_camera_s_profile_nearest_the_shot_s_light() {
     };
     let params = json!({ "images": [image.hex()], "profile": "auto" });
     let picked = |light, camera| {
-        apply_with(&vault, &params, "user", 40, &shot(light, camera)).map(|d| {
+        apply_with(
+            &vault,
+            &file(&path),
+            &params,
+            "user",
+            40,
+            &shot(light, camera),
+        )
+        .map(|d| {
             d.answer["images"][0]["profile"]
                 .as_str()
                 .unwrap()
@@ -371,12 +389,19 @@ fn auto_refuses_with_its_reason_and_writes_nothing() {
     as_camera(&vault, &id, "daylight", "nikon z 6", D65);
     let params = json!({ "images": [image.hex()], "profile": "auto" });
     let refused = |light: Option<[f64; 2]>, camera: &'static str| {
-        apply_with(&vault, &params, "user", 40, &move |_: &Path| {
-            Ok(Photo {
-                camera: camera.into(),
-                light,
-            })
-        })
+        apply_with(
+            &vault,
+            &file(&path),
+            &params,
+            "user",
+            40,
+            &move |_: &Path| {
+                Ok(Photo {
+                    camera: camera.into(),
+                    light,
+                })
+            },
+        )
         .unwrap_err()
     };
     let none = refused(Some(D65), "fujifilm x-t5");
@@ -387,28 +412,34 @@ fn auto_refuses_with_its_reason_and_writes_nothing() {
     assert_eq!(refused(None, "nikon z 6").key, "calibrate-auto-no-light");
     assert_eq!(head(&vault, image), None, "nothing written");
     // A profile of another camera is refused too.
-    let other = run(
+    let other = run_with(
         Some(&vault),
+        &file(&path),
         APPLY,
         &json!({ "images": [image.hex()], "profile": "daylight" }),
+        "control",
         0,
     )
     .unwrap_err();
     assert_eq!(other.key, "calibrate-other-camera");
     // Read from its file, a picture has no as-shot light to pick by; its
     // own profile, named, fits it.
-    let picture = run(
+    let picture = run_with(
         Some(&vault),
+        &file(&path),
         APPLY,
         &json!({ "images": [image.hex()], "profile": "auto" }),
+        "control",
         0,
     )
     .unwrap_err();
     assert_eq!(picture.key, "calibrate-auto-no-light");
-    run(
+    run_with(
         Some(&vault),
+        &file(&path),
         APPLY,
         &json!({ "images": [image.hex()], "profile": id }),
+        "control",
         0,
     )
     .unwrap();
@@ -506,7 +537,7 @@ fn a_raw_opened_the_first_time_gets_its_camera_s_default_once() {
     };
     // No default rule: nothing happens.
     assert!(matches!(
-        default_on_open(&vault, image, &shot, "user", 50).unwrap(),
+        default_on_open(&vault, &file(&path), image, &shot, "user", 50).unwrap(),
         OnOpen::NoDefault
     ));
     assert_eq!(head(&vault, image), None);
@@ -530,7 +561,7 @@ fn a_raw_opened_the_first_time_gets_its_camera_s_default_once() {
     .unwrap();
     let OnOpen::Applied {
         profile, changes, ..
-    } = default_on_open(&vault, image, &shot, "user", 50).unwrap()
+    } = default_on_open(&vault, &file(&path), image, &shot, "user", 50).unwrap()
     else {
         panic!("the default applies")
     };
@@ -550,7 +581,7 @@ fn a_raw_opened_the_first_time_gets_its_camera_s_default_once() {
         ..shot.clone()
     };
     assert!(matches!(
-        default_on_open(&vault, image, &tungsten, "user", 60).unwrap(),
+        default_on_open(&vault, &file(&path), image, &tungsten, "user", 60).unwrap(),
         OnOpen::Edited
     ));
     assert_eq!(vault.versions(&image).unwrap().len(), 2);
@@ -569,7 +600,7 @@ fn a_photo_opened_through_the_node_gets_its_default_and_its_offer() {
     )
     .unwrap();
     let params = json!({ "image": image.hex(), "camera": "nikon z 6", "light": [0.3130, 0.3295] });
-    let opened = run_as(Some(&vault), OPEN, &params, "user", 50).unwrap();
+    let opened = run_with(Some(&vault), &file(&path), OPEN, &params, "user", 50).unwrap();
     assert_eq!(
         opened.answer["default"]["outcome"], "applied",
         "{}",
@@ -583,7 +614,7 @@ fn a_photo_opened_through_the_node_gets_its_default_and_its_offer() {
     assert_eq!(offer["path"], json!(path.to_string_lossy()));
     assert_eq!(offer["look_default"], Value::Null);
     // Opened again: the photo's edit is left alone, the offer the same.
-    let again = run_as(Some(&vault), OPEN, &params, "user", 60).unwrap();
+    let again = run_with(Some(&vault), &file(&path), OPEN, &params, "user", 60).unwrap();
     assert_eq!(again.answer["default"]["outcome"], "edited");
     assert!(again.changes.images.is_empty());
     assert_eq!(&again.answer["offer"], offer);
@@ -613,7 +644,7 @@ fn a_default_that_picks_none_leaves_the_photo_untouched_with_its_reason() {
         (Some(TUNGSTEN), "calibrate-auto-too-far"),
         (None, "calibrate-auto-no-light"),
     ] {
-        match default_on_open(&vault, image, &under(light), "user", 50).unwrap() {
+        match default_on_open(&vault, &file(&path), image, &under(light), "user", 50).unwrap() {
             OnOpen::Refused(m) => assert_eq!(m.key, key, "{}", m.english),
             other => panic!("refused, not {other:?}"),
         }
@@ -625,7 +656,7 @@ fn a_default_that_picks_none_leaves_the_photo_untouched_with_its_reason() {
         light: None,
     };
     assert!(matches!(
-        default_on_open(&vault, image, &picture, "user", 50).unwrap(),
+        default_on_open(&vault, &file(&path), image, &picture, "user", 50).unwrap(),
         OnOpen::NoDefault
     ));
     let _ = std::fs::remove_dir_all(path.parent().unwrap());

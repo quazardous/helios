@@ -72,8 +72,6 @@ calibrate-import-unreadable = le profil est illisible : { $error }
 
 calibrate-import-unreadable-file = impossible de lire { $path } : { $error }
 
-calibrate-image-not-at-hand = aucun fichier de l’image { $image } n’est disponible
-
 calibrate-load-failed = impossible de lire la prise de vue de la mire : { $error }
 
 calibrate-needs-vault = le nœud n’a pas de coffre : enregistrer et lire des profils en demande un (le lancer avec --vault)
@@ -1677,6 +1675,10 @@ node-param-refused = impossible de régler { $node }.{ $param } : { $error }
 node-path-not-absolute = { $path } : donnez un chemin absolu, le nœud ne sait pas où vous êtes
 
 node-source-refused = `{ $name }` ne peut pas prendre l’image : { $error }
+
+photo-no-layer = Ce nœud n’a pas de couche d’accès aux photos : aucune photo ne peut être lue
+
+photo-on-node-not-fetched = Sur { $node }, pas encore récupérée
 
 photo-reason-awaiting = Sur { $node } : sa vignette vient de là-bas
 

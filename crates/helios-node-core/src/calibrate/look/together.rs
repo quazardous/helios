@@ -24,6 +24,7 @@ use serde_json::{Value, json};
 
 use super::{Fit, Shot, Step, cancelled, defaults, fit_shot, refused, report};
 use crate::calibrate::{Done, at_hand, store_error};
+use crate::photo_access::Originals;
 
 /// A fit of several photos together.
 pub struct Ask<'a> {
@@ -85,6 +86,7 @@ fn mixed(cameras: &BTreeSet<String>) -> Message {
 /// be read or rendered, the fit cancelled.
 pub fn fit<S: Store>(
     vault: &Vault<S>,
+    originals: &dyn Originals,
     ask: &Ask<'_>,
     shot_of: &dyn Fn(&Path) -> Result<Option<Shot>, Message>,
     step: Step<'_>,
@@ -100,7 +102,7 @@ pub fn fit<S: Store>(
         if !step(done, total) {
             return Err(cancelled());
         }
-        let path = at_hand(vault, id)?;
+        let path = at_hand(originals, id)?;
         let edit = helios_vault::EditSession::open(vault, *id)
             .map_err(store_error)?
             .1

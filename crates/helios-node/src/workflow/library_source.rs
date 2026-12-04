@@ -1,7 +1,13 @@
 //! The images an extract run sends, read from the library
 //! (`docs/design/extractors.md`, section 8): a photo's embedded preview,
-//! found through its locations in the vault.
+//! read from the original the node's photo-access layer has at hand
+//! (`docs/design/photo-access.md`).
 //!
+//! - An extract run is a batch: a photo held only by another node is
+//!   not fetched for it (a whole node's library would move over the link
+//!   and wake its disks), nor one on a card not plugged in. Its row fails
+//!   with the layer's reason, and once the run stops working the log says
+//!   each reason once with its count ([`ImageSource::said`]).
 //! - A picture (JPEG, PNG, TIFF) is sent as its file: the AI service
 //!   scales it down and re-encodes it before it leaves the process.
 //! - A raw sends the colour JPEG stream it embeds that is the smallest
@@ -15,9 +21,13 @@
 use std::io::Cursor;
 use std::path::{Path, PathBuf};
 
+use std::sync::{Arc, Mutex, PoisonError};
+
+use helios_library::original::Passed;
 use helios_load::Kind;
 use helios_load::embedded::{choose, decode_scaled, embedded_jpegs};
-use helios_vault::{ImageId, Store, Vault};
+use helios_node_core::photo_access::{Service, background_original_on};
+use helios_vault::ImageId;
 
 use super::extract::{ImageSource, SentImage};
 
@@ -25,36 +35,35 @@ use super::extract::{ImageSource, SentImage};
 /// provider gets 1024 px at most (`privacy.remote_image_side`).
 pub const SIDE: u32 = 1024;
 
-/// A library's photos as the images an extract run sends.
-pub struct LibraryPreviews<S: Store> {
-    vault: std::sync::Arc<Vault<S>>,
+/// A library's photos as the images an extract run sends, their
+/// originals read through the node's layer (none: no photo is read).
+pub struct LibraryPreviews {
+    photos: Option<Arc<Service>>,
+    /// The photos passed over since the runs last said so, by reason.
+    passed: Mutex<Passed>,
 }
 
-impl<S: Store> LibraryPreviews<S> {
-    pub fn new(vault: std::sync::Arc<Vault<S>>) -> Self {
-        Self { vault }
+impl LibraryPreviews {
+    pub fn new(photos: Option<Arc<Service>>) -> Self {
+        Self {
+            photos,
+            passed: Mutex::default(),
+        }
     }
 
-    /// The path a photo is read at: its first present location.
+    /// The file a photo is read from: the original the layer has at hand.
     fn path(&self, image: &str) -> Result<PathBuf, String> {
         let id = ImageId::from_hex(image)?;
-        let locations = self.vault.locations(&id)?;
-        locations
-            .iter()
-            .find(|l| l.present())
-            .map(|l| l.path.clone())
-            .ok_or_else(|| match locations.first() {
-                None => format!("photo {image} is not in the library"),
-                Some(l) => format!(
-                    "photo {image}: its file is {} ({})",
-                    l.presence.as_str(),
-                    l.path.display()
-                ),
-            })
+        background_original_on(self.photos.as_deref(), &id).inspect_err(|why| {
+            self.passed
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .add(why.clone());
+        })
     }
 }
 
-impl<S: Store> ImageSource for LibraryPreviews<S> {
+impl ImageSource for LibraryPreviews {
     fn image(&self, image: &str) -> Result<SentImage, String> {
         let path = self.path(image)?;
         let bytes = match Kind::of(&path) {
@@ -67,6 +76,14 @@ impl<S: Store> ImageSource for LibraryPreviews<S> {
             bytes,
             version: None,
         })
+    }
+
+    fn said(&self) {
+        let passed =
+            std::mem::take(&mut *self.passed.lock().unwrap_or_else(PoisonError::into_inner));
+        for line in passed.lines() {
+            log::info!(target: "helios::node", "extract runs: not sent, {line}");
+        }
     }
 }
 
@@ -90,9 +107,7 @@ fn raw_preview(path: &Path) -> Result<Vec<u8>, String> {
 
 #[cfg(test)]
 mod tests {
-    use std::sync::Arc;
-
-    use helios_vault::MemoryStore;
+    use helios_vault::{MemoryStore, Vault};
 
     use super::*;
 
@@ -114,7 +129,16 @@ mod tests {
         std::fs::write(&file, &card).unwrap();
         let vault = Arc::new(Vault::new(MemoryStore::default()));
         let id = vault.import_file(&file, 1_000).unwrap();
-        let source = LibraryPreviews::new(vault);
+        let bus = Arc::new(helios_core::Bus::new());
+        let layer = helios_node_core::photo_access::start(
+            vault,
+            &dir.join("library.helios"),
+            Arc::new(egui_pop_hooks::Kernel::new()),
+            bus.clone(),
+            helios_core::jobs::Jobs::new(bus),
+        )
+        .unwrap();
+        let source = LibraryPreviews::new(Some(layer));
         let sent = source.image(&id.hex()).unwrap();
         assert_eq!(sent.bytes, card);
         assert_eq!(sent.version, None);
@@ -122,8 +146,10 @@ mod tests {
         let Err(unknown) = source.image(&"0".repeat(64)) else {
             panic!("an unknown photo is sent")
         };
-        assert!(unknown.contains("not in the library"), "{unknown}");
+        assert_eq!(unknown, "No copy of this photo is known");
         assert!(source.image("nope").is_err());
+        // Without a layer, no photo is read.
+        assert!(LibraryPreviews::new(None).image(&id.hex()).is_err());
     }
 
     #[test]
