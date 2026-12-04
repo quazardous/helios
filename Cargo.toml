@@ -341,4 +341,3 @@ opt-level = 2
 
 [profile.dev.package.read-fonts]
 opt-level = 2
-
