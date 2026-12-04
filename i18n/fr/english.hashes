@@ -1694,10 +1694,10 @@ gui-nodes-folder-unknown 131579de7eda6eef
 gui-nodes-health 7633e8a1583e45e7
 gui-nodes-health-checked 1c4f8bb321da4877
 gui-nodes-health-line 6c3d854c1cdad283
-gui-nodes-health-ok ea492ab8bed2b257
-gui-nodes-health-pending 080e357ef7eae395
-gui-nodes-health-problem ace3498d4be7048a
-gui-nodes-health-warning 5d833c214dd14c30
+gui-nodes-health-ok 68007a5e4cb8f94f
+gui-nodes-health-pending d9e470bebc9dd85d
+gui-nodes-health-problem a800479e5c4b73e2
+gui-nodes-health-warning 9d1c9ec4b567a5f8
 gui-nodes-intro e400614edafa73dc
 gui-nodes-jobs 7bc0d7a1b3720378
 gui-nodes-joining f262ac026442e12b
