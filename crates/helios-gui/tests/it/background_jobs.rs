@@ -55,7 +55,8 @@ fn the_image_map_and_the_thumbnail_recheck_say_what_they_do_or_wait_on() {
     let jobs = Jobs::new(bus.clone());
     let promises = Arc::new(Promises::new(vault.clone(), jobs.clone()));
     let service =
-        VaultService::new(vault.clone(), bus, jobs.clone(), "test").with_promises(promises);
+        VaultService::new(vault.clone(), bus.clone(), jobs.clone(), "test").with_promises(promises);
+    let service = crate::node_layer::with_layer(service, &vault, &bus);
     let client = Arc::new(Client::in_process(Arc::new(service)).with_origin("user"));
     // As at launch: the map's job and the re-check over the library's
     // thumbnail cache.

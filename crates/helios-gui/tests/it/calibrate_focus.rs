@@ -125,11 +125,15 @@ fn shell_held(held: Arc<std::sync::Mutex<()>>, probe: Arc<Probe>) -> (Shell, Set
         &mut shell,
         Some(Arc::new(
             helios_inspect::client::Client::in_process(Arc::new(Held {
-                service: Arc::new(helios_node_core::endpoint::VaultService::new(
-                    vault.clone(),
-                    bus.clone(),
-                    helios_core::jobs::Jobs::new(bus.clone()),
-                    "test",
+                service: Arc::new(crate::node_layer::with_layer(
+                    helios_node_core::endpoint::VaultService::new(
+                        vault.clone(),
+                        bus.clone(),
+                        helios_core::jobs::Jobs::new(bus.clone()),
+                        "test",
+                    ),
+                    &vault,
+                    &bus,
                 )),
                 writer: held,
                 probe,

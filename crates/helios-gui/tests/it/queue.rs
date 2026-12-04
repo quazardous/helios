@@ -673,7 +673,8 @@ fn a_held_import_offers_resume_which_lets_it_go_on() {
             }),
         );
     let service =
-        VaultService::new(vault.clone(), bus, jobs, "test").with_promises(promises.clone());
+        VaultService::new(vault.clone(), bus.clone(), jobs, "test").with_promises(promises.clone());
+    let service = crate::node_layer::with_layer(service, &vault, &bus);
     let client = Arc::new(helios_inspect::client::Client::in_process(Arc::new(
         service,
     )));

@@ -239,37 +239,13 @@ fn client_on<S: helios_vault::Store + 'static>(
 where
     helios_vault::Vault<S>: Send + Sync,
 {
-    use helios_node_core::photo_access;
-
-    let bus = bus.clone();
     let service = helios_node_core::endpoint::VaultService::new(
         vault.clone(),
         bus.clone(),
         helios_core::jobs::Jobs::new(bus.clone()),
         "test",
     );
-    let layer = photo_access::of_vault(vault).or_else(|| {
-        // Its caches beside a catalogue of its own, in the temp folder.
-        let file = std::env::temp_dir()
-            .join(format!(
-                "helios-calibrate-layer-{}-{:x}",
-                std::process::id(),
-                Arc::as_ptr(vault).addr()
-            ))
-            .join("library.helios");
-        photo_access::start(
-            vault.clone(),
-            &file,
-            Arc::new(egui_pop::api::bus::egui_pop_hooks::Kernel::new()),
-            bus.clone(),
-            helios_core::jobs::Jobs::new(bus),
-        )
-        .ok()
-    });
-    let service = match layer {
-        Some(layer) => service.with_photos(layer),
-        None => service,
-    };
+    let service = crate::node_layer::with_layer(service, vault, bus);
     helios_inspect::client::Client::in_process(Arc::new(service)).with_origin("user")
 }
 

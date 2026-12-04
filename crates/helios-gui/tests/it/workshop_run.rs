@@ -165,17 +165,22 @@ fn library(name: &str) -> Library {
     }
 }
 
-/// A client of a node owning `vault`, as the desktop's.
+/// A client of a node owning `vault`, as the desktop's: it reads each
+/// photo's original through its photo-access layer.
 fn client_of<S: helios_vault::Store + 'static>(
     vault: &Arc<Vault<S>>,
     bus: &Arc<Bus>,
-) -> helios_inspect::client::Client {
+) -> helios_inspect::client::Client
+where
+    Vault<S>: Send + Sync,
+{
     let service = helios_node_core::endpoint::VaultService::new(
         vault.clone(),
         bus.clone(),
         Jobs::new(bus.clone()),
         "test",
     );
+    let service = crate::node_layer::with_layer(service, vault, bus);
     helios_inspect::client::Client::in_process(Arc::new(service)).with_origin("user")
 }
 
