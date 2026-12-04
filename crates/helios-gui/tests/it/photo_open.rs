@@ -1,0 +1,365 @@
+//! A photo of the library opened full size (the Image, the darkroom) and
+//! the warm-up of the photos near it ask the photo-access layer for the
+//! original (`photo.get`), as the desktop asks its node: here the real
+//! layer service runs in the test's process, with a fake node driver
+//! (`cloudy`) or the real volume driver over a card not plugged in.
+//!
+//! - A photo held only on `cloudy`: its 1024 px thumbnail comes first,
+//!   drawn while the original comes, then the original opens.
+//! - A photo on an unplugged card: the darkroom says the layer's reason
+//!   over the greyed thumbnail, by name and symbol.
+//! - The warm-up: one batched ask; a photo at hand is warmed from the
+//!   file the layer gives, a node-only one has its original fetched.
+
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
+use std::sync::mpsc::{Receiver, Sender, channel};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+use crate::host::Settle as _;
+use egui::vec2;
+use egui_kittest::Harness;
+use egui_kittest::kittest::Queryable as _;
+use egui_pop::model::commands::Origin as PopOrigin;
+use helios_core::ContentHash;
+use helios_gui::contexts::{self, Opened};
+use helios_gui::remote_original::{self, NodeSource, Opening, Step};
+use helios_gui::{Shell, headless, helios_panels};
+use helios_node_core::photo_access::drivers::{FileDriver, Places};
+use helios_node_core::photo_access::{
+    Availability, Cost, Driver, Handle, Limits, Offer, Reason, Rendition, ServeError, Service,
+    Serving, Tier, command,
+};
+use helios_vault::storage::VolumeId;
+use helios_vault::{ImageId, Location, Presence};
+
+fn temp(name: &str) -> PathBuf {
+    let dir = std::env::temp_dir().join(format!(
+        "helios-gui-photo-open-{name}-{}",
+        std::process::id()
+    ));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(dir.join("photos")).unwrap();
+    dir
+}
+
+fn image(name: &str) -> ImageId {
+    ImageId(ContentHash::of(name.as_bytes()))
+}
+
+fn copy(path: &str, volume: Option<&str>, presence: Presence) -> Location {
+    Location {
+        path: PathBuf::from(path),
+        size: 0,
+        modified: 0,
+        last_verified: 0,
+        volume: volume.map(|v| VolumeId(v.into())),
+        rel_path: None,
+        presence,
+    }
+}
+
+/// The node `cloudy` holding the photos on another node: its 1024 px
+/// thumbnail is served at once, its original once the test says `go`.
+struct Cloudy {
+    large: PathBuf,
+    original: PathBuf,
+    go: Mutex<Option<Receiver<()>>>,
+    /// The renditions served, in order.
+    served: Mutex<Vec<Rendition>>,
+}
+
+impl Driver for Cloudy {
+    fn id(&self) -> &'static str {
+        "node"
+    }
+
+    fn offers(&self, photo: &ImageId, copies: &[Location]) -> Vec<Offer> {
+        copies
+            .iter()
+            .filter(|c| c.is_remote())
+            .map(|copy| Offer {
+                driver: "node".into(),
+                photo: photo.hex(),
+                copy: copy.clone(),
+                renditions: vec![Rendition::Thumb1024],
+                cost: Cost {
+                    tier: Tier::LanNode,
+                    first_byte_ms: 5,
+                    bytes: 20_000_000,
+                },
+                available: Availability::Yes,
+            })
+            .collect()
+    }
+
+    fn serve(&self, _: &Offer, want: Rendition, _: &Serving) -> Result<Handle, ServeError> {
+        self.served.lock().unwrap().push(want);
+        match want {
+            Rendition::Thumb1024 => Ok(Handle::Path {
+                path: self.large.clone(),
+            }),
+            Rendition::Original => {
+                if let Some(go) = self.go.lock().unwrap().take() {
+                    let _ = go.recv_timeout(Duration::from_secs(30));
+                }
+                Ok(Handle::Path {
+                    path: self.original.clone(),
+                })
+            }
+            _ => Err(ServeError::Failed(Reason::NoCopy)),
+        }
+    }
+
+    fn source(&self, _: &Offer) -> String {
+        "cloudy".into()
+    }
+
+    fn limits(&self) -> Limits {
+        Limits { per_target: 2 }
+    }
+}
+
+fn cloudy(dir: &Path) -> (Arc<Cloudy>, Sender<()>) {
+    let (go, wait) = channel();
+    let driver = Cloudy {
+        large: dir.join("nas.1024.jpg"),
+        original: dir.join("nas.cr3"),
+        go: Mutex::new(Some(wait)),
+        served: Mutex::default(),
+    };
+    (Arc::new(driver), go)
+}
+
+/// Ann's card, not plugged in.
+struct Card;
+
+impl Places for Card {
+    fn order(&self) -> helios_vault::ReadOrder {
+        let mut order = helios_vault::ReadOrder::default();
+        order.sources.insert(VolumeId("uuid:card".into()));
+        order
+    }
+
+    fn volume_name(&self, _: &VolumeId) -> String {
+        "Ann's card".into()
+    }
+}
+
+/// The places of this machine's disk: no card.
+struct Disk;
+
+impl Places for Disk {
+    fn order(&self) -> helios_vault::ReadOrder {
+        helios_vault::ReadOrder::default()
+    }
+
+    fn volume_name(&self, volume: &VolumeId) -> String {
+        volume.as_str().to_string()
+    }
+}
+
+/// The layer in this process over the photos' `copies` and `drivers`,
+/// asked as the desktop asks its node (`photo.get`).
+fn layer(
+    copies: BTreeMap<String, Vec<Location>>,
+    drivers: Vec<Arc<dyn Driver>>,
+) -> Arc<NodeSource> {
+    let hooks: Arc<dyn egui_pop::api::bus::bus_contract::Bus> =
+        Arc::new(egui_pop::api::bus::egui_pop_hooks::Kernel::new());
+    let facts = Arc::new(helios_core::Bus::new());
+    let service = Service::new(
+        Arc::new(move |id: &ImageId| {
+            Ok::<_, String>(copies.get(&id.hex()).cloned().unwrap_or_default())
+        }),
+        hooks,
+        facts,
+    );
+    service.listen().unwrap();
+    for driver in drivers {
+        service.add_driver(driver).unwrap();
+    }
+    Arc::new(NodeSource::of_ask(
+        Arc::new(move |params| command::run(&service, command::GET, &params, "test")),
+        20.0,
+    ))
+}
+
+fn window(dir: &Path) -> Harness<'static, Shell> {
+    let mut shell = Shell::builder(helios_panels(), Some(dir.join("ui")))
+        .workspace(&dir.join("photos"))
+        .build();
+    shell.load_layout().unwrap();
+    let mut h = headless::harness(shell, vec2(1280.0, 800.0));
+    h.settle();
+    h
+}
+
+/// The darkroom open on photo `id` being opened.
+fn darkroom(h: &mut Harness<'static, Shell>, dir: &Path, id: &str) {
+    contexts::open(
+        h.state().app().handle(),
+        &Opened::File(dir.join("photo.png")),
+        &PopOrigin::User,
+    );
+    h.state_mut().open_from_library(Some(id));
+    h.settle();
+}
+
+/// A photo held only on `cloudy`, opened full size: the layer answers it
+/// coming; its 1024 px thumbnail comes first, while the original is still
+/// on its way, then the original arrives and opens.
+#[test]
+fn a_node_only_photo_shows_its_large_thumbnail_then_its_original() {
+    let dir = temp("node");
+    let photo = image("a NAS photo");
+    let id = photo.hex();
+    let (driver, go) = cloudy(&dir);
+    let source = layer(
+        BTreeMap::from([(
+            id.clone(),
+            vec![copy(
+                "helios-node:nas/uuid:p/2026/nas.cr3",
+                None,
+                Presence::Present,
+            )],
+        )]),
+        vec![driver.clone()],
+    );
+    let mut h = window(&dir);
+    darkroom(&mut h, &dir, &id);
+    let Opening::Fetch(mut fetch) = remote_original::open(source, &id, photo) else {
+        panic!("a node-only photo is fetched");
+    };
+    // Its large thumbnail first, the original held back; the viewport
+    // says where the original comes from.
+    let deadline = Instant::now() + Duration::from_secs(30);
+    let mut large = None;
+    loop {
+        let step = fetch.follow(&h.ctx.clone(), &mut h.state().viewport_mut());
+        assert_eq!(step, Step::Waiting, "the original is held back");
+        h.step();
+        large = large.or_else(|| fetch.take_large());
+        if large.is_some()
+            && h.query_all_by_label_contains("Fetching from cloudy")
+                .next()
+                .is_some()
+        {
+            break;
+        }
+        assert!(Instant::now() < deadline, "its large thumbnail within 30 s");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    assert_eq!(large, Some(dir.join("nas.1024.jpg")));
+    assert_eq!(fetch.node.as_deref(), Some("cloudy"));
+    // Then the original.
+    go.send(()).unwrap();
+    let step = loop {
+        let step = fetch.follow(&h.ctx.clone(), &mut h.state().viewport_mut());
+        h.step();
+        if step != Step::Waiting {
+            break step;
+        }
+        assert!(Instant::now() < deadline, "its original within 30 s");
+        std::thread::sleep(Duration::from_millis(5));
+    };
+    assert_eq!(step, Step::Ready(dir.join("nas.cr3")));
+    let served = driver.served.lock().unwrap().clone();
+    assert!(
+        served.contains(&Rendition::Thumb1024) && served.contains(&Rendition::Original),
+        "both asked of cloudy: {served:?}"
+    );
+    drop(h);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A photo whose one copy is on a card not plugged in, opened in the
+/// darkroom: the layer's reason over its greyed thumbnail, by its symbol
+/// and words (the grid's `photo-reason-*`), not an error toast.
+#[test]
+fn the_darkroom_says_an_unplugged_card_photo_s_reason() {
+    let dir = temp("card");
+    let photo = image("a card photo");
+    let id = photo.hex();
+    let source = layer(
+        BTreeMap::from([(
+            id.clone(),
+            vec![copy(
+                "/media/card/DCIM/a.jpg",
+                Some("uuid:card"),
+                Presence::Offline,
+            )],
+        )]),
+        vec![Arc::new(FileDriver::volume(Arc::new(Card), None))],
+    );
+    let mut h = window(&dir);
+    darkroom(&mut h, &dir, &id);
+    let Opening::Unavailable(reason) = remote_original::open(source, &id, photo) else {
+        panic!("a photo on an unplugged card cannot open");
+    };
+    assert_eq!(
+        reason,
+        Reason::VolumeUnplugged {
+            volume: "Ann's card".into()
+        }
+    );
+    // As the desktop does (main.rs, `open_from_library`).
+    let notice = remote_original::unavailable_notice(&reason, |m| h.state().text(m));
+    h.state_mut().viewport_mut().set_notice(Some(notice));
+    h.settle();
+    assert!(
+        h.query_by_label("On Ann's card, unplugged").is_some(),
+        "the reason over the photo, by name"
+    );
+    let notice = h.state().viewport().notice().cloned().unwrap();
+    assert!(notice.greyed, "its thumbnail greyed behind");
+    assert_eq!(notice.icon, "phosphor:plugs");
+    assert!(h.state().notices().is_empty(), "no toast");
+    drop(h);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// The warm-up asks the layer for the photos near, in one batch: the
+/// photo on this machine's disk is warmed from the file the layer gives;
+/// the one held only on `cloudy` is not warmed now, its original fetched
+/// meanwhile; one with no copy is left out.
+#[test]
+fn the_warm_up_asks_the_layer_for_the_photos_near() {
+    let dir = temp("warm");
+    let here = dir.join("photos").join("here.jpg");
+    std::fs::write(&here, b"a photo here").unwrap();
+    let (local, nas, none) = (image("here"), image("on cloudy"), image("nowhere"));
+    let (driver, go) = cloudy(&dir);
+    go.send(()).unwrap();
+    let source = layer(
+        BTreeMap::from([
+            (
+                local.hex(),
+                vec![copy(here.to_str().unwrap(), None, Presence::Present)],
+            ),
+            (
+                nas.hex(),
+                vec![copy(
+                    "helios-node:nas/uuid:p/2026/nas.cr3",
+                    None,
+                    Presence::Present,
+                )],
+            ),
+        ]),
+        vec![
+            Arc::new(FileDriver::local(Arc::new(Disk), None)),
+            driver.clone(),
+        ],
+    );
+    let photos = [local.hex(), nas.hex(), none.hex(), "not an id".to_string()];
+    let near = helios_gui::warm::near(&*source, &photos);
+    assert_eq!(near, vec![(local.hex(), here.clone())]);
+    // The node-only one: its original asked of cloudy ahead.
+    let deadline = Instant::now() + Duration::from_secs(30);
+    while !driver.served.lock().unwrap().contains(&Rendition::Original) {
+        assert!(Instant::now() < deadline, "its original asked within 30 s");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}

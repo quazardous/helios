@@ -1205,45 +1205,54 @@ impl Drop for App {
 
 impl App {
     /// Opens an image the library activated (Enter, a double click) in
-    /// the viewport, from its first copy still present: made ready off
-    /// the window's thread, a raw's embedded preview drawn until it is
-    /// developed ([`App::open_prepared`]); its large thumbnail (the
-    /// cache's 1024 px entry) drawn before either.
+    /// the viewport, from the copy the photo-access layer picks (its
+    /// `original`: a disk here, a card, the cached original): made ready
+    /// off the window's thread, a raw's embedded preview drawn until it
+    /// is developed ([`App::open_prepared`]); its large thumbnail (the
+    /// cache's 1024 px entry) drawn before either. Its original on
+    /// another node is fetched first; one that cannot come says the
+    /// layer's reason over its greyed thumbnail.
     fn open_from_library(&mut self, id: &str) -> Result<(), String> {
+        use helios_gui::remote_original::Opening;
         let bundle = self.bundle();
-        let persist = self.persist.as_mut().ok_or("no library open")?;
         let image = helios_vault::ImageId::from_hex(id)?;
-        // The library's copy, a card's file only without one, a place on
-        // another node last (its original fetched below).
-        let path = persist.library().place_to_open(&image)?.ok_or_else(|| {
-            // On a disk not plugged in: say which one.
-            self.shell.library().unavailable(id).map_or_else(
-                || format!("no copy of image {id} is present"),
-                |m| self.shell.text(m),
-            )
-        })?;
+        let source = self.originals().ok_or("no library open")?;
         // A newer opening replaces one still being made ready or fetched.
         self.preparing.retain(|p| p.library.is_none());
         self.fetching = None;
-        // On another node: its original fetched first, off this thread,
-        // its thumbnail drawn meanwhile with the fetch's progress over it.
-        if helios_vault::is_remote(&path) {
-            let cache_max = helios_gui::remote_original::cache_max(self.shell.app().handle());
-            let source = Arc::new(helios_gui::remote_original::NodeSource::new(
-                persist.node().clone(),
-                self.shell
-                    .app()
-                    .handle()
-                    .service(&egui_pop::api::jobs::JOBS),
-                cache_max,
-            ));
-            let fetch = helios_gui::remote_original::Fetch::start(source, id, image);
-            self.shell.open_from_library(Some(id));
-            self.fetching = Some(fetch);
-            return Ok(());
+        match helios_gui::remote_original::open(source, id, image) {
+            Opening::File(path) => self.open_library_file(id, image, path, bundle),
+            // On another node: its original fetched first, off this
+            // thread, its thumbnail drawn meanwhile with the fetch's
+            // progress over it.
+            Opening::Fetch(fetch) => {
+                self.shell.open_from_library(Some(id));
+                self.fetching = Some(fetch);
+            }
+            Opening::Unavailable(reason) => {
+                self.shell.open_from_library(Some(id));
+                let notice = helios_gui::remote_original::unavailable_notice(&reason, |m| {
+                    self.shell.text(m)
+                });
+                self.shell.viewport_mut().set_notice(Some(notice));
+            }
         }
-        self.open_library_file(id, image, path, bundle);
         Ok(())
+    }
+
+    /// The originals of the library's photos, asked of its node's
+    /// photo-access layer; none with no library open.
+    fn originals(&self) -> Option<Arc<helios_gui::remote_original::NodeSource>> {
+        let persist = self.persist.as_ref()?;
+        let cache_max = helios_gui::remote_original::cache_max(self.shell.app().handle());
+        Some(Arc::new(helios_gui::remote_original::NodeSource::new(
+            persist.node().clone(),
+            self.shell
+                .app()
+                .handle()
+                .service(&egui_pop::api::jobs::JOBS),
+            cache_max,
+        )))
     }
 
     /// Opens photo `id` of the library from its file `path`, off the
@@ -1316,18 +1325,9 @@ impl App {
     /// library's node; each picture fetched is read into the thumbnails.
     fn follow_pictures(&mut self, ctx: &egui::Context) {
         if self.pictures.is_none() {
-            let Some(persist) = self.persist.as_ref() else {
+            let Some(source) = self.originals() else {
                 return;
             };
-            let cache_max = helios_gui::remote_original::cache_max(self.shell.app().handle());
-            let source = Arc::new(helios_gui::remote_original::NodeSource::new(
-                persist.node().clone(),
-                self.shell
-                    .app()
-                    .handle()
-                    .service(&egui_pop::api::jobs::JOBS),
-                cache_max,
-            ));
             self.pictures = Some(helios_gui::remote_picture::Pictures::new(source));
             self.shell.library_mut().set_fetches_pictures(true);
         }
@@ -1347,7 +1347,9 @@ impl App {
     /// Says `id` shown and its neighbours in the Library's order near
     /// (`helios.photo.*`), the photos leaving said hidden: the warmer
     /// decodes the near ones ahead, from the files and network kept in
-    /// the book.
+    /// the book. Their files are asked of the photo-access layer
+    /// ([`helios_gui::warm::near`]): a neighbour held only on another
+    /// node has its original fetched meanwhile, warmed once at hand.
     fn say_around(&mut self, id: &str) {
         let order = self.shell.library().shown();
         let Some(at) = order.iter().position(|o| o == id) else {
@@ -1356,21 +1358,20 @@ impl App {
             return;
         };
         let bundle = self.bundle();
-        let mut near = Vec::new();
-        let mut book = Vec::new();
         let around = [at.checked_sub(1), Some(at + 1)];
-        for other in around.into_iter().flatten().filter_map(|i| order.get(i)) {
-            let file = helios_vault::ImageId::from_hex(other)
-                .ok()
-                .and_then(|image| {
-                    let persist = self.persist.as_ref()?;
-                    persist.library().file_to_read(&image).ok().flatten()
-                });
-            if let Some(path) = file {
-                near.push(other.clone());
-                book.push((other.clone(), path, bundle.clone()));
-            }
-        }
+        let others: Vec<String> = around
+            .into_iter()
+            .flatten()
+            .filter_map(|i| order.get(i).cloned())
+            .collect();
+        let found = self
+            .originals()
+            .map(|source| helios_gui::warm::near(&*source, &others))
+            .unwrap_or_default();
+        let near: Vec<String> = found.iter().map(|(id, _)| id.clone()).collect();
+        let book = found
+            .into_iter()
+            .map(|(other, path)| (other, path, bundle.clone()));
         self.warm_book.set(book);
         self.photos
             .publish(self.shell.image_states().bus(), Some(id), &near);

@@ -93,9 +93,13 @@ disallowed-methods = [
     # (docs/design/photo-access.md, section 7.3): the files of the
     # thumbnails fetched from other nodes are its node-link driver's and
     # cache owner's, which carry the one `#[expect]` each; a consumer asks
-    # `helios.photo.rendition.get` (`thumb.256`). More entry points join
-    # as their consumers move onto the layer.
+    # `helios.photo.rendition.get` (`thumb.256`). The loupe, the darkroom
+    # and the warm-up ask the `original` the same way: the vault's
+    # picks of a copy to open or read are banned here. More entry points
+    # join as their consumers move onto the layer.
     { path = "helios_node_core::shared::remote_thumb", reason = "ask the photo-access layer (helios.photo.rendition.get, thumb.256); only its drivers name a node thumbnail's file" },
+    { path = "helios_vault::Vault::place_to_open", reason = "ask the photo-access layer (helios.photo.rendition.get, original): it picks the copy to open, here or on another node" },
+    { path = "helios_vault::Vault::file_to_read", reason = "ask the photo-access layer (helios.photo.rendition.get, original): it picks the copy to read, a card or another node included" },
 ]
 disallowed-types = [
     { path = "egui::Button", reason = "use helios_ui::action" },
