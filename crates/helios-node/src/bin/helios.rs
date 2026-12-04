@@ -64,7 +64,19 @@
 //!     helios report NAME[,NAME...] [--vault FILE|--node ADDRESS] [--json] [--limit N]
 //!                   [--local] [--cross]
 //!     helios report --list
+//!
+//!     helios photo get ID [--rendition thumb.256|thumb.1024|preview|original|stream]
+//!                  [--out FILE|-] [--wait MS] [--vault FILE|--node ADDRESS]
 //! ```
+//!
+//! `photo get` asks the node's photo-access layer for a rendition of
+//! photo `ID` (its id in hex; `original` when not said), waits up to
+//! `--wait` milliseconds (60 000 by default) for one that comes, and
+//! reads its bytes through a stream ticket into `--out` (`-`, standard
+//! output, by default): the same ask a desktop makes, so the node may
+//! answer from its cache, a local disk or a card. Exit 0 with the bytes,
+//! 1 when the photo is unavailable (why, on standard error) or still
+//! coming, 2 on a usage error, 3 when no node can be reached.
 //!
 //! `report` checks a library from a shell, read-only
 //! (`helios_node::report`): `summary`, `scan`, `folders`, `duplicates`
@@ -256,7 +268,9 @@ const USAGE: &str = "usage:
   helios doctor plugins [--vault FILE|--node ADDRESS]
   helios report NAME[,NAME...] [--vault FILE|--node ADDRESS] [--json] [--limit N]
                 [--local] [--cross]
-  helios report --list";
+  helios report --list
+  helios photo get ID [--rendition thumb.256|thumb.1024|preview|original|stream]
+                   [--out FILE|-] [--wait MS] [--vault FILE|--node ADDRESS]";
 
 fn usage(error: &str) -> ExitCode {
     eprintln!("helios: {error}\n{USAGE}");
@@ -1923,6 +1937,138 @@ fn resend_hint(request_id: Option<&str>) {
     }
 }
 
+/// The options of `helios photo get`.
+struct PhotoArgs {
+    photo: String,
+    rendition: String,
+    out: String,
+    wait: u64,
+    vault: Option<PathBuf>,
+    node: Option<String>,
+}
+
+fn photo_args(args: &[String]) -> Result<PhotoArgs, String> {
+    let mut words = Vec::new();
+    let (mut rendition, mut out, mut wait) = ("original".to_string(), "-".to_string(), 60_000);
+    let (mut vault, mut node) = (None, None);
+    let mut args = args.iter();
+    while let Some(arg) = args.next() {
+        let mut value = || args.next().ok_or(format!("{arg} needs a value"));
+        match arg.as_str() {
+            "--rendition" => rendition.clone_from(value()?),
+            "--out" => out.clone_from(value()?),
+            "--wait" => wait = number(Some(value()?.clone()), "--wait")?,
+            "--vault" => vault = Some(PathBuf::from(value()?)),
+            "--node" => node = Some(value()?.clone()),
+            flag if flag.starts_with("--") => return Err(format!("unknown option `{flag}`")),
+            _ => words.push(arg.clone()),
+        }
+    }
+    let [verb, photo] = words.as_slice() else {
+        return Err("photo takes: get ID".into());
+    };
+    if verb != "get" {
+        return Err(format!("unknown photo verb `{verb}`: photo takes get"));
+    }
+    helios_vault::ImageId::from_hex(photo).map_err(|e| format!("`{photo}`: {e}"))?;
+    if helios_node_core::photo_access::Rendition::parse(&rendition).is_none() {
+        return Err(format!(
+            "unknown rendition `{rendition}`: thumb.256, thumb.1024, preview, original or stream"
+        ));
+    }
+    Ok(PhotoArgs {
+        photo: photo.clone(),
+        rendition,
+        out,
+        wait: wait.min(helios_node_core::photo_access::command::WAIT_MAX),
+        vault,
+        node,
+    })
+}
+
+/// `helios photo get`: see the module documentation.
+fn photo(args: &[String]) -> ExitCode {
+    use base64::Engine as _;
+    use helios_node_core::photo_access::command;
+    use serde_json::json;
+    let parsed = match photo_args(args) {
+        Ok(p) => p,
+        Err(e) => return usage(&e),
+    };
+    let client = match vault_client(parsed.vault.as_deref(), parsed.node.as_deref()) {
+        Ok(c) => c,
+        Err(code) => return code,
+    };
+    let fail = |e: String| {
+        eprintln!("helios: {e}");
+        ExitCode::from(1)
+    };
+    let params = json!({ "photos": [parsed.photo], "rendition": parsed.rendition,
+                         "purpose": "show", "wait": parsed.wait, "stream": true });
+    let answer = match on_node(&client, command::GET, params, true) {
+        Ok(a) => a,
+        Err(e) => return fail(e.message),
+    };
+    let answer = &answer["answers"][&parsed.photo];
+    match answer["answer"].as_str() {
+        Some("ready") => {}
+        Some("coming") => {
+            return fail(format!(
+                "{}: still coming after {} ms (ticket {})",
+                parsed.photo, parsed.wait, answer["ticket"]
+            ));
+        }
+        _ => {
+            let words = helios_node::words::Words::from_env(|n| std::env::var(n).ok());
+            let said = serde_json::from_value::<helios_node_core::photo_access::Reason>(
+                answer["reason"].clone(),
+            )
+            .map_or_else(|_| answer.to_string(), |r| words.text(&r.message()));
+            return fail(format!("{}: {said}", parsed.photo));
+        }
+    }
+    let Some(ticket) = answer["handle"]["ticket"].as_str() else {
+        return fail(format!("{}: no stream in {answer}", parsed.photo));
+    };
+    let mut sink: Box<dyn Write> = if parsed.out == "-" {
+        Box::new(std::io::stdout().lock())
+    } else {
+        match std::fs::File::create(&parsed.out) {
+            Ok(f) => Box::new(std::io::BufWriter::new(f)),
+            Err(e) => return fail(format!("{}: {e}", parsed.out)),
+        }
+    };
+    let mut at = 0u64;
+    loop {
+        let chunk = match on_node(
+            &client,
+            command::READ,
+            json!({ "ticket": ticket, "at": at }),
+            true,
+        ) {
+            Ok(c) => c,
+            Err(e) => return fail(e.message),
+        };
+        let bytes = match base64::engine::general_purpose::STANDARD
+            .decode(chunk["data"].as_str().unwrap_or_default())
+        {
+            Ok(b) => b,
+            Err(e) => return fail(format!("a chunk that is not base64: {e}")),
+        };
+        if let Err(e) = sink.write_all(&bytes) {
+            return fail(format!("{}: {e}", parsed.out));
+        }
+        at += bytes.len() as u64;
+        if chunk["eof"] == true || bytes.is_empty() {
+            break;
+        }
+    }
+    match sink.flush() {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(e) => fail(format!("{}: {e}", parsed.out)),
+    }
+}
+
 fn main() -> ExitCode {
     helios_node::logger::install(log::LevelFilter::Warn);
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -1973,6 +2119,9 @@ fn main() -> ExitCode {
     }
     if args.first().is_some_and(|a| a == "report") {
         return report(&args[1..]);
+    }
+    if args.first().is_some_and(|a| a == "photo") {
+        return photo(&args[1..]);
     }
     let call = match parse(args) {
         Ok(c) => c,

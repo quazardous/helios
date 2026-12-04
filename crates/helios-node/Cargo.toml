@@ -7,6 +7,8 @@ license.workspace = true
 repository.workspace = true
 
 [dependencies]
+# MIT OR Apache-2.0: `helios photo get` reads a stream's chunks, as text.
+base64 = "0.22"
 helios-command.workspace = true
 helios-core.workspace = true
 helios-cache.workspace = true

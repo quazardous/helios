@@ -1,0 +1,222 @@
+//! The layer's commands, for the CLI and agents: [`GET`] asks
+//! `helios.photo.rendition.get` on the node's bus, as any consumer does,
+//! and may wait for what comes and hand a file as a stream ticket, whose
+//! bytes [`READ`] gives by chunks; [`CANCEL`] asks
+//! `helios.photo.rendition.cancel`.
+
+use std::sync::Arc;
+use std::time::Duration;
+
+use base64::Engine as _;
+use serde_json::{Value, json};
+
+use super::points::{Answers, Ask, CancelAsk, Cancelled, RenditionCancel, RenditionGet};
+use super::service::{Service, Waited};
+use super::{Answer, Handle, Purpose, Reason, Rendition, Ticket};
+use crate::commands::{CommandSpec, Need, object};
+
+/// Asks renditions of photos.
+pub const GET: &str = "photo.get";
+/// Reads a stream ticket's bytes.
+pub const READ: &str = "photo.stream.read";
+/// Cancels a fetch.
+pub const CANCEL: &str = "photo.cancel";
+
+/// The most a chunk carries.
+pub const CHUNK_MAX: u64 = 4 << 20;
+/// What a chunk carries when not said.
+pub const CHUNK: u64 = 1 << 20;
+/// The longest wait a [`GET`] may ask, in milliseconds.
+pub const WAIT_MAX: u64 = 600_000;
+
+/// Whether `id` is one of the layer's commands.
+pub fn handles(id: &str) -> bool {
+    [GET, READ, CANCEL].contains(&id)
+}
+
+/// The layer's commands.
+pub fn specs() -> Vec<CommandSpec> {
+    let renditions: Vec<&str> = Rendition::ALL.iter().map(|r| r.as_str()).collect();
+    let ticket = || {
+        (
+            "ticket",
+            json!({ "type": "string", "description": "the ticket an answer gave" }),
+            true,
+        )
+    };
+    vec![
+        CommandSpec::new(GET, "Get renditions of photos", "Library")
+            .needs(Need::Vault)
+            .read_only()
+            .params(object(&[
+                (
+                    "photos",
+                    json!({ "type": "array", "items": { "type": "string" },
+                            "description": "the photos' ids (hex)" }),
+                    true,
+                ),
+                (
+                    "rendition",
+                    json!({ "type": "string", "enum": renditions }),
+                    true,
+                ),
+                (
+                    "purpose",
+                    json!({ "type": "string", "enum": ["show", "near", "fill"],
+                            "description": "how soon it is needed, `fill` when not given" }),
+                    false,
+                ),
+                (
+                    "wait",
+                    json!({ "type": "integer", "minimum": 0, "maximum": WAIT_MAX,
+                            "description": "milliseconds to wait for what comes, 0 when not given" }),
+                    false,
+                ),
+                (
+                    "stream",
+                    json!({ "type": "boolean",
+                            "description": "a ready file is answered as a stream ticket, read with `photo.stream.read`" }),
+                    false,
+                ),
+            ])),
+        CommandSpec::new(READ, "Read a photo stream's bytes", "Library")
+            .needs(Need::Vault)
+            .read_only()
+            .params(object(&[
+                ticket(),
+                (
+                    "at",
+                    json!({ "type": "integer", "minimum": 0, "description": "the first byte, 0 when not given" }),
+                    false,
+                ),
+                (
+                    "max",
+                    json!({ "type": "integer", "minimum": 1, "maximum": CHUNK_MAX,
+                            "description": format!("the most bytes to read, {CHUNK} when not given") }),
+                    false,
+                ),
+            ])),
+        CommandSpec::new(CANCEL, "Cancel a photo's fetch", "Library")
+            .needs(Need::Vault)
+            .params(object(&[ticket()])),
+    ]
+}
+
+/// Runs command `id` of [`specs`] on `service`, asked by `origin`.
+///
+/// # Errors
+/// Params it cannot read, an unknown stream, or an unknown command.
+pub fn run(
+    service: &Arc<Service>,
+    id: &str,
+    params: &Value,
+    origin: &str,
+) -> Result<Value, String> {
+    let ticket = || {
+        params["ticket"]
+            .as_str()
+            .map(|t| Ticket(t.to_string()))
+            .ok_or("needs a `ticket`")
+    };
+    match id {
+        GET => get(service, params, origin),
+        READ => {
+            let at = params["at"].as_u64().unwrap_or(0);
+            let max = params["max"].as_u64().unwrap_or(CHUNK).clamp(1, CHUNK_MAX);
+            let chunk = service.read(&ticket()?, at, usize::try_from(max).unwrap_or(1))?;
+            Ok(json!({
+                "data": base64::engine::general_purpose::STANDARD.encode(&chunk.bytes),
+                "at": at,
+                "total": chunk.total,
+                "eof": chunk.eof,
+            }))
+        }
+        CANCEL => {
+            let done = service
+                .hooks()
+                .alter::<RenditionCancel>(CancelAsk { ticket: ticket()? }, Cancelled::Unknown)
+                .value;
+            Ok(json!({ "cancelled": done }))
+        }
+        _ => Err(format!("no command `{id}` on the photo access layer")),
+    }
+}
+
+fn get(service: &Arc<Service>, params: &Value, origin: &str) -> Result<Value, String> {
+    let photos: Vec<String> =
+        serde_json::from_value(params["photos"].clone()).map_err(|e| format!("`photos`: {e}"))?;
+    let rendition = params["rendition"]
+        .as_str()
+        .and_then(Rendition::parse)
+        .ok_or("`rendition` names no rendition")?;
+    let purpose: Purpose = match params.get("purpose") {
+        Some(p) if !p.is_null() => {
+            serde_json::from_value(p.clone()).map_err(|e| format!("`purpose`: {e}"))?
+        }
+        _ => Purpose::default(),
+    };
+    let wait = Duration::from_millis(params["wait"].as_u64().unwrap_or(0).min(WAIT_MAX));
+    let stream = params["stream"].as_bool().unwrap_or(false);
+    let ask = Ask {
+        photos,
+        rendition,
+        purpose,
+        asker: origin.to_string(),
+    };
+    let mut answers = service
+        .hooks()
+        .alter::<RenditionGet>(ask, Answers::default())
+        .value;
+    for answer in answers.answers.values_mut() {
+        if let Answer::Coming { ticket } = answer
+            && !wait.is_zero()
+        {
+            match service.wait(ticket, wait) {
+                Waited::Ended(ended) => *answer = ended,
+                Waited::Cancelled => {
+                    *answer = Answer::Unavailable {
+                        reason: Reason::FetchFailed {
+                            driver: "photo access".into(),
+                            detail: "cancelled".into(),
+                        },
+                    };
+                }
+                Waited::Running | Waited::Unknown => {}
+            }
+        }
+        if stream
+            && let Answer::Ready { handle } = answer
+            && let Handle::Path { path } = handle
+        {
+            *handle = Handle::Stream {
+                driver: "node".into(),
+                ticket: service.stream(path.clone()),
+            };
+        }
+    }
+    serde_json::to_value(&answers).map_err(|e| e.to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn its_commands_are_declared_with_their_params() {
+        let ids: Vec<String> = specs().into_iter().map(|s| s.id.clone()).collect();
+        assert_eq!(ids, [GET, READ, CANCEL]);
+        assert!(ids.iter().all(|id| handles(id)));
+        assert!(!handles("photo.other"));
+        let get = specs().remove(0);
+        crate::commands::validate(
+            &get.params,
+            &json!({ "photos": ["ab"], "rendition": "thumb.1024", "purpose": "show",
+                     "wait": 1000, "stream": true }),
+        )
+        .unwrap();
+        assert!(
+            crate::commands::validate(&get.params, &json!({ "photos": ["ab"], "rendition": "x" }))
+                .is_err()
+        );
+    }
+}

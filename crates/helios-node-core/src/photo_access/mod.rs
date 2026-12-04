@@ -9,14 +9,19 @@
 //! [`Handle`] (a path, a cache slot, or a stream ticket on the driver's
 //! own channel), and a photo with no picture says why with a [`Reason`].
 //!
-//! This module holds the contract only: the types, the points and their
-//! facts, and the suite every driver passes ([`contract`]). The service
-//! that answers the asks, and the drivers, come in their own slices.
+//! The contract is the types, the points and their facts, and the suite
+//! every driver passes ([`contract`]). The node runs the layer's
+//! [`service`], with the drivers of the files at hand ([`drivers`]: the
+//! cache, a local disk, a removable volume); the CLI and agents reach it
+//! through its [`command`]s.
 
+pub mod command;
 pub mod contract;
 pub mod driver;
+pub mod drivers;
 pub mod points;
 pub mod reason;
+pub mod service;
 
 use std::path::PathBuf;
 
@@ -24,6 +29,48 @@ use serde::{Deserialize, Serialize};
 
 pub use driver::{Availability, Cost, Driver, Limits, Offer, ServeError, Serving, Tier};
 pub use reason::{Reason, ReasonKind};
+pub use service::Service;
+
+/// The layer of a node holding `vault` (its catalogue `file`): the
+/// service over its copies, with the cache (the library's thumbnails
+/// and the originals fetched from other nodes), local disk and removable
+/// volume drivers, answering on `hooks` and saying its facts on `facts`.
+///
+/// # Errors
+/// The bus refused one of its listeners (the layer started twice on it).
+pub fn start<S: helios_vault::Store + 'static>(
+    vault: std::sync::Arc<helios_vault::Vault<S>>,
+    file: &std::path::Path,
+    hooks: std::sync::Arc<dyn bus_contract::Bus>,
+    facts: std::sync::Arc<helios_core::Bus>,
+) -> Result<std::sync::Arc<Service>, String>
+where
+    helios_vault::Vault<S>: Send + Sync,
+{
+    use std::sync::Arc;
+    let thumbs = helios_thumbs::ThumbCache::open(
+        &helios_thumbs::cache_dir(file),
+        helios_thumbs::DEFAULT_LIMIT,
+    )
+    .map_err(|e| log::warn!(target: "helios::node", "photo access: no thumbnails: {e}"))
+    .ok()
+    .map(Arc::new);
+    let originals = crate::shared::Originals::of(file, 0).dir;
+    let places: Arc<dyn drivers::Places> = Arc::new(drivers::VaultPlaces::new(vault.clone()));
+    let copies: service::Copies = Arc::new(move |id| vault.locations(id));
+    let service = Service::new(copies, hooks, facts);
+    service.listen()?;
+    service.add_driver(Arc::new(drivers::CacheDriver::new(
+        thumbs.clone(),
+        Some(originals),
+    )))?;
+    service.add_driver(Arc::new(drivers::FileDriver::local(
+        places.clone(),
+        thumbs.clone(),
+    )))?;
+    service.add_driver(Arc::new(drivers::FileDriver::volume(places, thumbs)))?;
+    Ok(service)
+}
 
 /// What a consumer wants of a photo.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]

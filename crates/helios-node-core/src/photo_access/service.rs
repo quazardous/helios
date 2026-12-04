@@ -1,0 +1,792 @@
+//! The layer's service, in the node (the design note, sections 2 and 4):
+//! it answers `helios.photo.rendition.get` and `.cancel`, and has the
+//! drivers' offers served.
+//!
+//! An ask is answered at once, never waiting on I/O: the photos' copies
+//! come from the vault, the drivers' offers from `helios.photo.drivers`
+//! (a stat at most), ranked by [`super::driver::rank`]. The best offer
+//! **at hand** (a cache entry, a local file read in place) answers ready;
+//! any other is served on a thread of the service's and answered coming,
+//! with a ticket, the end said by the facts `ready` or `unavailable`, and
+//! the progress by `coming` (coalesced). A photo with no offer available
+//! answers unavailable with the best offer's reason. A serve that fails
+//! moves on to the next offer; the same photo and rendition asked again
+//! while fetched get the same ticket.
+//!
+//! A stream ticket ([`Service::stream`]) hands a file's bytes to a client
+//! that keeps no copy, a chunk at a time (the CLI's `photo get`).
+
+use std::collections::{BTreeMap, VecDeque};
+use std::io::{Read as _, Seek as _, SeekFrom};
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError, Weak};
+use std::time::{Duration, Instant};
+
+use bus_contract::{Bus as HookBus, ListenOpts};
+use helios_core::Bus;
+use helios_vault::{ImageId, Location};
+
+use super::driver::rank;
+use super::points::{
+    self, Answers, Ask, Cancelled, Coming, DriversAsk, PhotoCopies, PhotoDrivers, Ready,
+    RenditionCancel, RenditionGet, Unavailable,
+};
+use super::{Answer, Availability, Driver, Handle, Offer, Reason, Rendition, ServeError, Serving};
+use super::{Ticket, Tier};
+
+/// A photo's copies, as the vault knows them.
+pub type Copies = Arc<dyn Fn(&ImageId) -> Result<Vec<Location>, String> + Send + Sync>;
+
+/// The owner of the service's listeners.
+pub const OWNER: &str = "helios.photo";
+
+/// How often a fetch's progress is said, at most.
+pub const COMING_EVERY: Duration = Duration::from_millis(250);
+
+/// How many ended fetches are kept for [`Service::wait`].
+const KEPT: usize = 512;
+
+/// How a fetch stands, for [`Service::wait`].
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Waited {
+    /// It ended: ready or unavailable.
+    Ended(Answer),
+    /// It was cancelled.
+    Cancelled,
+    /// Still under way when the wait ended.
+    Running,
+    /// No fetch has that ticket (or it ended long ago).
+    Unknown,
+}
+
+/// A chunk of a stream ticket's bytes.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Chunk {
+    pub bytes: Vec<u8>,
+    /// The stream's whole size.
+    pub total: u64,
+    /// The last chunk: the ticket is gone after it.
+    pub eof: bool,
+}
+
+#[derive(Default)]
+struct State {
+    /// Same bytes, one fetch: the ticket of each photo and rendition
+    /// under way.
+    fetching: BTreeMap<(String, Rendition), Ticket>,
+    running: BTreeMap<Ticket, Serving>,
+    ended: BTreeMap<Ticket, Waited>,
+    order: VecDeque<Ticket>,
+    streams: BTreeMap<Ticket, PathBuf>,
+    /// Serves running, by driver.
+    busy: BTreeMap<String, usize>,
+}
+
+/// The photo-access layer of a node.
+pub struct Service {
+    copies: Copies,
+    hooks: Arc<dyn HookBus>,
+    facts: Arc<Bus>,
+    drivers: Mutex<Vec<Arc<dyn Driver>>>,
+    state: Mutex<State>,
+    changed: Condvar,
+    next: AtomicU64,
+}
+
+impl Service {
+    /// The layer over `copies`, its drivers heard on `hooks`, its facts
+    /// said on `facts`; it answers the asks once [`Service::listen`]s.
+    pub fn new(copies: Copies, hooks: Arc<dyn HookBus>, facts: Arc<Bus>) -> Arc<Self> {
+        points::declare(&*hooks);
+        Arc::new(Self {
+            copies,
+            hooks,
+            facts,
+            drivers: Mutex::default(),
+            state: Mutex::default(),
+            changed: Condvar::new(),
+            next: AtomicU64::new(1),
+        })
+    }
+
+    /// Answers `helios.photo.rendition.get` and `.cancel` on its bus.
+    ///
+    /// # Errors
+    /// The bus refused a listener (one of the same id already there).
+    pub fn listen(self: &Arc<Self>) -> Result<(), String> {
+        let me: Weak<Self> = Arc::downgrade(self);
+        self.hooks
+            .listen::<RenditionGet>(
+                format!("{}.service", points::GET),
+                ListenOpts::new().owner(OWNER),
+                move |ask, answers| {
+                    if let Some(me) = me.upgrade() {
+                        *answers = me.ask(ask);
+                    }
+                    Ok(())
+                },
+            )
+            .map_err(|e| e.to_string())?;
+        let me: Weak<Self> = Arc::downgrade(self);
+        self.hooks
+            .listen::<RenditionCancel>(
+                format!("{}.service", points::CANCEL),
+                ListenOpts::new().owner(OWNER),
+                move |ask, done| {
+                    if let Some(me) = me.upgrade() {
+                        *done = me.cancel(&ask.ticket);
+                    }
+                    Ok(())
+                },
+            )
+            .map_err(|e| e.to_string())
+    }
+
+    /// Adds `driver`: it offers on `helios.photo.drivers` (a cache offer
+    /// only for what it holds) and serves what the service picks of it.
+    ///
+    /// # Errors
+    /// The bus refused its listener (a driver of the same id already
+    /// there).
+    pub fn add_driver(&self, driver: Arc<dyn Driver>) -> Result<(), String> {
+        let offers = driver.clone();
+        self.hooks
+            .listen::<PhotoDrivers>(
+                format!("{}.{}", points::DRIVERS, driver.id()),
+                ListenOpts::new().owner(OWNER),
+                move |ask, out| {
+                    for photo in &ask.photos {
+                        let Ok(id) = ImageId::from_hex(&photo.photo) else {
+                            continue;
+                        };
+                        out.extend(offers.offers(&id, &photo.copies).into_iter().filter(|o| {
+                            o.cost.tier != Tier::Cache || o.renditions.contains(&ask.rendition)
+                        }));
+                    }
+                    Ok(())
+                },
+            )
+            .map_err(|e| e.to_string())?;
+        self.lock_drivers().push(driver);
+        Ok(())
+    }
+
+    /// The bus it answers on.
+    pub fn hooks(&self) -> &Arc<dyn HookBus> {
+        &self.hooks
+    }
+
+    fn lock_drivers(&self) -> MutexGuard<'_, Vec<Arc<dyn Driver>>> {
+        self.drivers.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn lock(&self) -> MutexGuard<'_, State> {
+        self.state.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn driver(&self, id: &str) -> Option<Arc<dyn Driver>> {
+        self.lock_drivers().iter().find(|d| d.id() == id).cloned()
+    }
+
+    /// Answers `ask`, each photo at once: ready, coming or unavailable.
+    pub fn ask(self: &Arc<Self>, ask: &Ask) -> Answers {
+        let mut answers = BTreeMap::new();
+        let mut asked = Vec::new();
+        for hex in &ask.photos {
+            let copies = ImageId::from_hex(hex).and_then(|id| (self.copies)(&id));
+            match copies {
+                Ok(copies) if !copies.is_empty() => asked.push(PhotoCopies {
+                    photo: hex.clone(),
+                    copies,
+                }),
+                Ok(_) => {
+                    answers.insert(hex.clone(), unavailable(Reason::NoCopy));
+                }
+                Err(e) => {
+                    log::debug!(target: "helios::node", "photo access: {hex}: {e}");
+                    answers.insert(hex.clone(), unavailable(Reason::NoCopy));
+                }
+            }
+        }
+        let want = ask.rendition;
+        let collected = self.hooks.collect::<PhotoDrivers>(DriversAsk {
+            photos: asked.clone(),
+            rendition: want,
+        });
+        for failure in &collected.failures {
+            log::warn!(target: "helios::node", "photo access: {failure}");
+        }
+        let mut offers: BTreeMap<String, Vec<Offer>> = BTreeMap::new();
+        for offer in collected.parts.into_iter().flat_map(|(_, o)| o) {
+            offers.entry(offer.photo.clone()).or_default().push(offer);
+        }
+        for photo in asked {
+            let mut mine = offers.remove(&photo.photo).unwrap_or_default();
+            rank(&mut mine, want);
+            let answer = self.answer(&photo.photo, want, mine);
+            answers.insert(photo.photo, answer);
+        }
+        Answers { answers }
+    }
+
+    /// One photo's answer, from its ranked offers.
+    fn answer(self: &Arc<Self>, photo: &str, want: Rendition, offers: Vec<Offer>) -> Answer {
+        let Some(best) = offers.first() else {
+            return unavailable(Reason::NoCopy);
+        };
+        if let Availability::No { reason } = &best.available {
+            return unavailable(reason.clone());
+        }
+        if let Some(handle) = self
+            .driver(&best.driver)
+            .and_then(|d| d.at_hand(best, want))
+        {
+            return Answer::Ready { handle };
+        }
+        let usable = offers
+            .into_iter()
+            .filter(|o| o.available.is_available())
+            .collect();
+        Answer::Coming {
+            ticket: self.fetch(photo, want, usable),
+        }
+    }
+
+    /// Starts serving `offers` in turn, or joins the fetch under way.
+    fn fetch(self: &Arc<Self>, photo: &str, want: Rendition, offers: Vec<Offer>) -> Ticket {
+        let mut state = self.lock();
+        if let Some(ticket) = state.fetching.get(&(photo.to_string(), want)) {
+            return ticket.clone();
+        }
+        let ticket = Ticket(format!(
+            "photo-{}",
+            self.next.fetch_add(1, Ordering::Relaxed)
+        ));
+        let from = Arc::new(Mutex::new(String::new()));
+        let job = Serving::new(self.progress(&ticket, photo, &from));
+        state
+            .fetching
+            .insert((photo.to_string(), want), ticket.clone());
+        state.running.insert(ticket.clone(), job.clone());
+        drop(state);
+        let (me, t, p) = (Arc::clone(self), ticket.clone(), photo.to_string());
+        let spawned = std::thread::Builder::new()
+            .name("helios-photo-fetch".into())
+            .spawn(move || {
+                let outcome = me.serve(&offers, want, &job, &from);
+                me.end(&t, &p, want, outcome);
+            });
+        if let Err(e) = spawned {
+            let reason = Reason::FetchFailed {
+                driver: "photo access".into(),
+                detail: format!("no thread: {e}"),
+            };
+            self.end(&ticket, photo, want, Some(Err(reason)));
+        }
+        ticket
+    }
+
+    /// The progress of fetch `ticket`, said as `coming` facts at most
+    /// every [`COMING_EVERY`].
+    fn progress(
+        &self,
+        ticket: &Ticket,
+        photo: &str,
+        from: &Arc<Mutex<String>>,
+    ) -> super::driver::Progress {
+        let (facts, ticket, photo, from) = (
+            self.facts.clone(),
+            ticket.clone(),
+            photo.to_string(),
+            from.clone(),
+        );
+        let last: Mutex<Option<Instant>> = Mutex::default();
+        Arc::new(move |done, total| {
+            let mut last = last.lock().unwrap_or_else(PoisonError::into_inner);
+            if last.is_some_and(|at| at.elapsed() < COMING_EVERY) {
+                return;
+            }
+            *last = Some(Instant::now());
+            let from = from.lock().unwrap_or_else(PoisonError::into_inner).clone();
+            facts.publish(
+                points::SOURCE,
+                None,
+                &Coming {
+                    ticket: ticket.clone(),
+                    photo: photo.clone(),
+                    from,
+                    done,
+                    total,
+                },
+            );
+        })
+    }
+
+    /// Serves the first of `offers` that gives a handle: `None` once
+    /// cancelled, else the handle or the last offer's reason.
+    fn serve(
+        &self,
+        offers: &[Offer],
+        want: Rendition,
+        job: &Serving,
+        from: &Mutex<String>,
+    ) -> Option<Result<Handle, Reason>> {
+        let mut last = Reason::NoCopy;
+        for offer in offers {
+            let Some(driver) = self.driver(&offer.driver) else {
+                continue;
+            };
+            *from.lock().unwrap_or_else(PoisonError::into_inner) = driver.id().to_string();
+            self.take(&*driver);
+            let served = if job.is_cancelled() {
+                Err(ServeError::Cancelled)
+            } else {
+                driver.serve(offer, want, job)
+            };
+            self.give(driver.id());
+            match served {
+                Ok(handle) => return Some(Ok(handle)),
+                Err(ServeError::Cancelled) => return None,
+                Err(ServeError::Failed(reason)) => {
+                    if reason.logged() {
+                        log::info!(
+                            target: "helios::node",
+                            "photo access: {} by {}: {reason:?}, next copy",
+                            offer.photo,
+                            offer.driver
+                        );
+                    }
+                    last = reason;
+                }
+            }
+        }
+        Some(Err(last))
+    }
+
+    /// Waits until `driver` serves fewer than its limit.
+    fn take(&self, driver: &dyn Driver) {
+        let limit = driver.limits().per_target.max(1);
+        let mut state = self.lock();
+        while state.busy.get(driver.id()).copied().unwrap_or(0) >= limit {
+            state = self
+                .changed
+                .wait(state)
+                .unwrap_or_else(PoisonError::into_inner);
+        }
+        *state.busy.entry(driver.id().to_string()).or_default() += 1;
+    }
+
+    fn give(&self, driver: &str) {
+        let mut state = self.lock();
+        if let Some(n) = state.busy.get_mut(driver) {
+            *n = n.saturating_sub(1);
+        }
+        drop(state);
+        self.changed.notify_all();
+    }
+
+    /// Ends fetch `ticket`: its fact said, its waiters woken.
+    fn end(
+        &self,
+        ticket: &Ticket,
+        photo: &str,
+        want: Rendition,
+        outcome: Option<Result<Handle, Reason>>,
+    ) {
+        let waited = match outcome {
+            Some(Ok(handle)) => {
+                self.facts.publish(
+                    points::SOURCE,
+                    None,
+                    &Ready {
+                        ticket: ticket.clone(),
+                        photo: photo.to_string(),
+                        rendition: want,
+                        handle: handle.clone(),
+                    },
+                );
+                Waited::Ended(Answer::Ready { handle })
+            }
+            Some(Err(reason)) => {
+                self.facts.publish(
+                    points::SOURCE,
+                    None,
+                    &Unavailable {
+                        ticket: Some(ticket.clone()),
+                        photo: photo.to_string(),
+                        rendition: want,
+                        reason: reason.clone(),
+                    },
+                );
+                Waited::Ended(unavailable(reason))
+            }
+            None => Waited::Cancelled,
+        };
+        let mut state = self.lock();
+        state.fetching.remove(&(photo.to_string(), want));
+        state.running.remove(ticket);
+        state.ended.insert(ticket.clone(), waited);
+        state.order.push_back(ticket.clone());
+        while state.order.len() > KEPT {
+            if let Some(old) = state.order.pop_front() {
+                state.ended.remove(&old);
+            }
+        }
+        drop(state);
+        self.changed.notify_all();
+    }
+
+    /// Cancels fetch `ticket`: done (or ended already), or unknown.
+    pub fn cancel(&self, ticket: &Ticket) -> Cancelled {
+        let state = self.lock();
+        if let Some(job) = state.running.get(ticket) {
+            job.cancel();
+            return Cancelled::Done;
+        }
+        if state.ended.contains_key(ticket) {
+            Cancelled::Done
+        } else {
+            Cancelled::Unknown
+        }
+    }
+
+    /// Waits up to `within` for fetch `ticket` to end: for a client that
+    /// cannot hear the facts (the CLI).
+    pub fn wait(&self, ticket: &Ticket, within: Duration) -> Waited {
+        let until = Instant::now() + within;
+        let mut state = self.lock();
+        loop {
+            if let Some(ended) = state.ended.get(ticket) {
+                return ended.clone();
+            }
+            if !state.running.contains_key(ticket) {
+                return Waited::Unknown;
+            }
+            let left = until.saturating_duration_since(Instant::now());
+            if left.is_zero() {
+                return Waited::Running;
+            }
+            state = self
+                .changed
+                .wait_timeout(state, left)
+                .unwrap_or_else(PoisonError::into_inner)
+                .0;
+        }
+    }
+
+    /// A stream ticket on the file `path`: its bytes read by chunks
+    /// ([`Service::read`]), no copy kept.
+    pub fn stream(&self, path: PathBuf) -> Ticket {
+        let ticket = Ticket(format!(
+            "stream-{}",
+            self.next.fetch_add(1, Ordering::Relaxed)
+        ));
+        self.lock().streams.insert(ticket.clone(), path);
+        ticket
+    }
+
+    /// At most `max` bytes of stream `ticket` from byte `at`; the ticket is
+    /// gone after its last chunk.
+    ///
+    /// # Errors
+    /// No stream has that ticket, or its file cannot be read.
+    pub fn read(&self, ticket: &Ticket, at: u64, max: usize) -> Result<Chunk, String> {
+        let path = self
+            .lock()
+            .streams
+            .get(ticket)
+            .cloned()
+            .ok_or_else(|| format!("no stream `{}`", ticket.0))?;
+        let failed = |e: std::io::Error| format!("{}: {e}", path.display());
+        let mut file = std::fs::File::open(&path).map_err(failed)?;
+        let total = file.metadata().map_err(failed)?.len();
+        file.seek(SeekFrom::Start(at)).map_err(failed)?;
+        let mut bytes = Vec::with_capacity(max.min(1 << 20));
+        file.take(max as u64)
+            .read_to_end(&mut bytes)
+            .map_err(failed)?;
+        let eof = at + bytes.len() as u64 >= total;
+        if eof {
+            self.lock().streams.remove(ticket);
+        }
+        Ok(Chunk { bytes, total, eof })
+    }
+}
+
+fn unavailable(reason: Reason) -> Answer {
+    Answer::Unavailable { reason }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::path::Path;
+
+    use helios_core::ContentHash;
+    use helios_vault::Presence;
+
+    use super::super::drivers::tests::{CARD, copy, fixed, folder};
+    use super::super::drivers::{CacheDriver, FileDriver};
+    use helios_core::Event as _;
+
+    use super::super::Purpose;
+    use super::*;
+
+    struct Rig {
+        service: Arc<Service>,
+        hooks: Arc<dyn HookBus>,
+        facts: Arc<Bus>,
+        copies: Arc<Mutex<BTreeMap<String, Vec<Location>>>>,
+        originals: PathBuf,
+    }
+
+    fn rig(name: &str) -> Rig {
+        let dir = folder(&format!("service-{name}"));
+        let originals = dir.join("originals");
+        std::fs::create_dir_all(&originals).unwrap();
+        let thumbs =
+            Arc::new(helios_thumbs::ThumbCache::open(&dir.join("thumbs"), 1 << 30).unwrap());
+        let copies: Arc<Mutex<BTreeMap<String, Vec<Location>>>> = Arc::default();
+        let known = copies.clone();
+        let hooks: Arc<dyn HookBus> = Arc::new(egui_pop_hooks::Kernel::new());
+        let facts = Arc::new(Bus::new());
+        let service = Service::new(
+            Arc::new(move |id: &ImageId| {
+                Ok(known
+                    .lock()
+                    .unwrap()
+                    .get(&id.hex())
+                    .cloned()
+                    .unwrap_or_default())
+            }),
+            hooks.clone(),
+            facts.clone(),
+        );
+        service.listen().unwrap();
+        let drivers: [Arc<dyn Driver>; 3] = [
+            Arc::new(CacheDriver::new(
+                Some(thumbs.clone()),
+                Some(originals.clone()),
+            )),
+            Arc::new(FileDriver::local(fixed(), Some(thumbs.clone()))),
+            Arc::new(FileDriver::volume(fixed(), Some(thumbs))),
+        ];
+        for d in drivers {
+            service.add_driver(d).unwrap();
+        }
+        Rig {
+            service,
+            hooks,
+            facts,
+            copies,
+            originals,
+        }
+    }
+
+    impl Rig {
+        /// A photo of `bytes`, written at each of `at` (`None`: not
+        /// written, its copy said `presence`).
+        fn photo(&self, bytes: &[u8], at: &[(&Path, Option<&str>, Presence)]) -> String {
+            let hex = ImageId(ContentHash::of(bytes)).hex();
+            let copies = at
+                .iter()
+                .map(|(path, volume, presence)| {
+                    if *presence == Presence::Present {
+                        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+                        std::fs::write(path, bytes).unwrap();
+                    }
+                    copy(path, *volume, *presence)
+                })
+                .collect();
+            self.copies.lock().unwrap().insert(hex.clone(), copies);
+            hex
+        }
+
+        /// Asked on the bus, as any consumer asks.
+        fn get(&self, photos: &[&str], rendition: Rendition) -> BTreeMap<String, Answer> {
+            let ask = Ask {
+                photos: photos.iter().map(|p| (*p).to_string()).collect(),
+                rendition,
+                purpose: Purpose::Show,
+                asker: "test".into(),
+            };
+            self.hooks
+                .alter::<RenditionGet>(ask, Answers::default())
+                .value
+                .answers
+        }
+    }
+
+    fn path_of(answer: &Answer) -> PathBuf {
+        match answer {
+            Answer::Ready {
+                handle: Handle::Path { path },
+            } => path.clone(),
+            other => panic!("not ready with a path: {other:?}"),
+        }
+    }
+
+    #[test]
+    fn the_cache_beats_the_disk_which_beats_a_card() {
+        let r = rig("rank");
+        let dir = r.originals.parent().unwrap().to_path_buf();
+        let (disk, card) = (dir.join("lib/a.jpg"), dir.join("card/DCIM/a.jpg"));
+        let photo = r.photo(
+            b"ranked",
+            &[
+                (&card, Some(CARD), Presence::Present),
+                (&disk, None, Presence::Present),
+            ],
+        );
+        assert_eq!(
+            path_of(&r.get(&[&photo], Rendition::Original)[&photo]),
+            disk
+        );
+        // The original fetched once: the cache's copy first.
+        let cached = r.originals.join(format!("{photo}.jpg"));
+        std::fs::write(&cached, b"ranked").unwrap();
+        assert_eq!(
+            path_of(&r.get(&[&photo], Rendition::Original)[&photo]),
+            cached
+        );
+        // Neither the cache nor the disk: the card's.
+        std::fs::remove_file(&cached).unwrap();
+        std::fs::remove_file(&disk).unwrap();
+        assert_eq!(
+            path_of(&r.get(&[&photo], Rendition::Original)[&photo]),
+            card
+        );
+    }
+
+    #[test]
+    fn an_unmounted_card_is_skipped_for_another_copy() {
+        let r = rig("unmounted");
+        let dir = r.originals.parent().unwrap().to_path_buf();
+        let (gone, other) = (dir.join("card-a/a.jpg"), dir.join("card-b/a.jpg"));
+        let photo = r.photo(
+            b"on two cards",
+            &[
+                (&gone, Some(CARD), Presence::Offline),
+                (&other, Some("uuid:other"), Presence::Present),
+            ],
+        );
+        assert_eq!(
+            path_of(&r.get(&[&photo], Rendition::Original)[&photo]),
+            other
+        );
+        // Only on the unplugged card: unavailable, and why.
+        let alone = r.photo(b"on one card", &[(&gone, Some(CARD), Presence::Offline)]);
+        assert_eq!(
+            r.get(&[&alone], Rendition::Original)[&alone],
+            Answer::Unavailable {
+                reason: Reason::VolumeUnplugged {
+                    volume: "Ann's card".into()
+                }
+            }
+        );
+    }
+
+    #[test]
+    fn a_batched_ask_answers_each_photo_at_once() {
+        let r = rig("batch");
+        let dir = r.originals.parent().unwrap().to_path_buf();
+        let here = r.photo(b"here", &[(&dir.join("a.jpg"), None, Presence::Present)]);
+        let away = r.photo(
+            b"away",
+            &[(&dir.join("card/b.jpg"), Some(CARD), Presence::Offline)],
+        );
+        let unknown = ImageId(ContentHash::of(b"never imported")).hex();
+        let answers = r.get(&[&here, &away, &unknown, "not an id"], Rendition::Original);
+        assert_eq!(answers.len(), 4);
+        assert_eq!(path_of(&answers[&here]), dir.join("a.jpg"));
+        assert!(matches!(
+            &answers[&away],
+            Answer::Unavailable {
+                reason: Reason::VolumeUnplugged { .. }
+            }
+        ));
+        for none in [unknown.as_str(), "not an id"] {
+            assert_eq!(
+                answers[none],
+                Answer::Unavailable {
+                    reason: Reason::NoCopy
+                }
+            );
+        }
+        // The cache hit made no fact.
+        let heard = r.facts.subscribe();
+        r.get(&[&here], Rendition::Original);
+        assert!(heard.try_recv().is_err());
+    }
+
+    #[test]
+    fn a_thumbnail_comes_then_is_ready_with_its_fact() {
+        let r = rig("thumb");
+        let dir = r.originals.parent().unwrap().to_path_buf();
+        let file = dir.join("lib/pic.png");
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        image::RgbImage::from_fn(64, 48, |x, y| image::Rgb([x as u8 * 3, y as u8 * 5, 90]))
+            .save(&file)
+            .unwrap();
+        let bytes = std::fs::read(&file).unwrap();
+        let photo = ImageId(ContentHash::of(&bytes)).hex();
+        r.copies
+            .lock()
+            .unwrap()
+            .insert(photo.clone(), vec![copy(&file, None, Presence::Present)]);
+        let broken = r.photo(
+            b"no picture",
+            &[(&dir.join("lib/x.jpg"), None, Presence::Present)],
+        );
+        let heard = r.facts.subscribe();
+        let answers = r.get(&[&photo, &broken], Rendition::Thumb256);
+        let Answer::Coming { ticket } = &answers[&photo] else {
+            panic!("{answers:?}");
+        };
+        let Answer::Coming { ticket: bad } = &answers[&broken] else {
+            panic!("{answers:?}");
+        };
+        let Waited::Ended(Answer::Ready { handle }) =
+            r.service.wait(ticket, Duration::from_secs(10))
+        else {
+            panic!("the thumbnail never came");
+        };
+        let Waited::Ended(Answer::Unavailable { reason }) =
+            r.service.wait(bad, Duration::from_secs(10))
+        else {
+            panic!("the broken file never ended");
+        };
+        assert!(
+            matches!(reason, Reason::NoPreview | Reason::Unreadable { .. }),
+            "{reason:?}"
+        );
+        // Asked again: the cache's entry, ready at once.
+        assert_eq!(
+            r.get(&[&photo], Rendition::Thumb256)[&photo],
+            Answer::Ready {
+                handle: handle.clone()
+            }
+        );
+        let kinds: Vec<String> = heard.try_iter().map(|e| e.kind.to_string()).collect();
+        assert!(kinds.iter().any(|k| k == Ready::KIND), "{kinds:?}");
+        assert!(kinds.iter().any(|k| k == Unavailable::KIND), "{kinds:?}");
+        assert_eq!(r.service.cancel(ticket), Cancelled::Done);
+        assert_eq!(r.service.cancel(&Ticket("nope".into())), Cancelled::Unknown);
+    }
+
+    #[test]
+    fn a_stream_ticket_reads_a_file_by_chunks_then_is_gone() {
+        let r = rig("stream");
+        let file = r.originals.join("s.bin");
+        std::fs::write(&file, b"0123456789").unwrap();
+        let ticket = r.service.stream(file);
+        let first = r.service.read(&ticket, 0, 4).unwrap();
+        assert_eq!(
+            (first.bytes.as_slice(), first.total, first.eof),
+            (&b"0123"[..], 10, false)
+        );
+        let last = r.service.read(&ticket, 4, 100).unwrap();
+        assert_eq!((last.bytes.as_slice(), last.eof), (&b"456789"[..], true));
+        assert!(r.service.read(&ticket, 0, 4).is_err());
+    }
+}

@@ -266,6 +266,7 @@ pub struct VaultNode {
     after_imports: AfterImports,
     auto_imports: Option<AutoImports>,
     folder_scans: Option<FolderScans>,
+    photos: Option<Arc<helios_node_core::photo_access::Service>>,
 }
 
 impl VaultNode {
@@ -313,6 +314,15 @@ impl VaultNode {
             eprintln!("helios-node: {}: {e}", helios_node_core::volumes::SCAN);
         }
         backups.follow(&*options.hooks);
+        // Every read of a photo's bytes asks its layer on the node's bus.
+        let photos = helios_node_core::photo_access::start(
+            node.vault().clone(),
+            file,
+            options.hooks.clone(),
+            bus.clone(),
+        )
+        .map_err(|e| eprintln!("helios-node: photo access: {e}"))
+        .ok();
         let after_imports = AfterImports::start(heard, &backups);
         let importer = Importer {
             vault: node.vault().clone(),
@@ -353,7 +363,14 @@ impl VaultNode {
             after_imports,
             auto_imports: None,
             folder_scans: None,
+            photos,
         }
+    }
+
+    /// The photo-access layer the node runs, unless its listeners were
+    /// refused.
+    pub fn photos(&self) -> Option<&Arc<helios_node_core::photo_access::Service>> {
+        self.photos.as_ref()
     }
 
     /// Scans the declared `folders` from now on ([`crate::folder_scan`]):
