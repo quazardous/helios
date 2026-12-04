@@ -9,9 +9,9 @@
 //! picture was never fetched (an owner report, 2026-12-03).
 //!
 //! A photo held only on another node, shown in Compare, has its original
-//! fetched through its node (`library.original.fetch`, the same path as
-//! the darkroom's, [`crate::remote_original`]); the pictures follower
-//! ([`crate::remote_picture`]) records each step here.
+//! asked of the photo-access layer for its renders (`photo.get`, the same
+//! path as the darkroom's, [`crate::remote_original`]); Compare's asker
+//! ([`crate::compare_originals`]) records each step here.
 
 use helios_core::Message;
 
@@ -26,9 +26,6 @@ pub enum NoPicture {
     /// Its file is on another node and nothing here holds a picture of
     /// it yet: it is being fetched (`node`: its name, once known).
     Fetching { node: Option<String> },
-    /// Its file is on another node and nothing here fetches it (no node
-    /// client: a window without a library).
-    NotHere,
     /// Its node is not reached.
     Offline { node: String },
     /// Its node was asked and could not give it: why.
@@ -45,7 +42,7 @@ impl NoPicture {
     /// The registry icon that says it.
     pub fn icon(&self) -> &'static str {
         match self {
-            Self::Awaiting | Self::NotHere => "phosphor:cloud",
+            Self::Awaiting => "phosphor:cloud",
             Self::Fetching { .. } => crate::remote_original::FETCHING_ICON,
             Self::Offline { .. } => crate::remote_original::OFFLINE_ICON,
             Self::FetchFailed { .. } => "phosphor:cloud-warning",
@@ -67,10 +64,6 @@ impl NoPicture {
             Self::Fetching { node: None } => Message::new(
                 "gui-picture-fetching",
                 "On another node: fetching its picture…",
-            ),
-            Self::NotHere => Message::new(
-                "gui-picture-not-here",
-                "On another node: nothing here fetches its picture",
             ),
             Self::Offline { node } => crate::remote_original::offline_message(node),
             Self::FetchFailed { reason } => Message::new(
@@ -147,7 +140,6 @@ mod tests {
             NoPicture::Fetching {
                 node: Some("cloudy".into()),
             },
-            NoPicture::NotHere,
             NoPicture::Offline {
                 node: "cloudy".into(),
             },

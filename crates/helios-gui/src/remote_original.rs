@@ -56,7 +56,8 @@ pub const JOB_KIND: &str = helios_node_core::shared::ORIGINAL_JOB;
 /// - the darkroom and the Image ask where the original is ([`open()`]),
 ///   then follow its fetch ([`Fetch`]); the warm-up asks the files of the
 ///   photos near ([`OriginalSource::near`]);
-/// - Compare asks the original too (`crate::remote_picture`).
+/// - Compare's head renders and versions strips ask the original too
+///   (`crate::compare_originals`).
 ///
 /// The grid's thumbnails are not asked here: the thumbnail pool asks the
 /// node's photo-access layer itself (`crate::thumbnails::LayerSource`).
@@ -554,7 +555,7 @@ impl Fetch {
     }
 
     /// Reads what the fetch said since the last call, with no viewport
-    /// (Compare's pictures, `crate::remote_picture`): where it is now.
+    /// (Compare's originals, `crate::compare_originals`): where it is now.
     pub fn poll(&mut self) -> Step {
         loop {
             match self.said.try_recv() {

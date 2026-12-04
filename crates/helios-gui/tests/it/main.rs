@@ -27,6 +27,7 @@ mod clipboard;
 mod command_policy;
 mod compare_focus;
 mod compare_heads;
+mod compare_originals;
 mod conformance;
 mod contexts;
 mod control_names;

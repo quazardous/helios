@@ -1147,10 +1147,10 @@ struct App {
     /// A photo's original being fetched from another node, opened once
     /// it is at hand (`helios_gui::remote_original`).
     fetching: Option<helios_gui::remote_original::Fetch>,
-    /// The pictures of photos held on another node that Compare shows,
-    /// fetched through the node (`helios_gui::remote_picture`); made with
-    /// the library's node.
-    pictures: Option<helios_gui::remote_picture::Pictures>,
+    /// The originals Compare's head renders and versions strips render
+    /// from, asked of the photo-access layer
+    /// (`helios_gui::compare_originals`); made with the library's node.
+    compare_originals: Option<helios_gui::compare_originals::Originals>,
     /// The photos the darkroom shows and those near, said on the bus.
     photos: helios_node_core::warm::Lifecycle,
     /// Where the photos near are, for the warmer's recipe.
@@ -1320,30 +1320,6 @@ impl App {
         }
     }
 
-    /// Fetches the pictures of photos held on another node that Compare
-    /// shows with none here (`helios_gui::remote_picture`), through the
-    /// library's node; each picture fetched is read into the thumbnails.
-    fn follow_pictures(&mut self, ctx: &egui::Context) {
-        if self.pictures.is_none() {
-            let Some(source) = self.originals() else {
-                return;
-            };
-            self.pictures = Some(helios_gui::remote_picture::Pictures::new(source));
-            self.shell.library_mut().set_fetches_pictures(true);
-        }
-        let Some(pictures) = self.pictures.as_mut() else {
-            return;
-        };
-        let loader = THUMB_LOADER
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let busy = pictures.follow(&mut self.shell.library_mut(), loader.as_ref());
-        drop(loader);
-        if busy {
-            ctx.request_repaint_after(std::time::Duration::from_millis(100));
-        }
-    }
-
     /// Says `id` shown and its neighbours in the Library's order near
     /// (`helios.photo.*`), the photos leaving said hidden: the warmer
     /// decodes the near ones ahead, from the files and network kept in
@@ -1449,30 +1425,37 @@ impl App {
     }
 
     /// Renders the head versions the library asked for (the Compare
-    /// panel's raws), each on a thread of its own through the viewport's
-    /// engine, sent back to the library.
-    fn render_heads(&mut self) {
-        let asked = self.shell.library_mut().take_head_requests();
-        if asked.is_empty() {
-            return;
+    /// panel's raws), each on a thread of its own, and the versions the
+    /// versions strips asked for, on one background thread, each kept in
+    /// the thumbnails' cache: through the viewport's engine, sent back to
+    /// the library. Their originals are asked of the photo-access layer
+    /// (`helios_gui::compare_originals`): one on another node is fetched
+    /// first, one that cannot come says why over its pane.
+    fn render_compare(&mut self, ctx: &egui::Context) {
+        if self.compare_originals.is_none() {
+            let Some(source) = self.originals() else {
+                // No library open: nothing to render from.
+                let mut library = self.shell.library_mut();
+                library.take_head_requests();
+                library.take_version_requests();
+                return;
+            };
+            self.compare_originals = Some(helios_gui::compare_originals::Originals::new(source));
         }
-        let sink = self.shell.library().head_sink();
+        let Some(originals) = self.compare_originals.as_mut() else {
+            return;
+        };
+        let ready = originals.follow(&mut self.shell.library_mut());
+        if ready.busy {
+            ctx.request_repaint_after(std::time::Duration::from_millis(100));
+        }
         let Some(persist) = &self.persist else {
             return;
         };
         let (reader, engine, bundle) =
             (persist.reader(), self.shell.render_engine(), self.bundle());
-        for (id, size) in asked {
-            let path = self.shell.library().file(&id).map(Path::to_path_buf);
-            let Some(path) = path else {
-                sink.send(helios_gui::head_render::HeadRender {
-                    id: id.clone(),
-                    version: None,
-                    size,
-                    image: Err(format!("no copy of image {id} is present")),
-                });
-                continue;
-            };
+        let sink = self.shell.library().head_sink();
+        for (id, size, path) in ready.heads {
             let to = sink.clone();
             let spawned = helios_gui::head_render::spawn(
                 reader.clone(),
@@ -1492,41 +1475,16 @@ impl App {
                 });
             }
         }
-    }
-
-    /// Renders the versions the versions strips asked for, on one
-    /// background thread through the viewport's engine, each kept in the
-    /// thumbnails' cache, sent back to the library.
-    fn render_versions(&mut self) {
-        let asked = self.shell.library_mut().take_version_requests();
-        if asked.is_empty() {
+        if ready.versions.is_empty() {
             return;
         }
         let sink = self.shell.library().version_sink();
-        let Some(persist) = &self.persist else {
-            return;
-        };
-        let mut jobs = Vec::new();
-        for (id, version, size) in asked {
-            match self.shell.library().file(&id).map(Path::to_path_buf) {
-                Some(path) => jobs.push(helios_gui::head_render::VersionJob {
-                    id,
-                    version,
-                    path,
-                    size,
-                }),
-                None => sink.send(helios_gui::head_render::VersionRender {
-                    picture: Err(format!("no copy of image {id} is present")),
-                    id,
-                    version,
-                }),
-            }
-        }
+        let jobs = ready.versions;
         let to = sink.clone();
         let spawned = helios_gui::head_render::spawn_versions(
-            persist.reader(),
-            self.shell.render_engine(),
-            self.bundle(),
+            reader,
+            engine,
+            bundle,
             THUMB_CACHE.get().cloned().flatten(),
             jobs.clone(),
             move |r| to.send(r),
@@ -2035,10 +1993,8 @@ impl eframe::App for App {
                     .with("error", e),
             );
         }
-        self.render_heads();
-        self.render_versions();
+        self.render_compare(ui.ctx());
         self.follow_fetch(ui.ctx());
-        self.follow_pictures(ui.ctx());
         self.follow_photos(ui.ctx());
         // A photo opened in a gallery goes through `photo.show`, where
         // the double-click strategy picks its surface; one sent to the
@@ -3193,7 +3149,7 @@ fn main() -> Result<(), String> {
                 library_reading,
                 preparing: preparing.into_iter().collect(),
                 fetching: None,
-                pictures: None,
+                compare_originals: None,
                 #[cfg(target_os = "macos")]
                 menu_bar: helios_gui::macos::MenuBar::new(),
                 boot,

@@ -217,7 +217,8 @@ mod tests {
     /// drivers carrying the one `#[expect]` each. The grid's thumbnails
     /// (`shared::remote_thumb`); the loupe, the darkroom and the warm-up
     /// (`Vault::place_to_open`, and in the UI crates `Vault::file_to_read`,
-    /// whose last readers outside them move later).
+    /// whose last readers outside them move later); Compare's renders
+    /// (`Library::file`, in the UI crates).
     #[test]
     fn clippy_bans_the_old_entry_points_outside_the_layer() {
         let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
@@ -244,7 +245,13 @@ mod tests {
         ] {
             let file = format!("crates/{ui}/clippy.toml");
             bans(&file, &workspace);
-            bans(&file, &["helios_vault::Vault::file_to_read"]);
+            bans(
+                &file,
+                &[
+                    "helios_vault::Vault::file_to_read",
+                    "helios_gui::library::Library::file",
+                ],
+            );
         }
         // The desktop's own picks of a copy are gone: it asks the layer.
         let desktop =
@@ -252,6 +259,38 @@ mod tests {
         for gone in ["fn place_to_open", "fn file_to_read"] {
             assert!(!desktop.contains(gone), "the desktop's `{gone}` is gone");
         }
+        // Compare's head renders and versions strips ask the layer too:
+        // the library's snapshot of a file here is banned in the UI crates
+        // (above), kept only where a file is named, not read (the agents'
+        // snapshot, the clipboard's reference, the map's fixity feed); the
+        // follower that read thumbnails from fetched originals is gone.
+        let gui = root.join("crates/helios-gui/src");
+        assert!(
+            !gui.join("remote_picture.rs").exists(),
+            "`remote_picture` is gone"
+        );
+        let pool = std::fs::read_to_string(root.join("crates/helios-thumbs/src/pool.rs")).unwrap();
+        assert!(
+            !pool.contains("fn load_from"),
+            "the pool's `load_from` is gone"
+        );
+        for file in ["main.rs", "compare_originals.rs"] {
+            let text = std::fs::read_to_string(gui.join(file)).unwrap();
+            assert!(
+                !text.contains(".file(&"),
+                "{file} reads no library snapshot"
+            );
+        }
+        let named: usize = ["agent_state.rs", "clipboard/images.rs", "library.rs"]
+            .iter()
+            .map(|f| {
+                std::fs::read_to_string(gui.join(f))
+                    .unwrap()
+                    .matches("names a file, reads none of its bytes")
+                    .count()
+            })
+            .sum();
+        assert_eq!(named, 4, "one `#[expect]` per place that names a file");
         let layer = root.join("crates/helios-node-core/src/photo_access");
         let expects: usize = ["cache.rs", "node_link.rs"]
             .iter()

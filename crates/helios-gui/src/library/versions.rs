@@ -22,6 +22,7 @@ use helios_core::Message;
 use super::{Library, Wake, rgb_image, turned};
 use crate::head_render::VersionRender;
 use crate::library_write::WriteAsk;
+use crate::no_picture::NoPicture;
 
 /// Removes one of a photo's versions, a copy, with the edits only it
 /// holds (`image`, else the photo under the cursor; `version`, else its
@@ -195,7 +196,7 @@ impl Library {
     /// Asks a render of `version` (one of `image`'s heads) at `size`,
     /// unless one as large is held (or one of no known size, received
     /// without an ask), or one is on its way, or failed.
-    pub(super) fn ask_version_render(&mut self, image: &str, version: &str, size: u32) {
+    pub fn ask_version_render(&mut self, image: &str, version: &str, size: u32) {
         let key = (image.to_string(), version.to_string());
         let r = &mut self.version_renders;
         let held = r.textures.contains_key(&key) && r.sizes.get(&key).is_none_or(|s| *s >= size);
@@ -206,6 +207,20 @@ impl Library {
         r.pending.insert(key);
         r.wanted
             .push((image.to_string(), version.to_string(), size));
+    }
+
+    /// The render of `version` (one of `image`'s heads) asked
+    /// ([`Library::take_version_requests`]) will not be made now: the
+    /// photo's original cannot come, for `why` (said over the photo, not
+    /// asked again until the network changes), or, with no reason, its
+    /// ask was set aside (asked again when it is drawn again).
+    pub fn version_not_rendered(&mut self, image: &str, version: &str, why: Option<NoPicture>) {
+        let key = (image.to_string(), version.to_string());
+        self.version_renders.pending.remove(&key);
+        if let Some(why) = why {
+            self.version_renders.failed.insert(key);
+            self.set_no_picture(image, Some(why));
+        }
     }
 
     /// Takes the renders of versions that landed; whether any did.

@@ -141,7 +141,7 @@ struct Queue {
     /// thumbnail was dropped.
     known: HashSet<String>,
     /// The files handed for images by their holder, read in place of
-    /// asking the source ([`Loader::load_from`], [`Loader::large_from`]).
+    /// asking the source ([`Loader::large_from`]).
     given: HashMap<String, PathBuf>,
     /// The images whose next [`LARGE`] entry shown is read from their
     /// given file, not the cache ([`Loader::large_from`]).
@@ -211,16 +211,6 @@ impl<W: Send + 'static> Loader<W> {
         }
         drop(queue);
         self.shared.ready.notify_all();
-    }
-
-    /// Reads `id`'s thumbnail from `file`, a picture its holder handed
-    /// (the original fetched from its node), in place of asking the
-    /// source: `file` is the image's picture from then on.
-    pub fn load_from(&self, id: &str, file: PathBuf) {
-        let mut queue = self.shared.queue.lock().expect("the pool's queue");
-        queue.given.insert(id.to_string(), file);
-        drop(queue);
-        self.load([Job::new(id)]);
     }
 
     /// The images in view, to read before the others (in this order).

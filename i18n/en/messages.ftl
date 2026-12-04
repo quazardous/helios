@@ -2751,8 +2751,6 @@ gui-picture-fetch-failed = Its node could not give its picture: { $reason }
 
 gui-picture-fetching = On another node: fetching its picture…
 
-gui-picture-not-here = On another node: nothing here fetches its picture
-
 gui-picture-unreadable = Its file could not be read: { $reason }
 
 gui-plugin-setting-file-dialog = Choose the file for { $setting }
