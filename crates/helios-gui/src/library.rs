@@ -1865,6 +1865,18 @@ fn quick_menu(
     );
 }
 
+/// Where the user's last gesture was: a write with no photos of its
+/// own (a key, a menu entry) acts on that surface's photos, never on
+/// whatever another window shows.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum WriteSource {
+    /// A gallery (the grid, a list, the filmstrip): its selection.
+    #[default]
+    Gallery,
+    /// The Compare view: its active photo.
+    Compare,
+}
+
 /// Photos dragged out of the grid or the filmstrip (image ids): the
 /// payload the Albums section's rows take (`docs/design/library.md`, L6).
 /// The second field is the quick collection they were dragged out of,
@@ -1887,14 +1899,47 @@ impl DraggedPhotos {
 /// (from `textures`, once received), a stack and their count. While
 /// photos or a keyword are carried, the grabbing hand, unless a drop
 /// target set its own cursor.
+///
+/// The grid and the filmstrip signal a drag out on the press itself (a
+/// drag-only area): the carry waits ([`PendingCarry`]) until the press is
+/// decidedly a drag (moved past egui's click distance, or held past its
+/// click time), as the list and the details do. A press let go before is
+/// a click: it selects, and no drag starts (a drag refused on every click
+/// hid the clicks that never selected).
 fn carry_out(
     ctx: &egui::Context,
     signals: &[Signal<String>],
     from: Option<String>,
     textures: &crate::thumb_textures::Resident,
 ) {
+    let pending_id = egui::Id::unique("helios.library.pending_carry");
+    let viewport = ctx.viewport_id();
     for s in signals {
         if let Signal::DragOut { keys } = s {
+            ctx.data_mut(|d| {
+                d.insert_temp(
+                    pending_id,
+                    PendingCarry {
+                        keys: keys.clone(),
+                        from: from.clone(),
+                        viewport,
+                    },
+                );
+            });
+        }
+    }
+    let (dragging, down) =
+        ctx.input(|i| (i.pointer.is_decidedly_dragging(), i.pointer.primary_down()));
+    // Read in the window it was pressed in alone: another window's
+    // pointer says nothing of it.
+    let pending = ctx
+        .data(|d| d.get_temp::<PendingCarry>(pending_id))
+        .filter(|p| p.viewport == viewport);
+    if let Some(PendingCarry { keys, from, .. }) = pending
+        && (dragging || !down)
+    {
+        ctx.data_mut(|d| d.remove::<PendingCarry>(pending_id));
+        if dragging && down {
             let thumb = keys.first().and_then(|k| textures.get(k)).map(|t| {
                 let [w, h] = t.size();
                 (t.id(), egui::vec2(w as f32, h as f32))
@@ -1905,12 +1950,7 @@ fn carry_out(
                 keys.len(),
                 "",
             );
-            drag::start_with(
-                ctx,
-                "photos",
-                DraggedPhotos(keys.clone(), from.clone()),
-                ghost,
-            );
+            drag::start_with(ctx, "photos", DraggedPhotos(keys, from), ghost);
         }
     }
     let carried = drag::payload::<DraggedPhotos>(ctx).is_some()
@@ -1919,6 +1959,16 @@ fn carry_out(
     if carried && ctx.output(|o| o.cursor_icon) == egui::CursorIcon::Default {
         ctx.set_cursor_icon(egui::CursorIcon::Grabbing);
     }
+}
+
+/// Photos a press on the grid or the filmstrip would carry out, once
+/// the press is decidedly a drag ([`carry_out`]).
+#[derive(Clone)]
+struct PendingCarry {
+    keys: Vec<String>,
+    from: Option<String>,
+    /// The window pressed in.
+    viewport: egui::ViewportId,
 }
 
 /// A row of the Albums section photos may be dropped on.
@@ -2212,6 +2262,13 @@ pub struct Library {
     /// what the marks act on there, instead of the gallery's selection,
     /// which Compare leaves alone ([`Library::set_compare_active`]).
     compare_active: Option<String>,
+    /// Where the user's last gesture was, which says what a write with no
+    /// photos of its own acts on ([`Library::targets`]).
+    write_source: WriteSource,
+    /// The passes each window last drew a gallery and the Compare view
+    /// in (`cumulative_pass_nr`): a window with one kind alone gives its
+    /// focus to that kind.
+    drawn_in: HashMap<egui::ViewportId, (u64, u64)>,
     /// The open display surfaces and the double click's target, as the
     /// shell last told them ([`crate::display_surfaces::Seen`]).
     surfaces: crate::display_surfaces::Seen,
@@ -2529,6 +2586,8 @@ impl Default for Library {
             pane: MAIN_GALLERY.to_string(),
             search_keys: SearchKeys::builtin(),
             compare_active: None,
+            write_source: WriteSource::Gallery,
+            drawn_in: HashMap::new(),
             surfaces: crate::display_surfaces::Seen::default(),
             notes: Vec::new(),
             drop_hover: std::cell::Cell::new(None),
@@ -4858,18 +4917,65 @@ impl Library {
         if self.compare_active != id {
             self.shown_changed();
         }
+        // Photos put in Compare, or its active photo moved: the user
+        // works in Compare now.
+        if id.is_some() {
+            self.write_source = WriteSource::Compare;
+        }
         self.compare_active = id;
     }
 
-    /// The Compare place's active photo, while it is shown.
+    /// The Compare place's active photo, while it is shown and the
+    /// user's last gesture was in it ([`WriteSource::Compare`]).
     fn compare_target(&self) -> Option<&String> {
-        self.compare_active
-            .as_ref()
-            .filter(|k| self.index.contains_key(*k) && self.comparing())
+        self.compare_active.as_ref().filter(|k| {
+            self.write_source == WriteSource::Compare
+                && self.index.contains_key(*k)
+                && self.comparing()
+        })
+    }
+
+    /// Where the user's last gesture was: what [`Library::targets`]
+    /// reads.
+    pub fn write_source(&self) -> WriteSource {
+        self.write_source
+    }
+
+    /// Notes a pass of `source` drawn in `ui`'s window: a press inside it
+    /// makes it the source of the writes that follow; so does its window
+    /// having the focus, when it holds no surface of the other kind (a
+    /// Compare window of its own, a Library window without Compare).
+    fn note_gesture(&mut self, ui: &Ui, source: WriteSource) {
+        let ctx = ui.ctx();
+        let pass = ctx.cumulative_pass_nr();
+        let drawn = self.drawn_in.entry(ctx.viewport_id()).or_default();
+        let other = match source {
+            WriteSource::Gallery => {
+                drawn.0 = pass;
+                drawn.1
+            }
+            WriteSource::Compare => {
+                drawn.1 = pass;
+                drawn.0
+            }
+        };
+        let alone = other.saturating_add(1) < pass;
+        let pressed_here = ui.input(|i| {
+            i.pointer.any_pressed()
+                && i.pointer
+                    .press_origin()
+                    .is_some_and(|p| ui.clip_rect().intersect(ui.max_rect()).contains(p))
+        });
+        let focused = ui.input(|i| i.viewport().focused == Some(true));
+        if (pressed_here || (focused && alone)) && self.write_source != source {
+            log::debug!(target: "helios::library", "writes now act on the {source:?}'s photos");
+            self.write_source = source;
+        }
     }
 
     /// What a mark or a copy acts on: in the Compare place its active
-    /// photo, else the selection, else the cursor's image.
+    /// photo when the user's last gesture was there, else the selection,
+    /// else the cursor's image.
     pub fn targets(&self) -> Result<Vec<String>, String> {
         if let Some(active) = self.compare_target() {
             return Ok(vec![active.clone()]);
@@ -6040,6 +6146,7 @@ impl Library {
         if input {
             self.focused = id.to_string();
         }
+        self.note_gesture(ui, WriteSource::Gallery);
         // The pane in use: the one pressed in (every pane draws in a pass
         // with input, so the press's place tells them apart).
         let pressed_here =
@@ -6784,6 +6891,7 @@ impl Library {
         if input {
             self.focused = id.to_string();
         }
+        self.note_gesture(ui, WriteSource::Gallery);
         self.activate(id);
         let out = self.strip_ui(ui, &format!("helios.library.strip.{id}"), Some(label));
         self.activate_focused();
@@ -6860,6 +6968,10 @@ impl Library {
     /// or cursor: the filmstrip keeps its place.
     pub fn compare_ui(&mut self, ui: &mut Ui, cmp: &mut Comparison, instance: Option<&str>) {
         self.receive(ui.ctx());
+        // Only the main Compare's active photo is a write's target.
+        if instance.is_none() {
+            self.note_gesture(ui, WriteSource::Compare);
+        }
         // Another Compare (`helios.compare#<n>`) shows its own photos
         // alone: never the selection, never the Compare place.
         let surface = instance.unwrap_or(crate::display_surfaces::COMPARE);
