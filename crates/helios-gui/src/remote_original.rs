@@ -53,7 +53,7 @@ pub const JOB_KIND: &str = helios_node_core::shared::ORIGINAL_JOB;
 /// ([`NodeSource`]) and a test's source stands in for. The node resolves
 /// each ask: a copy at hand, its cache, or the node holding the photo.
 /// Every display goes through it:
-/// - the darkroom and the Image ask where the original is ([`open`]),
+/// - the darkroom and the Image ask where the original is ([`open()`]),
 ///   then follow its fetch ([`Fetch`]); the warm-up asks the files of the
 ///   photos near ([`OriginalSource::near`]);
 /// - Compare asks the original too (`crate::remote_picture`).
@@ -387,7 +387,7 @@ pub fn offline_message(node: &str) -> Message {
 }
 
 /// How a photo of the library opens full size, as the layer answered
-/// ([`open`]).
+/// ([`open()`]).
 pub enum Opening {
     /// From this file, at hand now.
     File(PathBuf),
