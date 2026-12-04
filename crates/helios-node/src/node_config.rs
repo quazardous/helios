@@ -762,6 +762,10 @@ impl NodeConfig {
         flags: &Flags,
         env: impl Fn(&str) -> Option<String>,
     ) -> Result<Self, String> {
+        // `HELIOS_LAN_DISCOVERY=off` turns the LAN announce off whatever
+        // starts the node (test processes, `.cargo/config.toml`).
+        let lan_off =
+            helios_node_core::lan::env_says_off(env(helios_node_core::lan::ENV).as_deref());
         let service = flags.listen.is_none() && flags.vault.is_none();
         let env = |name: &str| {
             if service {
@@ -962,6 +966,7 @@ impl NodeConfig {
                 .map(in_file),
         );
         let lan_discovery = match file.lan.as_ref().and_then(|l| l.discovery) {
+            _ if lan_off => Sourced::new(false, Origin::Env),
             Some(on) => Sourced::new(on, Origin::File),
             None => Sourced::new(true, Origin::Default),
         };

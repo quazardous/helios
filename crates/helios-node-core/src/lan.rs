@@ -24,6 +24,17 @@ use helios_inspect::reach::Reach;
 use helios_vault::{Store, Vault};
 use mdns_sd::{ServiceDaemon, ServiceEvent, ServiceInfo};
 
+/// The environment variable that turns discovery off over any config
+/// (`off`, `false` or `0`): the workspace sets it for every process cargo
+/// runs (`.cargo/config.toml`), so test nodes never announce on the
+/// real LAN. A value already in the environment wins over it.
+pub const ENV: &str = "HELIOS_LAN_DISCOVERY";
+
+/// Whether [`ENV`]'s value `value` turns discovery off.
+pub fn env_says_off(value: Option<&str>) -> bool {
+    value.is_some_and(|v| matches!(v.trim(), "off" | "false" | "0"))
+}
+
 /// The DNS-SD service type a node announces.
 pub const SERVICE: &str = "_helios._tcp.local.";
 

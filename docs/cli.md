@@ -664,6 +664,9 @@ discovery = true       # announce this node on the LAN, find known ones there (o
   address added to its address hints. An unknown node's announce is
   ignored; pairing is unchanged. `false` turns both off. A firewall must
   let mDNS through (firewalld's `mdns` service).
+  `HELIOS_LAN_DISCOVERY=off` in the environment turns it off over any
+  config; the workspace sets it for every process cargo runs, so test
+  nodes never announce on the real LAN.
 - `listen` takes one address or a list, read by its scheme: a bare path
   or `unix:///PATH` is the node's socket, `tcp://127.0.0.1:PORT` a
   loopback port (with `--token-file`), `tls://HOST:PORT` the node-to-node

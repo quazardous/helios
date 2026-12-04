@@ -3292,7 +3292,16 @@ fn serve(args: &Args, stopper: &Stopper) -> ExitCode {
     // node says where it is, and every node finds the known ones whose IP
     // changed, by their key.
     let _lan = node.importer.as_ref().and_then(|importer| {
-        let on = args.node.as_ref().is_none_or(|n| n.lan_discovery.value);
+        // No config resolved (a node a client starts): on, unless the
+        // environment turns it off (test processes do).
+        let on = args.node.as_ref().map_or_else(
+            || {
+                !helios_node_core::lan::env_says_off(
+                    std::env::var(helios_node_core::lan::ENV).ok().as_deref(),
+                )
+            },
+            |n| n.lan_discovery.value,
+        );
         let plan =
             helios_node_core::lan::Plan::of(on, tls_server.as_ref().map(|s| s.addr().port()));
         match helios_node_core::lan::Lan::start(importer.vault().clone(), &plan) {
