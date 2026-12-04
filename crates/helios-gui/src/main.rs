@@ -110,19 +110,24 @@ fn show_library(
     rows: helios_gui::persist::LibraryRows,
 ) -> Result<(), String> {
     let files = persist.show_library(shell, rows)?;
-    show_thumbnails(shell, &files);
+    show_thumbnails(shell, persist, &files);
     Ok(())
 }
 
 /// Reads the thumbnails behind the library shown: from the thumbnail
-/// cache, else from the first copy still present.
-fn show_thumbnails(shell: &mut Shell, files: &[(String, std::path::PathBuf)]) {
+/// cache, else asked of the node's photo-access layer (wherever the
+/// photo's copy is: a disk here, a card, another node).
+fn show_thumbnails(shell: &mut Shell, persist: &Persist, files: &[(String, std::path::PathBuf)]) {
     // Quick open opens them from there.
     shell.set_image_files(files.iter().cloned());
     // A new pool replaces the last (an import filled the library again):
     // the thumbnails already shown are not read again.
     let cache = THUMB_CACHE.get().cloned().flatten();
-    let loader = helios_gui::thumbnails::start(shell, cache, files);
+    let source = Arc::new(helios_gui::thumbnails::LayerSource::of_node(
+        persist.node().clone(),
+        cache.as_deref(),
+    ));
+    let loader = helios_gui::thumbnails::start(shell, cache, source);
     *THUMB_LOADER
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(loader);
@@ -131,15 +136,11 @@ fn show_thumbnails(shell: &mut Shell, files: &[(String, std::path::PathBuf)]) {
 /// Reads again the thumbnails of the photos `ids`, fetched from other
 /// nodes since their cells were drawn (their placeholder shown).
 fn thumbnails_arrived(shell: &mut Shell, ids: &[String]) {
-    let Some(cache) = THUMB_CACHE.get().cloned().flatten() else {
-        return;
-    };
-    let nodes = helios_node_core::shared::thumbs_dir_of(cache.dir());
     let loader = THUMB_LOADER
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     if let Some(loader) = loader.as_ref() {
-        helios_gui::thumbnails::arrived(shell, loader, &nodes, ids);
+        helios_gui::thumbnails::arrived(shell, loader, ids);
     }
 }
 
@@ -149,7 +150,8 @@ static THUMB_CACHE: std::sync::OnceLock<Option<Arc<helios_thumbs::ThumbCache>>> 
     std::sync::OnceLock::new();
 
 /// The pool filling the library's thumbnails.
-static THUMB_LOADER: std::sync::Mutex<Option<helios_thumbs::Loader>> = std::sync::Mutex::new(None);
+static THUMB_LOADER: std::sync::Mutex<Option<helios_gui::thumbnails::Loader>> =
+    std::sync::Mutex::new(None);
 
 /// The time in seconds since the epoch, as the vault's link counts it.
 fn seconds_f64() -> f64 {
@@ -2059,7 +2061,7 @@ impl eframe::App for App {
             // inside `frame`: the volumes, the Library read again, the
             // albums, the stacks. The library read again: its thumbnails.
             if let Some(files) = persist.take_filled() {
-                show_thumbnails(&mut self.shell, &files);
+                show_thumbnails(&mut self.shell, persist, &files);
             }
             // Thumbnails fetched from other nodes: their cells reloaded.
             let arrived = persist.take_thumbs_arrived();
@@ -3387,7 +3389,7 @@ fn boot(from: BootFrom) -> Booted {
             let file = std::path::absolute(file).unwrap_or_else(|_| file.to_path_buf());
             node.watch_links(
                 std::time::Duration::from_secs(every),
-                Some(helios_node_core::shared::thumbs_dir(&file)),
+                Some(helios_node_core::photo_access::cache::Caches::of(&file).node_thumbs()),
                 helios_node_core::nodes::Watching::default(),
             );
         }

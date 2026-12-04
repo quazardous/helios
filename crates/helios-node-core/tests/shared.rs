@@ -333,7 +333,7 @@ fn the_pc_sees_the_nas_photos_present_on_the_nas_while_it_is_up_offline_once_it_
             .unwrap()
             .expect("a thumbnail");
         assert!(thumb.starts_with(pair.thumbs()));
-        assert_eq!(thumb, shared::remote_thumb(&pair.thumbs(), &id.hex()));
+        assert_eq!(thumb, pair.thumbs().join(format!("{}.jpg", id.hex())));
     }
     // The NAS's support is known on the PC, with its terms and not its mount.
     let support = registry::known(&pair.pc)
@@ -556,7 +556,8 @@ fn the_thumbs_fetch_command_brings_a_node_photo_thumbnail_or_says_its_node_offli
     let file = std::path::PathBuf::from(answer["thumbnails"][&photo]["path"].as_str().unwrap());
     assert_eq!(
         file,
-        shared::remote_thumb(&pair.dir.join("lib/.cache/helios/thumbs/nodes"), &photo)
+        pair.dir
+            .join(format!("lib/.cache/helios/thumbs/nodes/{photo}.jpg"))
     );
     assert_eq!(
         std::fs::read(&file).unwrap(),
@@ -834,7 +835,7 @@ fn the_desktop_link_watch_brings_in_the_nas_photos_and_their_thumbnails() {
     let holds = |ids: &[ImageId]| {
         let library: Vec<ImageId> = pc.images().unwrap().iter().map(|i| i.id).collect();
         ids.iter().all(|id| {
-            library.contains(id) && shared::remote_thumb(&pair.thumbs(), &id.hex()).is_file()
+            library.contains(id) && pair.thumbs().join(format!("{}.jpg", id.hex())).is_file()
         })
     };
     assert!(
@@ -1251,7 +1252,7 @@ fn the_node_link_driver_serves_the_holder_s_thumbnail() {
     let copies = pc.locations(&ids[0]).unwrap();
     let service = layer(pc, &pair.dir, copies, None);
     let thumb = file_of(&original_of(&service, &ids[0], Rendition::Thumb256));
-    assert_eq!(thumb, shared::remote_thumb(&pair.thumbs(), &ids[0].hex()));
+    assert_eq!(thumb, pair.thumbs().join(format!("{}.jpg", ids[0].hex())));
     assert!(std::fs::read(&thumb).unwrap().ends_with(b"photo a"));
     assert!(!pair.caches().originals().exists(), "no original moved");
     // Here now: ready at once.

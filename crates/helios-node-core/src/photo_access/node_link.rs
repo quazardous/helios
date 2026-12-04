@@ -164,6 +164,10 @@ pub(crate) fn fetch_original<S: Store>(
 /// # Errors
 /// The node cannot be reached or refused, the bytes were wrong, or the
 /// file cannot be written.
+#[expect(
+    clippy::disallowed_methods,
+    reason = "a photo-access driver: the node-link driver keeps the node thumbnails' files"
+)]
 pub(crate) fn fetch_thumb<S: Store>(
     vault: &Vault<S>,
     node: &str,
@@ -271,6 +275,10 @@ where
     }
 
     /// The thumbnail fetched from the holder, when it is here.
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "a photo-access driver: the node-link driver keeps the node thumbnails' files"
+    )]
     fn thumb_here(&self, photo: &str) -> Option<PathBuf> {
         let file = shared::remote_thumb(self.thumbs.as_ref()?, photo);
         file.is_file().then_some(file)

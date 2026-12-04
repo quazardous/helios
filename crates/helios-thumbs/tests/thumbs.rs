@@ -6,7 +6,7 @@ use std::sync::mpsc::channel;
 use std::time::Duration;
 
 use helios_thumbs::read::{choose, embedded_jpegs};
-use helios_thumbs::{Job, Key, LARGE, Loader, Outcome, Rgb8, SMALL, ThumbCache, placeholder};
+use helios_thumbs::{Files, Key, LARGE, Loader, Outcome, Rgb8, SMALL, ThumbCache, placeholder};
 
 fn scratch(name: &str) -> PathBuf {
     let dir = std::env::temp_dir().join(format!("helios-thumbs-{name}-{}", std::process::id()));
@@ -49,14 +49,38 @@ fn noise(seed: u32) -> Rgb8 {
     }
 }
 
+/// A photo whose thumbnail is wanted, and its file at hand (none: no
+/// copy at hand), which the pool's source hands.
+#[derive(Clone)]
+struct Job {
+    id: String,
+    path: Option<PathBuf>,
+}
+
+/// The source handing `jobs`' files.
+fn files(jobs: &[Job]) -> std::sync::Arc<Files> {
+    std::sync::Arc::new(Files::new(
+        jobs.iter()
+            .filter_map(|j| Some((j.id.clone(), j.path.clone()?))),
+    ))
+}
+
+/// The pool's jobs of `jobs`.
+fn ids(jobs: &[Job]) -> Vec<helios_thumbs::Job> {
+    jobs.iter()
+        .map(|j| helios_thumbs::Job::new(&j.id))
+        .collect()
+}
+
 /// The outcome of one job, within a deadline.
-fn one(loader_cache: Option<std::sync::Arc<ThumbCache>>, job: Job) -> Outcome {
+fn one(loader_cache: Option<std::sync::Arc<ThumbCache>>, job: Job) -> Outcome<()> {
     let (tx, rx) = channel();
     let tx = std::sync::Mutex::new(tx);
-    let loader = Loader::start(loader_cache, 1, move |id, outcome| {
+    let jobs = [job];
+    let loader = Loader::start(loader_cache, 1, files(&jobs), move |id, outcome| {
         tx.lock().unwrap().send((id.to_string(), outcome)).is_ok()
     });
-    loader.load([job]);
+    loader.load(ids(&jobs));
     let (_, outcome) = rx
         .recv_timeout(Duration::from_secs(30))
         .expect("an outcome within 30 s");
@@ -247,7 +271,7 @@ fn lru_eviction_keeps_the_cache_under_its_limit() {
 }
 
 /// The node's folder beside the cache's shards
-/// (`helios_node_core::shared::thumbs_dir_of`).
+/// (the photo-access cache owner's `node_thumbs`).
 const NODES: &str = "nodes";
 
 #[test]
@@ -391,7 +415,7 @@ fn an_offline_image_shows_its_cached_thumbnail() {
                 path: None
             }
         ),
-        Outcome::Unavailable
+        Outcome::Unavailable(())
     ));
     let _ = std::fs::remove_dir_all(&dir);
 }
@@ -426,13 +450,14 @@ fn a_miss_fills_the_large_entry_after() {
     let path = write(&dir, "b.jpg", &gradient_jpeg(2400, 1600));
     let (tx, rx) = channel();
     let tx = std::sync::Mutex::new(tx);
-    let loader = Loader::start(Some(cache.clone()), 1, move |id, o| {
-        tx.lock().unwrap().send((id.to_string(), o)).is_ok()
-    });
-    loader.load([Job {
+    let jobs = [Job {
         id: "b".into(),
         path: Some(path),
-    }]);
+    }];
+    let loader = Loader::start(Some(cache.clone()), 1, files(&jobs), move |id, o| {
+        tx.lock().unwrap().send((id.to_string(), o)).is_ok()
+    });
+    loader.load(ids(&jobs));
     rx.recv_timeout(Duration::from_secs(30)).unwrap();
     let deadline = std::time::Instant::now() + Duration::from_secs(30);
     while !cache.contains(&Key::preview("b"), LARGE) {
@@ -459,14 +484,14 @@ fn a_large_entry_with_no_copy_and_nothing_cached_is_said_unavailable() {
     let cache = std::sync::Arc::new(ThumbCache::open(&dir.join("cache"), 1 << 30).unwrap());
     let (tx, rx) = std::sync::mpsc::channel();
     let tx = std::sync::Mutex::new(tx);
-    let loader = Loader::start(Some(cache), 1, move |id, o| {
+    let loader = Loader::start(Some(cache), 1, files(&[]), move |id, o| {
         tx.lock().unwrap().send((id.to_string(), o)).is_ok()
     });
     loader.large("remote");
     let (id, outcome) = rx.recv_timeout(Duration::from_secs(30)).unwrap();
     assert_eq!(id, "remote");
     assert!(
-        matches!(outcome, Outcome::Unavailable),
+        matches!(outcome, Outcome::Unavailable(())),
         "unavailable, not {outcome:?}"
     );
     let _ = std::fs::remove_dir_all(&dir);
@@ -484,7 +509,7 @@ fn a_large_entry_from_a_node_s_rendition_replaces_the_cached_one() {
     let rendition = write(&dir, "remote.1024.jpg", &gradient_jpeg(1024, 683));
     let (tx, rx) = channel();
     let tx = std::sync::Mutex::new(tx);
-    let loader = Loader::start(Some(cache.clone()), 1, move |id, o| {
+    let loader = Loader::start(Some(cache.clone()), 1, files(&[]), move |id, o| {
         tx.lock().unwrap().send((id.to_string(), o)).is_ok()
     });
     loader.large_from("remote", rendition);
@@ -523,13 +548,10 @@ fn opening_the_cache_does_not_list_it_the_pool_does() {
     // to read: the thumbnail can only come from the cache).
     let (tx, rx) = channel();
     let tx = std::sync::Mutex::new(tx);
-    let loader = Loader::start(Some(cache.clone()), 2, move |id, o| {
+    let loader = Loader::start(Some(cache.clone()), 2, files(&[]), move |id, o| {
         tx.lock().unwrap().send((id.to_string(), o)).is_ok()
     });
-    loader.load([Job {
-        id: "seen".into(),
-        path: None,
-    }]);
+    loader.load([helios_thumbs::Job::new("seen")]);
     let (_, outcome) = rx.recv_timeout(Duration::from_secs(30)).unwrap();
     assert!(matches!(outcome, Outcome::Thumb(_)), "{outcome:?}");
     assert!(cache.listed());
@@ -545,13 +567,14 @@ fn a_thumbnail_dropped_is_queued_again_when_preferred() {
     let path = write(&dir, "d.jpg", &gradient_jpeg(600, 400));
     let (tx, rx) = channel();
     let tx = std::sync::Mutex::new(tx);
-    let loader = Loader::start(Some(cache), 1, move |id, o| {
-        tx.lock().unwrap().send((id.to_string(), o)).is_ok()
-    });
-    loader.load([Job {
+    let jobs = [Job {
         id: "d".into(),
         path: Some(path.clone()),
-    }]);
+    }];
+    let loader = Loader::start(Some(cache), 1, files(&jobs), move |id, o| {
+        tx.lock().unwrap().send((id.to_string(), o)).is_ok()
+    });
+    loader.load(ids(&jobs));
     rx.recv_timeout(Duration::from_secs(30)).unwrap();
     // Its texture freed, its cell back in view: read again, from the
     // cache (the file gone, only the cache has it).
@@ -572,18 +595,21 @@ fn the_pool_reads_the_images_in_view_first() {
     let tx = std::sync::Mutex::new(tx);
     let (go, gate) = channel::<()>();
     let gate = std::sync::Mutex::new(gate);
-    let loader = Loader::start(None, 1, move |id, _| {
+    let jobs: Vec<Job> = (0..20)
+        .map(|n| Job {
+            id: n.to_string(),
+            path: Some(path.clone()),
+        })
+        .collect();
+    let loader = Loader::start(None, 1, files(&jobs), move |id, _| {
         // The first outcome waits until the view is known.
         if id == "0" {
             let _ = gate.lock().unwrap().recv_timeout(Duration::from_secs(30));
         }
         tx.lock().unwrap().send(id.to_string()).is_ok()
     });
-    loader.load((0..20).map(|n| Job {
-        id: n.to_string(),
-        path: Some(path.clone()),
-    }));
-    // While the first is read, the view moves to 15 and 16.
+    loader.load(ids(&jobs));
+    // While the first batch is read, the view moves to 15 and 16.
     std::thread::sleep(Duration::from_millis(50));
     loader.prefer(&["16".to_string(), "15".to_string()]);
     go.send(()).unwrap();
@@ -591,7 +617,9 @@ fn the_pool_reads_the_images_in_view_first() {
         .map(|_| rx.recv_timeout(Duration::from_secs(30)).unwrap())
         .collect();
     let at = |id: &str| order.iter().position(|o| o == id).unwrap();
-    assert!(at("16") <= 2 && at("15") <= 2, "{order:?}");
+    // Right after the batch under way (`BATCH` thumbnails per ask).
+    let next = helios_thumbs::pool::BATCH;
+    assert!(at("16") <= next + 1 && at("15") <= next + 1, "{order:?}");
     assert!(at("16") < at("15"), "{order:?}");
     let _ = std::fs::remove_dir_all(&dir);
 }
@@ -706,7 +734,7 @@ fn unmarked_jpeg(thumb: &Rgb8) -> Vec<u8> {
 }
 
 #[test]
-fn an_old_sideways_entry_is_read_again_and_the_others_are_kept() {
+fn an_old_entry_is_asked_again_and_kept_when_none_comes() {
     let dir = scratch("reader");
     let cache = std::sync::Arc::new(ThumbCache::open(&dir.join("cache"), 1 << 30).unwrap());
     let level = write(&dir, "level.jpg", &gradient_jpeg(1200, 800));
@@ -735,24 +763,35 @@ fn an_old_sideways_entry_is_read_again_and_the_others_are_kept() {
         Outcome::Thumb(t) => (t.width, t.height),
         other => panic!("{id}: {other:?}"),
     };
-    // The portrait picture's entry was sideways: read again, upright.
+    // Every old entry is asked again (the pool reads no photo file to
+    // check it): the portrait picture's, sideways, comes back upright.
     assert_eq!(size("portrait", &portrait), (171, 256));
     let (_, current) = cache.get_marked(&Key::preview("portrait"), SMALL).unwrap();
     assert!(current, "stored by this reader");
-    // The picture with nothing to turn keeps its entries, marked: no read.
-    assert_eq!(size("level", &level), (256, 170));
+    assert_eq!(size("level", &level), (256, 171));
+    assert_eq!(size("raw", &raw), (256, 171));
+    // An old entry whose photo has no picture to hand now (its copy
+    // gone): shown and put back as it was, both sizes.
     for s in [SMALL, LARGE] {
-        let (thumb, current) = cache.get_marked(&Key::preview("level"), s).unwrap();
-        assert!(current, "marked at {s}");
-        assert_eq!((thumb.width, thumb.height), (256, 170), "kept at {s}");
+        cache
+            .put_jpeg(&Key::preview("gone"), s, &unmarked_jpeg(&noise(5)))
+            .unwrap();
     }
-    // Marked: its file is not read again, even gone.
-    std::fs::remove_file(&level).unwrap();
-    assert_eq!(size("level", &level), (256, 170));
-    // A raw's entry is kept as it is: no read of the raw.
-    assert_eq!(size("raw", &raw), (256, 170));
-    let (_, current) = cache.get_marked(&Key::preview("raw"), SMALL).unwrap();
-    assert!(!current, "a raw's old entry is left as it was");
+    let gone = one(
+        Some(cache.clone()),
+        Job {
+            id: "gone".into(),
+            path: None,
+        },
+    );
+    assert!(
+        matches!(gone, Outcome::Thumb(ref t) if (t.width, t.height) == (256, 170)),
+        "{gone:?}"
+    );
+    for s in [SMALL, LARGE] {
+        let (_, current) = cache.get_marked(&Key::preview("gone"), s).unwrap();
+        assert!(!current, "kept as it was at {s}");
+    }
     let _ = std::fs::remove_dir_all(&dir);
 }
 
@@ -850,13 +889,10 @@ fn a_cache_written_by_0_75_is_read_as_hits() {
     // Offline photos: a miss could only answer Unavailable.
     let (tx, rx) = channel();
     let tx = std::sync::Mutex::new(tx);
-    let loader = Loader::start(Some(cache.clone()), 4, move |id, outcome| {
+    let loader = Loader::start(Some(cache.clone()), 4, files(&[]), move |id, outcome| {
         tx.lock().unwrap().send((id.to_string(), outcome)).is_ok()
     });
-    loader.load(ids.iter().map(|id| Job {
-        id: id.clone(),
-        path: None,
-    }));
+    loader.load(ids.iter().map(helios_thumbs::Job::new));
     for _ in &ids {
         let (id, outcome) = rx
             .recv_timeout(Duration::from_secs(30))

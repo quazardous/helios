@@ -22,8 +22,9 @@ use helios_gui::library::Entry;
 use helios_gui::no_picture::NoPicture;
 use helios_gui::remote_original::OriginalSource;
 use helios_gui::remote_picture::Pictures;
+use helios_gui::thumbnails::Loader;
 use helios_gui::{Shell, headless, helios_panels};
-use helios_thumbs::{Loader, ThumbCache};
+use helios_thumbs::ThumbCache;
 use helios_vault::ImageId;
 
 fn scratch(name: &str) -> PathBuf {
@@ -45,8 +46,7 @@ fn jpeg(path: &Path) {
     .unwrap();
 }
 
-/// The node `cloudy`: gives the original at `file`, or is offline; its
-/// thumbnails are `file` too.
+/// The node `cloudy`: gives the original at `file`, or is offline.
 struct Cloudy {
     file: Option<PathBuf>,
 }
@@ -61,19 +61,6 @@ impl OriginalSource for Cloudy {
         self.file
             .clone()
             .ok_or_else(|| "on cloudy, offline".to_string())
-    }
-
-    fn thumbnails(&self, photos: &[String]) -> Vec<(String, Result<PathBuf, String>)> {
-        photos
-            .iter()
-            .map(|p| {
-                let got = self
-                    .file
-                    .clone()
-                    .ok_or_else(|| "on cloudy, offline".to_string());
-                (p.clone(), got)
-            })
-            .collect()
     }
 }
 
@@ -95,7 +82,11 @@ fn library(dir: &Path) -> (Harness<'static, Shell>, Loader) {
     let files = vec![(ID.to_string(), remote)];
     shell.set_image_files(files.iter().cloned());
     shell.library_mut().select_ids(&[ID.to_string()]);
-    let loader = helios_gui::thumbnails::start(&shell, Some(cache), &files);
+    let loader = helios_gui::thumbnails::start(
+        &shell,
+        Some(cache),
+        helios_gui::thumbnails::Files::new(&files),
+    );
     let h = headless::harness(shell, vec2(1280.0, 800.0));
     (h, loader)
 }
@@ -223,62 +214,6 @@ fn a_node_photo_on_an_offline_node_says_so_in_compare() {
 }
 
 /// The grid's cell of a node photo: its thumbnail is fetched from its
-/// node and shown, not the "JPG" placeholder.
-#[test]
-fn a_node_photo_in_the_grid_gets_its_thumbnail_from_its_node() {
-    let dir = scratch("grid");
-    let thumb = dir.join("nodes-thumb.jpg");
-    jpeg(&thumb);
-    let (mut h, loader) = library(&dir);
-    h.state().library_mut().set_fetches_pictures(true);
-    let mut pictures = Pictures::new(Arc::new(Cloudy { file: Some(thumb) }));
-    until(
-        &mut h,
-        Some(&mut pictures),
-        &loader,
-        "the node's thumbnail",
-        &|h| {
-            let library = h.state().library();
-            library.has_thumbnail(ID) && !library.has_placeholder(ID)
-        },
-    );
-    assert_eq!(h.state().library().no_picture(ID), None);
-    drop(h);
-    drop(loader);
-    let _ = std::fs::remove_dir_all(&dir);
-}
-
-/// The grid's cell of a node photo whose node is offline says so (its
-/// badge, named), never a bare placeholder.
-#[test]
-fn a_node_photo_in_the_grid_says_its_node_is_offline() {
-    let dir = scratch("grid-offline");
-    let (mut h, loader) = library(&dir);
-    h.state().library_mut().set_fetches_pictures(true);
-    let mut pictures = Pictures::new(Arc::new(Cloudy { file: None }));
-    until(
-        &mut h,
-        Some(&mut pictures),
-        &loader,
-        "the offline badge",
-        &|h| {
-            h.state().library().no_picture(ID)
-                == Some(&NoPicture::Offline {
-                    node: "cloudy".into(),
-                })
-        },
-    );
-    assert!(h.state().library().has_placeholder(ID));
-    let badges = h.state().library().badge_marks_of(&h.ctx, ID);
-    assert!(
-        badges.iter().any(|(_, said)| said == "On cloudy, offline"),
-        "{badges:?}"
-    );
-    drop(h);
-    drop(loader);
-    let _ = std::fs::remove_dir_all(&dir);
-}
-
 /// With nothing fetching, the grid's cell of a node photo says it awaits
 /// its node's thumbnail.
 #[test]

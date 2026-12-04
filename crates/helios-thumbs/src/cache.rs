@@ -9,7 +9,7 @@
 //!
 //! The cache owns only its shards (two-letter folders): another folder
 //! beside them, such as the node's `nodes/` (the thumbnails it fetched
-//! from other nodes, `helios_node_core::shared::thumbs_dir_of`), is
+//! from other nodes, the photo-access cache owner's `node_thumbs`), is
 //! never listed, counted against the limit, evicted or cleaned up here.
 
 use std::io::Cursor;
@@ -446,6 +446,25 @@ impl ThumbCache {
                 let _ = self.put_jpeg(key, size, &with_mark(&jpeg));
             }
         }
+    }
+
+    /// Counts the entry of `key` at `size` that another process wrote in
+    /// this folder (the node's photo-access layer renders thumbnails
+    /// here): known from now on, evicted with the others. Whether the file
+    /// is there.
+    pub fn adopt(&self, key: &Key, size: u32) -> bool {
+        let rel = key.file(size);
+        let Ok(meta) = std::fs::metadata(self.dir.join(&rel)) else {
+            return false;
+        };
+        let tick = self.tick();
+        let mut index = self.ready();
+        if !index.entries.contains(&rel) {
+            index.entries.insert(rel.clone(), meta.len(), tick, 0);
+            drop(index);
+            self.evict(Some(&rel));
+        }
+        true
     }
 
     /// Removes the entry of `key` at `size`, when there is one (its

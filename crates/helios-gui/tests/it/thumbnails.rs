@@ -62,7 +62,11 @@ fn an_offline_photo_shows_its_cached_thumbnail_and_a_file_without_preview_its_pl
     let mut shell = Shell::new(helios_panels(), None);
     shell.set_library(entries);
     let files = vec![("junk".to_string(), junk)];
-    let loader = helios_gui::thumbnails::start(&shell, Some(cache), &files);
+    let loader = helios_gui::thumbnails::start(
+        &shell,
+        Some(cache),
+        helios_gui::thumbnails::Files::new(&files),
+    );
     let mut h = headless::harness(shell, vec2(1024.0, 700.0));
     let deadline = Instant::now() + Duration::from_secs(30);
     loop {
@@ -89,59 +93,226 @@ fn an_offline_photo_shows_its_cached_thumbnail_and_a_file_without_preview_its_pl
     let _ = std::fs::remove_dir_all(&dir);
 }
 
-/// A photo held only on another node shows its placeholder until the
-/// link watch fetches its thumbnail; then the cell shows the thumbnail,
-/// with no restart (an owner report: the NAS's photos stayed "JPG"
-/// placeholders).
+/// The photo-access layer in process, as the node runs it, over one
+/// photo whose copies are `copies` and the drivers `drivers`; the pool
+/// asks it as the desktop asks its node (`photo.get`).
+mod layer {
+    use std::path::PathBuf;
+    use std::sync::{Arc, Mutex};
+
+    use helios_node_core::photo_access::{
+        Availability, Cost, Driver, Handle, Limits, Offer, Reason, Rendition, ServeError, Service,
+        Serving, Tier, command,
+    };
+    use helios_vault::{ImageId, Location, Presence};
+
+    /// The node `cloudy` holding the photo: its published thumbnail is
+    /// `thumb` while it is online.
+    pub struct Cloudy {
+        pub thumb: Mutex<Option<PathBuf>>,
+    }
+
+    impl Driver for Cloudy {
+        fn id(&self) -> &'static str {
+            "node"
+        }
+
+        fn offers(&self, photo: &ImageId, copies: &[Location]) -> Vec<Offer> {
+            let online = self.thumb.lock().unwrap().is_some();
+            copies
+                .iter()
+                .filter(|c| c.is_remote())
+                .map(|copy| Offer {
+                    driver: "node".into(),
+                    photo: photo.hex(),
+                    copy: copy.clone(),
+                    renditions: vec![Rendition::Thumb256],
+                    cost: Cost {
+                        tier: Tier::LanNode,
+                        first_byte_ms: 5,
+                        bytes: 12_000,
+                    },
+                    available: if online {
+                        Availability::Yes
+                    } else {
+                        Availability::No {
+                            reason: Reason::NodeOffline {
+                                node: "cloudy".into(),
+                                since: None,
+                            },
+                        }
+                    },
+                })
+                .collect()
+        }
+
+        fn serve(&self, _: &Offer, want: Rendition, _: &Serving) -> Result<Handle, ServeError> {
+            match (want, self.thumb.lock().unwrap().clone()) {
+                (Rendition::Thumb256, Some(path)) => Ok(Handle::Path { path }),
+                _ => Err(ServeError::Failed(Reason::NoCopy)),
+            }
+        }
+
+        fn limits(&self) -> Limits {
+            Limits { per_target: 2 }
+        }
+    }
+
+    /// A copy of the photo at `path`.
+    pub fn copy(path: &str, volume: Option<&str>, presence: Presence) -> Location {
+        Location {
+            path: PathBuf::from(path),
+            size: 0,
+            modified: 0,
+            last_verified: 0,
+            volume: volume.map(|v| helios_vault::storage::VolumeId(v.into())),
+            rel_path: None,
+            presence,
+        }
+    }
+
+    /// The layer over `copies` and `drivers`, and the pool's source asking
+    /// it.
+    pub fn source(
+        copies: Vec<Location>,
+        drivers: Vec<Arc<dyn Driver>>,
+    ) -> Arc<helios_gui::thumbnails::LayerSource> {
+        let hooks: Arc<dyn egui_pop::api::bus::bus_contract::Bus> =
+            Arc::new(egui_pop::api::bus::egui_pop_hooks::Kernel::new());
+        let facts = Arc::new(helios_core::Bus::new());
+        let service = Service::new(Arc::new(move |_| Ok(copies.clone())), hooks, facts);
+        service.listen().unwrap();
+        for driver in drivers {
+            service.add_driver(driver).unwrap();
+        }
+        Arc::new(helios_gui::thumbnails::LayerSource::new(
+            Arc::new(move |params| command::run(&service, command::GET, &params, "test")),
+            None,
+        ))
+    }
+}
+
+/// Frames until `done`, at most 30 s.
+fn wait_for(h: &mut egui_kittest::Harness<'_, Shell>, done: &dyn Fn(&Shell) -> bool) {
+    let deadline = Instant::now() + Duration::from_secs(30);
+    loop {
+        h.settle();
+        if done(h.state()) {
+            return;
+        }
+        assert!(Instant::now() < deadline, "within 30 s");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
+/// A photo held only on another node: the pool asks the photo-access
+/// layer, never a path of its own. Its node offline, the cell says so by
+/// name (not the bare "JPG" placeholder of an owner report, the NAS's
+/// photos); once its node is back and its thumbnail came (the link
+/// watch's `helios.node.thumbs.arrived`), the cell shows it, with no
+/// restart.
 #[test]
-fn a_node_photo_placeholder_turns_into_its_thumbnail_when_it_arrives() {
+fn a_node_photo_reads_its_thumbnail_through_the_photo_access_layer() {
     let dir = scratch("arrived");
     let cache = Arc::new(ThumbCache::open(&dir.join("thumbs"), 1 << 30).unwrap());
-    let nodes = helios_node_core::shared::thumbs_dir_of(cache.dir());
-    std::fs::create_dir_all(&nodes).unwrap();
-    let id = "ab".repeat(32);
-    let remote = PathBuf::from(format!("helios-node:nas/uuid:p/2026/{id}.jpg"));
+    let id = helios_vault::ImageId(helios_core::ContentHash::of(b"a NAS photo")).hex();
+    let cloudy = Arc::new(layer::Cloudy {
+        thumb: std::sync::Mutex::new(None),
+    });
+    let source = layer::source(
+        vec![layer::copy(
+            "helios-node:nas/uuid:p/2026/nas.jpg",
+            None,
+            helios_vault::Presence::Present,
+        )],
+        vec![cloudy.clone()],
+    );
     let mut shell = Shell::new(helios_panels(), None);
     shell.set_library(vec![Entry {
         id: id.clone(),
         name: "nas.jpg".into(),
         ..Entry::default()
     }]);
-    let files = vec![(id.clone(), remote)];
-    let loader = helios_gui::thumbnails::start(&shell, Some(cache), &files);
+    let loader = helios_gui::thumbnails::start(&shell, Some(cache), source);
     let mut h = headless::harness(shell, vec2(1024.0, 700.0));
-    let wait = |h: &mut egui_kittest::Harness<'_, Shell>, done: &dyn Fn(&Shell) -> bool| {
-        let deadline = Instant::now() + Duration::from_secs(30);
-        loop {
-            h.settle();
-            if done(h.state()) {
-                return;
-            }
-            assert!(Instant::now() < deadline, "within 30 s");
-            std::thread::sleep(Duration::from_millis(20));
-        }
-    };
-    // Not fetched yet: the placeholder.
-    wait(&mut h, &|s| s.library().has_placeholder(&id));
-    // The link watch fetches it (`helios.node.thumbs.arrived`).
-    picture_jpeg(
-        &helios_node_core::shared::remote_thumb(&nodes, &id),
-        320,
-        240,
+    // Its node offline: the placeholder, and why.
+    wait_for(&mut h, &|s| s.library().has_placeholder(&id));
+    assert_eq!(
+        h.state().library().no_picture(&id),
+        Some(&helios_gui::no_picture::NoPicture::Offline {
+            node: "cloudy".into()
+        })
     );
-    let asked =
-        helios_gui::thumbnails::arrived(h.state_mut(), &loader, &nodes, std::slice::from_ref(&id));
+    let badges = h.state().library().badge_marks_of(&h.ctx, &id);
+    assert!(
+        badges.iter().any(|(_, said)| said == "On cloudy, offline"),
+        "the cell's badge names it: {badges:?}"
+    );
+    // Back, its thumbnail published and fetched.
+    let thumb = dir.join("nas.256.jpg");
+    picture_jpeg(&thumb, 256, 192);
+    *cloudy.thumb.lock().unwrap() = Some(thumb);
+    let asked = helios_gui::thumbnails::arrived(h.state_mut(), &loader, std::slice::from_ref(&id));
     assert_eq!(asked, 1);
-    wait(&mut h, &|s| {
+    wait_for(&mut h, &|s| {
         let library = s.library();
         library.has_thumbnail(&id) && !library.has_placeholder(&id)
     });
-    // A photo not in the Library, or with nothing fetched, is not asked.
+    // A photo not in the Library is not asked.
     let other = "cd".repeat(32);
     assert_eq!(
-        helios_gui::thumbnails::arrived(h.state_mut(), &loader, &nodes, &[other]),
+        helios_gui::thumbnails::arrived(h.state_mut(), &loader, &[other]),
         0
     );
+    drop(loader);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A photo whose one copy is on a card not plugged in: the layer's
+/// volume driver says so, and the cell carries the reason (the card's
+/// name), not the placeholder alone.
+#[test]
+fn a_photo_on_an_unplugged_card_says_so_in_its_cell() {
+    use helios_node_core::photo_access::drivers::{FileDriver, Places};
+    use helios_vault::storage::VolumeId;
+
+    struct Card;
+    impl Places for Card {
+        fn order(&self) -> helios_vault::ReadOrder {
+            let mut order = helios_vault::ReadOrder::default();
+            order.sources.insert(VolumeId("uuid:card".into()));
+            order
+        }
+        fn volume_name(&self, _: &VolumeId) -> String {
+            "Ann's card".into()
+        }
+    }
+
+    let dir = scratch("card");
+    let cache = Arc::new(ThumbCache::open(&dir.join("thumbs"), 1 << 30).unwrap());
+    let id = helios_vault::ImageId(helios_core::ContentHash::of(b"a card photo")).hex();
+    let source = layer::source(
+        vec![layer::copy(
+            "/media/card/DCIM/a.jpg",
+            Some("uuid:card"),
+            helios_vault::Presence::Offline,
+        )],
+        vec![Arc::new(FileDriver::volume(Arc::new(Card), None))],
+    );
+    let mut shell = Shell::new(helios_panels(), None);
+    shell.set_library(vec![Entry {
+        id: id.clone(),
+        name: "a.jpg".into(),
+        ..Entry::default()
+    }]);
+    let loader = helios_gui::thumbnails::start(&shell, Some(cache), source);
+    let mut h = headless::harness(shell, vec2(1024.0, 700.0));
+    wait_for(&mut h, &|s| s.library().has_placeholder(&id));
+    let library = h.state().library();
+    let why = library.no_picture(&id).expect("a reason");
+    assert_eq!(why.icon(), "phosphor:plugs");
+    assert_eq!(why.message().english, "On Ann's card, unplugged");
+    drop(library);
     drop(loader);
     let _ = std::fs::remove_dir_all(&dir);
 }
@@ -253,7 +424,11 @@ fn startup_does_not_wait_for_the_cache_index() {
     assert!(!h.state().library().has_thumbnail("seen"));
     assert!(!cache.listed());
     // The pool lists it, then the cell fills from it.
-    let loader = helios_gui::thumbnails::start(h.state(), Some(cache.clone()), &[]);
+    let loader = helios_gui::thumbnails::start(
+        h.state(),
+        Some(cache.clone()),
+        helios_gui::thumbnails::Files::new(&[]),
+    );
     let deadline = Instant::now() + Duration::from_secs(30);
     while !h.state().library().has_thumbnail("seen") {
         assert!(Instant::now() < deadline, "the thumbnail within 30 s");
@@ -294,7 +469,8 @@ fn compare_shows_the_large_entry_first() {
     shell
         .library_mut()
         .select_ids(&["a".to_string(), "b".to_string()]);
-    let loader = helios_gui::thumbnails::start(&shell, Some(cache), &[]);
+    let loader =
+        helios_gui::thumbnails::start(&shell, Some(cache), helios_gui::thumbnails::Files::new(&[]));
     let mut h = headless::harness(shell, vec2(1280.0, 800.0));
     h.state_mut()
         .run(
@@ -340,7 +516,8 @@ fn the_loupe_shows_the_large_entry_until_its_render_is_complete() {
         name: "a.jpg".into(),
         ..Entry::default()
     }]);
-    let loader = helios_gui::thumbnails::start(&shell, Some(cache), &[]);
+    let loader =
+        helios_gui::thumbnails::start(&shell, Some(cache), helios_gui::thumbnails::Files::new(&[]));
     let mut h = headless::harness(shell, vec2(1280.0, 800.0));
     h.state_mut()
         .run(
@@ -497,7 +674,11 @@ fn a_warm_cache_fills_a_screen_within_three_frames_with_the_pool() {
     let cache = Arc::new(ThumbCache::open_unlisted(&dir.join("thumbs"), 1 << 30).unwrap());
     let mut shell = Shell::new(helios_panels(), None);
     shell.set_library(entries);
-    let loader = helios_gui::thumbnails::start(&shell, Some(cache.clone()), &[]);
+    let loader = helios_gui::thumbnails::start(
+        &shell,
+        Some(cache.clone()),
+        helios_gui::thumbnails::Files::new(&[]),
+    );
     // The desktop lists the cache while its window opens.
     let deadline = Instant::now() + Duration::from_secs(30);
     while !cache.listed() {

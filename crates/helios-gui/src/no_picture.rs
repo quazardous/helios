@@ -35,6 +35,10 @@ pub enum NoPicture {
     FetchFailed { reason: String },
     /// Its file is here but could not be read: why.
     Unreadable { reason: String },
+    /// The photo-access layer's reason: a copy it cannot reach now (a
+    /// card unplugged, an account signed out, no copy known), said with
+    /// the layer's own symbol and words.
+    Unavailable(helios_node_core::photo_access::Reason),
 }
 
 impl NoPicture {
@@ -46,6 +50,7 @@ impl NoPicture {
             Self::Offline { .. } => crate::remote_original::OFFLINE_ICON,
             Self::FetchFailed { .. } => "phosphor:cloud-warning",
             Self::Unreadable { .. } => "phosphor:image-broken",
+            Self::Unavailable(reason) => reason.icon(),
         }
     }
 
@@ -78,6 +83,7 @@ impl NoPicture {
                 "Its file could not be read: { $reason }",
             )
             .with("reason", reason.clone()),
+            Self::Unavailable(reason) => reason.message(),
         }
     }
 
@@ -151,6 +157,9 @@ mod tests {
             NoPicture::Unreadable {
                 reason: "truncated".into(),
             },
+            NoPicture::Unavailable(helios_node_core::photo_access::Reason::VolumeUnplugged {
+                volume: "Ann's card".into(),
+            }),
         ]
     }
 

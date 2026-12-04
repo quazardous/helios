@@ -272,7 +272,8 @@ enum Arrival {
     NoPreview,
     /// No copy at hand and nothing cached (its file on another node): its
     /// cell shows the placeholder, and why ([`Library::no_picture`]).
-    Unavailable,
+    /// With the photo-access layer's reason, when it said one.
+    Unavailable(Option<NoPicture>),
     /// The file could not be read: its cell shows the placeholder, and
     /// why.
     Failed(String),
@@ -342,11 +343,13 @@ impl ThumbnailSink {
         self.arrive(id, Arrival::NoPreview).is_ok()
     }
 
-    /// Says an image has no copy at hand and nothing cached: its cell
-    /// shows the placeholder, and Compare has its picture fetched from
-    /// its node when its file is there; `false` once the library is gone.
-    pub fn send_unavailable(&self, id: String) -> bool {
-        self.arrive(id, Arrival::Unavailable).is_ok()
+    /// Says an image has no picture to hand and nothing cached, and why
+    /// when the photo-access layer said (`why`: its node offline, a card
+    /// unplugged): its cell shows the placeholder with the reason, and
+    /// Compare has its picture fetched from its node when its file is
+    /// there; `false` once the library is gone.
+    pub fn send_unavailable(&self, id: String, why: Option<NoPicture>) -> bool {
+        self.arrive(id, Arrival::Unavailable(why)).is_ok()
     }
 
     /// Says an image's file could not be read (`reason`): its cell shows
@@ -2362,11 +2365,6 @@ pub struct Library {
     /// asked already.
     pictures_wanted: Vec<String>,
     pictures_asked: HashSet<String>,
-    /// The thumbnails of images on another node the grid's cells in view
-    /// want, for the host to fetch ([`Library::take_thumbnail_requests`]),
-    /// and those asked already.
-    thumbnails_wanted: Vec<String>,
-    thumbnails_asked: HashSet<String>,
     /// The host fetches the pictures of images on another node
     /// ([`Library::set_fetches_pictures`]).
     fetches_pictures: bool,
@@ -2612,8 +2610,6 @@ impl Default for Library {
             unavailable: HashSet::new(),
             pictures_wanted: Vec::new(),
             pictures_asked: HashSet::new(),
-            thumbnails_wanted: Vec::new(),
-            thumbnails_asked: HashSet::new(),
             fetches_pictures: false,
             view_changed: std::cell::Cell::new(false),
             placeholders: HashMap::new(),
@@ -4235,7 +4231,6 @@ impl Library {
         self.large_asked.clear();
         // A new pool: the pictures not fetched are asked again.
         self.pictures_asked.clear();
-        self.thumbnails_asked.clear();
     }
 
     /// The thumbnails' textures budget, in bytes
@@ -4325,49 +4320,6 @@ impl Library {
         if self.pictures_asked.insert(id.to_string()) {
             self.pictures_wanted.push(id.to_string());
             self.set_no_picture(id, Some(NoPicture::Fetching { node: None }));
-        }
-    }
-
-    /// The images held on another node whose thumbnails the grid's cells
-    /// in view wanted since the last call: the host fetches them through
-    /// its node (`library.thumbs.fetch`) and says how it went
-    /// ([`Library::thumbnail_fetched`], [`Library::picture_not_fetched`]).
-    pub fn take_thumbnail_requests(&mut self) -> Vec<String> {
-        std::mem::take(&mut self.thumbnails_wanted)
-    }
-
-    /// The grid's cells in view awaiting their node's thumbnail are asked
-    /// of the host, once each.
-    fn want_thumbnails_in_view(&mut self) {
-        if !self.fetches_pictures {
-            return;
-        }
-        let ids: Vec<String> = self
-            .in_view
-            .borrow()
-            .iter()
-            .filter(|id| self.no_pictures.get(id.as_str()) == Some(&NoPicture::Awaiting))
-            .cloned()
-            .collect();
-        for id in ids {
-            if self.thumbnails_asked.insert(id.clone()) {
-                self.thumbnails_wanted.push(id.clone());
-                self.set_no_picture(&id, Some(NoPicture::Fetching { node: None }));
-            }
-        }
-    }
-
-    /// Image `id`'s thumbnail came from its node: its reason is cleared
-    /// and its placeholder forgotten, so its cell reads it. Compare still
-    /// fetches its original for a full picture.
-    pub fn thumbnail_fetched(&mut self, id: &str) {
-        self.forget_placeholder(id);
-        if matches!(
-            self.no_pictures.get(id),
-            Some(NoPicture::Fetching { .. } | NoPicture::Awaiting)
-        ) && !self.pictures_asked.contains(id)
-        {
-            self.set_no_picture(id, None);
         }
     }
 
@@ -5181,7 +5133,6 @@ impl Library {
     }
 
     fn receive(&mut self, ctx: &egui::Context) {
-        self.want_thumbnails_in_view();
         let wake = &self.sink.wake;
         if wake.ctx.get().is_none() {
             let _ = wake.ctx.set(ctx.clone());
@@ -5224,14 +5175,22 @@ impl Library {
                     }
                     continue;
                 }
-                Arrival::Unavailable | Arrival::Failed(_) | Arrival::NoPreview => {
+                Arrival::Unavailable(_) | Arrival::Failed(_) | Arrival::NoPreview => {
                     match arrival {
-                        Arrival::Unavailable => {
+                        Arrival::Unavailable(why) => {
                             self.unavailable.insert(id.clone());
-                            // On another node: its cell says so, until a
-                            // picture comes (a display may fetch it).
-                            if self.on_node(&id).is_some() && !self.no_pictures.contains_key(&id) {
-                                self.set_no_picture(&id, Some(NoPicture::Awaiting));
+                            match why {
+                                // Why, as the photo-access layer said.
+                                Some(why) => self.set_no_picture(&id, Some(why)),
+                                // On another node: its cell says so, until
+                                // a picture comes (a display may fetch it).
+                                None => {
+                                    if self.on_node(&id).is_some()
+                                        && !self.no_pictures.contains_key(&id)
+                                    {
+                                        self.set_no_picture(&id, Some(NoPicture::Awaiting));
+                                    }
+                                }
                             }
                         }
                         Arrival::Failed(reason) => {

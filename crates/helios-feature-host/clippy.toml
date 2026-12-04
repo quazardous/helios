@@ -89,6 +89,13 @@ disallowed-methods = [
     { path = "egui::Painter::add", reason = "Helios paints nothing: use egui-pop's parts" },
     { path = "egui::Painter::extend", reason = "Helios paints nothing: use egui-pop's parts" },
     { path = "egui::Painter::set", reason = "Helios paints nothing: use egui-pop's parts" },
+    # A photo's bytes are reached through the photo-access layer
+    # (docs/design/photo-access.md, section 7.3): the files of the
+    # thumbnails fetched from other nodes are its node-link driver's and
+    # cache owner's, which carry the one `#[expect]` each; a consumer asks
+    # `helios.photo.rendition.get` (`thumb.256`). More entry points join
+    # as their consumers move onto the layer.
+    { path = "helios_node_core::shared::remote_thumb", reason = "ask the photo-access layer (helios.photo.rendition.get, thumb.256); only its drivers name a node thumbnail's file" },
 ]
 disallowed-types = [
     { path = "egui::Button", reason = "use helios_ui::action" },
