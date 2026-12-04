@@ -53,7 +53,9 @@ pub const JOB_KIND: &str = helios_node_core::shared::ORIGINAL_JOB;
 /// ([`NodeSource`]) and a test's source stands in for. The node resolves
 /// each ask: a copy at hand, its cache, or the node holding the photo.
 /// Every display goes through it:
-/// - the darkroom asks the original ([`Fetch`], `library.original.fetch`);
+/// - the darkroom and the Image ask where the original is ([`open`]),
+///   then follow its fetch ([`Fetch`]); the warm-up asks the files of the
+///   photos near ([`OriginalSource::near`]);
 /// - Compare asks the original too (`crate::remote_picture`).
 ///
 /// The grid's thumbnails are not asked here: the thumbnail pool asks the
@@ -74,6 +76,25 @@ pub trait OriginalSource: Send + Sync {
         progress: &mut dyn FnMut(u64, u64),
     ) -> Result<PathBuf, String>;
 
+    /// Where `photo`'s original is now, asked without waiting (the
+    /// layer's `original`, `photo.get` with no wait): a file at hand (a
+    /// copy here, a card's, the cached original), coming (its fetch
+    /// started), or why it cannot come. Coming by default: its fetch is
+    /// followed as [`Fetch`] follows it.
+    fn locate(&self, photo: &ImageId) -> Located {
+        let _ = photo;
+        Located::Coming
+    }
+
+    /// The files at hand of the photos near the one shown (`photos`, for
+    /// the warm-up), asked in one batch without waiting (purpose `near`):
+    /// each photo's file, or none when it is not at hand now (a fetch of
+    /// a node-only photo's original is started, ready when it is
+    /// opened). None by default.
+    fn near(&self, photos: &[ImageId]) -> Vec<Option<PathBuf>> {
+        vec![None; photos.len()]
+    }
+
     /// The 1024 px thumbnail of `photo`, rendered by the node holding it
     /// (`thumb.1024`) when it is on another one: its file, or why not.
     /// None by default: nothing here renders it.
@@ -89,12 +110,33 @@ pub trait OriginalSource: Send + Sync {
     }
 }
 
+/// Where a photo's original is, as the layer answered it at once
+/// ([`OriginalSource::locate`]).
+#[derive(Debug, PartialEq)]
+pub enum Located {
+    /// The file to open, at hand.
+    File(PathBuf),
+    /// Being fetched (from another node).
+    Coming,
+    /// It cannot come now, and why (a card unplugged, its node offline,
+    /// no copy known).
+    Unavailable(Reason),
+}
+
+/// How the desktop asks its node's layer.
+enum Asker {
+    /// Through the node's client; the call followed for its progress.
+    Node(Arc<Client>),
+    /// Through a function (a layer in the same process, a test's).
+    Ask(Arc<crate::thumbnails::Ask>),
+}
+
 /// The desktop's source: its node, asked through its client for the
 /// photo's original (`photo.get`), the node's job read from egui-pop's
 /// jobs centre for the progress (the centre is the desktop's one listener
 /// of the job facts; the fetch subscribes to no bus).
 pub struct NodeSource {
-    node: Arc<Client>,
+    node: Asker,
     jobs: Option<Arc<JobsService>>,
     cache_max: f64,
 }
@@ -105,9 +147,27 @@ impl NodeSource {
     /// cache limited to `cache_max` GB.
     pub fn new(node: Arc<Client>, jobs: Option<Arc<JobsService>>, cache_max: f64) -> Self {
         Self {
-            node,
+            node: Asker::Node(node),
             jobs,
             cache_max,
+        }
+    }
+
+    /// The layer asked through `ask` (`photo.get`'s params, its answer):
+    /// a layer in the same process, with no progress said.
+    pub fn of_ask(ask: Arc<crate::thumbnails::Ask>, cache_max: f64) -> Self {
+        Self {
+            node: Asker::Ask(ask),
+            jobs: None,
+            cache_max,
+        }
+    }
+
+    /// Asks `photo.get` with `params`, waiting for its answer.
+    fn request(&self, params: Value) -> Result<Value, String> {
+        match &self.node {
+            Asker::Node(node) => node.request(GET, params).map_err(|e| e.message),
+            Asker::Ask(ask) => ask(params),
         }
     }
 
@@ -125,6 +185,29 @@ impl NodeSource {
             "wait": wait,
             "cache_max": self.cache_max,
         })
+    }
+}
+
+/// Reads where `photo.get` said photo `hex`'s original is.
+fn located(answer: &Value, hex: &str) -> Located {
+    let one = &answer["answers"][hex];
+    let failed = |detail: String| {
+        Located::Unavailable(Reason::FetchFailed {
+            driver: "photo access".into(),
+            detail,
+        })
+    };
+    match one["answer"].as_str() {
+        Some("ready") => one["handle"]["path"].as_str().map_or_else(
+            || failed(format!("`{GET}` answered no file")),
+            |p| Located::File(PathBuf::from(p)),
+        ),
+        Some("coming") => Located::Coming,
+        Some("unavailable") => match serde_json::from_value::<Reason>(one["reason"].clone()) {
+            Ok(reason) => Located::Unavailable(reason),
+            Err(e) => failed(format!("`{GET}`: {e}")),
+        },
+        _ => failed(format!("`{GET}` answered nothing for {hex}")),
     }
 }
 
@@ -166,14 +249,38 @@ fn answered(answer: &Value, hex: &str) -> Answered {
 }
 
 impl OriginalSource for NodeSource {
+    fn locate(&self, photo: &ImageId) -> Located {
+        match self.request(self.ask(photo, 0)) {
+            Ok(answer) => located(&answer, &photo.hex()),
+            Err(detail) => Located::Unavailable(Reason::FetchFailed {
+                driver: "photo access".into(),
+                detail,
+            }),
+        }
+    }
+
+    fn near(&self, photos: &[ImageId]) -> Vec<Option<PathBuf>> {
+        if photos.is_empty() {
+            return Vec::new();
+        }
+        let hexes: Vec<String> = photos.iter().map(ImageId::hex).collect();
+        let answer = self.request(json!({
+            "photos": hexes,
+            "rendition": Rendition::Original.as_str(),
+            "purpose": "near",
+            "cache_max": self.cache_max,
+        }));
+        hexes
+            .iter()
+            .map(|hex| match answer.as_ref().map(|a| located(a, hex)) {
+                Ok(Located::File(file)) => Some(file),
+                _ => None,
+            })
+            .collect()
+    }
+
     fn large(&self, photo: &ImageId) -> Result<PathBuf, String> {
-        let answer = self
-            .node
-            .request(
-                GET,
-                self.ask_for(photo, Rendition::Thumb1024, LARGE_WAIT_MS),
-            )
-            .map_err(|e| e.message)?;
+        let answer = self.request(self.ask_for(photo, Rendition::Thumb1024, LARGE_WAIT_MS))?;
         match answered(&answer, &photo.hex()) {
             Answered::File(file) => Ok(file),
             Answered::Not(e) => Err(e),
@@ -187,7 +294,7 @@ impl OriginalSource for NodeSource {
     fn node(&self, photo: &ImageId) -> Option<String> {
         // Asked without waiting: its fetch starts, and the answer names
         // the node it comes from (or the node that is offline).
-        let answer = self.node.request(GET, self.ask(photo, 0)).ok()?;
+        let answer = self.request(self.ask(photo, 0)).ok()?;
         match answered(&answer, &photo.hex()) {
             Answered::Coming(node) => node,
             Answered::Not(e) => offline_node(&e).map(str::to_string),
@@ -200,11 +307,22 @@ impl OriginalSource for NodeSource {
         photo: &ImageId,
         progress: &mut dyn FnMut(u64, u64),
     ) -> Result<PathBuf, String> {
+        let node = match &self.node {
+            Asker::Node(node) => node,
+            // In the same process: no call to follow, no progress said.
+            Asker::Ask(_) => loop {
+                match answered(&self.request(self.ask(photo, WAIT_MS))?, &photo.hex()) {
+                    Answered::File(file) => return Ok(file),
+                    Answered::Not(e) => return Err(e),
+                    Answered::Coming(_) => {}
+                }
+            },
+        };
         let job = original_job(&photo.hex());
         let mut said = None;
         loop {
             // Asked again while it comes: the node joins the same fetch.
-            let pending = self.node.call(GET, self.ask(photo, WAIT_MS));
+            let pending = node.call(GET, self.ask(photo, WAIT_MS));
             let answer = loop {
                 let answer = pending.wait_timeout(Duration::from_millis(50));
                 if let Some(counts) = self
@@ -266,6 +384,45 @@ pub fn fetching_message(node: &str, percent: Option<u64>) -> Message {
 /// "On cloudy, offline".
 pub fn offline_message(node: &str) -> Message {
     Message::new("gui-remote-offline", "On { $node }, offline").with("node", node)
+}
+
+/// How a photo of the library opens full size, as the layer answered
+/// ([`open`]).
+pub enum Opening {
+    /// From this file, at hand now.
+    File(PathBuf),
+    /// Once its original comes: its large thumbnail drawn first, then the
+    /// original opened when it arrives.
+    Fetch(Fetch),
+    /// It cannot open now: why, said over its greyed thumbnail
+    /// ([`unavailable_notice`]).
+    Unavailable(Reason),
+}
+
+/// Opens photo `id` (`image`) full size, its original asked of the
+/// photo-access layer behind `source` (`original`): the copy the layer
+/// picks (a disk here, a card, the cached original), the fetch from
+/// another node followed, or the layer's reason.
+pub fn open(source: Arc<dyn OriginalSource>, id: &str, image: ImageId) -> Opening {
+    match source.locate(&image) {
+        Located::File(file) => Opening::File(file),
+        Located::Coming => Opening::Fetch(Fetch::start(source, id, image)),
+        Located::Unavailable(reason) => Opening::Unavailable(reason),
+    }
+}
+
+/// The viewport's notice over a photo that cannot open: the layer's
+/// reason, its symbol and words (`photo-reason-*`, as the grid's cells
+/// say it, [`crate::no_picture::NoPicture::Unavailable`]), the thumbnail
+/// greyed behind; its words in the language of `text`.
+pub fn unavailable_notice(reason: &Reason, text: impl Fn(Message) -> String) -> Notice {
+    let why = crate::no_picture::NoPicture::Unavailable(reason.clone());
+    Notice {
+        icon: why.icon(),
+        name: text(why.message()),
+        fraction: None,
+        greyed: true,
+    }
 }
 
 /// What the fetch said from its thread.

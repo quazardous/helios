@@ -211,19 +211,46 @@ mod tests {
         assert!(Rendition::Stream.is_original() && !Rendition::Preview.is_original());
     }
 
-    /// The consumers moved onto the layer reach no node thumbnail's file
-    /// themselves: Clippy bans the old entry point in the workspace and in
-    /// the UI crates (each reads its nearest `clippy.toml`), the layer's
-    /// drivers carrying the one `#[expect]` each.
+    /// The consumers moved onto the layer reach no photo's file
+    /// themselves: Clippy bans the old entry points in the workspace and
+    /// in the UI crates (each reads its nearest `clippy.toml`), the layer's
+    /// drivers carrying the one `#[expect]` each. The grid's thumbnails
+    /// (`shared::remote_thumb`); the loupe, the darkroom and the warm-up
+    /// (`Vault::place_to_open`, and in the UI crates `Vault::file_to_read`,
+    /// whose last readers outside them move later).
     #[test]
     fn clippy_bans_the_old_entry_points_outside_the_layer() {
         let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
-        for file in ["clippy.toml", "crates/helios-gui/clippy.toml"] {
+        let bans = |file: &str, paths: &[&str]| {
             let text = std::fs::read_to_string(root.join(file)).unwrap();
-            assert!(
-                text.contains("path = \"helios_node_core::shared::remote_thumb\""),
-                "{file} bans `shared::remote_thumb`"
-            );
+            for path in paths {
+                assert!(
+                    text.contains(&format!("path = \"{path}\"")),
+                    "{file} bans `{path}`"
+                );
+            }
+        };
+        let workspace = [
+            "helios_node_core::shared::remote_thumb",
+            "helios_vault::Vault::place_to_open",
+        ];
+        bans("clippy.toml", &workspace);
+        for ui in [
+            "helios-feature-host",
+            "helios-gui",
+            "helios-rack",
+            "helios-storage-ui",
+            "helios-ui",
+        ] {
+            let file = format!("crates/{ui}/clippy.toml");
+            bans(&file, &workspace);
+            bans(&file, &["helios_vault::Vault::file_to_read"]);
+        }
+        // The desktop's own picks of a copy are gone: it asks the layer.
+        let desktop =
+            std::fs::read_to_string(root.join("crates/helios-node-core/src/desktop.rs")).unwrap();
+        for gone in ["fn place_to_open", "fn file_to_read"] {
+            assert!(!desktop.contains(gone), "the desktop's `{gone}` is gone");
         }
         let layer = root.join("crates/helios-node-core/src/photo_access");
         let expects: usize = ["cache.rs", "node_link.rs"]
