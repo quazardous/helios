@@ -393,6 +393,7 @@ pub fn schema(command: &str) -> Option<Json> {
             &[],
             &[
                 ("photo", string()),
+                ("photos", images()),
                 ("surface", string()),
                 ("origin", any()),
                 ("from", any()),

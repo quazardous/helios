@@ -848,7 +848,7 @@ command-photo-history =
     .title = Read a photo's undo history (`image`: its id), open or not, from its saved versions: its steps oldest first, those undone marked; the newest page unless `from` (a step's index) is given, `limit` steps (50, at most 500); the edit each step reached with `edits: true`
 
 command-photo-show =
-    .title = Show a photo on a display surface (`photo`: its id; `surface`: helios.viewport, helios.compare or another Compare helios.compare#<n>, new for a new Compare, new_window for one in a window of its own, else the double-click strategy chooses; `from`: the panel asking)
+    .title = Show a photo on a display surface (`photo`: its id; `photos`: several ids, all compared on a Compare, the Image showing `photo` or the first; `surface`: helios.viewport, helios.compare or another Compare helios.compare#<n>, new for a new Compare, new_window for one in a window of its own, else the double-click strategy chooses; `from`: the panel asking)
 
 command-profile-export =
     .title = Export the profile (all parts, or `parts`; `this_machine` flattens its variants)

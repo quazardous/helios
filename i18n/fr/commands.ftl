@@ -1041,7 +1041,7 @@ command-library-metadata-template-save =
     .title = Enregistrer un modèle de métadonnées (`name`), depuis `fields` et `keywords` s’ils sont donnés, sinon depuis ce que partagent les photos sélectionnées
 
 command-photo-show =
-    .title = Montrer une photo sur une surface d’affichage (`photo` : son identifiant ; `surface` : helios.viewport, helios.compare ou un autre Comparer helios.compare#<n>, new pour un nouveau Comparer, new_window pour un Comparer dans sa propre fenêtre, sinon la stratégie du double clic choisit ; `from` : le panneau qui demande)
+    .title = Montrer une photo sur une surface d’affichage (`photo` : son identifiant ; `photos` : plusieurs identifiants, tous comparés dans un Comparer, l’Image montrant `photo` ou la première ; `surface` : helios.viewport, helios.compare ou un autre Comparer helios.compare#<n>, new pour un nouveau Comparer, new_window pour un Comparer dans sa propre fenêtre, sinon la stratégie du double clic choisit ; `from` : le panneau qui demande)
 
 command-library-emptyTrash =
     .title = Vider la corbeille… : chaque photo de la corbeille de la bibliothèque supprimée pour de bon, chaque copie sur chaque nœud, demandé d’abord sauf `confirmed`

@@ -647,3 +647,115 @@ fn the_zen_entry_and_tooltip_name_the_centres_tab_with_nothing_to_choose() {
         "the entry's tooltip names the centre's tab"
     );
 }
+
+/// The `photo.show` (and `compare.add`) arguments of the menu's item
+/// for `surface`, `None` for "Add to comparison".
+fn menu_args(items: &[MenuItem], surface: Option<&str>) -> Value {
+    items
+        .iter()
+        .find_map(|i| match i {
+            MenuItem::Command { id, args, .. }
+                if surface.is_some_and(|s| id == SHOW_COMMAND && args["surface"] == s)
+                    || (surface.is_none() && id == "compare.add") =>
+            {
+                Some(args.clone())
+            }
+            _ => None,
+        })
+        .expect("the menu has the item")
+}
+
+#[test]
+fn show_in_compare_takes_the_whole_selection() {
+    let mut h = harness();
+    open_compare(&mut h);
+    compare_only(&mut h, &["a"]);
+    // Two photos selected, the menu opened on one of them.
+    h.state()
+        .library_mut()
+        .select_ids(&["b".into(), "d".into()]);
+    let ctx = h.ctx.clone();
+    let items = h.state().library().show_in_items(&ctx, "d");
+
+    // Show in ▸ Compare: both, as a drop of the same two shows them.
+    run(&mut h, menu_args(&items, Some(COMPARE)), Origin::User);
+    assert_eq!(
+        shown(&mut h),
+        (None, vec!["b".to_string(), "d".to_string()])
+    );
+
+    // Add to comparison: both too.
+    compare_only(&mut h, &["a"]);
+    h.state_mut()
+        .run("compare.add", menu_args(&items, None), Origin::User)
+        .unwrap();
+    h.run_steps(2);
+    assert_eq!(shown(&mut h).1, ["a", "b", "d"]);
+
+    // Show in ▸ New surface: a new Compare comparing both.
+    run(&mut h, menu_args(&items, Some(NEW)), Origin::User);
+    h.run_steps(3);
+    assert_eq!(h.state().compared_in("helios.compare#2"), ["b", "d"]);
+
+    // Show in ▸ Image: one photo only, the one the menu was opened on.
+    run(&mut h, menu_args(&items, Some(IMAGE)), Origin::User);
+    assert_eq!(shown(&mut h).0.as_deref(), Some("d"));
+
+    // The menu opened on a photo outside the selection: that photo alone.
+    let items = h.state().library().show_in_items(&ctx, "e");
+    compare_only(&mut h, &["a"]);
+    run(&mut h, menu_args(&items, Some(COMPARE)), Origin::User);
+    assert_eq!(shown(&mut h).1, ["e"]);
+
+    // An agent names the set with `photos`, and the ask strategy keeps it.
+    compare_only(&mut h, &["a"]);
+    run(
+        &mut h,
+        json!({ "photos": ["c", "e"], "surface": COMPARE }),
+        Origin::Agent("test".into()),
+    );
+    assert_eq!(shown(&mut h).1, ["c", "e"]);
+    set_strategy(&mut h, "ask");
+    run(&mut h, json!({ "photos": ["b", "c"] }), Origin::User);
+    run(&mut h, json!({ "surface": COMPARE }), Origin::User);
+    assert_eq!(shown(&mut h).1, ["b", "c"]);
+}
+
+#[test]
+fn show_in_image_opens_the_image_again_when_its_window_was_closed() {
+    use egui_pop::api::windows::WindowId;
+    use helios_gui::shell::{LIBRARY_WINDOW, LIBRARY_WINDOW_COMMAND};
+    let mut shell = Shell::new(helios_panels(), None);
+    shell.set_library(entries());
+    let mut h = headless::harness(shell, vec2(1280.0, 800.0));
+    h.ctx.set_embed_viewports(false);
+    h.state_mut().draw_frame(true);
+    h.run();
+    h.state_mut()
+        .run(LIBRARY_WINDOW_COMMAND, Value::Null, Origin::User)
+        .unwrap();
+    h.run_steps(3);
+    // The main window, which holds the Image, closed: the Library
+    // window moves into it, and the Image is on no window shown.
+    let app = h.state().app().handle().clone();
+    app.close_window(&WindowId::main());
+    h.run_steps(3);
+    let windows: Vec<String> = app.windows().iter().map(|w| w.id.to_string()).collect();
+    assert_eq!(windows, [LIBRARY_WINDOW], "the Library window alone");
+
+    // Show in ▸ Image from the Library: the Image opens in the Library
+    // window's network, and shows the photo.
+    let ctx = h.ctx.clone();
+    let items = h.state().library().show_in_items(&ctx, "c");
+    run(&mut h, menu_args(&items, Some(IMAGE)), Origin::User);
+    h.run_steps(2);
+    assert_eq!(shown(&mut h).0.as_deref(), Some("c"));
+    let image = egui_pop::model::ids::PanelId::from_static(IMAGE);
+    let layout = app.layout();
+    assert!(app.panel_visible(&image), "the Image open");
+    assert_eq!(
+        layout.window_place(&image).map(|(w, _)| w.to_string()),
+        Some(LIBRARY_WINDOW.to_string()),
+        "in the Library window, the network the request came from"
+    );
+}

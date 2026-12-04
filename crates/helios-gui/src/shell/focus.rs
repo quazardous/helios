@@ -122,8 +122,10 @@ pub(super) struct Focus {
     pub(super) zen_label: std::sync::Arc<std::sync::Mutex<Option<String>>>,
     /// A photo `photo.show` sends to the Image, for the host to open.
     pub(super) show_in_image: Option<String>,
-    /// The photo a "Show in" question is about (the `ask` strategy).
-    pub(super) show_asked: Option<String>,
+    /// The photo a "Show in" question is about (the `ask` strategy),
+    /// and the photos it carries (the Image shows the first, Compare
+    /// them all).
+    pub(super) show_asked: Option<(String, Vec<String>)>,
     /// A small render of what the viewport shows, for the scopes and the
     /// navigator.
     pub(super) preview: Rc<crate::preview::Preview>,
