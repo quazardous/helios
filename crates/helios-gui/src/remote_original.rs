@@ -33,7 +33,7 @@ use egui_pop::api::jobs::JobsService;
 use helios_core::Message;
 use helios_inspect::client::Client;
 use helios_node_core::photo_access::{Reason, Rendition, command::GET};
-use helios_node_core::shared::{THUMBS_FETCH, original_job};
+use helios_node_core::shared::original_job;
 use helios_vault::ImageId;
 use serde_json::{Value, json};
 
@@ -54,12 +54,11 @@ pub const JOB_KIND: &str = helios_node_core::shared::ORIGINAL_JOB;
 /// each ask: a copy at hand, its cache, or the node holding the photo.
 /// Every display goes through it:
 /// - the darkroom asks the original ([`Fetch`], `library.original.fetch`);
-/// - Compare asks the original too (`crate::remote_picture`);
-/// - the grid asks the node's thumbnails ([`OriginalSource::thumbnails`],
-///   `library.thumbs.fetch`).
+/// - Compare asks the original too (`crate::remote_picture`).
 ///
-/// The thumbnail pool reads what it brings, as any photo's file. It is
-/// asked off the window's thread.
+/// The grid's thumbnails are not asked here: the thumbnail pool asks the
+/// node's photo-access layer itself (`crate::thumbnails::LayerSource`).
+/// It is asked off the window's thread.
 pub trait OriginalSource: Send + Sync {
     /// The name of the node holding `photo`, when it is on another one.
     fn node(&self, photo: &ImageId) -> Option<String>;
@@ -88,32 +87,6 @@ pub trait OriginalSource: Send + Sync {
             photo.hex()
         ))
     }
-
-    /// The thumbnails of `photos` (ids, hex), fetched from the nodes that
-    /// hold them: each photo's file, or why it did not come (`on <node>,
-    /// offline` when its node is not reached). None by default: nothing
-    /// here fetches them.
-    fn thumbnails(&self, photos: &[String]) -> Vec<(String, Result<PathBuf, String>)> {
-        photos
-            .iter()
-            .map(|p| (p.clone(), Err("nothing here fetches it".to_string())))
-            .collect()
-    }
-}
-
-/// One photo's answer of `library.thumbs.fetch`: its file, or why not.
-fn thumbnail_of(answer: &Value) -> Result<PathBuf, String> {
-    if answer["offline"] == true {
-        let node = answer["node"].as_str().unwrap_or("?");
-        return Err(format!("on {node}, offline"));
-    }
-    if let Some(path) = answer["path"].as_str() {
-        return Ok(PathBuf::from(path));
-    }
-    Err(answer["error"]
-        .as_str()
-        .unwrap_or("its node answered no thumbnail")
-        .to_string())
 }
 
 /// The desktop's source: its node, asked through its client for the
@@ -208,19 +181,6 @@ impl OriginalSource for NodeSource {
                 "{} did not come in time",
                 Rendition::Thumb1024.as_str()
             )),
-        }
-    }
-
-    fn thumbnails(&self, photos: &[String]) -> Vec<(String, Result<PathBuf, String>)> {
-        match self.node.request(THUMBS_FETCH, json!({ "photos": photos })) {
-            Ok(answer) => photos
-                .iter()
-                .map(|p| (p.clone(), thumbnail_of(&answer["thumbnails"][p.as_str()])))
-                .collect(),
-            Err(e) => photos
-                .iter()
-                .map(|p| (p.clone(), Err(e.message.clone())))
-                .collect(),
         }
     }
 
@@ -517,20 +477,6 @@ mod tests {
             Answered::Not("No copy of this photo is known".into())
         );
         assert!(matches!(answered(&json!({}), "ab"), Answered::Not(_)));
-    }
-
-    #[test]
-    fn a_thumbnail_answer_is_a_file_its_node_offline_or_why() {
-        assert_eq!(
-            thumbnail_of(&json!({ "path": "/l/.cache/helios/thumbs/nodes/ab.jpg" })),
-            Ok(PathBuf::from("/l/.cache/helios/thumbs/nodes/ab.jpg"))
-        );
-        let offline = thumbnail_of(&json!({ "node": "cloudy", "offline": true }));
-        assert_eq!(offline_node(&offline.unwrap_err()), Some("cloudy"));
-        assert_eq!(
-            thumbnail_of(&json!({ "error": "refused" })),
-            Err("refused".to_string())
-        );
     }
 
     /// A source that records what it was asked, in order.

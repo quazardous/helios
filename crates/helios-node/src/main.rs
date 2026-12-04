@@ -3172,7 +3172,7 @@ fn serve(args: &Args, stopper: &Stopper) -> ExitCode {
                 std::time::Duration::from_secs(every),
                 args.vault
                     .as_deref()
-                    .map(helios_node_core::shared::thumbs_dir),
+                    .map(|f| helios_node_core::photo_access::cache::Caches::of(f).node_thumbs()),
                 helios_node::nodes::Watching {
                     // A round that reads the whole library shows in the
                     // node's jobs (the status record, the busy flag).

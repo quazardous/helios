@@ -22,8 +22,9 @@ use helios_gui::library::Entry;
 use helios_gui::no_picture::NoPicture;
 use helios_gui::remote_original::OriginalSource;
 use helios_gui::remote_picture::Pictures;
+use helios_gui::thumbnails::Loader;
 use helios_gui::{Shell, headless, helios_panels};
-use helios_thumbs::{Loader, ThumbCache};
+use helios_thumbs::ThumbCache;
 use helios_vault::ImageId;
 
 fn scratch(name: &str) -> PathBuf {
@@ -45,8 +46,7 @@ fn jpeg(path: &Path) {
     .unwrap();
 }
 
-/// The node `cloudy`: gives the original at `file`, or is offline; its
-/// thumbnails are `file` too.
+/// The node `cloudy`: gives the original at `file`, or is offline.
 struct Cloudy {
     file: Option<PathBuf>,
 }
@@ -61,19 +61,6 @@ impl OriginalSource for Cloudy {
         self.file
             .clone()
             .ok_or_else(|| "on cloudy, offline".to_string())
-    }
-
-    fn thumbnails(&self, photos: &[String]) -> Vec<(String, Result<PathBuf, String>)> {
-        photos
-            .iter()
-            .map(|p| {
-                let got = self
-                    .file
-                    .clone()
-                    .ok_or_else(|| "on cloudy, offline".to_string());
-                (p.clone(), got)
-            })
-            .collect()
     }
 }
 
@@ -95,7 +82,11 @@ fn library(dir: &Path) -> (Harness<'static, Shell>, Loader) {
     let files = vec![(ID.to_string(), remote)];
     shell.set_image_files(files.iter().cloned());
     shell.library_mut().select_ids(&[ID.to_string()]);
-    let loader = helios_gui::thumbnails::start(&shell, Some(cache), &files);
+    let loader = helios_gui::thumbnails::start(
+        &shell,
+        Some(cache),
+        helios_gui::thumbnails::Files::new(&files),
+    );
     let h = headless::harness(shell, vec2(1280.0, 800.0));
     (h, loader)
 }

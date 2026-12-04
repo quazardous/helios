@@ -211,6 +211,36 @@ mod tests {
         assert!(Rendition::Stream.is_original() && !Rendition::Preview.is_original());
     }
 
+    /// The consumers moved onto the layer reach no node thumbnail's file
+    /// themselves: Clippy bans the old entry point in the workspace and in
+    /// the UI crates (each reads its nearest `clippy.toml`), the layer's
+    /// drivers carrying the one `#[expect]` each.
+    #[test]
+    fn clippy_bans_the_old_entry_points_outside_the_layer() {
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+        for file in ["clippy.toml", "crates/helios-gui/clippy.toml"] {
+            let text = std::fs::read_to_string(root.join(file)).unwrap();
+            assert!(
+                text.contains("path = \"helios_node_core::shared::remote_thumb\""),
+                "{file} bans `shared::remote_thumb`"
+            );
+        }
+        let layer = root.join("crates/helios-node-core/src/photo_access");
+        let expects: usize = ["cache.rs", "node_link.rs"]
+            .iter()
+            .map(|f| {
+                std::fs::read_to_string(layer.join(f))
+                    .unwrap()
+                    .matches("clippy::disallowed_methods")
+                    .count()
+            })
+            .sum();
+        assert_eq!(
+            expects, 3,
+            "one `#[expect]` per item of the layer that names the files"
+        );
+    }
+
     #[test]
     fn show_comes_before_near_before_fill() {
         assert!(Purpose::Show < Purpose::Near && Purpose::Near < Purpose::Fill);
