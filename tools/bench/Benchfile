@@ -1136,7 +1136,7 @@ timeout = "30m"
 # /out/snapshots (the template's in /out/snapshots/template), the images
 # that differ from the committed ones with their diffs in
 # /out/snapshots/changed, their list in /out/snapshots.txt (git status;
-# empty when nothing moved), and the JUnit report
+# empty when nothing moved)
 [jobs.egui-pop-snapshots]
 about = "egui-pop's snapshots regenerated (gallery's `it` tests, the app template), every PNG and the changed ones returned"
 first = [{ job = "egui-pop-check", pass = ["branch", "egui_pop", "src"] }]
@@ -1147,7 +1147,6 @@ cwd = "/work/${src:-egui-pop}"
 command = """mkdir -p /tmp/w/egui-pop && cp -r --preserve=mode,timestamps . /tmp/w/egui-pop/ && cd /tmp/w/egui-pop && { [ "$(cat /target/.built-at 2> /dev/null)" = /tmp/w/egui-pop ] || { rm -rf /target/* && echo /tmp/w/egui-pop > /target/.built-at; }; } && \
 f="${filter:-}"; f="${f//@/::}"; f="${f//+/ }"; \
 UPDATE_SNAPSHOTS=1 cargo nextest run --locked --profile ci -p egui-pop-gallery --test it $f; rc=$?; \
-cp "${CARGO_TARGET_DIR:-target}/nextest/ci/junit.xml" /out/ 2> /dev/null; \
 if [ -z "$f" ]; then UPDATE_SNAPSHOTS=1 cargo test --locked -p egui-pop-app-template; rt=$?; [ $rc -eq 0 ] && rc=$rt; fi; \
 mkdir -p /out/snapshots/template /out/snapshots/changed && find crates/egui-pop-gallery/tests/snapshots -name '*.png' ! -name '*.new.png' ! -name '*.old.png' ! -name '*.diff.png' -exec cp -t /out/snapshots/ {} + ; \
 find templates/app/tests/snapshots -name '*.png' ! -name '*.new.png' ! -name '*.old.png' ! -name '*.diff.png' -exec cp -t /out/snapshots/template/ {} + ; \
