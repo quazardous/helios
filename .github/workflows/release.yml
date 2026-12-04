@@ -4,7 +4,9 @@ name: release
 # them as a GitHub Release (docs/releases.md). A release is made by the
 # promotion of `next` (promote.yml) when a changelog fragment asks for one
 # (`release: patch|minor|major`); promote.yml tags it `vX.Y.Z` and starts
-# this workflow by a dispatch with `publish`.
+# this workflow by a dispatch with `publish`. While `next` is on a minor
+# hold, a patch comes from the hotfix branch `release-X.Y` and its tag is
+# pushed by hand (docs/releases.md, "Hotfix branch").
 # Runs on a `vX.Y.Z` tag pushed, or by a dispatch:
 # with `publish: false` (the default by hand) it only builds, tests and
 # keeps the files as the run's artefacts, without creating a Release.
@@ -18,7 +20,7 @@ on:
         required: true
         type: string
       publish:
-        description: "Create the GitHub Release (the tag must exist on main)"
+        description: "Create the GitHub Release (the tag must exist on main or on its hotfix branch release-X.Y)"
         required: false
         type: boolean
         default: false
@@ -329,9 +331,11 @@ jobs:
           platforms: linux/amd64,linux/arm64
           build-args: VERSION=${{ env.VERSION }}
           push: ${{ env.PUBLISH == 'true' }}
+          # latest only when this release is the newest one: a hotfix of
+          # an older minor version is not (publish's "where the tag lives")
           tags: |
             ghcr.io/quazardous/helios-node:${{ env.VERSION }}
-            ghcr.io/quazardous/helios-node:latest
+            ${{ needs.publish.outputs.latest == 'true' && 'ghcr.io/quazardous/helios-node:latest' || '' }}
       - name: wait before the second try
         if: steps.image.outcome == 'failure'
         run: sleep 60
@@ -343,9 +347,11 @@ jobs:
           platforms: linux/amd64,linux/arm64
           build-args: VERSION=${{ env.VERSION }}
           push: ${{ env.PUBLISH == 'true' }}
+          # latest only when this release is the newest one: a hotfix of
+          # an older minor version is not (publish's "where the tag lives")
           tags: |
             ghcr.io/quazardous/helios-node:${{ env.VERSION }}
-            ghcr.io/quazardous/helios-node:latest
+            ${{ needs.publish.outputs.latest == 'true' && 'ghcr.io/quazardous/helios-node:latest' || '' }}
 
   # The Flatpak, built from source with no network inside the build
   # (packaging/flatpak/build.sh), as a single-file bundle, then installed
@@ -623,15 +629,52 @@ jobs:
       contents: write
     outputs:
       version: ${{ needs.build-linux.outputs.version }}
+      latest: ${{ steps.where.outputs.latest }}
     env:
       VERSION: ${{ needs.build-linux.outputs.version }}
       GH_TOKEN: ${{ github.token }}
     steps:
+      # Where the tag lives (docs/releases.md, "Hotfix branch"): on main,
+      # or on the hotfix branch of its minor version, release-X.Y. Marked
+      # latest only when no newer version is released: a hotfix of 0.99
+      # made after 0.100.0 is not.
+      - uses: actions/checkout@v7
+        with:
+          path: where
+          fetch-depth: 0
+          filter: blob:none
+          sparse-checkout: .github
+      - name: where the tag lives
+        id: where
+        working-directory: where
+        run: |
+          hotfix="release-${VERSION%.*}"
+          if git merge-base --is-ancestor "$TAG" origin/main; then
+            echo "$TAG is on main"
+          elif git rev-parse -q --verify "refs/remotes/origin/$hotfix" > /dev/null \
+            && git merge-base --is-ancestor "$TAG" "origin/$hotfix"; then
+            echo "$TAG is on the hotfix branch $hotfix"
+          else
+            echo "::error::$TAG is neither on main nor on the hotfix branch $hotfix: no release"
+            exit 1
+          fi
+          released="$(gh release list --repo "$GITHUB_REPOSITORY" --exclude-drafts \
+            --exclude-pre-releases --limit 1000 --json tagName --jq '.[].tagName')"
+          newest="$( { sed -n 's/^v\([0-9]*\.[0-9]*\.[0-9]*\)$/\1/p' <<< "$released"; echo "$VERSION"; } \
+            | sort -V | tail -n1)"
+          if [ "$newest" = "$VERSION" ]; then
+            echo "latest=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "::notice::$newest is out: $TAG is not marked as the latest release"
+            echo "latest=false" >> "$GITHUB_OUTPUT"
+          fi
       - uses: actions/download-artifact@v8
         with:
           name: helios-${{ needs.build-linux.outputs.version }}-linux-x86_64
           path: dist
       - name: GitHub Release
+        env:
+          LATEST: ${{ steps.where.outputs.latest }}
         run: |
           if gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
             echo "::notice::the Release $TAG is out already: left as it is"
@@ -652,7 +695,7 @@ jobs:
             echo '- Flatpak bundle <!-- bundle:flatpak -->'
             echo '<!-- /coming -->'
           } > notes.md
-          gh release create "$TAG" --repo "$GITHUB_REPOSITORY" --verify-tag \
+          gh release create "$TAG" --repo "$GITHUB_REPOSITORY" --verify-tag --latest="$LATEST" \
             --title "Helios $VERSION" --notes-file notes.md
 
   # The bundles, each attached by its own job once publish and the bundle's

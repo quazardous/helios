@@ -8,3 +8,7 @@ A fragment may ask for a release with a second line
 version, removes them, and the release is tagged and published. Fragments
 that ask for none wait for one that does, or for 7 days.
 How to write one: see CONTRIBUTING.md, "Changelog".
+
+While `changelog.d/.hold` exists (a minor hold, docs/releases.md, "Hotfix
+branch"), no fragment asks for a release: `cargo xtask check` refuses a
+`release:` line, and the fragments wait for the hold to lift.

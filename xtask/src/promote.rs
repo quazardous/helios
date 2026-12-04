@@ -18,7 +18,8 @@
 //!    of that release into `next` whose first parent is the validated
 //!    commit. Without such a merge, nothing is promoted: the next green run
 //!    on `next` does it.
-//! 2. When a fragment in the base asks for a release (`release: patch`,
+//! 2. Unless a minor hold is declared ([`hold`]: no release, the commit
+//!    alone moves), when a fragment in the base asks for a release (`release: patch`,
 //!    `minor` or `major`), or a user-facing fragment has waited
 //!    [`FALLBACK_DAYS`] without one, the release of every pending fragment
 //!    is written as `cargo xtask release` writes it, Cargo.lock is refreshed
@@ -282,33 +283,14 @@ pub fn promote(
     };
     git(dir, &["checkout", "-q", "--detach", &base])?;
 
-    // The release of the base's fragments: when one asks for it, or when
-    // one has waited too long.
-    let gate = if waited_too_long(dir, &base)? {
-        crate::Gate::Always
-    } else {
-        crate::Gate::Asked
-    };
-    // The release guard: no release while a crate of the organisation
-    // comes from git; the commit alone moves and the fragments wait.
-    let pinned = std::fs::read_to_string(dir.join("Cargo.lock"))
-        .map(|lock| crate::pins::release_problems(&lock))
-        .unwrap_or_default();
     let mut held = None;
-    let release = match crate::plan(dir, date, gate) {
-        Err(problems) => return Err(problems.join("; ")),
-        Ok(None) => None,
-        Ok(Some(_)) if !pinned.is_empty() => {
-            held = Some(pinned.join("; "));
-            None
-        }
-        Ok(Some(plan)) => {
-            let v = crate::apply_release(dir, date, plan);
-            refresh(dir)?;
-            git(dir, &["add", "-A"])?;
-            git(dir, &["commit", "-q", "-m", &format!("Release {v}")])?;
-            Some(v)
-        }
+    let release = if let Some(why) = hold(dir)? {
+        // A minor hold: no release, the fallback suspended; the commit
+        // alone moves and the fragments wait.
+        held = Some(why);
+        None
+    } else {
+        release(dir, date, &base, &mut held, refresh)?
     };
     let target = git(dir, &["rev-parse", "HEAD"])?;
 
@@ -398,6 +380,59 @@ pub fn promote(
         release,
         held,
         next: next_followed,
+    })
+}
+
+/// Why the minor hold of the checkout `dir` (docs/releases.md, "Hotfix
+/// branch") keeps the promotion from releasing, if one is declared: the
+/// hold itself, then each fragment that asks for a release, refused (a
+/// patch pointed to the hotfix branch).
+fn hold(dir: &Path) -> Result<Option<String>, String> {
+    let Some(hold) = crate::read_hold(dir)? else {
+        return Ok(None);
+    };
+    let fragments = crate::read_fragments(&dir.join("changelog.d")).map_err(|p| p.join("; "))?;
+    let version = crate::workspace_version(dir)?;
+    let mut why = hold.describe(version);
+    for refused in crate::hold_problems(&hold, &fragments, version) {
+        let _ = write!(why, "; refused: {refused}");
+    }
+    Ok(Some(why))
+}
+
+/// The release of the base's fragments, committed on it, when one asks for
+/// it or one has waited too long; `held` says why one asked for waits.
+fn release(
+    dir: &Path,
+    date: &str,
+    base: &str,
+    held: &mut Option<String>,
+    refresh: &dyn Fn(&Path) -> Result<(), String>,
+) -> Result<Option<String>, String> {
+    let gate = if waited_too_long(dir, base)? {
+        crate::Gate::Always
+    } else {
+        crate::Gate::Asked
+    };
+    // The release guard: no release while a crate of the organisation
+    // comes from git; the commit alone moves and the fragments wait.
+    let pinned = std::fs::read_to_string(dir.join("Cargo.lock"))
+        .map(|lock| crate::pins::release_problems(&lock))
+        .unwrap_or_default();
+    Ok(match crate::plan(dir, date, gate) {
+        Err(problems) => return Err(problems.join("; ")),
+        Ok(None) => None,
+        Ok(Some(_)) if !pinned.is_empty() => {
+            *held = Some(pinned.join("; "));
+            None
+        }
+        Ok(Some(plan)) => {
+            let v = crate::apply_release(dir, date, plan);
+            refresh(dir)?;
+            git(dir, &["add", "-A"])?;
+            git(dir, &["commit", "-q", "-m", &format!("Release {v}")])?;
+            Some(v)
+        }
     })
 }
 
@@ -911,6 +946,93 @@ mod tests {
         assert!(
             matches!(out, Outcome::Promoted { release: None, .. }),
             "{out:?}"
+        );
+    }
+
+    const HOLD: &str = "# held for the overhaul\nreason: 0.2 ships the overhaul\nlifted-by: the overhaul's last change\n";
+
+    #[test]
+    fn a_hold_promotes_the_commit_alone_and_suspends_the_fallback() {
+        let repo = Repo::new("hold");
+        repo.land_at(crate::HOLD, HOLD, "2026-11-01T11:30:00Z");
+        repo.land_at(
+            "changelog.d/panel.md",
+            "kind: added\n\nA new panel.\n",
+            "2026-11-01T12:00:00Z",
+        );
+        // A week and more later: without the hold, the fallback releases.
+        let v = repo.land_at("src.txt", "later\n", "2026-11-09T12:00:00Z");
+        let dir = repo.checkout(&v);
+        let out = promote(&dir, "origin", &v, "2026-11-09", &ok_refresh).unwrap();
+        let Outcome::Promoted {
+            release: None,
+            held: Some(why),
+            next: Next::Untouched,
+            ..
+        } = out
+        else {
+            panic!("{out:?}")
+        };
+        assert!(why.contains("minor hold on next"), "{why}");
+        assert!(why.contains("0.2 ships the overhaul"), "{why}");
+        assert!(why.contains("release-0.1"), "{why}");
+        assert!(!why.contains("refused"), "nothing asked: {why}");
+        assert_eq!(repo.branch("main"), v, "main still fast-forwards");
+        assert!(
+            repo.show("main", "Cargo.toml")
+                .contains("version = \"0.1.0\"")
+        );
+        assert!(
+            repo.show("main", "changelog.d/panel.md")
+                .contains("A new panel."),
+            "the fragment waits"
+        );
+        // Lifted: the same fragment is released by the fallback.
+        sh(&repo.work, &["rm", "-q", crate::HOLD]);
+        sh(&repo.work, &["commit", "-q", "-m", "lift the hold"]);
+        sh(
+            &repo.work,
+            &["push", "-q", "origin", "HEAD:refs/heads/next"],
+        );
+        let lifted = sh(&repo.work, &["rev-parse", "HEAD"]);
+        let dir = repo.checkout(&lifted);
+        let out = promote(&dir, "origin", &lifted, "2026-11-10", &ok_refresh).unwrap();
+        assert!(
+            matches!(&out, Outcome::Promoted { release: Some(r), .. } if r == "0.2.0"),
+            "{out:?}"
+        );
+    }
+
+    #[test]
+    fn a_release_asked_under_a_hold_is_refused_and_a_patch_pointed_to_the_hotfix_branch() {
+        let repo = Repo::new("hold-asked");
+        repo.land(crate::HOLD, HOLD);
+        repo.land("changelog.d/export.md", FIXED);
+        let v = repo.land("changelog.d/panel.md", ADDED);
+        let dir = repo.checkout(&v);
+        let out = promote(&dir, "origin", &v, "2026-11-12", &ok_refresh).unwrap();
+        let Outcome::Promoted {
+            release: None,
+            held: Some(why),
+            ..
+        } = out
+        else {
+            panic!("{out:?}")
+        };
+        assert!(
+            why.contains("refused: export.md: asks for `release: patch`")
+                && why.contains("a patch comes from the hotfix branch release-0.1"),
+            "{why}"
+        );
+        assert!(
+            why.contains("refused: panel.md: asks for `release: minor`")
+                && why.contains("no minor or major release until the hold is lifted by the overhaul's last change"),
+            "{why}"
+        );
+        assert_eq!(repo.branch("main"), v, "the commit alone is promoted");
+        assert!(
+            repo.show("main", "Cargo.toml")
+                .contains("version = \"0.1.0\"")
         );
     }
 
