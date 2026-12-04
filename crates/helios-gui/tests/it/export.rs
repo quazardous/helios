@@ -86,7 +86,12 @@ where
 {
     let bus = Arc::new(Bus::new());
     let vault = Arc::new(helios_vault::Vault::new(store).with_bus(bus.clone()));
-    Persist::with_photo_access(vault, bus, file)
+    Persist::with_photo_access(
+        vault,
+        bus,
+        std::sync::Arc::new(egui_pop::api::bus::egui_pop_hooks::Kernel::new()),
+        file,
+    )
 }
 
 /// A library of the pictures named (`broken` ones are not pictures), the

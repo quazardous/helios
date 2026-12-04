@@ -82,8 +82,12 @@ fn desktop(name: &str) -> (Desktop, egui_kittest::Harness<'static, Shell>) {
     );
     let client = Some(node.connect());
     // Its layer answers the exports' asks for originals.
-    let persist =
-        Persist::with_photo_access(node.vault().clone(), bus, &dir.join("library.helios"));
+    let persist = Persist::with_photo_access(
+        node.vault().clone(),
+        bus,
+        std::sync::Arc::new(egui_pop::api::bus::egui_pop_hooks::Kernel::new()),
+        &dir.join("library.helios"),
+    );
     let image = persist
         .vault()
         .import_file(&dir.join("photo.png"), 1)

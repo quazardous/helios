@@ -3170,6 +3170,7 @@ fn an_export_keeps_running_when_its_window_closes() {
     let persist = helios_gui::persist::Persist::with_photo_access(
         node.vault().clone(),
         bus,
+        std::sync::Arc::new(egui_pop::api::bus::egui_pop_hooks::Kernel::new()),
         &dir.join("library.helios"),
     );
     persist
