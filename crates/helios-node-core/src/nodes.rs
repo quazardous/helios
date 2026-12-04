@@ -1608,6 +1608,13 @@ fn unchanged(settled: Option<ChangeMark>, now: Option<ChangeMark>) -> bool {
 /// The job id of a link-watch round that publishes the library.
 pub const PUBLISH_JOB: &str = "library-publish";
 
+/// The kind of [`PUBLISH_JOB`]: background upkeep the node's jobs show
+/// (its status record, its busy flag) but no promise mirrors
+/// ([`crate::job_promises::QUIET`]). A mirrored promise is a write, which
+/// moved the vault's change mark, so every round published again and an
+/// idle node never stopped writing.
+pub const PUBLISH_KIND: &str = "publish";
+
 /// A link-watch round that reads the whole library (it publishes this
 /// node's documents, then renders the thumbnails it lacks): logged at its
 /// start and end, with its counts and duration, and a running job while
@@ -1623,7 +1630,7 @@ impl Publishing {
         log::info!(target: "helios::node", "library publish: {photos} photos to read");
         let job = jobs.map(|jobs| {
             jobs.start(
-                helios_core::jobs::Start::new(PUBLISH_JOB, "Publish the library", "publish")
+                helios_core::jobs::Start::new(PUBLISH_JOB, "Publish the library", PUBLISH_KIND)
                     .total(photos as u64)
                     .not_cancellable(),
             )
