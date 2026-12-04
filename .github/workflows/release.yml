@@ -670,9 +670,10 @@ jobs:
       VERSION: ${{ needs.publish.outputs.version }}
       GH_TOKEN: ${{ github.token }}
     steps:
+      # The release tooling of the workflow's own commit, not the tag's:
+      # a tag older than attach.sh is attached by the same script.
       - uses: actions/checkout@v7
         with:
-          ref: ${{ env.TAG }}
           sparse-checkout: packaging/release
       - uses: actions/download-artifact@v8
         with:
@@ -693,9 +694,10 @@ jobs:
       VERSION: ${{ needs.publish.outputs.version }}
       GH_TOKEN: ${{ github.token }}
     steps:
+      # The release tooling of the workflow's own commit, not the tag's:
+      # a tag older than attach.sh is attached by the same script.
       - uses: actions/checkout@v7
         with:
-          ref: ${{ env.TAG }}
           sparse-checkout: packaging/release
       - uses: actions/download-artifact@v8
         with:
@@ -721,9 +723,10 @@ jobs:
       VERSION: ${{ needs.publish.outputs.version }}
       GH_TOKEN: ${{ github.token }}
     steps:
+      # The release tooling of the workflow's own commit, not the tag's:
+      # a tag older than attach.sh is attached by the same script.
       - uses: actions/checkout@v7
         with:
-          ref: ${{ env.TAG }}
           sparse-checkout: packaging/release
       - uses: actions/download-artifact@v8
         with:
@@ -744,9 +747,10 @@ jobs:
       VERSION: ${{ needs.publish.outputs.version }}
       GH_TOKEN: ${{ github.token }}
     steps:
+      # The release tooling of the workflow's own commit, not the tag's:
+      # a tag older than attach.sh is attached by the same script.
       - uses: actions/checkout@v7
         with:
-          ref: ${{ env.TAG }}
           sparse-checkout: packaging/release
       - uses: actions/download-artifact@v8
         with:
@@ -767,9 +771,10 @@ jobs:
       VERSION: ${{ needs.publish.outputs.version }}
       GH_TOKEN: ${{ github.token }}
     steps:
+      # The release tooling of the workflow's own commit, not the tag's:
+      # a tag older than attach.sh is attached by the same script.
       - uses: actions/checkout@v7
         with:
-          ref: ${{ env.TAG }}
           sparse-checkout: packaging/release
       - uses: actions/download-artifact@v8
         with:
@@ -791,9 +796,10 @@ jobs:
       VERSION: ${{ needs.publish.outputs.version }}
       GH_TOKEN: ${{ github.token }}
     steps:
+      # The release tooling of the workflow's own commit, not the tag's:
+      # a tag older than attach.sh is attached by the same script.
       - uses: actions/checkout@v7
         with:
-          ref: ${{ env.TAG }}
           sparse-checkout: packaging/release
       - uses: actions/download-artifact@v8
         with:

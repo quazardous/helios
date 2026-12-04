@@ -234,7 +234,10 @@ The release workflow checks the tag against the workspace version, then:
    everything the script needs, so it installs nothing from Ubuntu's
    archive. Its Flathub fetches (adding the remote, installing the
    runtime, the SDK and its Rust extension, installing the bundle with its
-   runtime) are tried up to 3 times, 30 then 60 seconds apart;
+   runtime) are tried up to 3 times, 30 then 60 seconds apart; from the
+   second try, `flatpak install` and `update` skip static deltas
+   (`--no-static-deltas`), so a delta Flathub serves broken (a 503 on its
+   superblock) is replaced by the objects themselves;
 7. builds the headless node alone (`helios-node` and `helios`) static,
    for `x86_64-unknown-linux-musl` and `aarch64-unknown-linux-musl`
    (job `node-musl`), with [cargo-zigbuild](https://github.com/rust-cross/cargo-zigbuild)
@@ -349,6 +352,16 @@ gh run rerun RUN -R quazardous/helios --job JOB
 
 A red `build-linux` or `smoke-linux` means no release: fix and rerun
 them, and `publish` and every attach job follow.
+
+**Which code is built.** Dispatched by hand with `publish` on, the
+workflow file comes from the ref it is started on, but every build job
+checks out the tag (`ref: TAG`), so the tag's code is built, with the
+tag's packaging scripts; `build-linux` also refuses a tag that does not
+match its workspace version. Only the attach jobs take
+`packaging/release/attach.sh` from the workflow's own commit, so a tag
+older than the script is attached the same way. A fix to a packaging
+script (the Flathub retries, say) therefore reaches a release only
+through a tag that carries it.
 
 ## When GitHub's CI is down
 

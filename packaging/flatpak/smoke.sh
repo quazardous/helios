@@ -31,9 +31,16 @@ trap cleanup EXIT
 # then twice that), as build.sh does.
 retry() {
   local try delay="${HELIOS_FLATPAK_RETRY_DELAY:-30}"
+  local cmd=("$@")
   for try in 1 2 3; do
-    "$@" && return 0
+    "${cmd[@]}" && return 0
     [ "$try" = 3 ] && break
+    # A static delta Flathub serves broken (a 503 on its superblock, again
+    # and again) is skipped from the second try: the objects themselves
+    # are pulled instead.
+    if [ "$1" = flatpak ] && { [ "$2" = install ] || [ "$2" = update ]; }; then
+      cmd=("$1" "$2" --no-static-deltas "${@:3}")
+    fi
     echo "try $try of 3 failed: $*; again in ${delay}s" >&2
     sleep "$delay"
     delay=$((delay * 2))
