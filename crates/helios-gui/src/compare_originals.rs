@@ -12,8 +12,9 @@
 //!   "Fetching from cloudy…" over it; the render runs once the original
 //!   is here.
 //! - **Cannot come** (a card unplugged, its node offline, no copy known):
-//!   the layer's reason is said over the pane and on the grid's cell
-//!   ([`crate::no_picture`]), not as an error note.
+//!   the layer's reason ([`Reason`], the one type of every display) is
+//!   said over the pane and on the grid's cell ([`crate::no_picture`]),
+//!   not as an error note.
 //!
 //! Fetches from other nodes are bounded: [`AT_ONCE`] originals at a time,
 //! at most [`QUEUED_MAX`] photos waiting behind them. A photo pushed out
@@ -34,8 +35,7 @@ use helios_vault::ImageId;
 
 use crate::head_render::VersionJob;
 use crate::library::Library;
-use crate::no_picture::NoPicture;
-use crate::remote_original::{Fetch, Located, OriginalSource, Step};
+use crate::remote_original::{Fetch, Located, OriginalSource};
 
 /// How many originals are fetched from other nodes at once.
 pub const AT_ONCE: usize = 2;
@@ -121,8 +121,7 @@ impl Originals {
             return;
         }
         let Ok(image) = ImageId::from_hex(id) else {
-            let why = NoPicture::Unavailable(Reason::NoCopy);
-            return answer(library, ready, id, vec![want], Answer::No(why));
+            return answer(library, ready, id, vec![want], Answer::No(Reason::NoCopy));
         };
         let waiting = Waiting {
             id: id.to_string(),
@@ -150,13 +149,12 @@ impl Originals {
         match self.source.locate(&image) {
             Located::File(file) => answer(library, ready, &id, wants, Answer::File(file)),
             Located::Coming => {
-                library.set_no_picture(&id, Some(NoPicture::Fetching { node: None }));
+                library.set_no_picture(&id, Some(coming(None)));
                 let fetch = Fetch::start(self.source.clone(), &id, image);
                 self.fetches.push((fetch, wants));
             }
             Located::Unavailable(reason) => {
-                let why = crate::thumbnails::no_picture(reason).unwrap_or(NoPicture::Awaiting);
-                answer(library, ready, &id, wants, Answer::No(why));
+                answer(library, ready, &id, wants, Answer::No(reason));
             }
         }
     }
@@ -176,30 +174,32 @@ impl Originals {
         let mut i = 0;
         while i < self.fetches.len() {
             let step = self.fetches[i].0.poll();
-            if step == Step::Waiting {
+            if let Err(Reason::Coming { .. }) = step {
                 let f = &self.fetches[i].0;
                 if let Some(node) = &f.node {
-                    library.set_no_picture(
-                        &f.id,
-                        Some(NoPicture::Fetching {
-                            node: Some(node.clone()),
-                        }),
-                    );
+                    library.set_no_picture(&f.id, Some(coming(Some(node.clone()))));
                 }
                 i += 1;
                 continue;
             }
             let (f, wants) = self.fetches.remove(i);
             let got = match step {
-                Step::Ready(file) => Answer::File(file),
-                Step::Offline => Answer::No(NoPicture::Offline {
-                    node: f.node.unwrap_or_else(|| "?".into()),
-                }),
-                Step::Failed(reason) => Answer::No(NoPicture::FetchFailed { reason }),
-                Step::Waiting => Answer::SetAside,
+                Ok(file) => Answer::File(file),
+                Err(why) => Answer::No(why),
             };
             answer(library, ready, &f.id, wants, got);
         }
+    }
+}
+
+/// A photo's original on its way from `node` (none: not named yet), as
+/// the grid's cell says it: no percent (its cell is not redrawn, nor its
+/// reason logged again, at each byte).
+fn coming(node: Option<String>) -> Reason {
+    Reason::Coming {
+        from: node.unwrap_or_default(),
+        done: 0,
+        total: 0,
     }
 }
 
@@ -208,7 +208,7 @@ enum Answer {
     /// At hand: its file.
     File(PathBuf),
     /// It cannot come now: why.
-    No(NoPicture),
+    No(Reason),
     /// Its asks set aside (pushed out of the queue).
     SetAside,
 }

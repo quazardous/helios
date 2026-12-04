@@ -1689,8 +1689,6 @@ gui-library-dates-none = No capture date read yet
 
 gui-library-delete-rejected = Delete Rejected…
 
-gui-library-disk-unplugged = On { $disk }, unplugged
-
 gui-library-drop-add = Add { $count } photos
 
 gui-library-drop-move = Move { $count } photos here (Ctrl copies)
@@ -1910,8 +1908,6 @@ gui-library-missing-note = Missing: its file is not where it was, and no other c
 gui-library-no-cursor = No image under the cursor
 
 gui-library-node-offline-badge = Offline
-
-gui-library-node-offline-since = On { $node }, offline since { $time }
 
 gui-library-node-online = { $node }: reached
 
@@ -2793,14 +2789,6 @@ gui-params-values = { $count } values
 
 gui-pick-choose-folder = Choose the library folder
 
-gui-picture-awaiting = On another node: its thumbnail comes from there
-
-gui-picture-fetch-failed = Its node could not give its picture: { $reason }
-
-gui-picture-fetching = On another node: fetching its picture…
-
-gui-picture-unreadable = Its file could not be read: { $reason }
-
 gui-plugin-setting-file-dialog = Choose the file for { $setting }
 
 gui-plugin-setting-folder-dialog = Choose the folder for { $setting }
@@ -2970,12 +2958,6 @@ gui-recent-filters-title = Recent filters
 gui-recording-saved = recording saved to { $path }
 
 gui-recording-stopped = recording stopped: { $error }
-
-gui-remote-fetching = Fetching from { $node }…
-
-gui-remote-fetching-percent = Fetching from { $node }… { $percent }%
-
-gui-remote-offline = On { $node }, offline
 
 gui-reset-about = Reset Helios as on its first launch: its settings, workspaces, catalogue, caches and logs are put aside in a dated backup folder (the caches are removed). Photos and their sidecars are never touched, wherever they are.
 
@@ -4285,11 +4267,17 @@ photo-on-node-not-fetched = On { $node }, not fetched yet
 
 photo-reason-awaiting = On { $node }: its thumbnail comes from there
 
+photo-reason-awaiting-elsewhere = On another node: its thumbnail comes from there
+
 photo-reason-coming = Fetching from { $from }…
+
+photo-reason-coming-elsewhere = On another node: fetching its picture…
 
 photo-reason-coming-percent = Fetching from { $from }… { $percent }%
 
 photo-reason-fetch-failed = Could not fetch it from { $driver }: { $detail }
+
+photo-reason-fetch-failed-unnamed = Could not fetch it: { $detail }
 
 photo-reason-no-copy = No copy of this photo is known
 
@@ -4297,9 +4285,13 @@ photo-reason-no-preview = This file holds no picture to show
 
 photo-reason-node-offline = On { $node }, offline
 
+photo-reason-node-offline-since = On { $node }, offline since { $time }
+
 photo-reason-signed-out = { $connector }: signed out
 
 photo-reason-unreadable = Its file cannot be read: { $detail }
+
+photo-reason-volume-unknown = On a disk that is not plugged in
 
 photo-reason-volume-unplugged = On { $volume }, unplugged
 

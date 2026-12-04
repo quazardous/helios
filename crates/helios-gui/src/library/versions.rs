@@ -22,7 +22,7 @@ use helios_core::Message;
 use super::{Library, Wake, rgb_image, turned};
 use crate::head_render::VersionRender;
 use crate::library_write::WriteAsk;
-use crate::no_picture::NoPicture;
+use helios_node_core::photo_access::Reason;
 
 /// Removes one of a photo's versions, a copy, with the edits only it
 /// holds (`image`, else the photo under the cursor; `version`, else its
@@ -214,7 +214,7 @@ impl Library {
     /// photo's original cannot come, for `why` (said over the photo, not
     /// asked again until the network changes), or, with no reason, its
     /// ask was set aside (asked again when it is drawn again).
-    pub fn version_not_rendered(&mut self, image: &str, version: &str, why: Option<NoPicture>) {
+    pub fn version_not_rendered(&mut self, image: &str, version: &str, why: Option<Reason>) {
         let key = (image.to_string(), version.to_string());
         self.version_renders.pending.remove(&key);
         if let Some(why) = why {

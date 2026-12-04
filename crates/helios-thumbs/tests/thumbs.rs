@@ -6,7 +6,9 @@ use std::sync::mpsc::channel;
 use std::time::Duration;
 
 use helios_thumbs::read::{choose, embedded_jpegs};
-use helios_thumbs::{Files, Key, LARGE, Loader, Outcome, Rgb8, SMALL, ThumbCache, placeholder};
+use helios_thumbs::{
+    Files, Key, LARGE, Loader, Missing, Outcome, Rgb8, SMALL, ThumbCache, placeholder,
+};
 
 fn scratch(name: &str) -> PathBuf {
     let dir = std::env::temp_dir().join(format!("helios-thumbs-{name}-{}", std::process::id()));
@@ -73,7 +75,7 @@ fn ids(jobs: &[Job]) -> Vec<helios_thumbs::Job> {
 }
 
 /// The outcome of one job, within a deadline.
-fn one(loader_cache: Option<std::sync::Arc<ThumbCache>>, job: Job) -> Outcome<()> {
+fn one(loader_cache: Option<std::sync::Arc<ThumbCache>>, job: Job) -> Outcome<Missing> {
     let (tx, rx) = channel();
     let tx = std::sync::Mutex::new(tx);
     let jobs = [job];
@@ -415,7 +417,7 @@ fn an_offline_image_shows_its_cached_thumbnail() {
                 path: None
             }
         ),
-        Outcome::Unavailable(())
+        Outcome::Missing(Missing::NotGiven)
     ));
     let _ = std::fs::remove_dir_all(&dir);
 }
@@ -432,7 +434,7 @@ fn a_file_with_no_preview_gets_the_placeholder() {
                 path: Some(path)
             }
         ),
-        Outcome::NoPreview
+        Outcome::Missing(Missing::NoPreview)
     ));
     let p = placeholder("ORF");
     assert_eq!(p.width, SMALL);
@@ -491,7 +493,7 @@ fn a_large_entry_with_no_copy_and_nothing_cached_is_said_unavailable() {
     let (id, outcome) = rx.recv_timeout(Duration::from_secs(30)).unwrap();
     assert_eq!(id, "remote");
     assert!(
-        matches!(outcome, Outcome::Unavailable(())),
+        matches!(outcome, Outcome::Missing(Missing::NotGiven)),
         "unavailable, not {outcome:?}"
     );
     let _ = std::fs::remove_dir_all(&dir);
@@ -886,7 +888,7 @@ fn a_cache_written_by_0_75_is_read_as_hits() {
     }
     assert!(!dir.join("CACHEDIR.TAG").exists());
     let cache = std::sync::Arc::new(ThumbCache::open_unlisted(&dir, 1 << 30).unwrap());
-    // Offline photos: a miss could only answer Unavailable.
+    // Offline photos: a miss could only answer Missing.
     let (tx, rx) = channel();
     let tx = std::sync::Mutex::new(tx);
     let loader = Loader::start(Some(cache.clone()), 4, files(&[]), move |id, outcome| {

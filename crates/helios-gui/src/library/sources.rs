@@ -713,17 +713,10 @@ fn node_item(ctx: &egui::Context, node: &NodeTree, rows: &mut HashMap<String, Ro
         } else {
             node.name.clone()
         };
-        let tip = match (node.online, node.last_seen) {
-            (true, _) => Message::new("gui-library-node-online", "{ $node }: reached")
-                .with("node", name.clone()),
-            (false, Some(ms)) => Message::new(
-                "gui-library-node-offline-since",
-                "On { $node }, offline since { $time }",
-            )
-            .with("node", name.clone())
-            .with("time", super::seen_text(ms)),
-            (false, None) => Message::new("gui-remote-offline", "On { $node }, offline")
-                .with("node", name.clone()),
+        let tip = if node.online {
+            Message::new("gui-library-node-online", "{ $node }: reached").with("node", name.clone())
+        } else {
+            crate::no_picture::words(&offline(&name, node.last_seen))
         };
         (name, crate::host::NODE_JOB_ICON, word(tip))
     };
@@ -737,7 +730,7 @@ fn node_item(ctx: &egui::Context, node: &NodeTree, rows: &mut HashMap<String, Ro
     // Its state on its glyph: what it is stays drawn, how it is on top.
     if node.node.is_some() && !node.online {
         item = item.badge_icon(
-            super::Absence::NodeOffline.icon(),
+            offline("", None).icon(),
             word(Message::new("gui-library-node-offline-badge", "Offline")),
         );
     }
@@ -1517,6 +1510,15 @@ fn keyword_row(
             KEYWORD_MERGE_COMMAND,
             serde_json::json!({ "from": dragged.0, "into": path }),
         ));
+    }
+}
+
+/// Node `name` not reached, last reached at `last_seen` (milliseconds
+/// since the epoch), as the photo-access layer says it.
+fn offline(name: &str, last_seen: Option<u64>) -> helios_node_core::photo_access::Reason {
+    helios_node_core::photo_access::Reason::NodeOffline {
+        node: name.to_string(),
+        since: last_seen.map(|ms| ms / 1000),
     }
 }
 

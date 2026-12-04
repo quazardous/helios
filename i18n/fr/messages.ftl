@@ -1682,11 +1682,17 @@ photo-on-node-not-fetched = Sur { $node }, pas encore récupérée
 
 photo-reason-awaiting = Sur { $node } : sa vignette vient de là-bas
 
+photo-reason-awaiting-elsewhere = Sur un autre nœud : sa vignette vient de là-bas
+
 photo-reason-coming = Récupération depuis { $from }…
+
+photo-reason-coming-elsewhere = Sur un autre nœud : récupération de son image…
 
 photo-reason-coming-percent = Récupération depuis { $from }… { $percent } %
 
 photo-reason-fetch-failed = Impossible de la récupérer depuis { $driver } : { $detail }
+
+photo-reason-fetch-failed-unnamed = Impossible de la récupérer : { $detail }
 
 photo-reason-no-copy = Aucune copie connue de cette photo
 
@@ -1694,9 +1700,13 @@ photo-reason-no-preview = Ce fichier ne contient aucune image à montrer
 
 photo-reason-node-offline = Sur { $node }, hors ligne
 
+photo-reason-node-offline-since = Sur { $node }, hors ligne depuis { $time }
+
 photo-reason-signed-out = { $connector } : déconnecté
 
 photo-reason-unreadable = Son fichier est illisible : { $detail }
+
+photo-reason-volume-unknown = Sur un disque qui n’est pas branché
 
 photo-reason-volume-unplugged = Sur { $volume }, débranché
 
@@ -3208,10 +3218,7 @@ gui-library-offline-on = Sur { $volume }, vu pour la dernière fois le { $date }
 
 gui-library-offline-unknown = Sur un disque qui n’est pas branché
 
-gui-library-node-offline-since = Sur { $node }, hors ligne depuis { $time }
 gui-library-node-offline-badge = Hors ligne
-
-gui-library-disk-unplugged = Sur { $disk }, débranché
 
 gui-library-missing-note = Manquante : son fichier n’est plus où il était, et aucune autre copie n’est connue
 
@@ -3833,13 +3840,6 @@ gui-zen-centre = Zen : centre
 
 gui-settings-agent-privacy = Données privées des agents
 gui-settings-node-privacy = Données privées des nœuds
-gui-remote-fetching = Récupération depuis { $node }…
-gui-remote-fetching-percent = Récupération depuis { $node }… { $percent } %
-gui-remote-offline = Sur { $node }, hors ligne
-gui-picture-awaiting = Sur un autre nœud : sa vignette vient de là-bas
-gui-picture-fetching = Sur un autre nœud : récupération de son image…
-gui-picture-fetch-failed = Son nœud n’a pas pu donner son image : { $reason }
-gui-picture-unreadable = Son fichier n’a pas pu être lu : { $reason }
 gui-settings-nodes = Nœuds
 gui-nodes-intro = D’autres ordinateurs qui font tourner Helios, comme un NAS, et qui gardent ou sauvegardent les photos de la bibliothèque.
 gui-nodes-file-unreadable = Ce fichier ne peut pas être lu : { $error }

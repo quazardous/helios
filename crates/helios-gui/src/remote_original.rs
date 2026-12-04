@@ -11,13 +11,16 @@
 //!   holding it renders at the source: a few hundred kilobytes instead of
 //!   the whole original, drawn as soon as it comes ([`Fetch::take_large`]).
 //! - **While it comes**, the viewport draws its large thumbnail with the
-//!   [`FETCHING_ICON`] and a bar over it, named "Fetching from cloudy…
-//!   42%" (accessible name and tooltip). The fetch is the node's job
+//!   layer's [`Reason::Coming`] symbol and a bar over it, named "Fetching
+//!   from cloudy… 42%" (accessible name and tooltip). The fetch is the node's job
 //!   ([`JOB_KIND`], `helios_core::jobs`): the status bar's Activity
 //!   shows it. Nothing pops up.
 //! - **Its node offline**, the thumbnail is greyed under the
-//!   [`OFFLINE_ICON`] (a struck cloud: a node, not a disk unplugged),
-//!   named "On cloudy, offline".
+//!   [`Reason::NodeOffline`] symbol (a struck cloud: a node, not a disk
+//!   unplugged), named "On cloudy, offline".
+//! - **Where a fetch is** is the layer's one reason type too: a fetch
+//!   polled is its file, or why not yet ([`Reason::Coming`]) or not at
+//!   all.
 //! - **The cache's limit** is the [`CACHE_MAX`] setting (GB), read as
 //!   each fetch starts and passed to the node.
 //!
@@ -39,10 +42,6 @@ use serde_json::{Value, json};
 
 use crate::viewport::Notice;
 
-/// The icon over a photo whose original is being fetched from its node.
-pub const FETCHING_ICON: &str = "phosphor:cloud-arrow-down";
-/// The icon over a photo whose node is offline: a struck cloud.
-pub const OFFLINE_ICON: &str = "phosphor:cloud-slash";
 /// The setting that limits the originals fetched (GB).
 pub const CACHE_MAX: &str = helios_node_core::shared::CACHE_MAX;
 /// The kind of the node's job a fetch reports as.
@@ -194,7 +193,7 @@ fn located(answer: &Value, hex: &str) -> Located {
     let one = &answer["answers"][hex];
     let failed = |detail: String| {
         Located::Unavailable(Reason::FetchFailed {
-            driver: "photo access".into(),
+            driver: String::new(),
             detail,
         })
     };
@@ -254,7 +253,7 @@ impl OriginalSource for NodeSource {
         match self.request(self.ask(photo, 0)) {
             Ok(answer) => located(&answer, &photo.hex()),
             Err(detail) => Located::Unavailable(Reason::FetchFailed {
-                driver: "photo access".into(),
+                driver: String::new(),
                 detail,
             }),
         }
@@ -369,24 +368,6 @@ pub fn offline_node(error: &str) -> Option<&str> {
     Some(&rest[..at])
 }
 
-/// "Fetching from cloudy… 42%".
-pub fn fetching_message(node: &str, percent: Option<u64>) -> Message {
-    match percent {
-        Some(p) => Message::new(
-            "gui-remote-fetching-percent",
-            "Fetching from { $node }… { $percent }%",
-        )
-        .with("node", node)
-        .with("percent", p),
-        None => Message::new("gui-remote-fetching", "Fetching from { $node }…").with("node", node),
-    }
-}
-
-/// "On cloudy, offline".
-pub fn offline_message(node: &str) -> Message {
-    Message::new("gui-remote-offline", "On { $node }, offline").with("node", node)
-}
-
 /// How a photo of the library opens full size, as the layer answered
 /// ([`open()`]).
 pub enum Opening {
@@ -414,13 +395,12 @@ pub fn open(source: Arc<dyn OriginalSource>, id: &str, image: ImageId) -> Openin
 
 /// The viewport's notice over a photo that cannot open: the layer's
 /// reason, its symbol and words (`photo-reason-*`, as the grid's cells
-/// say it, [`crate::no_picture::NoPicture::Unavailable`]), the thumbnail
-/// greyed behind; its words in the language of `text`.
+/// say it, [`crate::no_picture::words`]), the thumbnail greyed behind;
+/// its words in the language of `text`.
 pub fn unavailable_notice(reason: &Reason, text: impl Fn(Message) -> String) -> Notice {
-    let why = crate::no_picture::NoPicture::Unavailable(reason.clone());
     Notice {
-        icon: why.icon(),
-        name: text(why.message()),
+        icon: reason.icon(),
+        name: text(crate::no_picture::words(reason)),
         fraction: None,
         greyed: true,
     }
@@ -433,19 +413,6 @@ enum Said {
     Node(String),
     Bytes(u64, u64),
     Done(Result<PathBuf, String>),
-}
-
-/// Where a fetch is, at a frame.
-#[derive(Debug, PartialEq)]
-pub enum Step {
-    /// Still coming.
-    Waiting,
-    /// The original is at hand: open it.
-    Ready(PathBuf),
-    /// Its node is offline; the viewport says so.
-    Offline,
-    /// It failed otherwise: why.
-    Failed(String),
 }
 
 /// A photo's original being fetched for the viewport.
@@ -516,14 +483,24 @@ impl Fetch {
         (self.total > 0).then(|| (self.held as f64 / self.total as f64).clamp(0.0, 1.0) as f32)
     }
 
+    /// Where it is while it comes: from its node (empty until named),
+    /// the bytes held of the total.
+    pub fn coming(&self) -> Reason {
+        Reason::Coming {
+            from: self.node.clone().unwrap_or_default(),
+            done: self.held,
+            total: self.total,
+        }
+    }
+
     /// The notice the viewport draws while it comes, once its node is
     /// known.
     pub fn notice(&self, ctx: &egui::Context) -> Option<Notice> {
-        let node = self.node.as_deref()?;
-        let percent = self.fraction().map(|f| (f * 100.0).floor() as u64);
+        self.node.as_ref()?;
+        let coming = self.coming();
         Some(Notice {
-            icon: FETCHING_ICON,
-            name: crate::i18n::text(ctx, fetching_message(node, percent)),
+            icon: coming.icon(),
+            name: crate::i18n::text(ctx, crate::no_picture::words(&coming)),
             fraction: Some(self.fraction().unwrap_or(0.0)),
             greyed: false,
         })
@@ -531,32 +508,33 @@ impl Fetch {
 
     /// Reads what the fetch said since the last frame and draws it in
     /// `viewport`: its progress, or its node offline (the thumbnail
-    /// greyed). Where it is now.
+    /// greyed). Where it is now: its file, or why not ([`Reason::Coming`]
+    /// while it comes).
     pub fn follow(
         &mut self,
         ctx: &egui::Context,
         viewport: &mut crate::viewport::Viewport,
-    ) -> Step {
+    ) -> Result<PathBuf, Reason> {
         let step = self.poll();
         match &step {
-            Step::Waiting => {
+            Err(Reason::Coming { .. }) => {
                 viewport.set_notice(self.notice(ctx));
                 ctx.request_repaint_after(std::time::Duration::from_millis(100));
             }
-            Step::Offline => viewport.set_notice(Some(Notice {
-                icon: OFFLINE_ICON,
-                name: crate::i18n::text(ctx, offline_message(self.node.as_deref().unwrap_or("?"))),
-                fraction: None,
-                greyed: true,
-            })),
-            Step::Ready(_) | Step::Failed(_) => viewport.set_notice(None),
+            Err(offline @ Reason::NodeOffline { .. }) => {
+                viewport.set_notice(Some(unavailable_notice(offline, |m| {
+                    crate::i18n::text(ctx, m)
+                })));
+            }
+            Ok(_) | Err(_) => viewport.set_notice(None),
         }
         step
     }
 
     /// Reads what the fetch said since the last call, with no viewport
-    /// (Compare's originals, `crate::compare_originals`): where it is now.
-    pub fn poll(&mut self) -> Step {
+    /// (Compare's originals, `crate::compare_originals`): where it is now,
+    /// its file or why not ([`Reason::Coming`] while it comes).
+    pub fn poll(&mut self) -> Result<PathBuf, Reason> {
         loop {
             match self.said.try_recv() {
                 Ok(Said::Large(file)) => self.large = Some(file),
@@ -566,7 +544,7 @@ impl Fetch {
                     self.total = total;
                 }
                 Ok(Said::Done(done)) => return self.end(done),
-                Err(TryRecvError::Empty) => return Step::Waiting,
+                Err(TryRecvError::Empty) => return Err(self.coming()),
                 Err(TryRecvError::Disconnected) => {
                     return self.end(Err("the fetch stopped (a panic)".into()));
                 }
@@ -574,20 +552,25 @@ impl Fetch {
         }
     }
 
-    fn end(&mut self, done: Result<PathBuf, String>) -> Step {
+    fn end(&mut self, done: Result<PathBuf, String>) -> Result<PathBuf, Reason> {
         self.ended = true;
-        match done {
-            Ok(file) => Step::Ready(file),
-            Err(e) => {
-                let Some(node) = offline_node(&e) else {
-                    return Step::Failed(e);
-                };
-                if self.node.is_none() {
-                    self.node = Some(node.to_string());
-                }
-                Step::Offline
-            }
+        let e = match done {
+            Ok(file) => return Ok(file),
+            Err(e) => e,
+        };
+        let Some(node) = offline_node(&e) else {
+            return Err(Reason::FetchFailed {
+                driver: self.node.clone().unwrap_or_default(),
+                detail: e,
+            });
+        };
+        if self.node.is_none() {
+            self.node = Some(node.to_string());
         }
+        Err(Reason::NodeOffline {
+            node: node.to_string(),
+            since: None,
+        })
     }
 
     /// The large thumbnail come ahead of the original (the node holding
@@ -676,15 +659,12 @@ mod tests {
         let deadline = std::time::Instant::now() + Duration::from_secs(10);
         let step = loop {
             let step = fetch.poll();
-            if step != Step::Waiting || std::time::Instant::now() > deadline {
+            if !matches!(step, Err(Reason::Coming { .. })) || std::time::Instant::now() > deadline {
                 break step;
             }
             std::thread::sleep(Duration::from_millis(5));
         };
-        assert_eq!(
-            step,
-            Step::Ready(PathBuf::from("/l/.cache/helios/originals/ab.cr3"))
-        );
+        assert_eq!(step, Ok(PathBuf::from("/l/.cache/helios/originals/ab.cr3")));
         assert_eq!(
             *source.asked.lock().unwrap(),
             ["thumb.1024", "node", "original"]
@@ -704,12 +684,5 @@ mod tests {
             Some("cloudy")
         );
         assert_eq!(offline_node("no copy of ab at hand"), None);
-    }
-
-    #[test]
-    fn the_notices_icons_resolve() {
-        for icon in [FETCHING_ICON, OFFLINE_ICON] {
-            assert!(egui_pop::core::icon::registry::is_known(icon), "{icon}");
-        }
     }
 }

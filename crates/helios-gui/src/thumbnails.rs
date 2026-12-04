@@ -15,7 +15,6 @@ use helios_node_core::photo_access::{Reason, Rendition, command::GET};
 use helios_thumbs::{Found, Job, Outcome, Purpose, Source, ThumbCache};
 use serde_json::{Value, json};
 
-use crate::no_picture::NoPicture;
 use crate::shell::Shell;
 
 /// The pool filling the library's thumbnails, its photos' reasons the
@@ -58,8 +57,9 @@ pub const WAIT_MS: u64 = 30_000;
 /// Asks the layer: `photo.get`'s params, its answer or why not.
 pub type Ask = dyn Fn(Value) -> Result<Value, String> + Send + Sync;
 
-/// The driver named when the ask itself failed.
-const LAYER: &str = "photo access";
+/// The driver named when the ask itself failed: none (its words then
+/// say "Could not fetch it: …", not the name of an inner layer).
+const LAYER: &str = "";
 
 /// The pool's source on the desktop: the node's photo-access layer,
 /// asked `thumb.256` or `thumb.1024` for a batch of photos (`photo.get`,
@@ -202,33 +202,6 @@ impl Source for Files {
     }
 }
 
-/// What a cell shows for a photo the layer handed no picture of: the
-/// file type's placeholder for a file with nothing to show, else the
-/// reason over it.
-fn send_missing(sink: &crate::library::ThumbnailSink, id: &str, why: Reason) -> bool {
-    let id = id.to_string();
-    match why {
-        Reason::NoPreview => sink.send_no_preview(id),
-        Reason::Unreadable { detail } => sink.send_failed(id, detail),
-        other => sink.send_unavailable(id, no_picture(other)),
-    }
-}
-
-/// The grid's reason of the layer's `why` (none: the library decides, a
-/// photo on another node awaiting its thumbnail).
-pub fn no_picture(why: Reason) -> Option<NoPicture> {
-    match why {
-        Reason::Awaiting { .. } => None,
-        Reason::Coming { from, .. } => Some(NoPicture::Fetching {
-            node: (!from.is_empty()).then_some(from),
-        }),
-        Reason::NodeOffline { node, .. } => Some(NoPicture::Offline { node }),
-        Reason::FetchFailed { detail, .. } => Some(NoPicture::FetchFailed { reason: detail }),
-        Reason::Unreadable { detail } => Some(NoPicture::Unreadable { reason: detail }),
-        other => Some(NoPicture::Unavailable(other)),
-    }
-}
-
 /// Starts filling the library's thumbnails: every image without one, the
 /// cache first (an offline photo shows its cached thumbnail), `source`
 /// asked on a miss (the desktop's: [`LayerSource`]), the cells in view
@@ -250,11 +223,9 @@ pub fn start(
         move |id, outcome| match outcome {
             Outcome::Thumb(rgb) => sink.send_srgb(id.to_string(), rgb),
             Outcome::Large(rgb) => sink.send_large(id.to_string(), rgb),
-            Outcome::NoPreview => sink.send_no_preview(id.to_string()),
-            // Said over the placeholder and logged once by the library
-            // (`crate::no_picture`).
-            Outcome::Unavailable(why) => send_missing(&sink, id, why),
-            Outcome::Failed(e) => sink.send_failed(id.to_string(), e),
+            // The placeholder, its reason said over it and logged once by
+            // the library (`crate::no_picture`).
+            Outcome::Missing(why) => sink.send_missing(id.to_string(), why),
         },
     );
     let mut library = shell.library_mut();
@@ -360,30 +331,22 @@ mod tests {
 
     #[test]
     fn the_grid_tells_offline_from_unreadable() {
-        assert_eq!(
-            no_picture(Reason::NodeOffline {
-                node: "cloudy".into(),
-                since: None
-            }),
-            Some(NoPicture::Offline {
-                node: "cloudy".into()
-            })
-        );
-        assert_eq!(
-            no_picture(Reason::Unreadable {
-                detail: "truncated".into()
-            }),
-            Some(NoPicture::Unreadable {
-                reason: "truncated".into()
-            })
-        );
-        let unplugged = Reason::VolumeUnplugged {
-            volume: "Ann's card".into(),
+        let offline = Reason::NodeOffline {
+            node: "cloudy".into(),
+            since: None,
         };
+        let unreadable = Reason::Unreadable {
+            detail: "truncated".into(),
+        };
+        assert_ne!(offline.icon(), unreadable.icon());
+        assert_ne!(offline.kind(), unreadable.kind());
         assert_eq!(
-            no_picture(unplugged.clone()),
-            Some(NoPicture::Unavailable(unplugged))
+            crate::no_picture::words(&offline).english,
+            "On cloudy, offline"
         );
-        assert_eq!(no_picture(Reason::Awaiting { node: "x".into() }), None);
+        assert_eq!(
+            crate::no_picture::words(&unreadable).english,
+            "Its file cannot be read: truncated"
+        );
     }
 }

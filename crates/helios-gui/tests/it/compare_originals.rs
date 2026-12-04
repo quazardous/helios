@@ -29,7 +29,6 @@ use egui_kittest::kittest::Queryable as _;
 use helios_core::ContentHash;
 use helios_gui::compare_originals::{AT_ONCE, Originals, QUEUED_MAX, Ready};
 use helios_gui::library::Entry;
-use helios_gui::no_picture::NoPicture;
 use helios_gui::remote_original::{Located, NodeSource, OriginalSource};
 use helios_gui::thumbnails::{Ask, LayerSource};
 use helios_gui::{Shell, headless, helios_panels};
@@ -307,8 +306,10 @@ fn a_node_only_raw_in_compare_shows_its_large_thumbnail_then_renders_its_origina
     );
     assert_eq!(
         h.state().library().no_picture(&photo),
-        Some(&NoPicture::Fetching {
-            node: Some("cloudy".into())
+        Some(&Reason::Coming {
+            from: "cloudy".into(),
+            done: 0,
+            total: 0
         })
     );
     go.send(()).unwrap();
@@ -362,16 +363,20 @@ fn a_node_only_raw_on_an_offline_node_says_so_in_compare() {
     until(&mut h, &mut originals, "the offline reason", &|h, _| {
         h.query_by_label("On cloudy, offline").is_some()
     });
-    assert_eq!(
+    assert!(matches!(
         h.state().library().no_picture(&photo),
-        Some(&NoPicture::Offline {
-            node: "cloudy".into()
-        })
-    );
+        Some(Reason::NodeOffline { node, .. }) if node == "cloudy"
+    ));
     let badges = h.state().library().badge_marks_of(&h.ctx, &photo);
     assert!(
         badges.iter().any(|(icon, said)| icon.as_deref()
-            == Some(helios_gui::remote_original::OFFLINE_ICON)
+            == Some(
+                Reason::NodeOffline {
+                    node: String::new(),
+                    since: None
+                }
+                .icon()
+            )
             && said == "On cloudy, offline"),
         "the grid's cell says it too: {badges:?}"
     );
@@ -415,9 +420,9 @@ fn an_unplugged_card_raw_in_compare_says_the_layer_s_reason() {
     assert!(ready.heads.is_empty(), "nothing to render");
     assert_eq!(
         h.state().library().no_picture(&photo),
-        Some(&NoPicture::Unavailable(Reason::VolumeUnplugged {
+        Some(&Reason::VolumeUnplugged {
             volume: "Ann's card".into()
-        }))
+        })
     );
     assert_eq!(
         source.located.lock().unwrap().len(),

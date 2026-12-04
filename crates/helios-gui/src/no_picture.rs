@@ -2,11 +2,15 @@
 //! placeholder, its plain reason in the tooltip (and accessible name),
 //! and one line in the log when the reason changes.
 //!
-//! Every display that draws photos (Compare's panes, the grid's cells)
-//! reads the same record ([`crate::library::Library::no_picture`]), so a
-//! picture that cannot come never leaves a bare placeholder: the file
-//! type alone ("JPG") said nothing of a photo held on another node whose
-//! picture was never fetched (an owner report, 2026-12-03).
+//! The reason is the photo-access layer's one type
+//! ([`helios_node_core::photo_access::Reason`]): every display that draws
+//! photos (Compare's panes, the grid's cells and badges, the viewport's
+//! notice, the virtual folders and node rows) says it with the same
+//! symbol and words. A picture that cannot come never leaves a bare
+//! placeholder: the file type alone ("JPG") said nothing of a photo held
+//! on another node whose picture was never fetched (an owner report,
+//! 2026-12-03). The grid records each photo's reason in
+//! [`crate::library::Library::no_picture`].
 //!
 //! A photo held only on another node, shown in Compare, has its original
 //! asked of the photo-access layer for its renders (`photo.get`, the same
@@ -14,104 +18,41 @@
 //! ([`crate::compare_originals`]) records each step here.
 
 use helios_core::Message;
+use helios_node_core::photo_access::Reason;
 
-/// Why a photo has no picture to show.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum NoPicture {
-    /// Its file is on another node, its thumbnail not here yet: it comes
-    /// with the node's thumbnails (the link watch), or when a display
-    /// that shows it full has it fetched. A state, not a failure: not
-    /// logged (a NAS's photos are thousands).
-    Awaiting,
-    /// Its file is on another node and nothing here holds a picture of
-    /// it yet: it is being fetched (`node`: its name, once known).
-    Fetching { node: Option<String> },
-    /// Its node is not reached.
-    Offline { node: String },
-    /// Its node was asked and could not give it: why.
-    FetchFailed { reason: String },
-    /// Its file is here but could not be read: why.
-    Unreadable { reason: String },
-    /// The photo-access layer's reason: a copy it cannot reach now (a
-    /// card unplugged, an account signed out, no copy known), said with
-    /// the layer's own symbol and words.
-    Unavailable(helios_node_core::photo_access::Reason),
+/// Its plain words, the tooltip and the accessible name: a node offline
+/// says when it was last reached, in the system's time zone
+/// ([`crate::library::seen_text`]).
+pub fn words(reason: &Reason) -> Message {
+    reason.message_with(|since| Some(crate::library::seen_text(since.saturating_mul(1000))))
 }
 
-impl NoPicture {
-    /// The registry icon that says it.
-    pub fn icon(&self) -> &'static str {
-        match self {
-            Self::Awaiting => "phosphor:cloud",
-            Self::Fetching { .. } => crate::remote_original::FETCHING_ICON,
-            Self::Offline { .. } => crate::remote_original::OFFLINE_ICON,
-            Self::FetchFailed { .. } => "phosphor:cloud-warning",
-            Self::Unreadable { .. } => "phosphor:image-broken",
-            Self::Unavailable(reason) => reason.icon(),
-        }
+/// Logs `reason` for photo `id`, in English: a warning when the picture
+/// cannot come, a note for a fetch starting; nothing while a thumbnail is
+/// awaited from its node (a NAS's photos are thousands).
+pub fn log(reason: &Reason, id: &str) {
+    if matches!(reason, Reason::Awaiting { .. }) {
+        return;
     }
-
-    /// Its plain reason: the tooltip and the accessible name.
-    pub fn message(&self) -> Message {
-        match self {
-            Self::Fetching { node: Some(node) } => {
-                crate::remote_original::fetching_message(node, None)
-            }
-            Self::Awaiting => Message::new(
-                "gui-picture-awaiting",
-                "On another node: its thumbnail comes from there",
-            ),
-            Self::Fetching { node: None } => Message::new(
-                "gui-picture-fetching",
-                "On another node: fetching its picture…",
-            ),
-            Self::Offline { node } => crate::remote_original::offline_message(node),
-            Self::FetchFailed { reason } => Message::new(
-                "gui-picture-fetch-failed",
-                "Its node could not give its picture: { $reason }",
-            )
-            .with("reason", reason.clone()),
-            Self::Unreadable { reason } => Message::new(
-                "gui-picture-unreadable",
-                "Its file could not be read: { $reason }",
-            )
-            .with("reason", reason.clone()),
-            Self::Unavailable(reason) => reason.message(),
-        }
-    }
-
-    /// Whether it is a failure (logged as a warning), not a step on the
-    /// way.
-    pub fn failed(&self) -> bool {
-        !matches!(self, Self::Fetching { .. } | Self::Awaiting)
-    }
-
-    /// Logs it for photo `id`, in English: a warning for a failure, a
-    /// note for a fetch starting.
-    pub fn log(&self, id: &str) {
-        if *self == Self::Awaiting {
-            return;
-        }
-        let said = self.message().english;
-        if self.failed() {
-            log::warn!(target: "helios::picture", "no picture of {id}: {said}");
-        } else {
-            log::info!(target: "helios::picture", "no picture of {id} yet: {said}");
-        }
-    }
-}
-
-/// Draws `no`'s symbol centred over `area` (a display's picture: a
-/// Compare pane), named by its reason (accessible name and tooltip).
-pub fn symbol(ui: &mut egui::Ui, area: egui::Rect, no: &NoPicture) {
-    use egui_pop::core::icon::{Icon, IconWidget, Size, Tone};
-    let icon =
-        egui_pop::core::icon::registry::resolve(no.icon(), "no picture").unwrap_or(Icon::Warning);
-    let said = crate::i18n::text(ui.ctx(), no.message());
-    let tone = if no.failed() {
-        Tone::Warning
+    let said = words(reason).english;
+    if reason.on_the_way() {
+        log::info!(target: "helios::picture", "no picture of {id} yet: {said}");
     } else {
+        log::warn!(target: "helios::picture", "no picture of {id}: {said}");
+    }
+}
+
+/// Draws `reason`'s symbol centred over `area` (a display's picture: a
+/// Compare pane), named by its words (accessible name and tooltip).
+pub fn symbol(ui: &mut egui::Ui, area: egui::Rect, reason: &Reason) {
+    use egui_pop::core::icon::{Icon, IconWidget, Size, Tone};
+    let icon = egui_pop::core::icon::registry::resolve(reason.icon(), "no picture")
+        .unwrap_or(Icon::Warning);
+    let said = crate::i18n::text(ui.ctx(), words(reason));
+    let tone = if reason.on_the_way() {
         Tone::Info
+    } else {
+        Tone::Warning
     };
     let room = egui::Rect::from_center_size(area.center(), egui::vec2(96.0, 96.0));
     ui.scope_builder(
@@ -133,53 +74,68 @@ pub fn symbol(ui: &mut egui::Ui, area: egui::Rect, no: &NoPicture) {
 mod tests {
     use super::*;
 
-    fn all() -> Vec<NoPicture> {
+    fn all() -> Vec<Reason> {
         vec![
-            NoPicture::Awaiting,
-            NoPicture::Fetching { node: None },
-            NoPicture::Fetching {
-                node: Some("cloudy".into()),
+            Reason::Awaiting {
+                node: String::new(),
             },
-            NoPicture::Offline {
+            Reason::Coming {
+                from: String::new(),
+                done: 0,
+                total: 0,
+            },
+            Reason::Coming {
+                from: "cloudy".into(),
+                done: 0,
+                total: 0,
+            },
+            Reason::NodeOffline {
                 node: "cloudy".into(),
+                since: None,
             },
-            NoPicture::FetchFailed {
-                reason: "refused".into(),
+            Reason::FetchFailed {
+                driver: "cloudy".into(),
+                detail: "refused".into(),
             },
-            NoPicture::Unreadable {
-                reason: "truncated".into(),
+            Reason::Unreadable {
+                detail: "truncated".into(),
             },
-            NoPicture::Unavailable(helios_node_core::photo_access::Reason::VolumeUnplugged {
+            Reason::VolumeUnplugged {
                 volume: "Ann's card".into(),
-            }),
+            },
+            Reason::NoCopy,
+            Reason::AccountSignedOut {
+                connector: "Google Photos".into(),
+            },
+            Reason::NoPreview,
         ]
     }
 
     #[test]
     fn every_reason_has_a_known_icon_and_plain_words() {
-        for no in all() {
+        for reason in all() {
             assert!(
-                egui_pop::core::icon::registry::is_known(no.icon()),
+                egui_pop::core::icon::registry::is_known(reason.icon()),
                 "{}",
-                no.icon()
+                reason.icon()
             );
-            assert!(!no.message().english.is_empty());
+            assert!(!words(&reason).english.is_empty());
         }
         assert_eq!(
-            NoPicture::Offline {
-                node: "cloudy".into()
-            }
-            .message()
+            words(&Reason::NodeOffline {
+                node: "cloudy".into(),
+                since: None,
+            })
             .english,
             "On cloudy, offline"
         );
         assert!(
-            NoPicture::FetchFailed {
-                reason: "refused".into()
-            }
-            .message()
+            words(&Reason::NodeOffline {
+                node: "cloudy".into(),
+                since: Some(1_764_780_000),
+            })
             .english
-            .ends_with("refused")
+            .starts_with("On cloudy, offline since ")
         );
     }
 }

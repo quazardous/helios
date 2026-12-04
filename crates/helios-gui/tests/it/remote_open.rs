@@ -24,7 +24,16 @@ use egui_kittest::kittest::{NodeT as _, Queryable as _};
 use egui_pop::model::commands::Origin as PopOrigin;
 use helios_core::ContentHash;
 use helios_gui::contexts::{self, Opened};
-use helios_gui::remote_original::{Fetch, OriginalSource, Step};
+use helios_gui::remote_original::{Fetch, OriginalSource};
+use helios_node_core::photo_access::Reason;
+
+/// Where a fetch is: its file, or why not (coming while it comes).
+type Step = Result<PathBuf, Reason>;
+
+/// Whether it still comes.
+fn coming(step: &Step) -> bool {
+    matches!(step, Err(Reason::Coming { .. }))
+}
 use helios_gui::{Shell, headless, helios_panels};
 use helios_vault::ImageId;
 
@@ -127,7 +136,7 @@ fn a_photo_on_another_node_says_its_fetch_then_shows() {
     let mut fetch = Fetch::start(source, ID, image());
 
     let progress = "Fetching from cloudy… 42%";
-    follow_until(&mut h, &mut fetch, &|_, h| {
+    let _ = follow_until(&mut h, &mut fetch, &|_, h| {
         h.query_all_by_label(progress).next().is_some()
     });
     // Two nodes say it: the notice's icon, and its bar with the value.
@@ -151,8 +160,8 @@ fn a_photo_on_another_node_says_its_fetch_then_shows() {
     );
 
     go.send(()).unwrap();
-    let step = follow_until(&mut h, &mut fetch, &|s, _| *s != Step::Waiting);
-    assert_eq!(step, Step::Ready(dir.join("fetched.cr3")));
+    let step = follow_until(&mut h, &mut fetch, &|s, _| !coming(s));
+    assert_eq!(step, Ok(dir.join("fetched.cr3")));
     // The desktop opens the file fetched (main.rs); here the viewport is
     // given an image of its own.
     let mut g = helios_core::Graph::new();
@@ -179,8 +188,11 @@ fn a_photo_on_an_offline_node_says_so_in_place_of_the_image() {
     let (source, _go) = cloudy(&dir, true);
     let mut fetch = Fetch::start(source, ID, image());
 
-    let step = follow_until(&mut h, &mut fetch, &|s, _| *s != Step::Waiting);
-    assert_eq!(step, Step::Offline);
+    let step = follow_until(&mut h, &mut fetch, &|s, _| !coming(s));
+    assert!(
+        matches!(&step, Err(Reason::NodeOffline { node, .. }) if node == "cloudy"),
+        "{step:?}"
+    );
     h.settle();
     assert!(
         h.query_by_label("On cloudy, offline").is_some(),
@@ -189,7 +201,7 @@ fn a_photo_on_an_offline_node_says_so_in_place_of_the_image() {
     assert!(h.query_by_label("No image").is_none());
     let notice = h.state().viewport().notice().cloned().unwrap();
     assert!(notice.greyed, "its thumbnail greyed behind");
-    assert_eq!(notice.icon, helios_gui::remote_original::OFFLINE_ICON);
+    assert_eq!(notice.icon, "phosphor:cloud-slash", "a struck cloud");
     drop(h);
     let _ = std::fs::remove_dir_all(&dir);
 }

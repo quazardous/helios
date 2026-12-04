@@ -417,6 +417,16 @@ Each display draws one of three things: the picture, a progress bar, or
 the reason's symbol with its tooltip and accessible name (the global
 "symbols over text" rule). Nothing is left as a bare placeholder.
 
+Done in PR 12: `photo_access::Reason` is the one type. The pool's
+`Outcome` carries it (`Outcome::Missing`; the pool says its own two,
+no preview and unreadable, through `helios_thumbs::Why`), a fetch polled
+is `Result<PathBuf, Reason>` (`coming` while it comes), and the grid, its
+badges, the virtual folders, the node rows, Compare and the viewport say
+it with `no_picture::words`. A name a display does not know is left
+empty and said plainly ("On another node: …", "On a disk that is not
+plugged in", "Could not fetch it: …"); a node offline says since when
+where the display knows it.
+
 ### 6.2 Logging once
 
 - **States are not logged:** `coming` and `awaiting` concern thousands of
