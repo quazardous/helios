@@ -134,6 +134,7 @@ fn a_photo_turned_in_the_library_exports_turned() {
     let persist = helios_gui::persist::Persist::new(
         helios_vault::MemoryStore::default(),
         Arc::new(Bus::new()),
+        crate::hooks(),
     );
     let client = persist.node().clone();
     let engine = Engine::new(Arc::new(Bus::new()));

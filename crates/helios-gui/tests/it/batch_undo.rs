@@ -88,7 +88,11 @@ fn desktop(root: &Path) -> Desktop {
         .build();
     shell.load_layout().unwrap();
     shell.open_workspace(&config, &created.workspace).unwrap();
-    let persist = Persist::new(SqliteStore::open(&path).unwrap(), Arc::new(Bus::new()));
+    let persist = Persist::new(
+        SqliteStore::open(&path).unwrap(),
+        Arc::new(Bus::new()),
+        crate::hooks(),
+    );
     persist.fill_library(&mut shell).unwrap();
     let mut h = headless::harness(shell, vec2(1280.0, 800.0));
     h.settle();

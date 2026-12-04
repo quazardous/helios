@@ -60,6 +60,7 @@ fn open(dir: &Path) -> (Shell, Persist<SqliteStore>, ImageId) {
     let mut persist = Persist::new(
         SqliteStore::open(&dir.join("vault.db")).unwrap(),
         Arc::new(Bus::new()),
+        crate::hooks(),
     );
     let image = persist
         .vault()

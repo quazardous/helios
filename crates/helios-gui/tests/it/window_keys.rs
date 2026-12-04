@@ -139,7 +139,11 @@ fn an_arrow_pressed_in_the_import_window_does_not_step_the_main_window_s_library
     let dir = scratch("import-arrows");
     let path = vault_file(&dir);
     let mut shell = Shell::new(helios_panels(), None);
-    let persist = Persist::new(SqliteStore::open(&path).unwrap(), Arc::new(Bus::new()));
+    let persist = Persist::new(
+        SqliteStore::open(&path).unwrap(),
+        Arc::new(Bus::new()),
+        crate::hooks(),
+    );
     persist.fill_library(&mut shell).unwrap();
     shell.library_mut().select(0);
     let mut h = headless::harness(shell, vec2(1280.0, 800.0));

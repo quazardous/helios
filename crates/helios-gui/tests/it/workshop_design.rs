@@ -691,6 +691,7 @@ fn a_session_not_kept_leaves_nothing_and_a_kept_one_survives_a_reopen() {
     let mut persist = Persist::new(
         SqliteStore::open(&db).unwrap(),
         std::sync::Arc::new(helios_core::Bus::new()),
+        crate::hooks(),
     );
     let sessions = |p: &Persist<SqliteStore>| {
         p.vault()
@@ -760,6 +761,7 @@ fn a_session_not_kept_leaves_nothing_and_a_kept_one_survives_a_reopen() {
     let reopened = Persist::new(
         SqliteStore::open(&db).unwrap(),
         std::sync::Arc::new(helios_core::Bus::new()),
+        crate::hooks(),
     );
     assert_eq!(reopened.drop_unkept_sessions().unwrap(), 1);
     assert_eq!(sessions(&reopened), [(kept.clone(), true)]);

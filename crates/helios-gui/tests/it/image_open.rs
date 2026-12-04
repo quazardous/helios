@@ -93,6 +93,7 @@ fn open(path: &Path, options: &Options) -> (Shell, Persist<SqliteStore>) {
     let persist = Persist::new(
         SqliteStore::open_with(path, options).unwrap(),
         Arc::new(Bus::new()),
+        crate::hooks(),
     );
     (shell, persist)
 }

@@ -39,6 +39,7 @@ fn window(root: &Path) -> (Harness<'static, Shell>, Persist<SqliteStore>, [Image
     let persist = Persist::new(
         SqliteStore::open(&root.join("vault.db")).unwrap(),
         Arc::new(Bus::new()),
+        crate::hooks(),
     );
     let photos = ["a.png", "b.png"].map(|name| {
         let file = dir.join(name);

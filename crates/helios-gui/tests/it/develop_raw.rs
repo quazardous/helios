@@ -210,6 +210,7 @@ fn exports_as_develop_shows(raw: &Path) {
     let persist = helios_gui::persist::Persist::new(
         helios_vault::MemoryStore::default(),
         Arc::new(Bus::new()),
+        crate::hooks(),
     );
     let client = persist.node().clone();
     let engine = Engine::new(Arc::new(Bus::new()));

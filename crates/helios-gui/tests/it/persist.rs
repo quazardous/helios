@@ -55,6 +55,7 @@ fn open(path: &Path, options: &Options) -> (Shell, Persist<SqliteStore>) {
     let persist = Persist::new(
         SqliteStore::open_with(path, options).unwrap(),
         Arc::new(Bus::new()),
+        crate::hooks(),
     );
     persist.fill_library(&mut shell).unwrap();
     shell.library_mut().select(0);
@@ -259,7 +260,11 @@ fn each_edit_step_is_a_version_and_reopening_loads_the_head() {
     let dir = scratch("edit");
     let path = vault_file(&dir);
     let mut shell = Shell::new(helios_panels(), None);
-    let mut persist = Persist::new(SqliteStore::open(&path).unwrap(), Arc::new(Bus::new()));
+    let mut persist = Persist::new(
+        SqliteStore::open(&path).unwrap(),
+        Arc::new(Bus::new()),
+        crate::hooks(),
+    );
     let (graph, exp) = network();
     assert!(
         persist
@@ -344,7 +349,11 @@ fn each_edit_step_is_a_version_and_reopening_loads_the_head() {
 
     // Reopened: the viewport's network has the head's values.
     let mut shell = Shell::new(helios_panels(), None);
-    let mut persist = Persist::new(SqliteStore::open(&path).unwrap(), Arc::new(Bus::new()));
+    let mut persist = Persist::new(
+        SqliteStore::open(&path).unwrap(),
+        Arc::new(Bus::new()),
+        crate::hooks(),
+    );
     let (graph, exp) = network();
     let head = persist
         .open_image(&mut shell, id(1), graph, exp, "output")
@@ -392,7 +401,11 @@ fn writes_amending_one_step_are_marked_and_rebuilt_as_one() {
     let dir = scratch("amend");
     let path = vault_file(&dir);
     let mut shell = Shell::new(helios_panels(), None);
-    let mut persist = Persist::new(SqliteStore::open(&path).unwrap(), Arc::new(Bus::new()));
+    let mut persist = Persist::new(
+        SqliteStore::open(&path).unwrap(),
+        Arc::new(Bus::new()),
+        crate::hooks(),
+    );
     let (graph, exp) = network();
     persist
         .open_image(&mut shell, id(1), graph, exp, "output")
@@ -416,7 +429,11 @@ fn writes_amending_one_step_are_marked_and_rebuilt_as_one() {
     drop((shell, persist, vault));
 
     let mut shell = Shell::new(helios_panels(), None);
-    let mut persist = Persist::new(SqliteStore::open(&path).unwrap(), Arc::new(Bus::new()));
+    let mut persist = Persist::new(
+        SqliteStore::open(&path).unwrap(),
+        Arc::new(Bus::new()),
+        crate::hooks(),
+    );
     let (graph, exp) = network();
     persist
         .open_image(&mut shell, id(1), graph, exp, "output")
@@ -437,7 +454,11 @@ fn a_vault_held_locked_does_not_delay_the_frames_saving_the_edit() {
     let dir = scratch("edit-held");
     let path = vault_file(&dir);
     let mut shell = Shell::new(helios_panels(), None);
-    let mut persist = Persist::new(SqliteStore::open(&path).unwrap(), Arc::new(Bus::new()));
+    let mut persist = Persist::new(
+        SqliteStore::open(&path).unwrap(),
+        Arc::new(Bus::new()),
+        crate::hooks(),
+    );
     let (graph, exp) = network();
     persist
         .open_image(&mut shell, id(1), graph, exp, "output")
@@ -491,6 +512,7 @@ fn an_edit_step_refused_is_said_and_the_next_continues_the_stored_head() {
     let mut persist = Persist::new(
         SqliteStore::open_with(&path, &options).unwrap(),
         Arc::new(Bus::new()),
+        crate::hooks(),
     );
     let (graph, exp) = network();
     persist
@@ -532,7 +554,11 @@ fn ctrl_z_undoes_a_drag_as_a_version_redo_replays_it_and_a_drag_going_on_stops_i
     let dir = scratch("undo");
     let path = vault_file(&dir);
     let mut shell = Shell::new(helios_panels(), None);
-    let mut persist = Persist::new(SqliteStore::open(&path).unwrap(), Arc::new(Bus::new()));
+    let mut persist = Persist::new(
+        SqliteStore::open(&path).unwrap(),
+        Arc::new(Bus::new()),
+        crate::hooks(),
+    );
     let (graph, exp) = network();
     persist
         .open_image(&mut shell, id(1), graph, exp, "output")
@@ -650,7 +676,11 @@ fn mask_labels_and_locks_are_saved_with_the_edit() {
     let dir = scratch("marks");
     let path = vault_file(&dir);
     let mut shell = Shell::new(helios_panels(), None);
-    let mut persist = Persist::new(SqliteStore::open(&path).unwrap(), Arc::new(Bus::new()));
+    let mut persist = Persist::new(
+        SqliteStore::open(&path).unwrap(),
+        Arc::new(Bus::new()),
+        crate::hooks(),
+    );
     let (graph, blend) = masked_network();
     persist
         .open_image(&mut shell, id(1), graph, blend, "output")
@@ -675,7 +705,11 @@ fn mask_labels_and_locks_are_saved_with_the_edit() {
     // undo step of its own; the one step is the saved one, rebuilt from
     // the versions (#5522), which names and locks it.
     let mut shell = Shell::new(helios_panels(), None);
-    let mut persist = Persist::new(SqliteStore::open(&path).unwrap(), Arc::new(Bus::new()));
+    let mut persist = Persist::new(
+        SqliteStore::open(&path).unwrap(),
+        Arc::new(Bus::new()),
+        crate::hooks(),
+    );
     let (graph, blend) = masked_network();
     persist
         .open_image(&mut shell, id(1), graph, blend, "output")
@@ -713,7 +747,11 @@ fn a_library_read_on_another_thread_shows_as_one_filled_in_place() {
     let path = vault_file(&dir);
     let (filled, _) = open(&path, &Options::default());
     let mut shell = Shell::new(helios_panels(), None);
-    let persist = Persist::new(SqliteStore::open(&path).unwrap(), Arc::new(Bus::new()));
+    let persist = Persist::new(
+        SqliteStore::open(&path).unwrap(),
+        Arc::new(Bus::new()),
+        crate::hooks(),
+    );
     let reader = persist.reader();
     // Read as the desktop reads it while its window opens.
     let rows = std::thread::spawn(move || {
@@ -743,7 +781,11 @@ fn opening_another_image_leaves_the_undo_steps_of_the_first_behind() {
     let dir = scratch("switch");
     let path = vault_file(&dir);
     let mut shell = Shell::new(helios_panels(), None);
-    let mut persist = Persist::new(SqliteStore::open(&path).unwrap(), Arc::new(Bus::new()));
+    let mut persist = Persist::new(
+        SqliteStore::open(&path).unwrap(),
+        Arc::new(Bus::new()),
+        crate::hooks(),
+    );
     open_exposure(&mut shell, &mut persist, 1);
     let start = shown(&shell);
     set(&shell, start + 1.0, None);
@@ -788,7 +830,11 @@ fn each_version_names_who_made_its_step() {
     let dir = scratch("origin");
     let path = vault_file(&dir);
     let mut shell = Shell::new(helios_panels(), None);
-    let mut persist = Persist::new(SqliteStore::open(&path).unwrap(), Arc::new(Bus::new()));
+    let mut persist = Persist::new(
+        SqliteStore::open(&path).unwrap(),
+        Arc::new(Bus::new()),
+        crate::hooks(),
+    );
     open_exposure(&mut shell, &mut persist, 1);
     let start = shown(&shell);
     // An agent's write, then the user's undo of it.
@@ -846,7 +892,11 @@ fn a_long_drag_cancelled_saves_the_values_it_put_back() {
     let dir = scratch("cancel");
     let path = vault_file(&dir);
     let mut shell = Shell::new(helios_panels(), None);
-    let mut persist = Persist::new(SqliteStore::open(&path).unwrap(), Arc::new(Bus::new()));
+    let mut persist = Persist::new(
+        SqliteStore::open(&path).unwrap(),
+        Arc::new(Bus::new()),
+        crate::hooks(),
+    );
     open_exposure(&mut shell, &mut persist, 1);
     let start = shown(&shell);
     set(&shell, start + 0.5, None);
@@ -878,7 +928,11 @@ fn a_long_drag_cancelled_saves_the_values_it_put_back() {
 
     // Quit at that moment, reopen: the drag is not the latest edit.
     let mut shell = Shell::new(helios_panels(), None);
-    let mut persist = Persist::new(SqliteStore::open(&path).unwrap(), Arc::new(Bus::new()));
+    let mut persist = Persist::new(
+        SqliteStore::open(&path).unwrap(),
+        Arc::new(Bus::new()),
+        crate::hooks(),
+    );
     open_exposure(&mut shell, &mut persist, 1);
     assert!(
         (shown(&shell) - (start + 0.5)).abs() < 1e-9,
@@ -894,7 +948,11 @@ fn a_network_changed_in_place_is_saved_with_its_new_nodes_and_without_the_old() 
     let dir = scratch("in-place");
     let path = vault_file(&dir);
     let mut shell = Shell::new(helios_panels(), None);
-    let mut persist = Persist::new(SqliteStore::open(&path).unwrap(), Arc::new(Bus::new()));
+    let mut persist = Persist::new(
+        SqliteStore::open(&path).unwrap(),
+        Arc::new(Bus::new()),
+        crate::hooks(),
+    );
     let (graph, exp) = network();
     persist
         .open_image(&mut shell, id(1), graph.clone(), exp, "output")
@@ -978,7 +1036,11 @@ fn a_drag_makes_compare_render_again_once_at_its_end() {
     let dir = scratch("compare");
     let path = vault_file(&dir);
     let mut shell = Shell::new(helios_panels(), None);
-    let mut persist = Persist::new(SqliteStore::open(&path).unwrap(), Arc::new(Bus::new()));
+    let mut persist = Persist::new(
+        SqliteStore::open(&path).unwrap(),
+        Arc::new(Bus::new()),
+        crate::hooks(),
+    );
     open_exposure(&mut shell, &mut persist, 1);
     let key = id(1).hex();
     shell.library_mut().set_entries(vec![Entry {
@@ -1049,7 +1111,11 @@ fn an_agent_reads_a_closed_photos_steps_read_only() {
     let dir = scratch("photo-history");
     let path = vault_file(&dir);
     let mut shell = Shell::new(helios_panels(), None);
-    let mut persist = Persist::new(SqliteStore::open(&path).unwrap(), Arc::new(Bus::new()));
+    let mut persist = Persist::new(
+        SqliteStore::open(&path).unwrap(),
+        Arc::new(Bus::new()),
+        crate::hooks(),
+    );
     shell.set_photo_history(photo_history::reader_of(persist.node().clone()));
     let spec = shell
         .specs()

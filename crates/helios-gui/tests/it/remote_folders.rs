@@ -131,7 +131,11 @@ fn window(root: &Path, path: &Path) -> (Harness<'static, Shell>, Persist<SqliteS
         .build();
     shell.load_layout().unwrap();
     shell.open_workspace(&config, &workspace).unwrap();
-    let persist = Persist::new(SqliteStore::open(path).unwrap(), Arc::new(Bus::new()));
+    let persist = Persist::new(
+        SqliteStore::open(path).unwrap(),
+        Arc::new(Bus::new()),
+        crate::hooks(),
+    );
     persist.fill_library(&mut shell).unwrap();
     let mut h = headless::harness(shell, vec2(1280.0, 900.0));
     h.settle();

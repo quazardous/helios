@@ -61,6 +61,7 @@ fn desktop(name: &str) -> Desktop {
     let persist = Persist::new(
         SqliteStore::open(&dir.join("vault.db")).unwrap(),
         Arc::new(Bus::new()),
+        crate::hooks(),
     );
     let mut shell = Shell::new(helios_panels(), None);
     let v = persist.vault().clone();

@@ -87,6 +87,7 @@ fn setup(
     let persist = Persist::new(
         SqliteStore::open(&dir.join("vault.db")).unwrap(),
         Arc::new(Bus::new()),
+        crate::hooks(),
     );
     let (burst, bracket) = shoot(&dir, &persist);
     let mut shell = Shell::new(helios_panels(), None);

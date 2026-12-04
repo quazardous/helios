@@ -212,7 +212,11 @@ struct Cost {
 
 fn read(path: &Path, n: u32, order: Order) -> Result<Cost, String> {
     // Read through the desktop's node, as the window reads it.
-    let persist = Persist::new(SqliteStore::open(path).unwrap(), Arc::new(Bus::new()));
+    let persist = Persist::new(
+        SqliteStore::open(path).unwrap(),
+        Arc::new(Bus::new()),
+        crate::hooks(),
+    );
     let (vault, reader) = (persist.vault().clone(), persist.reader());
     let q0 = vault.reads().queries;
     let start = Instant::now();
@@ -273,7 +277,11 @@ fn the_library_read_at_scale_measured() {
 /// A shell whose library is filled from the vault at `path`.
 fn open(path: &Path) -> (Shell, Persist<SqliteStore>) {
     let mut shell = Shell::new(helios_panels(), None);
-    let persist = Persist::new(SqliteStore::open(path).unwrap(), Arc::new(Bus::new()));
+    let persist = Persist::new(
+        SqliteStore::open(path).unwrap(),
+        Arc::new(Bus::new()),
+        crate::hooks(),
+    );
     persist.fill_library(&mut shell).unwrap();
     (shell, persist)
 }

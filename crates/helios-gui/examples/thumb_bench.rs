@@ -417,7 +417,11 @@ fn decode(files: &[PathBuf], renders: usize, cache_dir: &Path) -> Vec<Value> {
     let (mut fast_ms, mut hit_ms, mut entry_bytes) = (Vec::new(), Vec::new(), Vec::new());
     let _ = std::fs::remove_dir_all(cache_dir);
     let cache = ThumbCache::open(cache_dir, u64::MAX).expect("the thumbnail cache");
-    let persist = helios_gui::persist::Persist::new(MemoryStore::default(), Arc::new(Bus::new()));
+    let persist = helios_gui::persist::Persist::new(
+        MemoryStore::default(),
+        Arc::new(Bus::new()),
+        Arc::new(egui_pop::api::bus::egui_pop_hooks::Kernel::new()),
+    );
     let (vault, reader) = (persist.vault().clone(), persist.reader());
     let engine = Engine::new(Arc::new(Bus::new()));
     let bundle = helios_gui::templates::find("helios.develop-preview").expect("the template");

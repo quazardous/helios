@@ -72,9 +72,9 @@
 //! naming the support. Its thumbnail object is fetched from the node over
 //! the object link and kept in this node's thumbnail folder
 //! ([`remote_thumb`]), so it is still shown once the node is gone; its
-//! original is fetched only when it is opened ([`original`]). A node
-//! renders and publishes its own photos' thumbnails
-//! ([`render_thumbnails`]).
+//! original is fetched only when it is opened, through the photo-access
+//! layer ([`crate::photo_access`]). A node renders and publishes its own
+//! photos' thumbnails ([`render_thumbnails`]).
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
