@@ -105,6 +105,53 @@ fn compare_only(h: &mut Harness<'_, Shell>, images: &[&str]) {
     shown(h);
 }
 
+/// Photos dragged out of a gallery and let go over the Image: it takes
+/// them (outlined while hovered) and shows the first, as a double click
+/// sent there would.
+#[test]
+fn photos_dropped_on_the_image_show_there() {
+    use helios_gui::library::DraggedPhotos;
+    let mut h = harness();
+    let at = h.state().target_rect(IMAGE).expect("the Image").center();
+    // Carried with the button down, as out of the library's grid.
+    h.event(egui::Event::PointerMoved(at));
+    h.event(egui::Event::PointerButton {
+        pos: at,
+        button: egui::PointerButton::Primary,
+        pressed: true,
+        modifiers: egui::Modifiers::NONE,
+    });
+    h.run_steps(2);
+    egui_pop::api::bus::drag::start(
+        &h.ctx,
+        "photos",
+        DraggedPhotos::of(vec!["c".into(), "a".into()]),
+    );
+    for step in [4.0, 0.0] {
+        h.event(egui::Event::PointerMoved(at + vec2(step, 0.0)));
+        h.run_steps(2);
+    }
+    // Hovering: the Image is the target, and takes them.
+    let shown_ghost = egui_pop::api::bus::drag::shown(&h.ctx).expect("a drag shown");
+    assert_eq!(shown_ghost.target.as_deref(), Some(IMAGE));
+    assert!(
+        matches!(
+            shown_ghost.verdict,
+            Some(egui_pop::api::bus::drag::Verdict::Takes(_))
+        ),
+        "{:?}",
+        shown_ghost.verdict
+    );
+    h.event(egui::Event::PointerButton {
+        pos: at,
+        button: egui::PointerButton::Primary,
+        pressed: false,
+        modifiers: egui::Modifiers::NONE,
+    });
+    h.run_steps(3);
+    assert_eq!(shown(&mut h), (Some("c".to_string()), vec![]));
+}
+
 #[test]
 fn each_double_click_strategy_routes_the_photo_as_set() {
     let mut h = harness();
