@@ -6,8 +6,8 @@
 use egui_pop::api::admin::model::Field;
 use egui_pop::api::admin::model::hooks::{Hook, Problem};
 use egui_pop::api::admin::model::{
-    Action, Clauses as _, Confirmation, FieldKind, Records, RowField, SectionBuilder, Status, Tone,
-    Wizard,
+    Action, Clauses as _, Confirmation, Detail, FieldKind, Records, RowField, SectionBuilder,
+    Status, Tone, Wizard,
 };
 use helios_core::Message;
 use serde_json::{Value as Json, json};
@@ -470,6 +470,42 @@ pub fn nodes_section(s: &mut SectionBuilder<'_>, t: &dyn Fn(Message) -> String) 
                     .when("row.resumable"),
             )
             .tone("tone")
+            // Its whole status record, a line each, in a sheet over the
+            // window: what the row's symbols say, in words.
+            .detail(
+                Detail::new()
+                    .title("name")
+                    .line(
+                        "stateText",
+                        &t(Message::new("gui-nodes-detail-state", "Status")),
+                    )
+                    .line("kindText", &t(Message::new("gui-nodes-kind", "Kind")))
+                    .line(
+                        "versionText",
+                        &t(Message::new("gui-nodes-version", "Version")),
+                    )
+                    .line(
+                        "systemText",
+                        &t(Message::new("gui-nodes-detail-system", "System")),
+                    )
+                    .line("healthText", &t(Message::new("gui-nodes-health", "Health")))
+                    .line(
+                        "foldersText",
+                        &t(Message::new("gui-nodes-detail-folders", "Safe folders")),
+                    )
+                    .line(
+                        "lastSeenText",
+                        &t(Message::new("gui-nodes-detail-last-seen", "Last seen")),
+                    )
+                    .line(
+                        "latencyText",
+                        &t(Message::new("gui-nodes-detail-latency", "Latency")),
+                    )
+                    .line(
+                        "statusDetail",
+                        &t(Message::new("gui-nodes-detail-record", "Whole record")),
+                    ),
+            )
             .empty(
                 &t(Message::new(
                     "gui-nodes-none",

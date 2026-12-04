@@ -39,6 +39,59 @@ pub const KEYWORD_ADD_COMMAND: &str = "library.keyword.add";
 /// Takes a keyword branch off photos (`keyword`; `images`, else the
 /// selection): the path and those below it.
 pub const KEYWORD_REMOVE_COMMAND: &str = "library.keyword.remove";
+/// What else a keyword branch's rename or merge updates
+/// ([`Library::keyword_references`]; the saved import sources counted by
+/// the shell, which holds them).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct KeywordReferences {
+    pub templates: usize,
+    pub smart_albums: usize,
+    pub sources: usize,
+}
+
+impl KeywordReferences {
+    /// The dialog's note, "Also updates templates: 2, smart albums: 1";
+    /// none when nothing else names the branch.
+    pub fn note(&self) -> Option<Message> {
+        let parts: Vec<Message> = [
+            (
+                self.templates,
+                Message::new(
+                    "gui-library-keyword-also-templates",
+                    "templates: { $count }",
+                ),
+            ),
+            (
+                self.smart_albums,
+                Message::new(
+                    "gui-library-keyword-also-albums",
+                    "smart albums: { $count }",
+                ),
+            ),
+            (
+                self.sources,
+                Message::new(
+                    "gui-library-keyword-also-sources",
+                    "saved import sources: { $count }",
+                ),
+            ),
+        ]
+        .into_iter()
+        .filter(|(n, _)| *n > 0)
+        .map(|(n, m)| m.with("count", n))
+        .collect();
+        (!parts.is_empty()).then(|| {
+            Message::new("gui-library-keyword-also", "Also updates { $what }").with(
+                "what",
+                helios_core::message::Arg::List(helios_core::message::List {
+                    items: parts.into_iter().map(Into::into).collect(),
+                    separator: ", ".into(),
+                }),
+            )
+        })
+    }
+}
+
 /// Renames a branch on every photo (`from`, `to`); without `to`, asks it.
 pub const KEYWORD_RENAME_COMMAND: &str = "library.keyword.rename";
 /// Merges a branch into another (`from`, `into`); without `into`, asks
@@ -285,6 +338,31 @@ impl Library {
         }
         self.ask_keyword(KeywordAsk::Merge { from, into });
         Ok(count)
+    }
+
+    /// What else names the branch `from`, as the library's copies hold
+    /// them: the metadata templates and the smart albums a rename or a
+    /// merge rewrites along (zero while they are not read yet).
+    pub fn keyword_references(&self, from: &str) -> KeywordReferences {
+        let templates = self.templates().map_or(0, |list| {
+            list.iter()
+                .filter(|t| t.keywords.iter().any(|k| keywords::in_branch(k, from)))
+                .count()
+        });
+        // A rule moved anywhere else differs exactly when it names the
+        // branch.
+        let elsewhere = format!("{from}{SEPARATOR}{SEPARATOR}");
+        let smart_albums = self.albums().map_or(0, |list| {
+            list.iter()
+                .filter_map(|a| a.rules.as_ref())
+                .filter(|r| keywords::moved_rule(r, from, &elsewhere) != **r)
+                .count()
+        });
+        KeywordReferences {
+            templates,
+            smart_albums,
+            sources: 0,
+        }
     }
 
     /// How many photos carry `from`, when it may move to `to`.

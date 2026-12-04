@@ -64,6 +64,7 @@ fn node(p: &Place) -> VaultNode {
             ),
             clock: Duration::from_secs(1),
             hooks: Arc::new(egui_pop_hooks::Kernel::new()),
+            power_aware: helios_node_core::power_aware::PowerAware::off(),
         },
     )
 }
@@ -648,5 +649,76 @@ fn a_copy_received_into_a_storage_folder_is_the_same_photo_to_its_scan() {
     let second = scanner.scan();
     assert_eq!((second.hashed, second.imported), (0, 0), "{second:?}");
     drop(server);
+    node.stop();
+}
+
+/// A power-aware node with no client connected: the scheduled scan's
+/// timer does not fire (its deferral counted), and the batch a client
+/// connecting runs imports the file.
+#[test]
+fn power_aware_the_scheduled_scan_waits_for_the_batch() {
+    use helios_node_core::power_aware::{Deferred, PowerAware, Terms, Window};
+    let p = Place::new("power-aware");
+    let folder = p.0.join("archive");
+    tiny(&folder.join("first.png"), 1);
+    let node = node(&p);
+    let vault = node.vault().clone();
+    // Noon, outside the nightly window; no client yet.
+    let power = PowerAware::new(
+        Terms {
+            enabled: true,
+            window: Window::default(),
+        },
+        Box::new(|| 12 * 60),
+    );
+    let clients: Arc<std::sync::Mutex<Vec<String>>> = Arc::default();
+    let seen = clients.clone();
+    power.clients_from(move || seen.lock().unwrap().clone());
+    let gate = power.clone();
+    let mut scanner = Scanner::new(
+        node.importer().clone(),
+        vec![Folder::in_place(&folder)],
+        ScanTerms {
+            every: Some(Duration::from_millis(200)),
+            workers: 1,
+            watch: false,
+        },
+    )
+    .deferring(move || gate.may_run(Deferred::FolderScan));
+    scanner.settle = Duration::ZERO;
+    let scans = FolderScans::start(scanner);
+    let batch = scans.clone();
+    power.on_batch(Deferred::FolderScan, move || {
+        batch.scan_now();
+    });
+    assert!(
+        until(Duration::from_secs(30), || scans.status().scans >= 1
+            && !scans.status().running),
+        "the scan at start ran"
+    );
+    let started = scans.status().scans;
+    let dropped = folder.join("dropped.png");
+    tiny(&dropped, 2);
+    assert!(
+        until(Duration::from_secs(10), || {
+            power.describe()["deferred"]["folder-scan"]
+                .as_u64()
+                .is_some_and(|n| n >= 3)
+        }),
+        "the timer came due and was deferred"
+    );
+    assert_eq!(scans.status().scans, started, "no scheduled scan ran");
+    assert!(vault.at_path(&dropped).unwrap().is_none(), "not imported");
+
+    clients.lock().unwrap().push("desktop".into());
+    assert!(power.tick(), "the batch ran");
+    assert!(
+        until(Duration::from_secs(30), || vault
+            .at_path(&dropped)
+            .unwrap()
+            .is_some()),
+        "imported by the batch"
+    );
+    scans.stop();
     node.stop();
 }

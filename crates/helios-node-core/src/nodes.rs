@@ -32,7 +32,11 @@
 //!   `not_found`, `answered`). The target checks its own grants.
 //! - `nodes.ping` (`id`) reaches one now: `online`, `state` (`online`,
 //!   `offline`, `refused`), `latency_ms`, `version`, `vault_id`, its
-//!   `status` record, and the reason when it is not online. The record
+//!   `status` record, the `address` that answered, and the reason when
+//!   it is not online. A known node's addresses are hints
+//!   ([`ADDRESSES`]): tried in order, the one that answers leads the list
+//!   from then on; a link it makes to this node adds the address it
+//!   comes from ([`heard_from`]). The record
 //!   is published as the fact `helios.nodes.status`. A node answering another vault id
 //!   than the one recorded is refused.
 //! - `nodes.hello` (`token`) is what another node asks this one: it
@@ -537,6 +541,7 @@ fn add<S: Store>(
         "format": FORMAT,
         "name": name,
         "reach": reach.to_string(),
+        "addresses": [reach.to_string()],
         "vault_id": vault_id,
         "version": hello["version"],
         "added_at": at,
@@ -571,6 +576,10 @@ fn ping<S: Store>(vault: &Vault<S>, id: &str) -> Result<Value, String> {
         return Err(format!("no known node `{id}`"));
     };
     let before = doc.clone();
+    // A record from before the hints keeps its one address as the list.
+    if doc.get(ADDRESSES).is_none() && !addresses(&doc).is_empty() {
+        doc[ADDRESSES] = json!(addresses(&doc));
+    }
     let (reach, pin) = reach_of(&doc)?;
     let secret = vault.node_secret(id)?;
     // A member learned through the library has no token: it presents
@@ -581,27 +590,59 @@ fn ping<S: Store>(vault: &Vault<S>, id: &str) -> Result<Value, String> {
     };
     let token = secret.unwrap_or_default();
     let started = Instant::now();
-    let found = pin.as_ref().map_err(Clone::clone).and_then(|pin| {
-        let Some(reach) = &reach else {
-            return Err(Failed::Offline(NO_ADDRESS.into()));
-        };
-        hello_as(
-            &Peer {
-                id,
-                reach,
-                pin: pin.as_deref(),
-                client: None,
-            },
-            &token,
-            client.as_ref(),
-        )
-        .map(|(hello, _)| hello)
+    // Its addresses are hints, tried in order (the last good one first):
+    // the first that answers as the vault it was paired with wins. When
+    // none does, the first one's failure is the one told.
+    let tries: Vec<Reach> = if reach.is_some() {
+        addresses(&doc)
+            .iter()
+            .filter_map(|a| Reach::parse(a).ok())
+            .collect()
+    } else {
+        Vec::new()
+    };
+    let mut reached: Option<(String, Result<Value, Failed>)> = None;
+    for (n, reach) in tries.iter().enumerate() {
+        if n > 0 {
+            // The link the address before left behind, if any.
+            link::registry().close(id);
+        }
+        let tried = pin_for(reach, &doc).and_then(|pin| {
+            hello_as(
+                &Peer {
+                    id,
+                    reach,
+                    pin: pin.as_deref(),
+                    client: None,
+                },
+                &token,
+                client.as_ref(),
+            )
+            .map(|(hello, _)| hello)
+        });
+        let answered = matches!(&tried, Ok(hello) if hello["vault_id"] == doc["vault_id"]);
+        if answered || reached.is_none() {
+            reached = Some((reach.to_string(), tried));
+        }
+        if answered {
+            break;
+        }
+    }
+    let (address, found) = reached.unwrap_or_else(|| {
+        let none = pin
+            .as_ref()
+            .map_err(Clone::clone)
+            .and_then(|_| Err(Failed::Offline(NO_ADDRESS.into())));
+        (String::new(), none)
     });
     let latency = started.elapsed();
     let mut answer = json!({ "id": id });
     let now = now_ms();
     match found {
         Ok(hello) if hello["vault_id"] == doc["vault_id"] => {
+            // The address that answered leads the list from now on.
+            reached_at(&mut doc, &address);
+            answer["address"] = json!(address);
             doc["state"] = json!("online");
             doc["last_seen"] = json!(now);
             doc["latency_ms"] = json!(latency.as_millis());
@@ -840,6 +881,120 @@ pub struct Copy {
     pub via: Option<String>,
 }
 
+/// The key of a known node's record listing the addresses it may be at,
+/// in the order they are dialed: the last one that answered first (also
+/// its `reach`), then the hints learned since (a link it made to this
+/// node, `heard_from`; its LAN announce). Its identity is its pinned key,
+/// never an address: an address is only where to try.
+pub const ADDRESSES: &str = "addresses";
+
+/// How many addresses a known node keeps: the oldest hint goes beyond.
+pub const ADDRESSES_KEEP: usize = 4;
+
+/// Known node `doc`'s addresses, in the order they are dialed: its
+/// `reach` first, then [`ADDRESSES`], each once, at most
+/// [`ADDRESSES_KEEP`].
+pub fn addresses(doc: &Value) -> Vec<String> {
+    let reach = doc["reach"].as_str();
+    let hints = doc[ADDRESSES]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_str);
+    let mut list: Vec<String> = Vec::new();
+    for address in reach.into_iter().chain(hints) {
+        if !address.is_empty() && !list.iter().any(|a| a == address) {
+            list.push(address.to_string());
+        }
+    }
+    list.truncate(ADDRESSES_KEEP);
+    list
+}
+
+/// Records that known node `doc` answered at `address`: it becomes its
+/// `reach` and leads [`ADDRESSES`].
+fn reached_at(doc: &mut Value, address: &str) {
+    if address.is_empty() {
+        return;
+    }
+    let mut list = addresses(doc);
+    list.retain(|a| a != address);
+    list.insert(0, address.to_string());
+    list.truncate(ADDRESSES_KEEP);
+    doc["reach"] = json!(address);
+    doc[ADDRESSES] = json!(list);
+}
+
+/// Adds `address` to known node `doc`'s hints, right after the address
+/// that answered last (or as its reach, for a node with none): whether
+/// the list changed. A full list drops its oldest hint.
+pub fn add_hint(doc: &mut Value, address: &str) -> bool {
+    let mut list = addresses(doc);
+    if address.is_empty() || list.iter().any(|a| a == address) {
+        return false;
+    }
+    if list.is_empty() {
+        doc["reach"] = json!(address);
+    }
+    list.insert(usize::from(!list.is_empty()), address.to_string());
+    list.truncate(ADDRESSES_KEEP);
+    doc[ADDRESSES] = json!(list);
+    true
+}
+
+/// A link came in from `ip` presenting the certificate `fingerprint`:
+/// when that is a known node's pinned key, the address it would be
+/// reached at from there (its TLS port, the one recorded) is added to its
+/// hints. Written only when the list changes, logged then.
+pub(crate) fn heard_from<S: Store>(vault: &Vault<S>, fingerprint: &str, ip: std::net::IpAddr) {
+    if fingerprint.is_empty() {
+        return;
+    }
+    let Ok(known) = vault.known_nodes() else {
+        return;
+    };
+    let Some((id, mut doc)) = known
+        .into_iter()
+        .find(|(_, d)| d["fingerprint"].as_str() == Some(fingerprint))
+    else {
+        return;
+    };
+    let Some(port) = addresses(&doc).iter().find_map(|a| match Reach::parse(a) {
+        Ok(Reach::Tls { port, .. }) => Some(port),
+        _ => None,
+    }) else {
+        // Reached over ssh, here, or listening nowhere: its address is
+        // not where it calls from.
+        return;
+    };
+    let address = Reach::Tls {
+        host: ip.to_string(),
+        port,
+    }
+    .to_string();
+    if add_hint(&mut doc, &address) {
+        match vault.set_known_node(&id, Some(&doc)) {
+            Ok(()) => {
+                log::info!(target: "helios::node", "node {id}: a link came from {address}, kept as a hint");
+            }
+            Err(e) => {
+                log::warn!(target: "helios::node", "node {id}: hint {address} not kept: {e}");
+            }
+        }
+    }
+}
+
+/// The certificate fingerprint known node `doc`'s links at `reach`
+/// require (`Err` over TLS for a node paired without one: refused).
+fn pin_for(reach: &Reach, doc: &Value) -> PinOf {
+    match (reach, doc["fingerprint"].as_str()) {
+        (Reach::Tls { .. }, None) => Err(Failed::Refused(
+            "it was paired with no certificate fingerprint: add it again".into(),
+        )),
+        (_, pin) => Ok(pin.map(str::to_string)),
+    }
+}
+
 /// A known node's reach, and the certificate fingerprint its links
 /// require (`Err` for a TLS node paired without one: it is refused).
 /// No reach for a member learned through the library that listens on
@@ -857,12 +1012,7 @@ fn reach_of(doc: &Value) -> Result<(Option<Reach>, PinOf), String> {
         return Ok((None, pin));
     }
     let reach = Reach::parse(doc["reach"].as_str().unwrap_or_default())?;
-    let pin = match (&reach, pin) {
-        (Reach::Tls { .. }, None) => Err(Failed::Refused(
-            "it was paired with no certificate fingerprint: add it again".into(),
-        )),
-        (_, pin) => Ok(pin),
-    };
+    let pin = pin_for(&reach, doc);
     Ok((Some(reach), pin))
 }
 
@@ -1262,6 +1412,10 @@ pub struct Watching {
     /// Told, after each round, the known nodes that came online or went
     /// offline since the last ([`PeerStates`]).
     pub peers: Option<PeersChanged>,
+    /// Whether the publish (and its thumbnail catch-up) owed after a
+    /// write may run now: a power-aware node defers it while no client
+    /// is connected (`crate::power_aware`). None: always.
+    pub may_publish: Option<Box<dyn FnMut() -> bool + Send>>,
 }
 
 /// Told the known nodes whose state changed ([`Watching::peers`]).
@@ -1279,6 +1433,7 @@ impl Default for Watching {
             arrived: None,
             jobs: None,
             peers: None,
+            may_publish: None,
         }
     }
 }
@@ -1517,6 +1672,7 @@ pub fn watch_with<S: Store + Send + 'static>(
                 mut arrived,
                 jobs,
                 mut peers,
+                mut may_publish,
             } = watching;
             let mut states = PeerStates::default();
             // Says the known nodes whose state changed since the last look.
@@ -1549,7 +1705,10 @@ pub fn watch_with<S: Store + Send + 'static>(
                     return;
                 }
                 let Some(vault) = vault.upgrade() else { return };
-                let changed = !unchanged(settled, vault.change_mark());
+                // A write owes a publish, unless it is deferred: it is
+                // owed again on the next round.
+                let changed = !unchanged(settled, vault.change_mark())
+                    && may_publish.as_mut().is_none_or(|may| may());
                 let job = changed.then(|| Publishing::start(jobs.as_ref(), &vault));
                 // Published on the rounds after a write: the stamps follow
                 // the writes.
@@ -1603,7 +1762,13 @@ pub fn watch_with<S: Store + Send + 'static>(
                     if due > now {
                         continue;
                     }
-                    match ping(&vault, &id) {
+                    let pinged = ping(&vault, &id);
+                    // The ping wrote the node's state: it is said before
+                    // the exchange it opens, so the Library hears the node
+                    // online before its photos arrive, not after a long
+                    // first exchange.
+                    say_peers(&vault);
+                    match pinged {
                         Ok(answer) if answer["online"] == json!(true) => {
                             // The thumbnails told as they come, between the
                             // exchange's rounds: a long first exchange fills

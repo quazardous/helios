@@ -1,42 +1,133 @@
 //! The pool that fills the library's thumbnails: a few threads, the
-//! cache first, a file read only on a miss, the images in view first.
+//! cache first, the images in view first. A job carries a photo's id,
+//! not a path: on a cache miss the pool asks its [`Source`] (the
+//! desktop's is the node's photo-access layer, `helios.photo.rendition.get`)
+//! for a picture of the photo at the size wanted, by batches, and reads
+//! the file it hands; a photo with no picture comes back with the
+//! source's own reason ([`Outcome::Unavailable`]), so a display tells a
+//! node offline from a file it cannot read.
+//!
+//! The pool reads no photo file itself: an entry an older reader stored
+//! ([`crate::cache::READER`]) is set aside and the source asked again,
+//! and put back as it was when nothing comes (a photo with no copy at
+//! hand keeps its entry).
 
-use std::collections::{HashMap, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::PathBuf;
 use std::sync::{Arc, Condvar, Mutex, Weak};
-
-use helios_load::Kind;
 
 use crate::cache::{Key, ThumbCache};
 use crate::{LARGE, Rgb8, SMALL, key_of, read};
 
-/// An image whose thumbnail is wanted, and where its file is (none when
-/// no copy is at hand: an offline or missing photo).
-#[derive(Clone, Debug)]
+/// An image whose thumbnail is wanted, by its id: where its picture
+/// comes from is the [`Source`]'s to say.
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Job {
     pub id: String,
-    pub path: Option<PathBuf>,
+}
+
+impl Job {
+    /// The job of image `id`.
+    pub fn new(id: impl Into<String>) -> Self {
+        Self { id: id.into() }
+    }
+}
+
+/// How soon the pool needs what it asks its [`Source`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Purpose {
+    /// A cell or a display shows it now.
+    Show,
+    /// Background work: a large entry filled ahead of Compare.
+    Fill,
+}
+
+/// A picture a [`Source`] hands for a photo: a file the pool reads at the
+/// size it asked (a thumbnail already that size, or any picture file).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Found {
+    pub file: PathBuf,
+    /// Whether the photo's large entry may be filled in the background
+    /// after its thumbnail (its copy is at hand); never for a photo whose
+    /// pictures come from another node, which renders its large one only
+    /// when it is asked.
+    pub fill: bool,
+}
+
+/// Where the pool's pictures come from on a cache miss.
+pub trait Source: Send + Sync + 'static {
+    /// Why a photo has no picture: the source's reason, handed to the
+    /// pool's sink as it is.
+    type Why: Send + 'static;
+
+    /// A picture of each photo `ids` at `size` pixels on its long side
+    /// ([`SMALL`] or [`LARGE`]), asked off the window's thread: each
+    /// photo's file, or why there is none.
+    fn pictures(
+        &self,
+        ids: &[String],
+        size: u32,
+        purpose: Purpose,
+    ) -> Vec<(String, Result<Found, Self::Why>)>;
+}
+
+/// A source of files at hand: each photo's file, given (a test, a reader
+/// with no photo-access layer). A photo it was not given has none (`()`).
+#[derive(Clone, Debug, Default)]
+pub struct Files {
+    files: HashMap<String, PathBuf>,
+}
+
+impl Files {
+    /// The files `files` (id, path).
+    pub fn new(files: impl IntoIterator<Item = (String, PathBuf)>) -> Self {
+        Self {
+            files: files.into_iter().collect(),
+        }
+    }
+}
+
+impl Source for Files {
+    type Why = ();
+
+    fn pictures(&self, ids: &[String], _: u32, _: Purpose) -> Vec<(String, Result<Found, ()>)> {
+        ids.iter()
+            .map(|id| {
+                let found = self.files.get(id).map(|file| Found {
+                    file: file.clone(),
+                    fill: true,
+                });
+                (id.clone(), found.ok_or(()))
+            })
+            .collect()
+    }
 }
 
 /// What became of a job.
 #[derive(Debug)]
-pub enum Outcome {
+pub enum Outcome<W> {
     /// The thumbnail, [`SMALL`] pixels on its long side, 8-bit sRGB.
     Thumb(Rgb8),
     /// The [`LARGE`] entry asked by [`Loader::large`]: Compare's and the
     /// loupe's first paint.
     Large(Rgb8),
-    /// The file holds nothing readable as a picture.
+    /// The file handed holds nothing readable as a picture.
     NoPreview,
-    /// No copy of the file is at hand and the cache has no thumbnail.
-    Unavailable,
-    /// The file could not be read.
+    /// The cache has no thumbnail and the source handed no picture: its
+    /// reason.
+    Unavailable(W),
+    /// The file handed could not be read.
     Failed(String),
 }
 
 /// Where outcomes go, from the pool's threads; `false` once nobody
 /// listens (the pool then stops).
-pub type Sink = dyn Fn(&str, Outcome) -> bool + Send + Sync;
+pub type Sink<W> = dyn Fn(&str, Outcome<W>) -> bool + Send + Sync;
+
+/// How many thumbnails to show one ask of the source carries at most: a
+/// grid of thousands never makes one ask per cell, and a cell in view
+/// waits for a few others only.
+pub const BATCH: usize = 8;
 
 struct Queue {
     /// [`LARGE`] entries to show (Compare's first paint): before all.
@@ -46,25 +137,29 @@ struct Queue {
     /// [`LARGE`] entries to fill once nothing is waiting to be shown.
     large: VecDeque<Job>,
     closed: bool,
-    /// Every image loaded, and where its file is: what
-    /// [`Loader::prefer`] queues again once its thumbnail was dropped.
-    known: HashMap<String, Option<PathBuf>>,
+    /// Every image loaded: what [`Loader::prefer`] queues again once its
+    /// thumbnail was dropped.
+    known: HashSet<String>,
+    /// The files handed for images by their holder, read in place of
+    /// asking the source ([`Loader::large_from`]).
+    given: HashMap<String, PathBuf>,
     /// The images whose next [`LARGE`] entry shown is read from their
-    /// file, not the cache ([`Loader::large_from`]).
-    fresh: std::collections::HashSet<String>,
+    /// given file, not the cache ([`Loader::large_from`]).
+    fresh: HashSet<String>,
 }
 
-struct Shared {
+struct Shared<W: Send + 'static> {
     queue: Mutex<Queue>,
     ready: Condvar,
     cache: Option<Arc<ThumbCache>>,
-    sink: Box<Sink>,
+    source: Arc<dyn Source<Why = W>>,
+    sink: Box<Sink<W>>,
 }
 
 /// The pool: its threads stop when it is dropped (after the job each one
 /// is on).
-pub struct Loader {
-    shared: Arc<Shared>,
+pub struct Loader<W: Send + 'static = ()> {
+    shared: Arc<Shared<W>>,
 }
 
 /// How many threads read thumbnails: half the CPUs, two to four.
@@ -72,27 +167,30 @@ pub fn workers() -> usize {
     std::thread::available_parallelism().map_or(2, |n| (n.get() / 2).clamp(2, 4))
 }
 
-impl Loader {
+impl<W: Send + 'static> Loader<W> {
     /// Starts `threads` threads reading through `cache` (none: every
-    /// thumbnail is read from its file), sending to `sink`. The threads
-    /// list the cache's folder first ([`ThumbCache::list`]), so the
-    /// caller never waits for it.
+    /// thumbnail is asked of `source`), asking `source` on a miss,
+    /// sending to `sink`. The threads list the cache's folder first
+    /// ([`ThumbCache::list`]), so the caller never waits for it.
     pub fn start(
         cache: Option<Arc<ThumbCache>>,
         threads: usize,
-        sink: impl Fn(&str, Outcome) -> bool + Send + Sync + 'static,
-    ) -> Loader {
+        source: Arc<dyn Source<Why = W>>,
+        sink: impl Fn(&str, Outcome<W>) -> bool + Send + Sync + 'static,
+    ) -> Self {
         let shared = Arc::new(Shared {
             queue: Mutex::new(Queue {
                 show_large: VecDeque::new(),
                 small: VecDeque::new(),
-                known: HashMap::new(),
-                fresh: std::collections::HashSet::new(),
+                known: HashSet::new(),
+                given: HashMap::new(),
+                fresh: HashSet::new(),
                 large: VecDeque::new(),
                 closed: false,
             }),
             ready: Condvar::new(),
             cache,
+            source,
             sink: Box::new(sink),
         });
         for n in 0..threads.max(1) {
@@ -101,14 +199,14 @@ impl Loader {
                 .name(format!("helios-thumbs-{n}"))
                 .spawn(move || work(&shared));
         }
-        Loader { shared }
+        Self { shared }
     }
 
     /// Queues jobs, after those already queued.
     pub fn load(&self, jobs: impl IntoIterator<Item = Job>) {
         let mut queue = self.shared.queue.lock().expect("the pool's queue");
         for job in jobs {
-            queue.known.insert(job.id.clone(), job.path.clone());
+            queue.known.insert(job.id.clone());
             queue.small.push_back(job);
         }
         drop(queue);
@@ -125,7 +223,7 @@ impl Loader {
     /// [`Loader::prefer`] for a hook that must not keep the pool alive
     /// (the grid's "in view" one).
     pub fn preferrer(&self) -> impl Fn(&[String]) + Send + Sync + 'static {
-        let weak: Weak<Shared> = Arc::downgrade(&self.shared);
+        let weak: Weak<Shared<W>> = Arc::downgrade(&self.shared);
         move |ids| {
             if let Some(shared) = weak.upgrade() {
                 prefer(&shared, ids);
@@ -134,11 +232,11 @@ impl Loader {
     }
 
     /// Asks an image's [`LARGE`] thumbnail (Compare's and the loupe's
-    /// first paint), before any other job: from the cache, else read from
-    /// its file and stored. Sent as [`Outcome::Large`]; with no copy at
-    /// hand and nothing cached, [`Outcome::Unavailable`]; a file that
-    /// cannot be read, [`Outcome::Failed`]; nothing for a file with no
-    /// preview.
+    /// first paint), before any other job: from the cache, else asked of
+    /// the source and stored. Sent as [`Outcome::Large`]; with no picture
+    /// handed, [`Outcome::Unavailable`] and the source's reason; a file
+    /// that cannot be read, [`Outcome::Failed`]; nothing for a file with
+    /// no preview.
     pub fn large(&self, id: &str) {
         large(&self.shared, id);
     }
@@ -146,11 +244,11 @@ impl Loader {
     /// Shows `id`'s [`LARGE`] thumbnail read from `path`, a picture made
     /// elsewhere (the 1024 px thumbnail the node holding the photo
     /// rendered at the source), in place of the entry cached: stored, then
-    /// sent as [`Loader::large`] sends it. `path` is the image's file
+    /// sent as [`Loader::large`] sends it. `path` is the image's picture
     /// from then on.
     pub fn large_from(&self, id: &str, path: PathBuf) {
         let mut queue = self.shared.queue.lock().expect("the pool's queue");
-        queue.known.insert(id.to_string(), Some(path));
+        queue.given.insert(id.to_string(), path);
         queue.fresh.insert(id.to_string());
         drop(queue);
         large(&self.shared, id);
@@ -158,7 +256,7 @@ impl Loader {
 
     /// [`Loader::large`] for a hook that must not keep the pool alive.
     pub fn larger(&self) -> impl Fn(&str) + Send + Sync + 'static {
-        let weak: Weak<Shared> = Arc::downgrade(&self.shared);
+        let weak: Weak<Shared<W>> = Arc::downgrade(&self.shared);
         move |id| {
             if let Some(shared) = weak.upgrade() {
                 large(&shared, id);
@@ -173,29 +271,25 @@ impl Loader {
     }
 }
 
-impl Drop for Loader {
+impl<W: Send + 'static> Drop for Loader<W> {
     fn drop(&mut self) {
         close(&self.shared);
     }
 }
 
-fn close(shared: &Shared) {
+fn close<W: Send + 'static>(shared: &Shared<W>) {
     shared.queue.lock().expect("the pool's queue").closed = true;
     shared.ready.notify_all();
 }
 
-fn large(shared: &Shared, id: &str) {
+fn large<W: Send + 'static>(shared: &Shared<W>, id: &str) {
     let mut queue = shared.queue.lock().expect("the pool's queue");
-    let path = queue.known.get(id).cloned().flatten();
-    queue.show_large.push_back(Job {
-        id: id.to_string(),
-        path,
-    });
+    queue.show_large.push_back(Job::new(id));
     drop(queue);
     shared.ready.notify_all();
 }
 
-fn prefer(shared: &Shared, ids: &[String]) {
+fn prefer<W: Send + 'static>(shared: &Shared<W>, ids: &[String]) {
     let mut queue = shared.queue.lock().expect("the pool's queue");
     let place: HashMap<&str, usize> = ids
         .iter()
@@ -204,7 +298,7 @@ fn prefer(shared: &Shared, ids: &[String]) {
         .collect();
     let mut front: Vec<(usize, Job)> = Vec::new();
     let mut rest = VecDeque::with_capacity(queue.small.len());
-    let mut queued = std::collections::HashSet::new();
+    let mut queued = HashSet::new();
     for job in std::mem::take(&mut queue.small) {
         match place.get(job.id.as_str()) {
             Some(&i) => {
@@ -216,16 +310,8 @@ fn prefer(shared: &Shared, ids: &[String]) {
     }
     // Those read already: again, from the cache.
     for (i, id) in ids.iter().enumerate() {
-        if !queued.contains(id)
-            && let Some(path) = queue.known.get(id)
-        {
-            front.push((
-                i,
-                Job {
-                    id: id.clone(),
-                    path: path.clone(),
-                },
-            ));
+        if !queued.contains(id) && queue.known.contains(id) {
+            front.push((i, Job::new(id.clone())));
         }
     }
     if front.is_empty() {
@@ -240,44 +326,47 @@ fn prefer(shared: &Shared, ids: &[String]) {
 
 /// What a thread does next.
 enum Task {
-    ShowLarge,
-    Small,
-    FillLarge,
+    ShowLarge(Job),
+    Small(Vec<Job>),
+    FillLarge(Job),
 }
 
-fn work(shared: &Shared) {
+fn work<W: Send + 'static>(shared: &Shared<W>) {
     if let Some(cache) = &shared.cache {
         cache.list();
     }
     loop {
-        let (job, task) = {
+        let task = {
             let mut queue = shared.queue.lock().expect("the pool's queue");
             loop {
                 if queue.closed {
                     return;
                 }
                 if let Some(job) = queue.show_large.pop_front() {
-                    break (job, Task::ShowLarge);
+                    break Task::ShowLarge(job);
                 }
-                if let Some(job) = queue.small.pop_front() {
-                    break (job, Task::Small);
+                if !queue.small.is_empty() {
+                    let n = queue.small.len().min(BATCH);
+                    break Task::Small(queue.small.drain(..n).collect());
                 }
                 if let Some(job) = queue.large.pop_front() {
-                    break (job, Task::FillLarge);
+                    break Task::FillLarge(job);
                 }
                 queue = shared.ready.wait(queue).expect("the pool's queue");
             }
         };
         let sent = match task {
-            Task::FillLarge => {
+            Task::FillLarge(job) => {
                 fill_large(shared, &job);
                 true
             }
-            Task::ShowLarge => match show_large(shared, &job) {
+            Task::ShowLarge(job) => match show_large(shared, &job) {
                 Some(outcome) => (shared.sink)(&job.id, outcome),
                 None => true,
             },
-            Task::Small => (shared.sink)(&job.id, small(shared, &job)),
+            Task::Small(jobs) => small(shared, &jobs)
+                .into_iter()
+                .all(|(id, outcome)| (shared.sink)(&id, outcome)),
         };
         if !sent {
             close(shared);
@@ -286,113 +375,203 @@ fn work(shared: &Shared) {
     }
 }
 
-/// A thumbnail to show: from the cache, else read from the file (and
-/// stored, its large entry queued).
-fn small(shared: &Shared, job: &Job) -> Outcome {
-    let key = key_of(&job.id);
-    if let Some(cache) = &shared.cache
-        && let Some(thumb) = cached(cache, job, &key, SMALL)
-    {
-        if job.path.is_some() && !cache.contains(&key, LARGE) {
-            queue_large(shared, job);
-        }
-        return Outcome::Thumb(thumb);
+/// The pictures of `ids` at `size`: the file given for one (its holder's),
+/// else asked of the source, by one ask.
+fn pictures<W: Send + 'static>(
+    shared: &Shared<W>,
+    ids: &[String],
+    size: u32,
+    purpose: Purpose,
+) -> Vec<(String, Result<Found, W>)> {
+    let given = shared.queue.lock().expect("the pool's queue").given.clone();
+    let (mine, asked): (Vec<String>, Vec<String>) =
+        ids.iter().cloned().partition(|id| given.contains_key(id));
+    let mut out: Vec<(String, Result<Found, W>)> = mine
+        .into_iter()
+        .map(|id| {
+            let file = given[&id].clone();
+            (id, Ok(Found { file, fill: true }))
+        })
+        .collect();
+    if !asked.is_empty() {
+        out.extend(shared.source.pictures(&asked, size, purpose));
     }
-    let Some(path) = &job.path else {
-        return Outcome::Unavailable;
-    };
-    match read::read(path, SMALL) {
-        Ok(Some(thumb)) => {
-            if let Some(cache) = &shared.cache {
-                let _ = cache.put(&key, SMALL, &thumb);
-                queue_large(shared, job);
-            }
-            Outcome::Thumb(thumb)
+    out
+}
+
+/// Reads `found` at `size`, stored in the cache under `key`: the cache's
+/// own entry (the photo-access layer rendered it there) is counted, not
+/// written again.
+fn read_found(
+    cache: Option<&ThumbCache>,
+    key: &Key,
+    size: u32,
+    found: &Found,
+) -> Result<Option<Rgb8>, String> {
+    let thumb = read::read(&found.file, size)?;
+    if let (Some(cache), Some(thumb)) = (cache, &thumb) {
+        if found.file == cache.dir().join(cache.file_of(key, size)) {
+            cache.adopt(key, size);
+        } else {
+            let _ = cache.put(key, size, thumb);
         }
-        Ok(None) => Outcome::NoPreview,
-        Err(e) => Outcome::Failed(e),
+    }
+    Ok(thumb)
+}
+
+/// Thumbnails to show: each from the cache, else asked of the source, the
+/// misses in one ask (and stored, their large entries queued when their
+/// copy is at hand).
+fn small<W: Send + 'static>(shared: &Shared<W>, jobs: &[Job]) -> Vec<(String, Outcome<W>)> {
+    let cache = shared.cache.as_deref();
+    let mut out = Vec::with_capacity(jobs.len());
+    let mut misses = Vec::new();
+    // Entries an older reader stored, set aside while new ones are asked.
+    let mut stale: HashMap<String, Stale> = HashMap::new();
+    for job in jobs {
+        match cache.and_then(|c| cached(c, &key_of(&job.id), SMALL)) {
+            Some(Cached::Current(thumb)) => out.push((job.id.clone(), Outcome::Thumb(thumb))),
+            Some(Cached::Stale(old)) => {
+                stale.insert(job.id.clone(), old);
+                misses.push(job.id.clone());
+            }
+            None => misses.push(job.id.clone()),
+        }
+    }
+    if misses.is_empty() {
+        return out;
+    }
+    for (id, found) in pictures(shared, &misses, SMALL, Purpose::Show) {
+        let key = key_of(&id);
+        let outcome = match found {
+            Ok(found) => match read_found(cache, &key, SMALL, &found) {
+                Ok(Some(thumb)) => {
+                    if found.fill && cache.is_some_and(|c| !c.contains(&key, LARGE)) {
+                        queue_large(shared, &id);
+                    }
+                    Outcome::Thumb(thumb)
+                }
+                Ok(None) => Outcome::NoPreview,
+                Err(e) => Outcome::Failed(e),
+            },
+            Err(why) => match (stale.remove(&id), cache) {
+                // Nothing new: the old entry back, shown as it was.
+                (Some(old), Some(cache)) => Outcome::Thumb(old.put_back(cache, &key)),
+                _ => Outcome::Unavailable(why),
+            },
+        };
+        out.push((id, outcome));
+    }
+    out
+}
+
+/// A cache entry, and whether it is still right.
+enum Cached {
+    /// Stored by this reader ([`crate::cache::READER`]).
+    Current(Rgb8),
+    /// Stored before it: perhaps read sideways (a picture its EXIF
+    /// orientation turns), or of a phone picture's grey gain map. Set
+    /// aside (its files' bytes kept, the entries removed, so no driver
+    /// serves them again) while a new picture is asked.
+    Stale(Stale),
+}
+
+/// An older reader's entries set aside: the picture, and each size's
+/// bytes as stored.
+struct Stale {
+    thumb: Rgb8,
+    jpegs: Vec<(u32, Vec<u8>)>,
+}
+
+impl Stale {
+    /// Puts the entries back as they were (still unmarked): the picture.
+    fn put_back(self, cache: &ThumbCache, key: &Key) -> Rgb8 {
+        for (size, jpeg) in &self.jpegs {
+            let _ = cache.put_jpeg(key, *size, jpeg);
+        }
+        self.thumb
     }
 }
 
-/// The cached thumbnail of `job` at `size`, when it is still right. An
-/// entry stored before this reader ([`crate::cache::READER`]) of a
-/// picture its EXIF orientation turns was read sideways, and one of a
-/// picture holding a grey stream beside its colour one (a phone's gain
-/// map) may show that grey stream: their entries are dropped, to be read
-/// again. One of another picture is marked and kept, never read again. A
-/// raw's is kept as it is: its tag would cost reading the whole raw, for
-/// every raw.
-fn cached(cache: &ThumbCache, job: &Job, key: &Key, size: u32) -> Option<Rgb8> {
-    let (rgb, current) = cache.get_marked(key, size)?;
+fn cached(cache: &ThumbCache, key: &Key, size: u32) -> Option<Cached> {
+    let (thumb, current) = cache.get_marked(key, size)?;
     if current {
-        return Some(rgb);
+        return Some(Cached::Current(thumb));
     }
-    let Some(path) = job.path.as_deref().filter(|p| Kind::of(p) == Kind::Picture) else {
-        return Some(rgb);
-    };
-    let Ok(bytes) = std::fs::read(path) else {
-        return Some(rgb);
-    };
-    if helios_load::picture_orientation(&bytes) == 1 && !read::has_grey_beside_colour(&bytes) {
-        cache.mark(key);
-        return Some(rgb);
-    }
+    let jpegs = [SMALL, LARGE]
+        .into_iter()
+        .filter(|s| cache.contains(key, *s))
+        .filter_map(|s| {
+            Some((
+                s,
+                std::fs::read(cache.dir().join(cache.file_of(key, s))).ok()?,
+            ))
+        })
+        .collect();
     cache.remove(key, SMALL);
     cache.remove(key, LARGE);
-    None
+    Some(Cached::Stale(Stale { thumb, jpegs }))
 }
 
-fn queue_large(shared: &Shared, job: &Job) {
+fn queue_large<W: Send + 'static>(shared: &Shared<W>, id: &str) {
     shared
         .queue
         .lock()
         .expect("the pool's queue")
         .large
-        .push_back(job.clone());
+        .push_back(Job::new(id));
 }
 
-fn fill_large(shared: &Shared, job: &Job) {
-    let (Some(cache), Some(path)) = (&shared.cache, &job.path) else {
+fn fill_large<W: Send + 'static>(shared: &Shared<W>, job: &Job) {
+    let Some(cache) = shared.cache.as_deref() else {
         return;
     };
     let key = key_of(&job.id);
     if cache.contains(&key, LARGE) {
         return;
     }
-    if let Ok(Some(thumb)) = read::read(path, LARGE) {
-        let _ = cache.put(&key, LARGE, &thumb);
+    let ids = [job.id.clone()];
+    if let Some((_, Ok(found))) = pictures(shared, &ids, LARGE, Purpose::Fill).pop() {
+        let _ = read_found(Some(cache), &key, LARGE, &found);
     }
 }
 
-/// A [`LARGE`] thumbnail to show: from the cache, else read from the file
-/// (and stored). Never silent when it cannot come: no copy at hand and
-/// nothing cached is [`Outcome::Unavailable`], a file that cannot be read
-/// [`Outcome::Failed`]; a file with no preview says nothing (its small
-/// thumbnail already said so).
-fn show_large(shared: &Shared, job: &Job) -> Option<Outcome> {
+/// A [`LARGE`] thumbnail to show: from the cache, else asked of the
+/// source (and stored). Never silent when it cannot come: no picture
+/// handed is [`Outcome::Unavailable`] with the source's reason, a file
+/// that cannot be read [`Outcome::Failed`]; a file with no preview says
+/// nothing (its small thumbnail already said so).
+fn show_large<W: Send + 'static>(shared: &Shared<W>, job: &Job) -> Option<Outcome<W>> {
     let key = key_of(&job.id);
+    let cache = shared.cache.as_deref();
     let fresh = shared
         .queue
         .lock()
         .expect("the pool's queue")
         .fresh
         .remove(&job.id);
-    if !fresh
-        && let Some(cache) = &shared.cache
-        && let Some(rgb) = cached(cache, job, &key, LARGE)
-    {
-        return Some(Outcome::Large(rgb));
+    let mut stale = None;
+    if !fresh && let Some(cache) = cache {
+        match cached(cache, &key, LARGE) {
+            Some(Cached::Current(rgb)) => return Some(Outcome::Large(rgb)),
+            Some(Cached::Stale(old)) => stale = Some(old),
+            None => {}
+        }
     }
-    let Some(path) = job.path.as_ref() else {
-        return Some(Outcome::Unavailable);
+    let ids = [job.id.clone()];
+    let found = match pictures(shared, &ids, LARGE, Purpose::Show).pop() {
+        Some((_, Ok(found))) => found,
+        Some((_, Err(why))) => {
+            return Some(match (stale, cache) {
+                (Some(old), Some(cache)) => Outcome::Large(old.put_back(cache, &key)),
+                _ => Outcome::Unavailable(why),
+            });
+        }
+        None => return None,
     };
-    let thumb = match read::read(path, LARGE) {
-        Ok(Some(thumb)) => thumb,
-        Ok(None) => return None,
-        Err(e) => return Some(Outcome::Failed(e)),
-    };
-    if let Some(cache) = &shared.cache {
-        let _ = cache.put(&key, LARGE, &thumb);
+    match read_found(cache, &key, LARGE, &found) {
+        Ok(Some(thumb)) => Some(Outcome::Large(thumb)),
+        Ok(None) => None,
+        Err(e) => Some(Outcome::Failed(e)),
     }
-    Some(Outcome::Large(thumb))
 }

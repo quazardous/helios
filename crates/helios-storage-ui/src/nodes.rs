@@ -175,7 +175,10 @@ pub fn read_enrolment(path: &Path) -> Result<Enrolment, Message> {
 /// `versionIcon`, `healthIcon` as icon cells with their plain words as
 /// tips, `space` the fullest safe folder's share used with `spaceText`,
 /// `statusDetail` every line of it, `versionDiffers`), unknown for a
-/// node that sends none.
+/// node that sends none; and for its detail sheet the same in plain
+/// words, a key each (`kindText`, `versionText`, `systemText`,
+/// `healthText`, `foldersText` one safe folder per line, `latencyText`,
+/// `lastSeenText`).
 pub fn node_row(t: &dyn Fn(Message) -> String, node: &Value) -> Value {
     let id = node["id"].as_str().unwrap_or_default();
     let state = node["state"].as_str().unwrap_or("offline");
@@ -217,7 +220,12 @@ pub fn node_row(t: &dyn Fn(Message) -> String, node: &Value) -> Value {
         .tone(tone)
         .tip(CellText::plain(&state_text));
     let listen = node["listen"] == true;
-    let what = status_cells(t, node, now_ms());
+    let now = now_ms();
+    let what = status_cells(t, node, now);
+    let last_seen = match node["last_seen"].as_u64() {
+        Some(ms) => format!("{} ({})", day_of(ms / 1000), ago(t, ms, now)),
+        None => t(Message::new("gui-nodes-never", "Not reached yet")),
+    };
     json!({
         "kindIcon": what.kind,
         "versionIcon": what.version,
@@ -226,6 +234,13 @@ pub fn node_row(t: &dyn Fn(Message) -> String, node: &Value) -> Value {
         "spaceText": what.space_text,
         "statusDetail": what.detail,
         "versionDiffers": what.version_differs,
+        "kindText": what.kind_text,
+        "versionText": what.version_text,
+        "systemText": what.system_text,
+        "healthText": what.health_text,
+        "foldersText": what.folders_text,
+        "latencyText": what.latency_text,
+        "lastSeenText": last_seen,
         "id": id,
         "name": node["name"].as_str().filter(|n| !n.is_empty()).unwrap_or(id),
         "reach": node["reach"],
@@ -256,6 +271,14 @@ struct StatusCells {
     space_text: String,
     detail: String,
     version_differs: bool,
+    /// The same in plain words, one per detail sheet line (empty: the
+    /// record does not say).
+    kind_text: String,
+    version_text: String,
+    system_text: String,
+    health_text: String,
+    folders_text: String,
+    latency_text: String,
 }
 
 /// The version this computer runs.
@@ -335,6 +358,7 @@ fn status_cells(t: &dyn Fn(Message) -> String, node: &Value, now: u64) -> Status
         "Unknown: this node does not say (an older Helios, or not reached yet)",
     ));
     let mut detail = Vec::new();
+    let mut kind_text = unknown.clone();
     let kind = match status["kind"].as_str() {
         Some("headless") => {
             let text = t(Message::new(
@@ -342,11 +366,13 @@ fn status_cells(t: &dyn Fn(Message) -> String, node: &Value, now: u64) -> Status
                 "Headless node (a server, a NAS)",
             ));
             detail.push(text.clone());
+            kind_text.clone_from(&text);
             icon("phosphor:hard-drives", Tone::Info, &text)
         }
         Some("desktop") => {
             let text = t(Message::new("gui-nodes-kind-desktop", "Desktop"));
             detail.push(text.clone());
+            kind_text.clone_from(&text);
             icon("phosphor:desktop", Tone::Info, &text)
         }
         _ => icon("phosphor:question", Tone::Muted, &unknown),
@@ -357,6 +383,7 @@ fn status_cells(t: &dyn Fn(Message) -> String, node: &Value, now: u64) -> Status
         .or_else(|| node["version"].as_str())
         .filter(|v| !v.is_empty());
     let version_differs = version.is_some_and(|v| v != OWN_VERSION);
+    let mut version_text = unknown.clone();
     let version = match version {
         Some(v) if version_differs => {
             let text = t(Message::new(
@@ -366,6 +393,7 @@ fn status_cells(t: &dyn Fn(Message) -> String, node: &Value, now: u64) -> Status
             .with("version", v.to_string())
             .with("own", OWN_VERSION));
             detail.push(text.clone());
+            version_text.clone_from(&text);
             icon("phosphor:seal-warning", Tone::Warning, &text)
         }
         Some(v) => {
@@ -375,13 +403,17 @@ fn status_cells(t: &dyn Fn(Message) -> String, node: &Value, now: u64) -> Status
             )
             .with("version", v.to_string()));
             detail.push(text.clone());
+            version_text.clone_from(&text);
             icon("phosphor:seal-check", Tone::Success, &text)
         }
         None => icon("phosphor:question", Tone::Muted, &unknown),
     };
+    let mut system_text = String::new();
     if let Some(os) = status["os"]["name"].as_str() {
         let system = status["os"]["version"].as_str().unwrap_or(os);
         let arch = status["os"]["arch"].as_str().unwrap_or_default();
+        // The sheet's line is labelled already: there, no "System:".
+        system_text = format!("{system} ({arch})");
         detail.push(t(Message::new(
             "gui-nodes-system",
             "System: { $system } ({ $arch })",
@@ -405,13 +437,16 @@ fn status_cells(t: &dyn Fn(Message) -> String, node: &Value, now: u64) -> Status
         })
         .unwrap_or_default();
     let attention = health_of["attention"].as_u64().unwrap_or(0);
-    let (name, tone, text) = match (health_of["ran"].as_bool(), health_of["level"].as_str()) {
+    // The health in words (`health_text`, the sheet's line, labelled
+    // already), and as the icon's tip and the record's line, "Health: …".
+    let (name, tone, health_text) = match (health_of["ran"].as_bool(), health_of["level"].as_str())
+    {
         (Some(true), Some("problem")) => (
             "phosphor:warning-octagon",
             Tone::Danger,
             t(Message::new(
                 "gui-nodes-health-problem",
-                "Health: { $n } to look at, a problem among them; { $checked }",
+                "{ $n } to look at, a problem among them; { $checked }",
             )
             .with("n", attention)
             .with("checked", checked)),
@@ -419,30 +454,32 @@ fn status_cells(t: &dyn Fn(Message) -> String, node: &Value, now: u64) -> Status
         (Some(true), Some("warning")) => (
             "phosphor:warning",
             Tone::Warning,
-            t(Message::new(
-                "gui-nodes-health-warning",
-                "Health: { $n } warnings; { $checked }",
-            )
-            .with("n", attention)
-            .with("checked", checked)),
+            t(
+                Message::new("gui-nodes-health-warning", "{ $n } warnings; { $checked }")
+                    .with("n", attention)
+                    .with("checked", checked),
+            ),
         ),
         (Some(true), _) => (
             "phosphor:heartbeat",
             Tone::Success,
             t(
-                Message::new("gui-nodes-health-ok", "Health: all good; { $checked }")
+                Message::new("gui-nodes-health-ok", "all good; { $checked }")
                     .with("checked", checked),
             ),
         ),
         (Some(false), _) => (
             "phosphor:hourglass",
             Tone::Muted,
-            t(Message::new(
-                "gui-nodes-health-pending",
-                "Health: not checked yet",
-            )),
+            t(Message::new("gui-nodes-health-pending", "not checked yet")),
         ),
         (None, _) => ("phosphor:question", Tone::Muted, unknown.clone()),
+    };
+    let text = if health_of["ran"].is_boolean() {
+        t(Message::new("gui-nodes-health-line", "Health: { $health }")
+            .with("health", health_text.clone()))
+    } else {
+        health_text.clone()
     };
     if health_of.is_object() {
         detail.push(text.clone());
@@ -466,6 +503,7 @@ fn status_cells(t: &dyn Fn(Message) -> String, node: &Value, now: u64) -> Status
         .max_by(|a, b| a.0.total_cmp(&b.0));
     let texts: Vec<String> = folders.iter().map(|f| folder_text(t, f)).collect();
     detail.extend(texts.iter().cloned());
+    let folders_text = texts.join("\n");
     let (space, space_text) = match fullest {
         Some((share, folder)) => (json!(share), folder_text(t, folder)),
         None if status.is_object() => (
@@ -474,12 +512,10 @@ fn status_cells(t: &dyn Fn(Message) -> String, node: &Value, now: u64) -> Status
         ),
         None => (Value::Null, String::new()),
     };
+    let mut latency_text = String::new();
     if let Some(ms) = node["latency_ms"].as_u64() {
-        detail.push(t(Message::new(
-            "gui-nodes-latency",
-            "Answers in { $ms } ms",
-        )
-        .with("ms", ms)));
+        latency_text = t(Message::new("gui-nodes-latency", "Answers in { $ms } ms").with("ms", ms));
+        detail.push(latency_text.clone());
     }
     StatusCells {
         kind,
@@ -489,6 +525,12 @@ fn status_cells(t: &dyn Fn(Message) -> String, node: &Value, now: u64) -> Status
         space_text,
         detail: detail.join("\n"),
         version_differs,
+        kind_text,
+        version_text,
+        system_text,
+        health_text,
+        folders_text,
+        latency_text,
     }
 }
 

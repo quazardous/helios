@@ -173,7 +173,8 @@ impl<S: Store + 'static> Library<S> {
     }
 
     /// Starts the scan of the volumes and where each photo is
-    /// (`helios_storage::scan`), the library folder read at each scan.
+    /// (`helios_storage::scan`) at the pace `pace`, the library folder
+    /// read at each scan.
     /// After each scan, the files it found of photos already purged (a
     /// volume unplugged during the purge) are deleted, journaled
     /// (`helios_library::photo_trash::purge_found`).
@@ -181,7 +182,7 @@ impl<S: Store + 'static> Library<S> {
         &self,
         volumes: Arc<dyn Volumes>,
         node: String,
-        every: std::time::Duration,
+        pace: helios_storage::scan::Pace,
         done: impl Fn(Result<helios_storage::scan::ScanReport, String>) + Send + 'static,
     ) -> helios_storage::scan::Scanner {
         let library = self.vault.clone();
@@ -212,7 +213,7 @@ impl<S: Store + 'static> Library<S> {
                     .ok()
                     .flatten()
             },
-            every,
+            pace,
             done,
         )
     }
@@ -382,20 +383,6 @@ impl<S: Store + 'static> Library<S> {
     /// Imports one file (an image opened by name): its id.
     pub fn import_file(&self, path: &Path, now: u64) -> Result<ImageId, String> {
         self.vault.import_file(path, now)
-    }
-
-    /// The copy of `image` to read: the library's, a card's only without
-    /// one.
-    pub fn file_to_read(&self, image: &ImageId) -> Result<Option<PathBuf>, String> {
-        Ok(self.vault.file_to_read(image)?.map(|l| l.path))
-    }
-
-    /// The place `image` is opened from: its file here, as
-    /// [`Library::file_to_read`], else its place on another node
-    /// (`helios-node:…`) while that node is reached, its original then
-    /// fetched over the link.
-    pub fn place_to_open(&self, image: &ImageId) -> Result<Option<PathBuf>, String> {
-        Ok(self.vault.place_to_open(image)?.map(|l| l.path))
     }
 
     /// Whether a copy of the image (by id) is present.

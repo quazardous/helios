@@ -1335,7 +1335,7 @@ dependencies = [
 [[package]]
 name = "egui-pop"
 version = "0.25.1"
-source = "git+https://github.com/quazardous/egui-pop?rev=0e25d51a5a87b8f8ea3e070a9bda93807fcf54b8#0e25d51a5a87b8f8ea3e070a9bda93807fcf54b8"
+source = "git+https://github.com/quazardous/egui-pop?rev=9c31ec43#9c31ec433eea1441453c8439030538d772f56a7f"
 dependencies = [
  "egui",
  "egui-pop-api",
@@ -1354,7 +1354,7 @@ dependencies = [
 [[package]]
 name = "egui-pop-agent"
 version = "0.18.0"
-source = "git+https://github.com/quazardous/egui-pop?rev=0e25d51a5a87b8f8ea3e070a9bda93807fcf54b8#0e25d51a5a87b8f8ea3e070a9bda93807fcf54b8"
+source = "git+https://github.com/quazardous/egui-pop?rev=9c31ec43#9c31ec433eea1441453c8439030538d772f56a7f"
 dependencies = [
  "base64 0.22.1",
  "egui",
@@ -1374,7 +1374,7 @@ dependencies = [
 [[package]]
 name = "egui-pop-api"
 version = "0.23.1"
-source = "git+https://github.com/quazardous/egui-pop?rev=0e25d51a5a87b8f8ea3e070a9bda93807fcf54b8#0e25d51a5a87b8f8ea3e070a9bda93807fcf54b8"
+source = "git+https://github.com/quazardous/egui-pop?rev=9c31ec43#9c31ec433eea1441453c8439030538d772f56a7f"
 dependencies = [
  "bus-contract",
  "bus-contract-crossing",
@@ -1402,7 +1402,7 @@ dependencies = [
 [[package]]
 name = "egui-pop-core"
 version = "0.21.1"
-source = "git+https://github.com/quazardous/egui-pop?rev=0e25d51a5a87b8f8ea3e070a9bda93807fcf54b8#0e25d51a5a87b8f8ea3e070a9bda93807fcf54b8"
+source = "git+https://github.com/quazardous/egui-pop?rev=9c31ec43#9c31ec433eea1441453c8439030538d772f56a7f"
 dependencies = [
  "egui",
  "egui-pop-model",
@@ -1420,7 +1420,7 @@ dependencies = [
 [[package]]
 name = "egui-pop-editors"
 version = "0.23.0"
-source = "git+https://github.com/quazardous/egui-pop?rev=0e25d51a5a87b8f8ea3e070a9bda93807fcf54b8#0e25d51a5a87b8f8ea3e070a9bda93807fcf54b8"
+source = "git+https://github.com/quazardous/egui-pop?rev=9c31ec43#9c31ec433eea1441453c8439030538d772f56a7f"
 dependencies = [
  "egui",
  "egui-pop-api",
@@ -1437,7 +1437,7 @@ dependencies = [
 [[package]]
 name = "egui-pop-fit"
 version = "0.1.2"
-source = "git+https://github.com/quazardous/egui-pop?rev=0e25d51a5a87b8f8ea3e070a9bda93807fcf54b8#0e25d51a5a87b8f8ea3e070a9bda93807fcf54b8"
+source = "git+https://github.com/quazardous/egui-pop?rev=9c31ec43#9c31ec433eea1441453c8439030538d772f56a7f"
 dependencies = [
  "serde",
 ]
@@ -1445,7 +1445,7 @@ dependencies = [
 [[package]]
 name = "egui-pop-hooks"
 version = "0.5.0"
-source = "git+https://github.com/quazardous/egui-pop?rev=0e25d51a5a87b8f8ea3e070a9bda93807fcf54b8#0e25d51a5a87b8f8ea3e070a9bda93807fcf54b8"
+source = "git+https://github.com/quazardous/egui-pop?rev=9c31ec43#9c31ec433eea1441453c8439030538d772f56a7f"
 dependencies = [
  "bus-kernel",
 ]
@@ -1453,7 +1453,7 @@ dependencies = [
 [[package]]
 name = "egui-pop-i18n"
 version = "0.23.1"
-source = "git+https://github.com/quazardous/egui-pop?rev=0e25d51a5a87b8f8ea3e070a9bda93807fcf54b8#0e25d51a5a87b8f8ea3e070a9bda93807fcf54b8"
+source = "git+https://github.com/quazardous/egui-pop?rev=9c31ec43#9c31ec433eea1441453c8439030538d772f56a7f"
 dependencies = [
  "egui",
  "egui-pop-api",
@@ -1473,7 +1473,7 @@ dependencies = [
 [[package]]
 name = "egui-pop-imaging"
 version = "0.23.0"
-source = "git+https://github.com/quazardous/egui-pop?rev=0e25d51a5a87b8f8ea3e070a9bda93807fcf54b8#0e25d51a5a87b8f8ea3e070a9bda93807fcf54b8"
+source = "git+https://github.com/quazardous/egui-pop?rev=9c31ec43#9c31ec433eea1441453c8439030538d772f56a7f"
 dependencies = [
  "egui",
  "egui-pop-api",
@@ -1485,7 +1485,7 @@ dependencies = [
 [[package]]
 name = "egui-pop-model"
 version = "0.16.1"
-source = "git+https://github.com/quazardous/egui-pop?rev=0e25d51a5a87b8f8ea3e070a9bda93807fcf54b8#0e25d51a5a87b8f8ea3e070a9bda93807fcf54b8"
+source = "git+https://github.com/quazardous/egui-pop?rev=9c31ec43#9c31ec433eea1441453c8439030538d772f56a7f"
 dependencies = [
  "idna",
  "log",
@@ -1506,7 +1506,7 @@ dependencies = [
 [[package]]
 name = "egui-pop-platform"
 version = "0.23.0"
-source = "git+https://github.com/quazardous/egui-pop?rev=0e25d51a5a87b8f8ea3e070a9bda93807fcf54b8#0e25d51a5a87b8f8ea3e070a9bda93807fcf54b8"
+source = "git+https://github.com/quazardous/egui-pop?rev=9c31ec43#9c31ec433eea1441453c8439030538d772f56a7f"
 dependencies = [
  "ashpd",
  "async-io",
@@ -1528,7 +1528,7 @@ dependencies = [
 [[package]]
 name = "egui-pop-test"
 version = "0.24.1"
-source = "git+https://github.com/quazardous/egui-pop?rev=0e25d51a5a87b8f8ea3e070a9bda93807fcf54b8#0e25d51a5a87b8f8ea3e070a9bda93807fcf54b8"
+source = "git+https://github.com/quazardous/egui-pop?rev=9c31ec43#9c31ec433eea1441453c8439030538d772f56a7f"
 dependencies = [
  "egui",
  "egui-pop-api",
@@ -1544,12 +1544,12 @@ dependencies = [
 [[package]]
 name = "egui-pop-test-macros"
 version = "0.1.0"
-source = "git+https://github.com/quazardous/egui-pop?rev=0e25d51a5a87b8f8ea3e070a9bda93807fcf54b8#0e25d51a5a87b8f8ea3e070a9bda93807fcf54b8"
+source = "git+https://github.com/quazardous/egui-pop?rev=9c31ec43#9c31ec433eea1441453c8439030538d772f56a7f"
 
 [[package]]
 name = "egui-pop-tokens"
 version = "0.2.10"
-source = "git+https://github.com/quazardous/egui-pop?rev=0e25d51a5a87b8f8ea3e070a9bda93807fcf54b8#0e25d51a5a87b8f8ea3e070a9bda93807fcf54b8"
+source = "git+https://github.com/quazardous/egui-pop?rev=9c31ec43#9c31ec433eea1441453c8439030538d772f56a7f"
 dependencies = [
  "serde-saphyr",
  "serde_json",
@@ -1558,7 +1558,7 @@ dependencies = [
 [[package]]
 name = "egui-pop-viewport"
 version = "0.21.1"
-source = "git+https://github.com/quazardous/egui-pop?rev=0e25d51a5a87b8f8ea3e070a9bda93807fcf54b8#0e25d51a5a87b8f8ea3e070a9bda93807fcf54b8"
+source = "git+https://github.com/quazardous/egui-pop?rev=9c31ec43#9c31ec433eea1441453c8439030538d772f56a7f"
 dependencies = [
  "egui",
  "egui-pop-core",
@@ -1573,7 +1573,7 @@ dependencies = [
 [[package]]
 name = "egui-pop-views"
 version = "0.24.1"
-source = "git+https://github.com/quazardous/egui-pop?rev=0e25d51a5a87b8f8ea3e070a9bda93807fcf54b8#0e25d51a5a87b8f8ea3e070a9bda93807fcf54b8"
+source = "git+https://github.com/quazardous/egui-pop?rev=9c31ec43#9c31ec433eea1441453c8439030538d772f56a7f"
 dependencies = [
  "egui",
  "egui-pop-api",
@@ -1588,7 +1588,7 @@ dependencies = [
 [[package]]
 name = "egui-pop-wayland"
 version = "0.2.0"
-source = "git+https://github.com/quazardous/egui-pop?rev=0e25d51a5a87b8f8ea3e070a9bda93807fcf54b8#0e25d51a5a87b8f8ea3e070a9bda93807fcf54b8"
+source = "git+https://github.com/quazardous/egui-pop?rev=9c31ec43#9c31ec433eea1441453c8439030538d772f56a7f"
 dependencies = [
  "raw-window-handle",
  "wayland-backend",
@@ -1599,7 +1599,7 @@ dependencies = [
 [[package]]
 name = "egui-pop-win32"
 version = "0.2.1"
-source = "git+https://github.com/quazardous/egui-pop?rev=0e25d51a5a87b8f8ea3e070a9bda93807fcf54b8#0e25d51a5a87b8f8ea3e070a9bda93807fcf54b8"
+source = "git+https://github.com/quazardous/egui-pop?rev=9c31ec43#9c31ec433eea1441453c8439030538d772f56a7f"
 dependencies = [
  "windows-sys 0.61.2",
 ]
@@ -1607,7 +1607,7 @@ dependencies = [
 [[package]]
 name = "egui-pop-winit"
 version = "0.1.2"
-source = "git+https://github.com/quazardous/egui-pop?rev=0e25d51a5a87b8f8ea3e070a9bda93807fcf54b8#0e25d51a5a87b8f8ea3e070a9bda93807fcf54b8"
+source = "git+https://github.com/quazardous/egui-pop?rev=9c31ec43#9c31ec433eea1441453c8439030538d772f56a7f"
 dependencies = [
  "raw-window-handle",
  "winit",
@@ -2039,6 +2039,15 @@ checksum = "54f0d287c53ffd184d04d8677f590f4ac5379785529e5e08b1c8083acdd5c198"
 dependencies = [
  "memchr",
  "thiserror 2.0.21",
+]
+
+[[package]]
+name = "flume"
+version = "0.12.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "5e139bc46ca777eb5efaf62df0ab8cc5fd400866427e56c68b22e414e53bd3be"
+dependencies = [
+ "spin",
 ]
 
 [[package]]
@@ -3075,6 +3084,7 @@ dependencies = [
  "blake3",
  "bus-bridge",
  "bus-contract",
+ "chrono",
  "egui-pop-hooks",
  "helios-cache",
  "helios-calibrate",
@@ -3100,6 +3110,7 @@ dependencies = [
  "helios-xmp",
  "image",
  "log",
+ "mdns-sd",
  "rcgen",
  "rustix 1.1.6",
  "rustls",
@@ -3107,6 +3118,7 @@ dependencies = [
  "serde",
  "serde_json",
  "sha2",
+ "toml 1.1.8+spec-1.1.0",
 ]
 
 [[package]]
@@ -3271,6 +3283,7 @@ dependencies = [
  "helios-health",
  "helios-vault",
  "log",
+ "notify",
  "quick-xml 0.42.0",
  "rustix 1.1.6",
  "serde",
@@ -3557,6 +3570,16 @@ checksum = "cb68373c0d6620ef8105e855e7745e18b0d00d3bdb07fb532e434244cdb9a714"
 dependencies = [
  "icu_normalizer",
  "icu_properties",
+]
+
+[[package]]
+name = "if-addrs"
+version = "0.15.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "c0a05c691e1fae256cf7013d99dad472dc52d5543322761f83ec8d47eab40d2b"
+dependencies = [
+ "libc",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -4157,6 +4180,21 @@ name = "md5"
 version = "0.8.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "7ebb8d8732c6a6df3d8f032a82911cfc747e00efb95cc46e8d0acd5b5b88570c"
+
+[[package]]
+name = "mdns-sd"
+version = "0.22.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "ce8fbcff05ecc0559801370d5813fb22a1ea673631c8198b6d9eee45216303d1"
+dependencies = [
+ "fastrand",
+ "flume",
+ "if-addrs",
+ "log",
+ "mio",
+ "socket-pktinfo",
+ "socket2",
+]
 
 [[package]]
 name = "memchr"
@@ -4941,7 +4979,7 @@ dependencies = [
 [[package]]
 name = "ortho-router"
 version = "0.1.1"
-source = "git+https://github.com/quazardous/egui-pop?rev=0e25d51a5a87b8f8ea3e070a9bda93807fcf54b8#0e25d51a5a87b8f8ea3e070a9bda93807fcf54b8"
+source = "git+https://github.com/quazardous/egui-pop?rev=9c31ec43#9c31ec433eea1441453c8439030538d772f56a7f"
 
 [[package]]
 name = "os_pipe"
@@ -6015,6 +6053,36 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "dd538fb6910ac1099850255cf94a94df6551fbdd602454387d0adb2d1ca6dead"
 dependencies = [
  "serde",
+]
+
+[[package]]
+name = "socket-pktinfo"
+version = "0.4.3"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "ebed71a43801aa9e62b6d9a28c5b22802537920532af04b57138973e82961d26"
+dependencies = [
+ "libc",
+ "socket2",
+ "windows-sys 0.61.2",
+]
+
+[[package]]
+name = "socket2"
+version = "0.6.5"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "c3d1e2c7f27f8d4cb10542a02c49005dbd6e93095799d6f3be745fae9f8fedd4"
+dependencies = [
+ "libc",
+ "windows-sys 0.61.2",
+]
+
+[[package]]
+name = "spin"
+version = "0.9.9"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "3763264f6b73151db08c50ff20d7d8a0b8796e021cdea7ceedad07b80155fa0e"
+dependencies = [
+ "lock_api",
 ]
 
 [[package]]

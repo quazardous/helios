@@ -1126,23 +1126,36 @@ source_times = "/target"
 timeout = "30m"
 
 # egui-pop's gallery snapshots regenerated (UPDATE_SNAPSHOTS=1, on lavapipe
-# as in CI): every PNG of crates/egui-pop-gallery/tests/snapshots lands in
-# /out/snapshots, to review and commit
+# as in CI), as Helios's snapshots-refresh does: every test of the
+# gallery's one test executable, `it` (a snapshot can come from any of its
+# modules: gallery, inspect, rerun_like, drag_cursors...), under nextest's
+# ci profile (each test in its own process, no fail-fast, so one run
+# rewrites every image), then the app template's tests. `filter=` narrows
+# the gallery's tests by name as in egui-pop-test (`@` for `::`, `+`
+# between names) and then skips the template. Out: every PNG in
+# /out/snapshots (the template's in /out/snapshots/template), the images
+# that differ from the committed ones with their diffs in
+# /out/snapshots/changed, their list in /out/snapshots.txt (git status;
+# empty when nothing moved)
 [jobs.egui-pop-snapshots]
-about = "egui-pop's snapshots regenerated (gallery, inspect, rerun-like, the app template), every PNG returned"
+about = "egui-pop's snapshots regenerated (gallery's `it` tests, the app template), every PNG and the changed ones returned"
 first = [{ job = "egui-pop-check", pass = ["branch", "egui_pop", "src"] }]
 checkouts = ["egui-pop"]
 cores = 5
 memory = "4g"
 cwd = "/work/${src:-egui-pop}"
 command = """mkdir -p /tmp/w/egui-pop && cp -r --preserve=mode,timestamps . /tmp/w/egui-pop/ && cd /tmp/w/egui-pop && { [ "$(cat /target/.built-at 2> /dev/null)" = /tmp/w/egui-pop ] || { rm -rf /target/* && echo /tmp/w/egui-pop > /target/.built-at; }; } && \
-if [ -f crates/egui-pop-gallery/tests/it/main.rs ]; then sel="--test it -- gallery:: rerun_like:: inspect::"; else sel="--test gallery --test rerun_like --test inspect"; fi; \
-UPDATE_SNAPSHOTS=1 cargo test --locked -p egui-pop-gallery $sel; rc=$?; \
-UPDATE_SNAPSHOTS=1 cargo test --locked -p egui-pop-app-template; rt=$?; [ $rc -eq 0 ] && rc=$rt; \
-mkdir -p /out/snapshots /out/snapshots/template && find crates/egui-pop-gallery/tests/snapshots -name '*.png' ! -name '*.new.png' ! -name '*.old.png' ! -name '*.diff.png' -exec cp -t /out/snapshots/ {} + ; \
+f="${filter:-}"; f="${f//@/::}"; f="${f//+/ }"; \
+UPDATE_SNAPSHOTS=1 cargo nextest run --locked --profile ci -p egui-pop-gallery --test it $f; rc=$?; \
+if [ -z "$f" ]; then UPDATE_SNAPSHOTS=1 cargo test --locked -p egui-pop-app-template; rt=$?; [ $rc -eq 0 ] && rc=$rt; fi; \
+mkdir -p /out/snapshots/template /out/snapshots/changed && find crates/egui-pop-gallery/tests/snapshots -name '*.png' ! -name '*.new.png' ! -name '*.old.png' ! -name '*.diff.png' -exec cp -t /out/snapshots/ {} + ; \
 find templates/app/tests/snapshots -name '*.png' ! -name '*.new.png' ! -name '*.old.png' ! -name '*.diff.png' -exec cp -t /out/snapshots/template/ {} + ; \
+git status --porcelain --untracked-files=all -- crates/egui-pop-gallery/tests/snapshots templates/app/tests/snapshots | grep -v -e '\\.old\\.png$' -e '\\.new\\.png$' -e '\\.diff\\.png$' > /out/snapshots.txt; \
+sed 's/^...//' /out/snapshots.txt | xargs -r cp -t /out/snapshots/changed/ 2> /dev/null; \
+find crates/egui-pop-gallery/tests/snapshots templates/app/tests/snapshots -name '*.diff.png' -exec cp -t /out/snapshots/changed/ {} + ; \
+echo "== $(wc -l < /out/snapshots.txt) snapshot(s) differ from the committed ones (/out/snapshots.txt)"; cat /out/snapshots.txt; \
 exit $rc"""
-env = { CARGO_NET_OFFLINE = "true", CARGO_BUILD_JOBS = "2" }
+env = { CARGO_NET_OFFLINE = "true", CARGO_BUILD_JOBS = "2", RUST_TEST_THREADS = "3" }
 mounts = { "egui-pop-target/${egui_pop:-main}" = "/target", registry = "/cargo/registry", cargo-git = "/cargo/git", sccache = "/sccache" }
 source_times = "/target"
 timeout = "1h"

@@ -679,6 +679,11 @@ fn connection<S: Store + Send + 'static>(
             return;
         }
     };
+    // A known node calling from a new address: kept as a hint to reach
+    // it by (`nodes::heard_from`), matched by its key, never its address.
+    if let (Some(ip), Some(caller)) = (peer.map(|p| p.ip()), peer_fingerprint(&stream.conn)) {
+        crate::nodes::heard_from(vault, &caller, ip);
+    }
     match channel["channel"].as_str() {
         Some("control") => {
             let caller = peer_fingerprint(&stream.conn);

@@ -197,9 +197,38 @@ impl Shell {
             crate::dialogs::descriptor(&helios_values::Descriptor::text(&label, &from)),
             crate::dialogs::value(&helios_core::Value::Text(from.clone())),
         );
+        // What else it updates, so the rename holds no surprise.
+        let mut refs = self.focus.library.borrow().keyword_references(&from);
+        refs.sources = self.saved_sources_naming(&from);
+        if let Some(note) = refs.note() {
+            form = form.field(
+                "also",
+                egui_pop::model::values::Descriptor::note(&self.text(note)),
+            );
+        }
         form.args = json!({ "from": from });
         self.open_dialog(form);
         Ok(())
+    }
+
+    /// How many saved import sources add a keyword of the branch `from`
+    /// to the photos they import (their Apply keywords), which a rename
+    /// rewrites on the node along.
+    fn saved_sources_naming(&mut self, from: &str) -> usize {
+        self.import
+            .get_mut()
+            .sources
+            .list
+            .iter()
+            .filter(|s| {
+                s.choices.as_ref().is_some_and(|c| {
+                    c.apply
+                        .keywords
+                        .iter()
+                        .any(|k| helios_vault::keywords::in_branch(k, from))
+                })
+            })
+            .count()
     }
 
     /// The form a keyword's synonyms are edited in: one field, the

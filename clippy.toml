@@ -9,4 +9,15 @@ doc-valid-idents = ["SQLite", "OpenAI", "JUnit", "ColorChecker", "GretagMacbeth"
 # raw widgets; this covers the developer tools.
 disallowed-methods = [
     { path = "egui::Ui::colored_label", reason = "report the error through the notice router, or show it with egui-pop's Note" },
+    # A photo's bytes are reached through the photo-access layer
+    # (docs/design/photo-access.md, section 7.3): the files of the
+    # thumbnails fetched from other nodes are its node-link driver's and
+    # cache owner's, which carry the one `#[expect]` each; a consumer asks
+    # `helios.photo.rendition.get` (`thumb.256`). The darkroom asks the
+    # `original` the same way: the vault's pick of a place to open is
+    # banned (its pick of a file to read joins once its last readers,
+    # calibration and the workshops, move). More entry points join as
+    # their consumers move onto the layer.
+    { path = "helios_node_core::shared::remote_thumb", reason = "ask the photo-access layer (helios.photo.rendition.get, thumb.256); only its drivers name a node thumbnail's file" },
+    { path = "helios_vault::Vault::place_to_open", reason = "ask the photo-access layer (helios.photo.rendition.get, original): it picks the copy to open, here or on another node" },
 ]

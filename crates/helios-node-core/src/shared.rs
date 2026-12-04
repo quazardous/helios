@@ -2776,24 +2776,13 @@ pub fn summary<S: Store>(vault: &Vault<S>) -> Result<Value, String> {
 }
 
 /// The file of the thumbnail fetched from another node for the photo
-/// `photo` (its id, hex) in `dir` ([`thumbs_dir`]): `<photo>.jpg`.
+/// `photo` (its id, hex) in `dir` (the cache owner's
+/// [`Caches::node_thumbs`]): `<photo>.jpg`. Only the photo-access layer
+/// (its node-link driver and cache owner) names these files: Clippy bans
+/// it elsewhere (`clippy.toml`), a consumer asks the layer
+/// (`helios.photo.rendition.get`).
 pub fn remote_thumb(dir: &Path, photo: &str) -> PathBuf {
     dir.join(format!("{photo}.jpg"))
-}
-
-/// Where a node keeps the thumbnails it fetched from other nodes: beside
-/// its own (`helios_thumbs::cache_dir`), in `nodes/`, as the library's
-/// cache owner says ([`crate::photo_access::cache::Caches`]). The desktop's
-/// thumbnail cache lists only its own shards, so these files and the
-/// `.part` files of a fetch in flight are outside its limit, its eviction
-/// and its clean-up.
-pub fn thumbs_dir(vault_file: &Path) -> PathBuf {
-    crate::photo_access::cache::Caches::of(vault_file).node_thumbs()
-}
-
-/// [`thumbs_dir`] from the thumbnail cache's folder.
-pub fn thumbs_dir_of(cache_dir: &Path) -> PathBuf {
-    cache_dir.join("nodes")
 }
 
 /// Renders the thumbnail of each photo of this node's Library whose
@@ -3001,7 +2990,7 @@ pub const THUMBS_FETCH: &str = "library.thumbs.fetch";
 /// Fetches the thumbnails of the photos `params["photos"]` (ids, hex)
 /// from the nodes that hold them, into the thumbnails fetched from other
 /// nodes (`thumbs/nodes` in the library's caches `caches`:
-/// [`thumbs_dir`]). Answers, per photo, its file (`path`), its node
+/// [`Caches::node_thumbs`]). Answers, per photo, its file (`path`), its node
 /// offline (`node`, `offline`), or why it could not come (`error`).
 ///
 /// # Errors
@@ -3017,9 +3006,8 @@ pub fn fetch_thumbnails<S: Store>(
         .iter()
         .filter_map(|p| p.as_str().map(str::to_string))
         .collect();
-    let dir = caches
-        .map(Caches::node_thumbs)
-        .ok_or("this node keeps no thumbnails from other nodes")?;
+    let caches = caches.ok_or("this node keeps no thumbnails from other nodes")?;
+    let dir = caches.node_thumbs();
     let wanted: BTreeSet<&str> = photos.iter().map(String::as_str).collect();
     // Each photo's node (its vault id) and published thumbnail.
     let mut published: BTreeMap<String, (String, ImageId)> = BTreeMap::new();
@@ -3044,7 +3032,7 @@ pub fn fetch_thumbnails<S: Store>(
     let known = vault.known_nodes()?;
     let mut answers = serde_json::Map::new();
     for hex in photos {
-        let file = remote_thumb(&dir, &hex);
+        let file = caches.node_thumb(&hex);
         let answer = if file.is_file() {
             json!({ "path": file })
         } else if let Some((node_vault, thumb)) = published.get(&hex) {

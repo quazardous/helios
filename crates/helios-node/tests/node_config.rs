@@ -995,3 +995,96 @@ fn a_read_only_root_is_refused() {
     assert!(e.contains("is not writable"), "{e}");
     std::fs::set_permissions(&root, std::fs::Permissions::from_mode(0o755)).unwrap();
 }
+
+/// `[lan] discovery` is on by default; `false` turns the LAN announce
+/// off, and `--print-config` says so.
+#[test]
+fn lan_discovery_is_on_by_default_and_the_file_turns_it_off() {
+    let p = Place::new("lan");
+    let resolve = |text: &str| {
+        let config = p.file("node.toml", text);
+        NodeConfig::resolve_with(
+            &Flags {
+                config: Some(config),
+                ..Flags::default()
+            },
+            |_| None,
+        )
+        .unwrap()
+    };
+    // The environment is left out here (`|_| None`), as a service
+    // started outside cargo has it.
+    let n = resolve("library_root = \"lib\"\n");
+    assert!(n.lan_discovery.value);
+    assert_eq!(n.lan_discovery.origin, Origin::Default);
+    assert!(!n.print(&[]).contains("lan.discovery"));
+    let n = resolve("library_root = \"lib\"\n[lan]\ndiscovery = false\n");
+    assert!(!n.lan_discovery.value);
+    assert_eq!(n.lan_discovery.origin, Origin::File);
+    assert!(n.print(&[]).contains("lan.discovery = off  (file)"));
+    // With it off, nothing is announced nor browsed.
+    let plan = helios_node_core::lan::Plan::of(n.lan_discovery.value, Some(7879));
+    assert_eq!(plan, helios_node_core::lan::Plan::Off);
+}
+
+/// Guard: a node a test starts announces nothing on the real LAN. Cargo
+/// gives every process it runs `HELIOS_LAN_DISCOVERY=off`
+/// (`.cargo/config.toml`), the node it spawns inherits it, and the node
+/// resolves discovery off, so it starts no mDNS daemon.
+#[test]
+fn a_default_test_node_starts_no_mdns_daemon() {
+    let lan_env = helios_node_core::lan::ENV;
+    assert!(
+        helios_node_core::lan::env_says_off(std::env::var(lan_env).ok().as_deref()),
+        "{lan_env} must be off in test processes (.cargo/config.toml [env])"
+    );
+    let p = Place::new("lan-guard");
+    let config = p.file("node.toml", "library_root = \"lib\"\n");
+    let out = node(&["--config", text(&config), "--print-config"]);
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert!(
+        out.status.success(),
+        "{stdout}{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert_eq!(line(&stdout, "lan.discovery"), "lan.discovery = off  (env)");
+    // Even a config that turns it on is overridden.
+    let config = p.file(
+        "on.toml",
+        "library_root = \"lib\"\n[lan]\ndiscovery = true\n",
+    );
+    let out = node(&["--config", text(&config), "--print-config"]);
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert_eq!(line(&stdout, "lan.discovery"), "lan.discovery = off  (env)");
+}
+
+/// `[power] aware` is off by default; on, with its window read (the
+/// nightly one when not given); a bad window is refused.
+#[test]
+fn the_power_aware_mode_is_off_by_default_and_read_from_the_file() {
+    use helios_node_core::power_aware::Window;
+    let p = Place::new("power-aware");
+    let with = |name: &str, text: &str| Flags {
+        config: Some(p.file(name, text)),
+        ..Flags::default()
+    };
+    let none = NodeConfig::resolve(&with("none.toml", "")).unwrap();
+    assert!(!none.power_aware.value.enabled, "off by default");
+    let on = NodeConfig::resolve(&with("on.toml", "[power]\naware = true\n")).unwrap();
+    assert!(on.power_aware.value.enabled);
+    assert_eq!(on.power_aware.value.window, Window::default(), "nightly");
+    assert!(
+        on.print(&[])
+            .contains("power.aware = on window=02:00-05:00  (file)"),
+        "{}",
+        on.print(&[])
+    );
+    let windowed = NodeConfig::resolve(&with(
+        "window.toml",
+        "[power]\naware = true\nwindow = \"23:00-01:30\"\n",
+    ))
+    .unwrap();
+    assert_eq!(windowed.power_aware.value.window.to_string(), "23:00-01:30");
+    let bad = NodeConfig::resolve(&with("bad.toml", "[power]\nwindow = \"later\"\n"));
+    assert!(bad.unwrap_err().contains("[power] window"));
+}

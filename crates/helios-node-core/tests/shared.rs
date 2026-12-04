@@ -333,7 +333,7 @@ fn the_pc_sees_the_nas_photos_present_on_the_nas_while_it_is_up_offline_once_it_
             .unwrap()
             .expect("a thumbnail");
         assert!(thumb.starts_with(pair.thumbs()));
-        assert_eq!(thumb, shared::remote_thumb(&pair.thumbs(), &id.hex()));
+        assert_eq!(thumb, pair.thumbs().join(format!("{}.jpg", id.hex())));
     }
     // The NAS's support is known on the PC, with its terms and not its mount.
     let support = registry::known(&pair.pc)
@@ -395,42 +395,35 @@ fn presence_follows_the_link_state_of_the_known_node() {
 }
 
 /// A photo held only on the NAS, selected in the desktop's Library, is
-/// opened from its place on the NAS (its original then fetched over the
-/// link), not refused as "no copy of image … is present" (#5704).
+/// opened from the NAS: the photo-access layer, asked its original,
+/// fetches it over the link (not refused as "no copy of image … is
+/// present"); the NAS down, it says the node offline.
 #[test]
 fn the_desktop_opens_a_photo_held_only_on_the_nas_from_its_place_there() {
+    use helios_node_core::photo_access::{Answer, Reason, Rendition};
     let mut pair = Pair::new(true);
     let ids = pair.nas_imports(&[("a.jpg", b"photo a")]);
     pair.sync().unwrap();
-    // The desktop's library on the PC's vault, as its node gives it.
-    let pc = std::mem::replace(&mut pair.pc, Vault::new(MemoryStore::default()));
-    let desktop =
-        helios_node_core::desktop::Library::on(Arc::new(pc), Arc::new(helios_core::Bus::new()));
-    assert!(desktop.image_present(&ids[0].hex()), "the NAS is up");
-    // No file of this machine holds it...
-    assert_eq!(desktop.file_to_read(&ids[0]).unwrap(), None);
-    // ...the opening takes its place on the NAS.
-    let place = desktop
-        .place_to_open(&ids[0])
-        .unwrap()
-        .expect("a place to open it from");
-    assert!(shared::is_remote(&place), "{}", place.display());
+    let pc = pc_of(&mut pair);
+    let copies = pc.locations(&ids[0]).unwrap();
+    assert!(
+        copies.iter().all(|c| shared::is_remote(&c.path)),
+        "no file of this machine holds it"
+    );
+    let service = layer(pc.clone(), &pair.dir, copies, None);
+    let file = file_of(&original_of(&service, &ids[0], Rendition::Original));
+    assert_eq!(std::fs::read(&file).unwrap(), b"photo a");
 
-    // The NAS down: nothing to open, said as an unreachable copy.
-    shared::follow_link(
-        &**desktop.vault(),
-        &vault_id_of(desktop.vault(), &pair.remote),
-        false,
-    )
-    .unwrap();
-    assert_eq!(desktop.place_to_open(&ids[0]).unwrap(), None);
-}
-
-fn vault_id_of(vault: &Vault<MemoryStore>, node: &str) -> String {
-    vault.known_node(node).unwrap().unwrap()["vault_id"]
-        .as_str()
-        .unwrap()
-        .to_string()
+    // The NAS down: nothing to open, said as its node offline.
+    std::fs::remove_file(&file).unwrap();
+    pair.stop();
+    nodes_down(&pc, &pair.remote);
+    assert!(matches!(
+        original_of(&service, &ids[0], Rendition::Original),
+        Answer::Unavailable {
+            reason: Reason::NodeOffline { .. }
+        }
+    ));
 }
 
 #[test]
@@ -556,7 +549,8 @@ fn the_thumbs_fetch_command_brings_a_node_photo_thumbnail_or_says_its_node_offli
     let file = std::path::PathBuf::from(answer["thumbnails"][&photo]["path"].as_str().unwrap());
     assert_eq!(
         file,
-        shared::remote_thumb(&pair.dir.join("lib/.cache/helios/thumbs/nodes"), &photo)
+        pair.dir
+            .join(format!("lib/.cache/helios/thumbs/nodes/{photo}.jpg"))
     );
     assert_eq!(
         std::fs::read(&file).unwrap(),
@@ -834,7 +828,7 @@ fn the_desktop_link_watch_brings_in_the_nas_photos_and_their_thumbnails() {
     let holds = |ids: &[ImageId]| {
         let library: Vec<ImageId> = pc.images().unwrap().iter().map(|i| i.id).collect();
         ids.iter().all(|id| {
-            library.contains(id) && shared::remote_thumb(&pair.thumbs(), &id.hex()).is_file()
+            library.contains(id) && pair.thumbs().join(format!("{}.jpg", id.hex())).is_file()
         })
     };
     assert!(
@@ -862,7 +856,8 @@ fn the_desktop_link_watch_brings_in_the_nas_photos_and_their_thumbnails() {
     for id in first.iter().chain(&later) {
         assert!(said.contains(&id.hex()), "{} said in {said:?}", id.hex());
     }
-    // The NAS was said online, once.
+    // The NAS was said online, once: said when its ping answered, before
+    // the exchange that brought its photos.
     let online: Vec<_> = peers.try_iter().collect();
     assert_eq!(online.len(), 1, "{online:?}");
     // The node's quit stops the watch, as one of its listeners.
@@ -1250,7 +1245,7 @@ fn the_node_link_driver_serves_the_holder_s_thumbnail() {
     let copies = pc.locations(&ids[0]).unwrap();
     let service = layer(pc, &pair.dir, copies, None);
     let thumb = file_of(&original_of(&service, &ids[0], Rendition::Thumb256));
-    assert_eq!(thumb, shared::remote_thumb(&pair.thumbs(), &ids[0].hex()));
+    assert_eq!(thumb, pair.thumbs().join(format!("{}.jpg", ids[0].hex())));
     assert!(std::fs::read(&thumb).unwrap().ends_with(b"photo a"));
     assert!(!pair.caches().originals().exists(), "no original moved");
     // Here now: ready at once.
@@ -1402,4 +1397,68 @@ fn a_copy_at_hand_still_beats_the_node_for_the_1024_thumbnail() {
     );
     assert!(pair.nas_large().is_empty(), "the NAS was not asked");
     assert!(!pair.caches().node_thumb_large(&ids[0].hex()).exists());
+}
+
+/// A power-aware node with no client connected: the publish a write owes
+/// is deferred round after round (the library not read again), and runs
+/// once a client connects; with the mode off it runs at once.
+#[test]
+fn a_power_aware_link_watch_defers_the_publish_until_a_client_connects() {
+    use helios_node_core::power_aware::{Deferred, PowerAware, Terms, Window};
+    let dir = std::env::temp_dir().join(format!("hl-power-aware-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let photos = dir.join("photos");
+    std::fs::create_dir_all(&photos).unwrap();
+    std::fs::write(photos.join("a.cr3"), b"photo a").unwrap();
+    let store = helios_vault_sqlite::SqliteStore::open(&dir.join("library.helios")).unwrap();
+    let vault = Arc::new(Vault::new(store));
+    vault.import(&photos, 10).unwrap();
+    // Noon, outside the nightly window; no client yet.
+    let power = PowerAware::new(
+        Terms {
+            enabled: true,
+            window: Window::default(),
+        },
+        Box::new(|| 12 * 60),
+    );
+    let clients: Arc<std::sync::Mutex<Vec<String>>> = Arc::default();
+    let seen = clients.clone();
+    power.clients_from(move || seen.lock().unwrap().clone());
+    let gate = power.clone();
+    let watch = nodes::watch_with(
+        &vault,
+        Duration::from_millis(50),
+        None,
+        nodes::Watching {
+            busy: Box::new(|_| false),
+            may_publish: Some(Box::new(move || gate.may_run(Deferred::Publish))),
+            ..nodes::Watching::default()
+        },
+    );
+    let docs = |vault: &Vault<helios_vault_sqlite::SqliteStore>| {
+        vault
+            .shared_documents(helios_vault::shared::DOCS)
+            .unwrap()
+            .len()
+    };
+    assert!(
+        until(Duration::from_secs(10), || {
+            power.describe()["deferred"]["publish"]
+                .as_u64()
+                .is_some_and(|n| n >= 3)
+        }),
+        "the publish deferred round after round"
+    );
+    assert_eq!(docs(&vault), 0, "nothing published while no client");
+    // A client connects: the batch, then the next round publishes.
+    clients.lock().unwrap().push("desktop".into());
+    assert!(power.tick(), "the batch ran");
+    assert!(!power.tick(), "once");
+    assert!(
+        until(Duration::from_secs(20), || docs(&vault) > 0),
+        "the round after the client connected published the library"
+    );
+    watch.cancel_all();
+    assert!(watch.wait(nodes::LINKS_STOP), "stopped within its deadline");
+    let _ = std::fs::remove_dir_all(&dir);
 }

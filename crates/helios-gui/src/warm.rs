@@ -74,6 +74,27 @@ pub fn compute(path: PathBuf, bundle: Bundle) -> Compute {
     })
 }
 
+/// The files of the photos near the one shown (`photos`, ids in hex),
+/// asked of the photo-access layer behind `source` in one batch
+/// ([`crate::remote_original::OriginalSource::near`]): each photo at
+/// hand with its file, in order. One not at hand now is left out: held
+/// only on another node, its original is fetched meanwhile; on a card
+/// unplugged, it is not warmed.
+pub fn near(
+    source: &dyn crate::remote_original::OriginalSource,
+    photos: &[String],
+) -> Vec<(String, PathBuf)> {
+    let ids: Vec<(String, helios_vault::ImageId)> = photos
+        .iter()
+        .filter_map(|p| Some((p.clone(), helios_vault::ImageId::from_hex(p).ok()?)))
+        .collect();
+    let images: Vec<helios_vault::ImageId> = ids.iter().map(|(_, i)| *i).collect();
+    ids.into_iter()
+        .zip(source.near(&images))
+        .filter_map(|((photo, _), file)| Some((photo, file?)))
+        .collect()
+}
+
 /// How long an open waits for a decode a warm-up started.
 const OPEN_WAIT: Duration = Duration::from_mins(10);
 

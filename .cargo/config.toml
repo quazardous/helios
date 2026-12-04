@@ -1,3 +1,10 @@
+[env]
+# Nodes started by tests (and `cargo run`) never announce themselves on the
+# real LAN (`helios_node_core::lan`); the tests of discovery inject what a
+# browse hears. Set HELIOS_LAN_DISCOVERY=on in the shell to try it for real:
+# a value already in the environment wins.
+HELIOS_LAN_DISCOVERY = "off"
+
 [alias]
 xtask = "run --quiet --package xtask --"
 # The survival scenarios alone (quit, kill -9 and reopen; see

@@ -636,6 +636,11 @@ class = "unsafe"           # a USB disk
 
 [power]
 busy_flag = "/run/helios/busy"   # there only while the node works (off by default)
+aware = true                     # defer non-urgent work while no client is connected (off by default)
+window = "02:00-05:00"           # when deferred work runs without a client (local time)
+
+[lan]
+discovery = true       # announce this node on the LAN, find known ones there (on by default)
 
 [settings]             # the global settings layer, as --global would load it
 "system.scheduler.workers" = 2
@@ -651,8 +656,20 @@ busy_flag = "/run/helios/busy"   # there only while the node works (off by defau
 | `[[supports]]` (deprecated) | `--support PATH,quota=2TB,class=protected,preferred` (deprecated), repeatable | none |
 | `listen` | `--listen ADDRESS`, once per kind (`--socket PATH` for the socket) | `node.sock` under the library root, no TLS port |
 | `[power] busy_flag` | `--busy-flag FILE` | none |
+| `[lan] discovery` | none | `true` |
+| `[power] aware`, `window` | (file only) | off; `"02:00-05:00"` |
 | `[settings]` | `--global FILE` (not both) | the defaults |
 
+- `[lan] discovery` announces a node that has a `tls://` port on the LAN
+  (mDNS/DNS-SD, service `_helios._tcp`, UDP port 5353), its announce
+  carrying only its id and certificate fingerprint, and browses for the
+  nodes it knows: one whose IP changed is found again by its key, its new
+  address added to its address hints. An unknown node's announce is
+  ignored; pairing is unchanged. `false` turns both off. A firewall must
+  let mDNS through (firewalld's `mdns` service).
+  `HELIOS_LAN_DISCOVERY=off` in the environment turns it off over any
+  config; the workspace sets it for every process cargo runs, so test
+  nodes never announce on the real LAN.
 - `listen` takes one address or a list, read by its scheme: a bare path
   or `unix:///PATH` is the node's socket, `tcp://127.0.0.1:PORT` a
   loopback port (with `--token-file`), `tls://HOST:PORT` the node-to-node
@@ -1098,6 +1115,21 @@ helios-node status --busy --config /etc/helios/node.toml && exit 0
 - **Idle means quiet disks.** With nothing to do the node writes nothing
   to its vault: pings of the other nodes record a change of state, and
   the last sighting at most once an hour.
+- **Power-aware** (`[power] aware = true`, off by default). While no
+  client is connected (no other node linked over the bus link, which a
+  desktop running Helios keeps up), the node defers its non-urgent work:
+  the daily full volume pass, the library publish with its thumbnail
+  catch-up after a write (the hourly sightings wake one), and the
+  declared folders' scheduled scan (`[scan] every`). It
+  runs that work in one batch when a client connects, or in the daily
+  `[power] window` (`"02:00-05:00"` local time by default). Urgent work
+  always runs at once: a client's requests, a backup received, a watched
+  folder's change scan, a scan asked for (`library.scan.now`), a volume mounted or unmounted, and the first
+  volume pass at start. The first deferral of each kind and each batch
+  log one line (what, and how many times it was deferred); the batch
+  counts as work for `status --busy`, and the `power` entity shows the
+  mode under `power_aware` (on or off, the window, whether deferred work
+  may run now and why, the clients, what is deferred).
 - **A clean stop.** SIGTERM or SIGINT (`systemctl stop`, `poweroff`)
   stops the node within 50 s (set the unit's `TimeoutStopSec=60`):
   clients no longer find it, the other nodes it knows are told it goes

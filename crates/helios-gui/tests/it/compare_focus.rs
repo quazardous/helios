@@ -316,7 +316,7 @@ fn a_workspace_reopened_on_a_comparison_is_left_the_same_way() {
 }
 
 /// Three photos of distinct colours, their large thumbnails cached.
-fn shown_in_colour(h: &mut Harness<'static, Shell>) -> helios_thumbs::Loader {
+fn shown_in_colour(h: &mut Harness<'static, Shell>) -> helios_gui::thumbnails::Loader {
     let dir = std::env::temp_dir().join(format!("helios-gui-compare-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     let cache = Arc::new(ThumbCache::open(&dir.join("thumbs"), 1 << 30).unwrap());
@@ -338,7 +338,11 @@ fn shown_in_colour(h: &mut Harness<'static, Shell>) -> helios_thumbs::Loader {
             .put(&ThumbKey::preview(*id), helios_thumbs::LARGE, &large)
             .unwrap();
     }
-    let loader = helios_gui::thumbnails::start(h.state(), Some(cache), &[]);
+    let loader = helios_gui::thumbnails::start(
+        h.state(),
+        Some(cache),
+        helios_gui::thumbnails::Files::new(&[]),
+    );
     let deadline = Instant::now() + Duration::from_secs(30);
     loop {
         h.step();

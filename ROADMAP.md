@@ -599,6 +599,19 @@ node serves the 1024 px thumbnail at the source instead of the original.
 Direct reads outside the drivers are banned by Clippy. Import, fixity and
 backup keep reading the copy they work on, by design.
 
+**Caches live in an obvious cache folder** (2026-12-03, decided by the
+owner). Everything Helios can regenerate (thumbnails of every size,
+fetched originals, node thumbnails, previews, import glances) lives under
+a folder named for what it is, so deleting it is simple and evident and
+loses nothing but time: `<library>/.cache/helios/` for a library's
+caches, `$XDG_CACHE_HOME/helios/` (usually `~/.cache/helios`) for a
+user's. Nothing that is not a cache lives there, and no cache lives
+anywhere else (today's `.helios/thumbs` and `.helios/originals` move,
+with a one-time migration). The photo-access layer's single cache owner
+applies the rule. The written policy, with the five kinds of files, their
+places on the user and library sides, the naming rules and what moves, is
+[docs/file-layout.md](docs/file-layout.md).
+
 **Identity by content, not by path.**
 
 - (2026-10-10) Helios does not own the folders. Files stay wherever the user
@@ -815,6 +828,29 @@ decision already answered) comes back over the link; `nodes.request`
 asks. The jobs centre offers Cancel on a linked node's job only under
 the grant. Left: showing remote decisions in the Decisions
 panel (it shows the open image's only).
+
+(2026-12-04, decided by the owner) **Finding a node again when its IP
+changes** (a home Wi-Fi, DHCP): a node's identity is its pinned key,
+never its address. A. Each listening node announces `_helios._tcp` on the
+LAN (mDNS/DNS-SD, the pure-Rust `mdns-sd` crate), carrying its node id and
+key fingerprint only, never a secret; peers browse and match by key, and
+an unknown fingerprint is ignored (pairing is unchanged). On by default,
+with an off switch in the node config. B. Addresses are hints: a known
+node keeps a short ordered list (the last that answered first), learns
+the address a known peer links from, and dialing tries the list in order;
+hints are written only when they change. Off the LAN (relay through a
+linked node, a rendezvous service, a VPN such as Tailscale) is for later.
+(2026-12-04, technical decision) **Paths on mixed Linux and Windows
+nodes:** a path is never read across nodes (photo access asks the node
+holding it); `rel_path` is stored relative to its volume with `/`
+separators in Unicode NFC, a non-UTF-8 name keeping its raw bytes, and the
+absolute path is rebuilt from the volume's mount on its own node; each
+volume records whether it is case-sensitive (moved files matched without
+case on NTFS and APFS); a name Windows refuses gets a reversible safe
+name on a Windows node (private-use code points, as Samba and Cygwin do)
+while the catalogue keeps the original, long paths using `\\?\`;
+identity stays the content hash. Today's `rel_path` is native and not
+normalised: these rules are still to be applied.
 
 (2026-10-11) **Photos are not code.** No semantic merge: two concurrent edits
 simply coexist as two versions, and the user keeps one or both.

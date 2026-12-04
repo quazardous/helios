@@ -1765,6 +1765,14 @@ gui-library-key-tag = Tag
 
 gui-library-keyword-add = Add to the selected photos
 
+gui-library-keyword-also = Also updates { $what }
+
+gui-library-keyword-also-albums = smart albums: { $count }
+
+gui-library-keyword-also-sources = saved import sources: { $count }
+
+gui-library-keyword-also-templates = templates: { $count }
+
 gui-library-keyword-drop = Tag { $count } photos with { $keyword }
 
 gui-library-keyword-merge = Merge into…
@@ -1784,6 +1792,8 @@ gui-library-keyword-rename = Rename…
 gui-library-keyword-rename-title = Rename “{ $name }”
 
 gui-library-keyword-rename-verb = Rename
+
+gui-library-keyword-sources-moved = Saved import sources whose keywords follow: { $count }
 
 gui-library-keyword-synonyms = Synonyms…
 
@@ -2573,6 +2583,18 @@ gui-nodes-delete-file-title = Delete the enrolment file?
 
 gui-nodes-delete-file-verb = Delete
 
+gui-nodes-detail-folders = Safe folders
+
+gui-nodes-detail-last-seen = Last seen
+
+gui-nodes-detail-latency = Latency
+
+gui-nodes-detail-record = Whole record
+
+gui-nodes-detail-state = Status
+
+gui-nodes-detail-system = System
+
 gui-nodes-file-detail = { $addresses } · certificate { $fingerprint } · valid until { $day }
 
 gui-nodes-file-expired = This enrolment file expired: make a new one on the node
@@ -2601,13 +2623,15 @@ gui-nodes-health = Health
 
 gui-nodes-health-checked = checked { $ago }
 
-gui-nodes-health-ok = Health: all good; { $checked }
+gui-nodes-health-line = Health: { $health }
 
-gui-nodes-health-pending = Health: not checked yet
+gui-nodes-health-ok = all good; { $checked }
 
-gui-nodes-health-problem = Health: { $n } to look at, a problem among them; { $checked }
+gui-nodes-health-pending = not checked yet
 
-gui-nodes-health-warning = Health: { $n } warnings; { $checked }
+gui-nodes-health-problem = { $n } to look at, a problem among them; { $checked }
+
+gui-nodes-health-warning = { $n } warnings; { $checked }
 
 gui-nodes-intro = Other computers running Helios, such as a NAS, that keep or back up the library's photos.
 
@@ -2766,8 +2790,6 @@ gui-picture-awaiting = On another node: its thumbnail comes from there
 gui-picture-fetch-failed = Its node could not give its picture: { $reason }
 
 gui-picture-fetching = On another node: fetching its picture…
-
-gui-picture-not-here = On another node: nothing here fetches its picture
 
 gui-picture-unreadable = Its file could not be read: { $reason }
 
