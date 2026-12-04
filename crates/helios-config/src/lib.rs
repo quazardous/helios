@@ -709,7 +709,7 @@ mod tests {
             key: "system.cache.thumbnails",
             concern: Concern::Machine,
             label: "Thumbnail cache",
-            about: "Disk space the library's thumbnail cache (.helios/thumbs beside the catalogue) may use before evicting the thumbnails used least recently.",
+            about: "Disk space the library's thumbnail cache (.cache/helios/thumbs beside the catalogue) may use before evicting the thumbnails used least recently.",
             kind: Kind::Number {
                 min: 16.0,
                 max: 1_048_576.0,

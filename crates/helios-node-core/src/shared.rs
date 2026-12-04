@@ -94,6 +94,7 @@ use helios_vault::{Image, ImageId, Location, Presence, Store, Vault};
 use serde_json::{Map, Value, json};
 
 use crate::objects;
+use crate::photo_access::cache::Caches;
 use crate::signed::{self, Signer};
 
 /// The object socket's verb for an exchange.
@@ -2781,12 +2782,13 @@ pub fn remote_thumb(dir: &Path, photo: &str) -> PathBuf {
 }
 
 /// Where a node keeps the thumbnails it fetched from other nodes: beside
-/// its own (`helios_thumbs::cache_dir`), in `nodes/`. The node owns this
-/// folder: the desktop's thumbnail cache lists only its own shards, so
-/// these files and the `.part` files of a fetch in flight are outside its
-/// limit, its eviction and its clean-up.
+/// its own (`helios_thumbs::cache_dir`), in `nodes/`, as the library's
+/// cache owner says ([`crate::photo_access::cache::Caches`]). The desktop's
+/// thumbnail cache lists only its own shards, so these files and the
+/// `.part` files of a fetch in flight are outside its limit, its eviction
+/// and its clean-up.
 pub fn thumbs_dir(vault_file: &Path) -> PathBuf {
-    thumbs_dir_of(&helios_thumbs::cache_dir(vault_file))
+    crate::photo_access::cache::Caches::of(vault_file).node_thumbs()
 }
 
 /// [`thumbs_dir`] from the thumbnail cache's folder.
@@ -2846,7 +2848,8 @@ pub fn render_thumbnails<S: Store>(
     Ok(made)
 }
 
-/// The setting that limits [`Originals`], in GB.
+/// The setting that limits the originals fetched from other nodes
+/// ([`Caches::originals_limit`]), in GB.
 pub const CACHE_MAX: &str = "library.remote.cache_max";
 /// [`CACHE_MAX`]'s default: 20 GB.
 pub const DEFAULT_CACHE_MAX_GB: f64 = 20.0;
@@ -2854,79 +2857,6 @@ pub const DEFAULT_CACHE_MAX_GB: f64 = 20.0;
 /// [`CACHE_MAX`]'s value (GB) in bytes, at least 1 MB.
 pub fn cache_max_bytes(gb: f64) -> u64 {
     (gb.max(0.001) * 1e9) as u64
-}
-
-/// The local cache of originals fetched from other nodes: its folder
-/// and its size limit in bytes, kept by evicting the file used least
-/// recently.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Originals {
-    pub dir: PathBuf,
-    pub limit: u64,
-}
-
-impl Originals {
-    /// The cache of a library whose catalogue is `vault_file`:
-    /// `.helios/originals` beside it, limited to `limit` bytes.
-    pub fn of(vault_file: &Path, limit: u64) -> Self {
-        let library = vault_file
-            .parent()
-            .filter(|p| !p.as_os_str().is_empty())
-            .unwrap_or(Path::new("."));
-        Self {
-            dir: library.join(".helios").join("originals"),
-            limit,
-        }
-    }
-
-    /// The cached file of photo `id` (hex), named as its original `name`
-    /// (its extension kept, for the readers that go by it).
-    pub(crate) fn file(&self, id: &str, name: &Path) -> PathBuf {
-        match name.extension() {
-            Some(ext) => self.dir.join(format!("{id}.{}", ext.to_string_lossy())),
-            None => self.dir.join(id),
-        }
-    }
-
-    /// Removes the files used least recently until the cache holds at
-    /// most its limit, `keep` aside: what was removed, in bytes.
-    pub(crate) fn evict(&self, keep: &Path) -> u64 {
-        let Ok(dir) = std::fs::read_dir(&self.dir) else {
-            return 0;
-        };
-        let mut files: Vec<(SystemTime, u64, PathBuf)> = dir
-            .flatten()
-            .filter(|e| e.path().extension().is_none_or(|x| x != "part"))
-            .filter_map(|e| {
-                let meta = e.metadata().ok()?;
-                meta.is_file()
-                    .then(|| (meta.modified().unwrap_or(UNIX_EPOCH), meta.len(), e.path()))
-            })
-            .collect();
-        let mut held: u64 = files.iter().map(|f| f.1).sum();
-        files.sort();
-        let mut removed = 0;
-        for (_, size, path) in files {
-            if held <= self.limit {
-                break;
-            }
-            if path == keep {
-                continue;
-            }
-            if std::fs::remove_file(&path).is_ok() {
-                held -= size;
-                removed += size;
-            }
-        }
-        removed
-    }
-}
-
-/// Marks a cached original used now: the last the eviction takes.
-pub(crate) fn touch(file: &Path) {
-    if let Ok(f) = std::fs::File::options().append(true).open(file) {
-        let _ = f.set_modified(SystemTime::now());
-    }
 }
 
 /// Where a photo's original is read from.
@@ -2943,7 +2873,7 @@ enum Source {
 fn source<S: Store>(
     vault: &Vault<S>,
     photo: &ImageId,
-    originals: &Originals,
+    originals: &Caches,
 ) -> Result<Source, String> {
     let locations = vault.locations(photo)?;
     let order = vault.read_order()?;
@@ -2968,7 +2898,8 @@ fn source<S: Store>(
         .map(|r| r.file(originals, &hex))
         .find(|f| f.is_file())
     {
-        touch(&file);
+        crate::photo_access::cache::touch(&file);
+        originals.served(&file);
         return Ok(Source::Here(file));
     }
     Ok(Source::Remote(remotes))
@@ -2989,7 +2920,7 @@ fn fetch_any<S: Store>(
     vault: &Vault<S>,
     photo: &ImageId,
     remotes: &[crate::photo_access::node_link::Remote],
-    originals: &Originals,
+    originals: &Caches,
     progress: &mut dyn FnMut(u64, u64),
 ) -> Result<Fetched, String> {
     use crate::photo_access::node_link::{Got, fetch_original};
@@ -3037,7 +2968,7 @@ fn fetch_any<S: Store>(
 pub fn original<S: Store>(
     vault: &Vault<S>,
     photo: &ImageId,
-    originals: &Originals,
+    originals: &Caches,
     progress: &mut dyn FnMut(u64, u64),
 ) -> Result<PathBuf, String> {
     match source(vault, photo, originals)? {
@@ -3069,15 +3000,15 @@ pub const THUMBS_FETCH: &str = "library.thumbs.fetch";
 
 /// Fetches the thumbnails of the photos `params["photos"]` (ids, hex)
 /// from the nodes that hold them, into the thumbnails fetched from other
-/// nodes (`.helios/thumbs/nodes`, beside `originals`, the originals'
-/// cache: [`thumbs_dir`]). Answers, per photo, its file (`path`), its node
+/// nodes (`thumbs/nodes` in the library's caches `caches`:
+/// [`thumbs_dir`]). Answers, per photo, its file (`path`), its node
 /// offline (`node`, `offline`), or why it could not come (`error`).
 ///
 /// # Errors
 /// No `photos`, this node keeps nothing from other nodes, or the vault's.
 pub fn fetch_thumbnails<S: Store>(
     vault: &Vault<S>,
-    originals: Option<&Path>,
+    caches: Option<&Caches>,
     params: &Value,
 ) -> Result<Value, String> {
     let photos: Vec<String> = params["photos"]
@@ -3086,9 +3017,8 @@ pub fn fetch_thumbnails<S: Store>(
         .iter()
         .filter_map(|p| p.as_str().map(str::to_string))
         .collect();
-    let dir = originals
-        .and_then(Path::parent)
-        .map(|helios| helios.join("thumbs").join("nodes"))
+    let dir = caches
+        .map(Caches::node_thumbs)
         .ok_or("this node keeps no thumbnails from other nodes")?;
     let wanted: BTreeSet<&str> = photos.iter().map(String::as_str).collect();
     // Each photo's node (its vault id) and published thumbnail.
@@ -3168,7 +3098,7 @@ pub fn original_specs() -> Vec<crate::commands::CommandSpec> {
                 (
                     "cache_max",
                     json!({ "type": "number", "exclusiveMinimum": 0,
-                            "description": format!("the originals' cache limit in GB ({CACHE_MAX}, {DEFAULT_CACHE_MAX_GB} when not given)") }),
+                            "description": format!("the originals' cache limit in GB ({CACHE_MAX}, kept from now on; {DEFAULT_CACHE_MAX_GB} until one is given)") }),
                     false,
                 ),
             ])),
@@ -3188,7 +3118,8 @@ pub fn original_specs() -> Vec<crate::commands::CommandSpec> {
 }
 
 /// `library.original.fetch`: photo `photo`'s original brought to this
-/// node, into the originals' cache in `dir` (limited by `cache_max`, GB).
+/// node, into the originals of the library's caches `caches` (`cache_max`,
+/// GB, sets their limit from now on).
 /// A fetch over the object link runs as a job ([`original_job`], kind
 /// [`ORIGINAL_JOB`]) on `jobs`, its progress the bytes come; the answer
 /// waits for it.
@@ -3203,21 +3134,19 @@ pub fn original_specs() -> Vec<crate::commands::CommandSpec> {
 pub fn fetch_original<S: Store>(
     vault: &Vault<S>,
     jobs: &helios_core::jobs::Jobs,
-    dir: Option<&Path>,
+    caches: Option<&Caches>,
     params: &Value,
 ) -> Result<Value, String> {
     use helios_core::jobs::{Progress, Start};
     let hex = params["photo"].as_str().unwrap_or_default();
     let photo = ImageId::from_hex(hex).map_err(|e| format!("`photo` {hex}: {e}"))?;
-    let dir = dir.ok_or("this node keeps no originals from other nodes")?;
-    let gb = params["cache_max"].as_f64().unwrap_or(DEFAULT_CACHE_MAX_GB);
-    let originals = Originals {
-        dir: dir.to_path_buf(),
-        limit: cache_max_bytes(gb),
-    };
+    let originals = caches.ok_or("this node keeps no originals from other nodes")?;
+    if let Some(gb) = params["cache_max"].as_f64() {
+        originals.set_originals_limit(cache_max_bytes(gb));
+    }
     let hex = photo.hex();
     let plan = params["plan"] == true;
-    match source(vault, &photo, &originals)? {
+    match source(vault, &photo, originals)? {
         Source::Here(file) if plan => Ok(json!({ "photo": hex, "here": true, "path": file })),
         Source::Here(file) => Ok(json!({ "photo": hex, "path": file })),
         // The first node it would come from: an online one when any is.
@@ -3239,7 +3168,7 @@ pub fn fetch_original<S: Store>(
                 .total(size)
                 .not_cancellable(),
             );
-            let got = fetch_any(vault, &photo, &remotes, &originals, &mut |held, size| {
+            let got = fetch_any(vault, &photo, &remotes, originals, &mut |held, size| {
                 job.progress(Progress::new().counts(held, size).item(&hex));
             });
             match got {
@@ -3247,7 +3176,7 @@ pub fn fetch_original<S: Store>(
                     job.finished_result(json!({ "path": file }));
                     let from = remotes
                         .iter()
-                        .find(|r| r.file(&originals, &hex) == file)
+                        .find(|r| r.file(originals, &hex) == file)
                         .map_or(&remotes[0].name, |r| &r.name);
                     Ok(json!({ "photo": hex, "node": from, "path": file }))
                 }

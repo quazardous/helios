@@ -263,9 +263,9 @@ pub struct VaultService<S: Store> {
     windows: Option<Arc<dyn WindowCommands>>,
     cursors: cursor::Cursors,
     promises: Arc<promises::Promises<S>>,
-    /// The folder of the originals fetched from other nodes
+    /// The library's caches, with the originals fetched from other nodes
     /// (`library.original.fetch`), when this node keeps them.
-    originals: Option<PathBuf>,
+    caches: Option<Arc<crate::photo_access::cache::Caches>>,
     /// The node's photo-access layer (`photo.get`), when it runs one.
     photos: Option<Arc<crate::photo_access::Service>>,
 }
@@ -286,7 +286,7 @@ impl<S: Store + 'static> VaultService<S> {
             instance: instance.into(),
             windows: None,
             cursors: cursor::Cursors::default(),
-            originals: None,
+            caches: None,
             photos: None,
         }
     }
@@ -299,11 +299,12 @@ impl<S: Store + 'static> VaultService<S> {
         self
     }
 
-    /// Keeps the originals fetched from other nodes in `dir`
-    /// (`library.original.fetch`, `crate::shared::Originals`).
+    /// Keeps the originals and thumbnails fetched from other nodes in the
+    /// library's caches, `caches` (`library.original.fetch`,
+    /// `library.thumbs.fetch`).
     #[must_use]
-    pub fn with_originals(mut self, dir: PathBuf) -> Self {
-        self.originals = Some(dir);
+    pub fn with_caches(mut self, caches: Arc<crate::photo_access::cache::Caches>) -> Self {
+        self.caches = Some(caches);
         self
     }
 
@@ -440,13 +441,13 @@ impl<S: Store + Send + 'static> VaultService<S> {
         // A photo's original brought here, as a job of the node's.
         // Thumbnails of other nodes' photos brought here now.
         if id == crate::shared::THUMBS_FETCH {
-            return crate::shared::fetch_thumbnails(&self.vault, self.originals.as_deref(), params);
+            return crate::shared::fetch_thumbnails(&self.vault, self.caches.as_deref(), params);
         }
         if id == crate::shared::ORIGINAL_FETCH {
             return crate::shared::fetch_original(
                 &self.vault,
                 &self.jobs,
-                self.originals.as_deref(),
+                self.caches.as_deref(),
                 params,
             );
         }

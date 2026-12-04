@@ -360,6 +360,12 @@ That includes the `.part` file the node process is writing during a
 fetch (`fetch_thumbs`, `fetch_thumbnails`). It is a race between two
 processes over one folder, and nothing reports it.
 
+**Since PR 5** the three folders live in `.cache/helios/` beside the
+catalogue (`thumbs/`, `thumbs/nodes/`, `originals/`), moved there once
+at the first start, and one owner per library and process
+(`photo_access::cache::Caches`) hands out their places, keeps the
+originals' quota and evicts them, sparing pinned files and `.part` files.
+
 ### 5.2 Proposed
 
 - **One owner:** the layer, through `helios-cache`. Every byte it

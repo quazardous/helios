@@ -55,7 +55,7 @@ impl Home {
             b"snap",
         );
         self.write(
-            ".local/share/helios/.helios/thumbs/ab/1.1.256.jpg",
+            ".local/share/helios/.cache/helios/thumbs/ab/1.1.256.jpg",
             b"thumb",
         );
         self.write(".local/state/helios/logs/helios.log", b"log");
@@ -158,7 +158,7 @@ fn everything_goes_to_the_backup_and_every_photo_stays_byte_for_byte() {
     assert!(backup.join("data/library.db-wal").exists());
     assert!(backup.join("data/library.db.snapshots").exists());
     assert!(backup.join("state/logs/helios.log").exists());
-    assert!(!backup.join("data/.helios/thumbs").exists());
+    assert!(!backup.join("data/.cache/helios").exists());
 }
 
 #[test]
@@ -168,12 +168,15 @@ fn a_library_among_the_photos_takes_only_its_own_files() {
     let roots = home.photos();
     home.write("Pictures/library.db", b"SQLite format 3\0");
     home.write("Pictures/library.db-shm", b"shm");
-    home.write("Pictures/.helios/thumbs/cd/2.1.256.jpg", b"thumb");
+    home.write("Pictures/.cache/helios/thumbs/cd/2.1.256.jpg", b"thumb");
+    // A cache of the older layout, not moved yet, goes too.
+    home.write("Pictures/.helios/originals/ab.cr3", b"original");
     home.write("Pictures/.helios/map.json", b"{}");
     let photos: BTreeMap<_, _> = hashes(&roots)
         .into_iter()
         .filter(|(p, _)| {
-            !p.to_string_lossy().contains("library.db") && !p.to_string_lossy().contains(".helios")
+            let p = p.to_string_lossy();
+            !p.contains("library.db") && !p.contains(".helios") && !p.contains(".cache/helios")
         })
         .collect();
     assert_eq!(photos.len(), 8);
@@ -190,6 +193,7 @@ fn a_library_among_the_photos_takes_only_its_own_files() {
     assert!(backup.join("library/library.db-shm").exists());
     assert!(backup.join("library/.helios/map.json").exists());
     assert!(!home.has("Pictures/.helios"));
+    assert!(!home.has("Pictures/.cache/helios"));
 }
 
 #[test]
@@ -205,7 +209,7 @@ fn the_caches_only_and_the_settings_only_keep_the_library() {
     assert!(caches.targets.iter().all(|t| t.fate == Fate::Remove));
     assert_eq!(reset::run(&caches).failed, None);
     assert!(!home.has(".cache/helios"));
-    assert!(!home.has(".local/share/helios/.helios/thumbs"));
+    assert!(!home.has(".local/share/helios/.cache/helios"));
     assert!(home.has(".local/share/helios/library.db"));
     assert!(home.has(".config/helios/helios.toml"));
 

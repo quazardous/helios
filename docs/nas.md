@@ -173,7 +173,8 @@ The library root is the node's own folder. It holds:
 
 - the catalogue (`library.helios`): every photo's record, its edits,
   tags, ratings, and the node's settings;
-- the previews and thumbnails (`.helios/thumbs`);
+- its caches (`.cache/helios`): the thumbnails, and the thumbnails and
+  originals fetched from other nodes, all of which Helios can rebuild;
 - the node's identity: the certificate and key other nodes pinned when
   they paired with it (inside `library.helios`);
 - its state: the socket (`node.sock`, unless `listen` says otherwise),

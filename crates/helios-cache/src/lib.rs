@@ -24,7 +24,7 @@ mod lru;
 mod service;
 pub mod verbs;
 
-pub use disk::{CACHEDIR_TAG, Disk, user_cache_dir};
+pub use disk::{CACHEDIR_TAG, Disk, library_cache_dir, user_cache_dir};
 pub use flight::{Begin, Flight, FlightError, Lead, Waiter};
 pub use lru::{Lru, Pin, Pins};
 pub use service::{

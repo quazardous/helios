@@ -94,11 +94,9 @@ pub struct Service {
     state: Mutex<State>,
     changed: Condvar,
     next: AtomicU64,
-    originals_limit: Arc<AtomicU64>,
+    /// The library's caches, whose owner keeps the originals' quota.
+    caches: std::sync::OnceLock<Arc<super::cache::Caches>>,
 }
-
-/// The originals' cache limit until one is set: 20 GB.
-pub const ORIGINALS_LIMIT: u64 = 20_000_000_000;
 
 impl Service {
     /// The layer over `copies`, its drivers heard on `hooks`, its facts
@@ -113,8 +111,15 @@ impl Service {
             state: Mutex::default(),
             changed: Condvar::new(),
             next: AtomicU64::new(1),
-            originals_limit: Arc::new(AtomicU64::new(ORIGINALS_LIMIT)),
+            caches: std::sync::OnceLock::new(),
         })
+    }
+
+    /// Serves a library whose caches are `caches` (set once; a second
+    /// call is ignored): their owner's quota is the one `photo.get`'s
+    /// `cache_max` sets.
+    pub fn set_caches(&self, caches: Arc<super::cache::Caches>) {
+        let _ = self.caches.set(caches);
     }
 
     /// Answers `helios.photo.rendition.get` and `.cancel` on its bus.
@@ -184,16 +189,9 @@ impl Service {
         &self.hooks
     }
 
-    /// The limit, in bytes, of the originals fetched from other nodes, as
-    /// the drivers that fetch them read it at each fetch's end.
-    pub fn originals_limit(&self) -> Arc<AtomicU64> {
-        self.originals_limit.clone()
-    }
-
-    /// Sets [`Service::originals_limit`] (`library.remote.cache_max`, sent
-    /// by the desktop with its asks until the cache owns its quota).
-    pub fn set_originals_limit(&self, bytes: u64) {
-        self.originals_limit.store(bytes.max(1), Ordering::Relaxed);
+    /// The library's caches, when it has them.
+    pub fn caches(&self) -> Option<&Arc<super::cache::Caches>> {
+        self.caches.get()
     }
 
     /// Where fetch `ticket` comes from (a node's name), while it runs.
@@ -574,7 +572,8 @@ mod tests {
 
     fn rig(name: &str) -> Rig {
         let dir = folder(&format!("service-{name}"));
-        let originals = dir.join("originals");
+        let caches = super::super::cache::Caches::at(&dir);
+        let originals = caches.originals();
         std::fs::create_dir_all(&originals).unwrap();
         let thumbs =
             Arc::new(helios_thumbs::ThumbCache::open(&dir.join("thumbs"), 1 << 30).unwrap());
@@ -596,10 +595,7 @@ mod tests {
         );
         service.listen().unwrap();
         let drivers: [Arc<dyn Driver>; 3] = [
-            Arc::new(CacheDriver::new(
-                Some(thumbs.clone()),
-                Some(originals.clone()),
-            )),
+            Arc::new(CacheDriver::new(Some(thumbs.clone()), Some(caches))),
             Arc::new(FileDriver::local(fixed(), Some(thumbs.clone()))),
             Arc::new(FileDriver::volume(fixed(), Some(thumbs))),
         ];

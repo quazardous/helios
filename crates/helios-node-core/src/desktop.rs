@@ -28,7 +28,7 @@ pub struct Library<S: Store> {
     vault: Arc<Vault<S>>,
     bus: Arc<Bus>,
     promises: Option<Arc<Promises<S>>>,
-    originals: Option<PathBuf>,
+    caches: Option<Arc<crate::photo_access::cache::Caches>>,
     photos: Option<Arc<crate::photo_access::Service>>,
 }
 
@@ -38,7 +38,7 @@ impl<S: Store> Clone for Library<S> {
             vault: self.vault.clone(),
             bus: self.bus.clone(),
             promises: self.promises.clone(),
-            originals: self.originals.clone(),
+            caches: self.caches.clone(),
             photos: self.photos.clone(),
         }
     }
@@ -58,17 +58,18 @@ impl<S: Store + 'static> Library<S> {
             vault,
             bus,
             promises: None,
-            originals: None,
+            caches: None,
             photos: None,
         }
     }
 
-    /// Its service keeps the originals fetched from other nodes in `dir`
-    /// (`library.original.fetch`): `.helios/originals` beside the
-    /// catalogue, `crate::shared::Originals::of`.
+    /// Its service keeps the originals and thumbnails fetched from other
+    /// nodes in the library's caches (`library.original.fetch`,
+    /// `library.thumbs.fetch`): those of its catalogue `file`, by their
+    /// owner (`crate::photo_access::cache::Caches::of`).
     #[must_use]
-    pub fn with_originals(mut self, dir: PathBuf) -> Self {
-        self.originals = Some(dir);
+    pub fn with_caches(mut self, file: &Path) -> Self {
+        self.caches = Some(crate::photo_access::cache::Caches::of(file));
         self
     }
 
@@ -128,8 +129,8 @@ impl<S: Store + 'static> Library<S> {
             Jobs::new(self.bus.clone()),
             instance,
         );
-        let service = match &self.originals {
-            Some(dir) => service.with_originals(dir.clone()),
+        let service = match &self.caches {
+            Some(caches) => service.with_caches(caches.clone()),
             None => service,
         };
         let service = match &self.photos {

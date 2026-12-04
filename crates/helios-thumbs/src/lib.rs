@@ -39,13 +39,10 @@ pub fn key_of(id: &str) -> Key {
 }
 
 /// The cache's folder for a library whose catalogue is `vault_file`:
-/// `.helios/thumbs` beside it.
+/// `.cache/helios/thumbs` beside it, in the library's caches
+/// ([`helios_cache::library_cache_dir`]).
 pub fn cache_dir(vault_file: &std::path::Path) -> std::path::PathBuf {
-    let library = vault_file
-        .parent()
-        .filter(|p| !p.as_os_str().is_empty())
-        .unwrap_or(std::path::Path::new("."));
-    library.join(".helios").join("thumbs")
+    helios_cache::library_cache_dir(vault_file).join("thumbs")
 }
 
 /// 5×7 glyphs, a row a byte (the low five bits, the leftmost the highest).

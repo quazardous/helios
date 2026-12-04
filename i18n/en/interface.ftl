@@ -250,7 +250,7 @@ setting-library-double-click-choice-primary = primary
 setting-library-double-click-choice-same-window = same_window
 
 setting-library-remote-cache-max =
-    .description = Disk space the originals fetched from other nodes (.helios/originals beside the catalogue) may use before evicting the ones opened least recently.
+    .description = Disk space the originals fetched from other nodes (.cache/helios/originals beside the catalogue) may use before evicting the ones opened least recently.
     .label = Originals from other nodes
 
 setting-library-trash-quota-gb =
@@ -296,7 +296,7 @@ setting-system-cache-textures =
     .label = Thumbnail textures
 
 setting-system-cache-thumbnails =
-    .description = Disk space the library's thumbnail cache (.helios/thumbs beside the catalogue) may use before evicting the thumbnails used least recently.
+    .description = Disk space the library's thumbnail cache (.cache/helios/thumbs beside the catalogue) may use before evicting the thumbnails used least recently.
     .label = Thumbnail cache
 
 setting-system-events-journal =

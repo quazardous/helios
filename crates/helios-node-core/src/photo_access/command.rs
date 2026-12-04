@@ -165,8 +165,8 @@ fn get(service: &Arc<Service>, params: &Value, origin: &str) -> Result<Value, St
     };
     let wait = Duration::from_millis(params["wait"].as_u64().unwrap_or(0).min(WAIT_MAX));
     let stream = params["stream"].as_bool().unwrap_or(false);
-    if let Some(gb) = params["cache_max"].as_f64() {
-        service.set_originals_limit(crate::shared::cache_max_bytes(gb));
+    if let (Some(gb), Some(caches)) = (params["cache_max"].as_f64(), service.caches()) {
+        caches.set_originals_limit(crate::shared::cache_max_bytes(gb));
     }
     let ask = Ask {
         photos,

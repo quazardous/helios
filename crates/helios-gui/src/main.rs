@@ -2795,6 +2795,13 @@ fn main() -> Result<(), String> {
                         .parent()
                         .map(|d| d.join(".helios"))
                 }));
+                // The library's caches (fetched originals among them).
+                helios.extend(
+                    map_file
+                        .as_ref()
+                        .and_then(|f| std::path::absolute(f).ok())
+                        .map(|f| helios_cache::library_cache_dir(&f)),
+                );
                 shell.set_import_map(Arc::new(
                     library.map_recorder(settings.clone(), helios.clone()),
                 ));
@@ -3375,13 +3382,13 @@ fn boot(from: BootFrom) -> Booted {
             );
         }
     }
-    // The originals fetched from other nodes are kept beside the
-    // catalogue (`library.original.fetch`), and every read of a photo's
+    // The originals fetched from other nodes are kept in the library's
+    // caches (`library.original.fetch`), and every read of a photo's
     // bytes asks the node's photo-access layer (`photo.get`).
     let library = node.as_ref().map(|n| match library_file.as_deref() {
         Some(file) => n
             .library()
-            .with_originals(helios_node_core::shared::Originals::of(file, 0).dir)
+            .with_caches(file)
             .with_photo_access(file, hooks.clone()),
         None => n.library(),
     });

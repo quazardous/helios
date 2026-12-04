@@ -3051,7 +3051,7 @@ setting-library-double-click-choice-primary 7af42ffd6cdc6b01
 setting-library-double-click-choice-same-window b2aa172ccf182106
 setting-library-double-click.description 86dc3c13ac4fd444
 setting-library-double-click.label 492606fa9eed8b22
-setting-library-remote-cache-max.description 9348a385a5745ee7
+setting-library-remote-cache-max.description 4e2a4588098a2cba
 setting-library-remote-cache-max.label d45d2f13738b44c0
 setting-library-trash-quota-gb.description 9d8732ee217b72f8
 setting-library-trash-quota-gb.label 82e3e17d6644335c
@@ -3074,7 +3074,7 @@ setting-system-cache-states.description 6c8d032f146ca9a8
 setting-system-cache-states.label ec3c05dfb19cfde1
 setting-system-cache-textures.description 6d7568c242f922a1
 setting-system-cache-textures.label b8e9ca6a2e70c675
-setting-system-cache-thumbnails.description 86ef4bd8b1eba9cf
+setting-system-cache-thumbnails.description 0d9425566ea10a0c
 setting-system-cache-thumbnails.label d1d560328c9b9545
 setting-system-events-journal.description 6cf3ef845274bc65
 setting-system-events-journal.label 1e367689732fd786

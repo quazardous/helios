@@ -215,11 +215,11 @@ setting-system-cache-textures =
     .label = Textures des vignettes
 
 setting-library-remote-cache-max =
-    .description = L’espace disque que peuvent occuper les originaux récupérés depuis d’autres nœuds (.helios/originals à côté du catalogue) avant d’évincer les moins récemment ouverts.
+    .description = L’espace disque que peuvent occuper les originaux récupérés depuis d’autres nœuds (.cache/helios/originals à côté du catalogue) avant d’évincer les moins récemment ouverts.
     .label = Originaux des autres nœuds
 
 setting-system-cache-thumbnails =
-    .description = L’espace disque que le cache des vignettes de la bibliothèque (.helios/thumbs à côté du catalogue) peut utiliser avant d’évincer les vignettes les moins récemment utilisées.
+    .description = L’espace disque que le cache des vignettes de la bibliothèque (.cache/helios/thumbs à côté du catalogue) peut utiliser avant d’évincer les vignettes les moins récemment utilisées.
     .label = Cache des vignettes
 
 setting-system-events-journal =

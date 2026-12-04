@@ -69,17 +69,30 @@ fn in_place(path: &Path, job: &Serving, gone: Reason) -> Result<Handle, ServeErr
 }
 
 /// What the cache holds: thumbnails (`ThumbCache`) and the originals
-/// fetched from other nodes (`.helios/originals`). It offers only what it
-/// holds, and serves it in place.
+/// fetched from other nodes (the library's caches, `.cache/helios/originals`).
+/// It offers only what it holds, and serves it in place; an original it
+/// hands out stays pinned a while ([`super::cache::Caches::served`]).
 pub struct CacheDriver {
     thumbs: Option<Arc<ThumbCache>>,
-    originals: Option<PathBuf>,
+    originals: Option<Arc<super::cache::Caches>>,
 }
 
 impl CacheDriver {
-    /// The cache of `thumbs` and of the originals kept in `originals`.
-    pub fn new(thumbs: Option<Arc<ThumbCache>>, originals: Option<PathBuf>) -> Self {
+    /// The cache of `thumbs` and of the originals kept by `originals`.
+    pub fn new(
+        thumbs: Option<Arc<ThumbCache>>,
+        originals: Option<Arc<super::cache::Caches>>,
+    ) -> Self {
         Self { thumbs, originals }
+    }
+
+    /// Pins `path` a while when it is a fetched original it hands out.
+    fn served(&self, path: &Path, want: Rendition) {
+        if want.is_original()
+            && let Some(caches) = &self.originals
+        {
+            caches.served(path);
+        }
     }
 
     fn thumb(&self, photo: &str, size: u32) -> Option<PathBuf> {
@@ -92,7 +105,7 @@ impl CacheDriver {
 
     /// The fetched original, named as its copies are (`<id>.<ext>`).
     fn original(&self, photo: &str, copies: &[Location]) -> Option<PathBuf> {
-        let dir = self.originals.as_ref()?;
+        let dir = self.originals.as_ref()?.originals();
         let mut names: Vec<String> = copies
             .iter()
             .filter_map(|c| c.path.extension())
@@ -150,12 +163,16 @@ impl Driver for CacheDriver {
             driver: CACHE.into(),
             detail: "evicted from the cache".into(),
         };
+        self.served(&offer.copy.path, want);
         in_place(&offer.copy.path, job, evicted)
     }
 
     fn at_hand(&self, offer: &Offer, want: Rendition) -> Option<Handle> {
-        offer.renditions.contains(&want).then(|| Handle::Path {
-            path: offer.copy.path.clone(),
+        offer.renditions.contains(&want).then(|| {
+            self.served(&offer.copy.path, want);
+            Handle::Path {
+                path: offer.copy.path.clone(),
+            }
         })
     }
 
@@ -446,7 +463,8 @@ pub(crate) mod tests {
     #[test]
     fn the_cache_driver_passes_the_contract() {
         let dir = folder("cache");
-        let originals = dir.join("originals");
+        let caches = super::super::cache::Caches::at(&dir);
+        let originals = caches.originals();
         std::fs::create_dir_all(&originals).unwrap();
         let held = originals.join(format!("{}.jpg", photo().hex()));
         std::fs::write(&held, BYTES).unwrap();
@@ -457,7 +475,7 @@ pub(crate) mod tests {
             scratch: vec![originals.clone()],
             read: Box::new(contract::read_path),
         };
-        let driver = Arc::new(CacheDriver::new(None, Some(originals)));
+        let driver = Arc::new(CacheDriver::new(None, Some(caches)));
         contract::check(driver, &fixture).unwrap();
     }
 
