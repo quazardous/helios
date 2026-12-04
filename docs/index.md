@@ -14,6 +14,9 @@ The design and research documents of Helios. The crates and modules are describe
   is tested and sandboxed, designed so that an AI agent can build it.
 - [releases.md](./releases.md): where releases come from, what
   they contain and how to check their checksums.
+- [file-layout.md](./file-layout.md): where Helios writes its files
+  (config, data, state, cache, runtime; user and library sides) and how
+  it names them.
 - [nas.md](./nas.md): installing a headless node on a NAS or a
   server: the `helios-node` package, its service and config.
 - [bench.md](./bench.md): the bench box, a remote runner for full

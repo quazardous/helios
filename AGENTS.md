@@ -11,6 +11,9 @@ with its test manifest, stop; the tester runs the box jobs and merges). It appli
   the egui-pop widget. Helios makes no widgets and writes no raw egui
   where the index names a call. It is generated (`cargo xtask ui-index`)
   from `/// Need (group): ...` doc lines: give a new preset its line.
+- **Before adding a file or folder Helios writes, read
+  [docs/file-layout.md](docs/file-layout.md)**: its kind decides where it
+  lives (caches only under a cache folder) and how it is named.
 - Public project: everything written to files (code, comments, docs, commit
   messages) is in English, with no private paths, tracker IDs or links an
   outside reader cannot follow. The user chats in French: answer in French.

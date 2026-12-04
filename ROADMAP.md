@@ -599,6 +599,19 @@ node serves the 1024 px thumbnail at the source instead of the original.
 Direct reads outside the drivers are banned by Clippy. Import, fixity and
 backup keep reading the copy they work on, by design.
 
+**Caches live in an obvious cache folder** (2026-12-03, decided by the
+owner). Everything Helios can regenerate (thumbnails of every size,
+fetched originals, node thumbnails, previews, import glances) lives under
+a folder named for what it is, so deleting it is simple and evident and
+loses nothing but time: `<library>/.cache/helios/` for a library's
+caches, `$XDG_CACHE_HOME/helios/` (usually `~/.cache/helios`) for a
+user's. Nothing that is not a cache lives there, and no cache lives
+anywhere else (today's `.helios/thumbs` and `.helios/originals` move,
+with a one-time migration). The photo-access layer's single cache owner
+applies the rule. The written policy, with the five kinds of files, their
+places on the user and library sides, the naming rules and what moves, is
+[docs/file-layout.md](docs/file-layout.md).
+
 **Identity by content, not by path.**
 
 - (2026-10-10) Helios does not own the folders. Files stay wherever the user
