@@ -54,6 +54,9 @@ pub(crate) struct LibraryWindow {
     /// The window's last pass had input: the main window's pass takes
     /// what it asked of the Library.
     touched: bool,
+    /// The window's last pass asked a read of the host (the folders'
+    /// counts as their tree shows): the main window's pass takes it.
+    reads_asked: bool,
     /// The Library's stamp ([`Library::stamp`]) when the window last drew
     /// it: the main window's pass wakes the window only when it moved.
     drawn_stamp: Option<u64>,
@@ -129,15 +132,18 @@ impl WindowFocus for LibraryWindow {
         if let Some(network) = &self.network {
             crate::panel_networks::chip(ui, content, WINDOW, network);
         }
+        self.reads_asked = library.wants_host_read();
         // What this pass drew, its own changes included.
         self.drawn_stamp = Some(library.stamp());
     }
 
     fn asks_main_pass(&self) -> bool {
         // The Library's asks (reads, writes, imports) are taken by the
-        // main window's pass; a pass without input asks nothing, so the
-        // two windows never wake each other in a loop.
-        self.touched
+        // main window's pass. A pass without input asks it only for a
+        // read its drawing asked (the folders recounted after photos came
+        // or went): the main pass takes the ask, so the two windows never
+        // wake each other in a loop.
+        self.touched || self.reads_asked
     }
 }
 

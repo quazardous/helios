@@ -2240,6 +2240,9 @@ pub struct Library {
     /// with a copy in each folder or below, for the whole Library, as the
     /// vault last counted them; none until the Folders section is open.
     folders: FolderCounts,
+    /// The folders' counts read last, shown while they are counted again
+    /// (photos came or went): the tree never empties meanwhile.
+    folders_stale: Option<helios_vault::VolumeFolders>,
     /// The virtual folders with their counts (`library.vfolder.list`,
     /// every folder), as far as they are read: asked once the Folders
     /// mode shows.
@@ -2536,6 +2539,7 @@ impl Default for Library {
             shown: 0,
             backup_rule: helios_vault::Backups::default(),
             folders: FolderCounts::Unread,
+            folders_stale: None,
             vfolders: explorer::VFolderCounts::Unread,
             vfolders_seen: 0,
             vfolders_stale: None,
@@ -3224,7 +3228,15 @@ impl Library {
     /// ([`helios_vault::Vault::folders`] for the whole Library).
     pub fn set_folders(&mut self, folders: helios_vault::VolumeFolders) {
         self.shown_changed();
+        self.folders_stale = None;
         self.folders = FolderCounts::Read(folders);
+    }
+
+    /// Whether a read the drawing asked (the folders' counts, the
+    /// virtual folders) waits for the host's pass: a window drawn apart
+    /// asks the main window's pass for it, input or not.
+    pub fn wants_host_read(&self) -> bool {
+        matches!(self.folders, FolderCounts::Wanted) || self.vfolders_wanted()
     }
 
     /// The folders tree of this computer, once counted: its volumes,
@@ -3243,10 +3255,11 @@ impl Library {
     /// The whole folders tree, once counted: this computer, then each
     /// other node of the library, each with its volumes and folders.
     pub fn node_tree(&self) -> Option<Vec<NodeTree>> {
-        match &self.folders {
-            FolderCounts::Read(counts) => Some(node_tree(counts, &self.volumes, &self.nodes)),
-            _ => None,
-        }
+        let counts = match &self.folders {
+            FolderCounts::Read(counts) => counts,
+            _ => self.folders_stale.as_ref()?,
+        };
+        Some(node_tree(counts, &self.volumes, &self.nodes))
     }
 
     /// The other nodes this one knows, by vault id (`nodes.list`): what
@@ -3762,8 +3775,11 @@ impl Library {
         }
         self.entries = entries;
         self.reindex();
-        // Photos came or went: the folders are counted again when shown.
-        self.folders = FolderCounts::Unread;
+        // Photos came or went: the folders are counted again when shown,
+        // the last counts shown until then.
+        if let FolderCounts::Read(counts) = std::mem::take(&mut self.folders) {
+            self.folders_stale = Some(counts);
+        }
         self.forget_vfolders();
         // Photos came or went: the vault answers the filter again.
         self.ask_query();

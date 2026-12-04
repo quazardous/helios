@@ -492,6 +492,12 @@ impl super::Library {
         wanted
     }
 
+    /// Whether the drawing asked the virtual folders and the host has
+    /// not taken the ask yet.
+    pub(super) fn vfolders_wanted(&self) -> bool {
+        matches!(self.vfolders, VFolderCounts::Wanted)
+    }
+
     /// The virtual folders, as the vault counted them.
     pub fn set_vfolders(&mut self, folders: Vec<VFolderRow>) {
         self.shown_changed();

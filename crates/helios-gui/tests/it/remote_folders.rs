@@ -590,3 +590,117 @@ fn explore_physical_two_volumes_snapshot() {
     drop((h, persist, results));
     let _ = std::fs::remove_dir_all(&root);
 }
+
+/// One pass of the Library window's own OS window (egui's deferred
+/// viewport), as eframe runs it apart from the main window's: no input.
+fn window_pass(h: &mut Harness<'static, Shell>, window: egui::ViewportId) -> egui::FullOutput {
+    use egui::{Pos2, RawInput, Rect, ViewportId, ViewportInfo};
+    let cb = h.output().viewport_output[&window]
+        .viewport_ui_cb
+        .clone()
+        .expect("the window is declared by the main window's last pass");
+    let rect = Rect::from_min_size(Pos2::ZERO, vec2(1000.0, 700.0));
+    let mut input = RawInput {
+        viewport_id: window,
+        screen_rect: Some(rect),
+        time: Some(h.ctx.input(|i| i.time) + 1.0 / 60.0),
+        ..Default::default()
+    };
+    input.viewports.insert(
+        window,
+        ViewportInfo {
+            inner_rect: Some(rect),
+            ..Default::default()
+        },
+    );
+    input
+        .viewports
+        .insert(ViewportId::ROOT, ViewportInfo::default());
+    let mut out = h.ctx.run_ui(input, |ui| cb(ui));
+    // No painter for it (as egui-pop's `MultiWindow`).
+    out.textures_delta.clear();
+    out
+}
+
+/// The accessible names a window's pass drew.
+fn drawn(out: &egui::FullOutput) -> Vec<String> {
+    out.platform_output
+        .accesskit_update
+        .iter()
+        .flat_map(|u| u.nodes.iter())
+        .filter_map(|(_, n)| n.label().map(str::to_string))
+        .collect()
+}
+
+/// The Physical tree of the Library window, in an OS window of its own,
+/// stays when photos come or go (another node's library published again,
+/// a scan): its last counts stay drawn while they are counted again, and
+/// the window's pass, with no input, asks the main window's pass that
+/// counts them (owner report on 0.99: the tree showed a few seconds, then
+/// vanished).
+#[test]
+fn the_library_window_s_physical_tree_stays_when_photos_come_or_go() {
+    use egui_pop::api::windows::WindowId;
+    use helios_gui::library::explorer::Explorer;
+    use helios_gui::library::{MAIN_GALLERY, WINDOW_GALLERY};
+    use helios_gui::shell::{LIBRARY_WINDOW, LIBRARY_WINDOW_COMMAND};
+
+    let root = temp("window");
+    let path = vault_file(&root, true);
+    let (mut h, mut persist) = window(&root, &path);
+    h.ctx.set_embed_viewports(false);
+    {
+        let mut library = h.state_mut().library_mut();
+        library.activate(WINDOW_GALLERY);
+        library.set_explorer(Explorer::Physical);
+        library.activate(MAIN_GALLERY);
+    }
+    h.state_mut()
+        .run(LIBRARY_WINDOW_COMMAND, Value::Null, Origin::User)
+        .unwrap();
+    h.run_steps(3);
+    let app = h.state().app().handle().clone();
+    let win = app
+        .window_viewport(&WindowId::new(LIBRARY_WINDOW))
+        .expect("the Library's own window");
+    let volume = "photo-pool, 2".to_string();
+
+    // Counted once the window draws the tree: its passes and the main
+    // window's, the host's turn between them.
+    let mut shown = false;
+    for i in 0..10 {
+        shown = drawn(&window_pass(&mut h, win)).contains(&volume);
+        if shown {
+            break;
+        }
+        h.step();
+        persist.frame_settled(h.state_mut(), 10.0 + f64::from(i));
+    }
+    assert!(shown, "the window's Physical tree is counted and drawn");
+
+    // Photos come or go: the library read again by the main window's
+    // pass, then the window's pass, with no input, draws it.
+    let entries = h.state().library().entries.clone();
+    h.state_mut().set_library(entries);
+    h.step();
+    assert_eq!(app.asks_waiting(), 0, "the main pass took every ask");
+    let names = drawn(&window_pass(&mut h, win));
+    assert!(
+        names.contains(&volume),
+        "the tree vanished while its folders are counted again: {names:?}"
+    );
+    // The window asked the main window's pass, which counts them again.
+    assert!(
+        app.asks_waiting() > 0,
+        "the window's pass asked no main pass: its folders are never counted again"
+    );
+    h.step();
+    persist.frame_settled(h.state_mut(), 30.0);
+    h.step();
+    assert!(
+        drawn(&window_pass(&mut h, win)).contains(&volume),
+        "the tree drawn from the new counts"
+    );
+    drop((h, persist));
+    let _ = std::fs::remove_dir_all(&root);
+}
