@@ -214,62 +214,6 @@ fn a_node_photo_on_an_offline_node_says_so_in_compare() {
 }
 
 /// The grid's cell of a node photo: its thumbnail is fetched from its
-/// node and shown, not the "JPG" placeholder.
-#[test]
-fn a_node_photo_in_the_grid_gets_its_thumbnail_from_its_node() {
-    let dir = scratch("grid");
-    let thumb = dir.join("nodes-thumb.jpg");
-    jpeg(&thumb);
-    let (mut h, loader) = library(&dir);
-    h.state().library_mut().set_fetches_pictures(true);
-    let mut pictures = Pictures::new(Arc::new(Cloudy { file: Some(thumb) }));
-    until(
-        &mut h,
-        Some(&mut pictures),
-        &loader,
-        "the node's thumbnail",
-        &|h| {
-            let library = h.state().library();
-            library.has_thumbnail(ID) && !library.has_placeholder(ID)
-        },
-    );
-    assert_eq!(h.state().library().no_picture(ID), None);
-    drop(h);
-    drop(loader);
-    let _ = std::fs::remove_dir_all(&dir);
-}
-
-/// The grid's cell of a node photo whose node is offline says so (its
-/// badge, named), never a bare placeholder.
-#[test]
-fn a_node_photo_in_the_grid_says_its_node_is_offline() {
-    let dir = scratch("grid-offline");
-    let (mut h, loader) = library(&dir);
-    h.state().library_mut().set_fetches_pictures(true);
-    let mut pictures = Pictures::new(Arc::new(Cloudy { file: None }));
-    until(
-        &mut h,
-        Some(&mut pictures),
-        &loader,
-        "the offline badge",
-        &|h| {
-            h.state().library().no_picture(ID)
-                == Some(&NoPicture::Offline {
-                    node: "cloudy".into(),
-                })
-        },
-    );
-    assert!(h.state().library().has_placeholder(ID));
-    let badges = h.state().library().badge_marks_of(&h.ctx, ID);
-    assert!(
-        badges.iter().any(|(_, said)| said == "On cloudy, offline"),
-        "{badges:?}"
-    );
-    drop(h);
-    drop(loader);
-    let _ = std::fs::remove_dir_all(&dir);
-}
-
 /// With nothing fetching, the grid's cell of a node photo says it awaits
 /// its node's thumbnail.
 #[test]

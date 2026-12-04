@@ -113,7 +113,7 @@ mod layer {
     }
 
     impl Driver for Cloudy {
-        fn id(&self) -> &str {
+        fn id(&self) -> &'static str {
             "node"
         }
 
@@ -242,6 +242,11 @@ fn a_node_photo_reads_its_thumbnail_through_the_photo_access_layer() {
         Some(&helios_gui::no_picture::NoPicture::Offline {
             node: "cloudy".into()
         })
+    );
+    let badges = h.state().library().badge_marks_of(&h.ctx, &id);
+    assert!(
+        badges.iter().any(|(_, said)| said == "On cloudy, offline"),
+        "the cell's badge names it: {badges:?}"
     );
     // Back, its thumbnail published and fetched.
     let thumb = dir.join("nas.256.jpg");
