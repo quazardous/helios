@@ -1465,6 +1465,9 @@ impl Shell {
         shell.listen_storage_read();
         // What follows the Library read again, once shown.
         shell.listen_library_filled();
+        // The Library views' grids: emptied when a new selection's query
+        // is asked, filled with its answer alone.
+        shell.listen_library_grid();
         // What follows a Library view's scope and filters (Explore's
         // counts after the filters).
         shell.listen_library_scope();
@@ -2807,6 +2810,104 @@ impl Shell {
             self.notes
                 .push(format!("{}: {e}", crate::library_scope::SCOPE));
         }
+    }
+
+    /// The shell's listener of `library.fill` and `library.filled`
+    /// ([`crate::library_changed::GRID`]): a view's grid emptied when a
+    /// new selection's query is asked, and waiting for that query alone;
+    /// its answer shown, an older query's dropped.
+    pub(super) fn listen_library_grid(&mut self) {
+        use crate::library_changed as lc;
+        let bus = self.core.app.handle().bus();
+        let library = self.focus.library.clone();
+        let asked = lc::listen_fill_local(&*bus, lc::GRID, move |fill| {
+            // Passed from the host's turn, the Library not borrowed.
+            if let Ok(mut library) = library.try_borrow_mut() {
+                library.fill_asked(&fill.gallery, fill.query, fill.fresh);
+            }
+        });
+        let library = self.focus.library.clone();
+        let answered = lc::listen_filled_local(&*bus, lc::GRID, move |filled| {
+            let Some(answer) = &filled.answer else {
+                return false;
+            };
+            let Ok(mut library) = library.try_borrow_mut() else {
+                return false;
+            };
+            !library.set_answer(
+                &answer.gallery,
+                answer.query,
+                answer.facets.clone(),
+                answer.ids.iter().cloned(),
+            )
+        });
+        for (point, listened) in [(lc::FILL, asked), (lc::FILLED, answered)] {
+            if let Err(e) = listened {
+                self.notes.push(format!("{point}: {e}"));
+            }
+        }
+    }
+
+    /// A Library view's query asked of the vault (a folder, a collection,
+    /// a filter chosen, or the same read again): passed through
+    /// `library.fill` with its id, whose listeners empty the view's grid
+    /// for a new selection, then said on the journal with the listeners
+    /// that ran.
+    pub fn library_fill(&mut self, gallery: &str, query: u64, fresh: bool) {
+        use crate::library_changed as lc;
+        let handle = self.core.app.handle().clone();
+        let fill = lc::Fill {
+            gallery: gallery.to_string(),
+            query,
+            fresh,
+        };
+        let mut data = fill.to_json();
+        data["ran"] = json!(lc::pass_fill(&*handle.bus(), fill));
+        handle.publish("helios", None, lc::FILL, data);
+    }
+
+    /// A Library view's query answered by the vault: passed through
+    /// `library.filled` naming the query it answers, whose listeners show
+    /// it, or drop it when the view waits for a newer query; then said on
+    /// the journal with the listeners that ran and whether it was
+    /// dropped. Whether it was shown.
+    pub fn library_query_filled(
+        &mut self,
+        gallery: &str,
+        query: u64,
+        facets: helios_vault::Facets,
+        ids: Vec<String>,
+    ) -> bool {
+        use crate::library_changed as lc;
+        let handle = self.core.app.handle().clone();
+        let photos = ids.len();
+        let reactions = lc::pass_filled(
+            &*handle.bus(),
+            lc::Filled {
+                photos,
+                answer: Some(lc::Answer {
+                    gallery: gallery.to_string(),
+                    query,
+                    ids,
+                    facets,
+                }),
+            },
+        );
+        // No listener showed it: dropped as well.
+        let dropped = reactions.dropped || reactions.ran.is_empty();
+        handle.publish(
+            "helios",
+            None,
+            lc::FILLED,
+            json!({
+                "gallery": gallery,
+                "query": query,
+                "photos": photos,
+                "dropped": dropped,
+                "ran": reactions.ran,
+            }),
+        );
+        !dropped
     }
 
     /// Passes each Library view's scope and filters that changed since

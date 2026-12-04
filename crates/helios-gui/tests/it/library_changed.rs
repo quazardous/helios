@@ -191,8 +191,8 @@ fn an_undo_fills_the_library_once() {
     assert_eq!(d.refreshes() - before, 1, "one fill for one undo");
 }
 
-/// The listeners of `library.changed` and `library.filled`, in the
-/// order they run: a reviewed dump. Each is local (its state is the
+/// The listeners of `library.changed`, `library.fill` and
+/// `library.filled`, in the order they run: a reviewed dump. Each is local (its state is the
 /// interface's), doing its own part inside the pass.
 #[test]
 fn the_library_points_listeners_run_in_a_declared_order() {
@@ -206,7 +206,10 @@ fn the_library_points_listeners_run_in_a_declared_order() {
          \x20 3. helios.library.albums (owner helios.library): local; after helios.library.fill\n\
          \x20 4. helios.library.stacks (owner helios.library): local; after helios.library.albums\n\
          \x20 5. helios.library.imports (owner helios.library): local; after helios.library.stacks\n\
+         helios.library.fill\n\
+         \x20 1. helios.library.grid (owner helios.library): local\n\
          helios.library.filled\n\
-         \x20 1. helios.library.select-imported (owner helios.library): local\n"
+         \x20 1. helios.library.select-imported (owner helios.library): local\n\
+         \x20 2. helios.library.grid (owner helios.library): local; after helios.library.select-imported\n"
     );
 }

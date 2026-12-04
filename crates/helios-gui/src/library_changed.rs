@@ -16,12 +16,23 @@
 //! with the listeners that ran (`ran`).
 //!
 //! The listeners of both points hold the interface's state (`Rc`): they
-//! are local listeners ([`listen_changed`], [`listen_filled_local`]),
+//! are local listeners ([`listen_changed`], [`listen_filled_local`],
+//! [`listen_fill_local`]),
 //! bound to the interface's thread, each doing its own part inside the
 //! pass, `library.changed`'s only when the change concerns them
 //! ([`wants`]). Their state is shared between the shell
 //! ([`crate::shell::Shell::library_parts`]) and the persistence layer
 //! (the reads off the interface's thread, [`crate::persist::Persist`]).
+//!
+//! A Library view's own query (a folder, a collection, a filter chosen)
+//! is a fill too, with an id of its own: asked, it passes through
+//! [`LibraryFill`] (`helios.library.fill`), whose [`GRID`] empties the
+//! view's grid when the selection is new and makes it wait for that id;
+//! answered, through [`LibraryFilled`] naming the query it answers
+//! ([`Answer`]), whose [`GRID`] shows it, or drops it when the view
+//! waits for a newer query. The photos of a selection are never shown
+//! under another, whatever the source's latency (this computer, a
+//! node). Both are said on the journal, the answer with `dropped`.
 
 use std::collections::BTreeSet;
 use std::sync::mpsc::{Receiver, Sender};
@@ -45,8 +56,14 @@ pub const BUS_OWNER: &str = "helios.library";
 /// and badges).
 pub const VOLUMES: &str = "helios.library.volumes";
 /// The Library read again, off the interface's thread (its cursor's
-/// delta), and its thumbnails.
+/// delta), and its thumbnails. Also the hook point a Library view's own
+/// query passes through when asked ([`LibraryFill`]), and the journal's
+/// event once it did.
 pub const FILL: &str = "helios.library.fill";
+/// The Library views' grids: emptied when a new selection's query is
+/// asked ([`LibraryFill`]), filled with the answer to the query they
+/// wait for ([`LibraryFilled`]), an older one's dropped.
+pub const GRID: &str = "helios.library.grid";
 /// The albums and the quick collection read again.
 pub const ALBUMS: &str = "helios.library.albums";
 /// The stacks read again; after an import, the stacks it suggests to
@@ -69,7 +86,10 @@ pub const ORDER: &[(&str, Option<&str>)] = &[
 ];
 
 /// The listeners of [`LibraryFilled`], in order.
-pub const FILLED_ORDER: &[(&str, Option<&str>)] = &[(SELECT, None)];
+pub const FILLED_ORDER: &[(&str, Option<&str>)] = &[(SELECT, None), (GRID, Some(SELECT))];
+
+/// The listeners of [`LibraryFill`], in order.
+pub const FILL_ORDER: &[(&str, Option<&str>)] = &[(GRID, None)];
 
 /// What changed in the library.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -164,12 +184,50 @@ pub fn wants(id: &str, change: &Change) -> bool {
     }
 }
 
-/// The Library read again and shown, as [`LibraryFilled`]'s listeners
-/// read it.
+/// The Library read again and shown, or a Library view's query
+/// answered, as [`LibraryFilled`]'s listeners read it.
 #[derive(Clone, Debug, Default)]
 pub struct Filled {
-    /// How many photos it shows.
+    /// How many photos it shows (the Library read again) or takes (a
+    /// view's query).
     pub photos: usize,
+    /// A Library view's query answered; `None`: the whole Library read
+    /// again.
+    pub answer: Option<Answer>,
+}
+
+/// A Library view's query answered: the query it answers, by id, and
+/// what the vault said.
+#[derive(Clone, Debug, Default)]
+pub struct Answer {
+    /// The view (`main`, a Library view's id; Explore's counts with
+    /// [`crate::library::scope::FILTERS_QUERY`] after it).
+    pub gallery: String,
+    /// The query it answers ([`Fill::query`]).
+    pub query: u64,
+    /// The photos it takes, in its order.
+    pub ids: Vec<String>,
+    /// How many of them carry each value of each facet.
+    pub facets: helios_vault::Facets,
+}
+
+/// A Library view's query asked, as [`LibraryFill`]'s listeners read it.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Fill {
+    /// The view (as [`Answer::gallery`]).
+    pub gallery: String,
+    /// Its id, new for each query: its answer names it.
+    pub query: u64,
+    /// A new selection (a folder, a collection, a filter chosen), not the
+    /// same one read again: the grid empties until it is answered.
+    pub fresh: bool,
+}
+
+impl Fill {
+    /// As the journal says it.
+    pub fn to_json(&self) -> Value {
+        json!({ "gallery": self.gallery, "query": self.query, "fresh": self.fresh })
+    }
 }
 
 /// What the points' listeners did, in order.
@@ -177,6 +235,19 @@ pub struct Filled {
 pub struct Reactions {
     /// The listeners that ran, in their order.
     pub ran: Vec<String>,
+    /// [`LibraryFilled`] only: the answer was dropped (its view waits
+    /// for a newer query).
+    pub dropped: bool,
+}
+
+/// Whether listener `id` of [`LibraryFilled`] has a part in `filled`:
+/// the photos an import brought, at the Library read again; the grid,
+/// at a view's query answered.
+pub fn wants_filled(id: &str, filled: &Filled) -> bool {
+    match id {
+        GRID => filled.answer.is_some(),
+        _ => filled.answer.is_none(),
+    }
 }
 
 /// The hook point a change of the library passes through.
@@ -197,12 +268,26 @@ impl Point for LibraryFilled {
     type Value = Reactions;
 }
 
+/// The hook point a Library view's query passes through when asked.
+pub struct LibraryFill;
+
+impl Point for LibraryFill {
+    const ID: PointId = PointId::new(FILL);
+    type Input = Fill;
+    type Value = Reactions;
+}
+
 /// The library's points, this crate's contract with the application's
 /// bus: declared by [`declare`].
 pub const POINTS: &[PointDecl] = &[
     PointDecl::of::<LibraryChanged>("The library changed: what the desktop reads again")
         .budget(crate::INTERFACE_PASS_BUDGET),
-    PointDecl::of::<LibraryFilled>("The Library read again is shown: what follows it"),
+    PointDecl::of::<LibraryFill>(
+        "A Library view's query is asked (a new selection empties its grid)",
+    ),
+    PointDecl::of::<LibraryFilled>(
+        "The Library read again is shown, or a view's query answered: what follows it",
+    ),
 ];
 
 /// Declares [`POINTS`] on `bus` (once; a second desktop on the same bus
@@ -264,8 +349,10 @@ pub fn listen_filled(bus: &dyn Bus, id: &'static str) -> Result<(), String> {
     };
     declare(bus);
     bus.unlisten(FILLED, id);
-    bus.listen::<LibraryFilled>(id, opts(*after), move |_, reactions| {
-        reactions.ran.push(id.to_owned());
+    bus.listen::<LibraryFilled>(id, opts(*after), move |filled, reactions| {
+        if wants_filled(id, filled) {
+            reactions.ran.push(id.to_owned());
+        }
         Ok::<(), HookError>(())
     })
     .map_err(|e| e.to_string())
@@ -274,14 +361,15 @@ pub fn listen_filled(bus: &dyn Bus, id: &'static str) -> Result<(), String> {
 /// [`listen_filled`] for a listener holding the interface's state (not
 /// `Send + Sync`): a local listener bound to the calling thread (the
 /// interface's), in the same declared place, doing its part (`run`)
-/// inside the pass when the Library is shown on that thread.
+/// inside the pass when it has one ([`wants_filled`]); `run` says
+/// whether it dropped an answer.
 ///
 /// # Errors
 /// `id` is not in [`FILLED_ORDER`], or the bus refused it.
 pub fn listen_filled_local(
     bus: &dyn Bus,
     id: &'static str,
-    run: impl Fn(&Filled) + 'static,
+    run: impl Fn(&Filled) -> bool + 'static,
 ) -> Result<(), String> {
     let Some((_, after)) = FILLED_ORDER.iter().find(|(listener, _)| *listener == id) else {
         return Err(format!("`{id}` is not a listener of {FILLED}"));
@@ -289,7 +377,34 @@ pub fn listen_filled_local(
     declare(bus);
     bus.unlisten(FILLED, id);
     bus.listen_local::<LibraryFilled>(id, opts(*after), move |filled, reactions| {
-        run(filled);
+        if wants_filled(id, filled) {
+            reactions.dropped |= run(filled);
+            reactions.ran.push(id.to_owned());
+        }
+        Ok::<(), HookError>(())
+    })
+    .map_err(|e| e.to_string())
+}
+
+/// Registers the listener `id` of [`LibraryFill`] (one of
+/// [`FILL_ORDER`]'s) on `bus`, bound to the calling thread (the
+/// interface's), doing its part (`run`) inside each pass. One there
+/// already under `id` is replaced.
+///
+/// # Errors
+/// `id` is not in [`FILL_ORDER`], or the bus refused it.
+pub fn listen_fill_local(
+    bus: &dyn Bus,
+    id: &'static str,
+    run: impl Fn(&Fill) + 'static,
+) -> Result<(), String> {
+    let Some((_, after)) = FILL_ORDER.iter().find(|(listener, _)| *listener == id) else {
+        return Err(format!("`{id}` is not a listener of {FILL}"));
+    };
+    declare(bus);
+    bus.unlisten(FILL, id);
+    bus.listen_local::<LibraryFill>(id, opts(*after), move |fill, reactions| {
+        run(fill);
         reactions.ran.push(id.to_owned());
         Ok::<(), HookError>(())
     })
@@ -306,19 +421,30 @@ pub fn pass_changed(bus: &dyn Bus, change: Change) -> Vec<String> {
     altered.value.ran
 }
 
-/// Passes `filled` through [`LibraryFilled`] on `bus`: the listeners
-/// that ran, in order.
-pub fn pass_filled(bus: &dyn Bus, filled: Filled) -> Vec<String> {
+/// Passes `filled` through [`LibraryFilled`] on `bus`: what its
+/// listeners did (those that ran, in order; whether the answer was
+/// dropped).
+pub fn pass_filled(bus: &dyn Bus, filled: Filled) -> Reactions {
     let altered = bus.alter::<LibraryFilled>(filled, Reactions::default());
     for failure in &altered.failures {
         log::warn!(target: "helios", "{FILLED}: {failure}");
+    }
+    altered.value
+}
+
+/// Passes `fill` through [`LibraryFill`] on `bus`: the listeners that
+/// ran, in order.
+pub fn pass_fill(bus: &dyn Bus, fill: Fill) -> Vec<String> {
+    let altered = bus.alter::<LibraryFill>(fill, Reactions::default());
+    for failure in &altered.failures {
+        log::warn!(target: "helios", "{FILL}: {failure}");
     }
     altered.value.ran
 }
 
 /// The order the library points' listeners run in on `bus`.
 pub fn order(bus: &dyn Bus) -> String {
-    bus_contract::order_dump(bus, &[CHANGED, FILLED])
+    bus_contract::order_dump(bus, &[CHANGED, FILL, FILLED])
 }
 
 /// Where the desktop says the library changed, from any thread: heard
