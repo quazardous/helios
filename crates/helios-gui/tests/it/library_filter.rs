@@ -44,7 +44,7 @@ use helios_shell::commands::Origin;
 use helios_storage::{Identity, LastSeen, Volume, VolumeKind};
 use helios_template::workspace::Files;
 use helios_vault::capture::{CAMERA_MODEL, CAPTURED, FILE_TYPE};
-use helios_vault::fields::{LABELS, RATING};
+use helios_vault::fields::{LABELS, PICKED, RATING};
 use helios_vault::storage::VolumeId;
 use helios_vault::{Image, ImageId, Location, Presence, Store};
 use helios_vault_sqlite::SqliteStore;
@@ -2319,6 +2319,145 @@ fn the_edit_menu_lists_the_selection_and_marks_commands() {
         .map(|r| &r["args"]["by"])
         .collect();
     assert_eq!(by, [&json!("day"), &json!("stack")]);
+    drop((h, persist));
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+/// The library's history as the desktop wires it: undo and redo move the
+/// vault's rows.
+fn undo_through_vault(h: &Harness<'static, Shell>, persist: &Persist<SqliteStore>) {
+    let vault = persist.vault().clone();
+    h.state()
+        .library_history()
+        .set_apply(Arc::new(move |changes, forward| {
+            if forward {
+                vault.replay(changes)
+            } else {
+                vault.revert(changes)
+            }
+        }));
+}
+
+#[test]
+fn a_paste_of_marks_is_one_step_and_undo_gives_each_photo_its_own_back() {
+    use helios_vault::fields::TAGS;
+    let root = temp("paste-undo");
+    let path = vault_file(&root);
+    {
+        let mut store = SqliteStore::open(&path).unwrap();
+        store
+            .set_field(&id(1), TAGS, Some(&json!(["trip"])))
+            .unwrap();
+        store
+            .set_field(&id(3), TAGS, Some(&json!(["old"])))
+            .unwrap();
+    }
+    let (mut h, mut persist) = window(&root, &path);
+    undo_through_vault(&h, &persist);
+    let names = [RATING, LABELS, TAGS];
+    let both =
+        |persist: &Persist<SqliteStore>| [stored(persist, 1, &names), stored(persist, 3, &names)];
+    // Three stars and two, a red label each, a tag each of their own.
+    let before = both(&persist);
+    assert_eq!(before[0], [json!(3), json!(["red"]), json!(["trip"])]);
+    assert_eq!(before[1], [json!(0), json!(["red"]), json!(["old"])]);
+
+    // The second photo's marks (one star, nothing else) overwrite both.
+    answer(
+        &mut h,
+        "library.marks.copy",
+        json!({ "image": id(2).hex() }),
+    );
+    let out = answer(
+        &mut h,
+        "library.marks.paste",
+        json!({ "images": [id(1).hex(), id(3).hex()], "mode": "overwrite",
+                "marks": ["rating", "labels", "tags"] }),
+    );
+    assert_eq!(out["images"], 2, "{out}");
+    settle(&mut h, &mut persist, 2.0);
+    let pasted = both(&persist);
+    for photo in &pasted {
+        assert_eq!(photo[0], json!(1), "{pasted:?}");
+        for v in &photo[1..] {
+            assert!(
+                v.is_null() || v.as_array().is_some_and(Vec::is_empty),
+                "{pasted:?}"
+            );
+        }
+    }
+    // One step for the whole paste.
+    assert_eq!(steps(&h), ["Paste marks on 2 photos"]);
+
+    // Undone: each photo its own rating, label and tag again.
+    walk(&mut h, &mut persist, false, 10.0);
+    assert_eq!(both(&persist), before);
+    assert!(steps(&h).is_empty());
+    // Redone: the paste again.
+    walk(&mut h, &mut persist, true, 20.0);
+    assert_eq!(both(&persist), pasted);
+    drop((h, persist));
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+#[test]
+fn the_grid_s_mark_keys_are_steps_ctrl_z_undoes_and_redo_puts_back() {
+    let root = temp("mark-keys");
+    let path = vault_file(&root);
+    let (mut h, mut persist) = window(&root, &path);
+    undo_through_vault(&h, &persist);
+    let rating = |persist: &Persist<SqliteStore>, n| stored(persist, n, &[RATING])[0].clone();
+
+    // 5 pressed on the first two photos: 5 stars on both, one step.
+    h.state_mut()
+        .library_mut()
+        .select_ids(&[id(1).hex(), id(2).hex()]);
+    run(&mut h, "helios.vault.focus", json!(null));
+    h.settle();
+    h.key_press(Key::Num5);
+    h.settle();
+    settle(&mut h, &mut persist, 2.0);
+    assert_eq!(
+        (rating(&persist, 1), rating(&persist, 2)),
+        (json!(5), json!(5))
+    );
+    assert_eq!(steps(&h), ["Rate 2 photos"]);
+    // P picks them: a step of its own.
+    h.key_press(Key::P);
+    h.settle();
+    settle(&mut h, &mut persist, 4.0);
+    assert_eq!(stored(&persist, 1, &[PICKED])[0], json!(true));
+    assert_eq!(steps(&h), ["Rate 2 photos", "Flag 2 photos"]);
+
+    // Ctrl+Z in the grid takes the pick back, then the stars: each photo
+    // its own again (3 and 1).
+    // The user's walk runs off the frame: wait for it to land.
+    let ctrl_z = |h: &mut Harness<'static, Shell>, persist: &mut Persist<SqliteStore>, at| {
+        h.key_press_modifiers(egui::Modifiers::COMMAND, Key::Z);
+        h.settle();
+        let history = h.state().library_history();
+        assert!(history.wait_idle(std::time::Duration::from_secs(10)));
+        settle(h, persist, at);
+    };
+    ctrl_z(&mut h, &mut persist, 6.0);
+    assert!(stored(&persist, 1, &[PICKED])[0] != json!(true));
+    ctrl_z(&mut h, &mut persist, 40.0);
+    assert_eq!(
+        (rating(&persist, 1), rating(&persist, 2)),
+        (json!(3), json!(1))
+    );
+    assert!(steps(&h).is_empty());
+    let entry = |h: &Harness<'static, Shell>, n: u8| {
+        h.state().library().entry(&id(n).hex()).map(|e| e.rating)
+    };
+    assert_eq!((entry(&h, 1), entry(&h, 2)), (Some(3), Some(1)));
+
+    // Redo: the stars again.
+    walk(&mut h, &mut persist, true, 60.0);
+    assert_eq!(
+        (rating(&persist, 1), rating(&persist, 2)),
+        (json!(5), json!(5))
+    );
     drop((h, persist));
     let _ = std::fs::remove_dir_all(&root);
 }

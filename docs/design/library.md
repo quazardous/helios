@@ -787,10 +787,11 @@ photo's rating, colour labels, tags and title in the focus;
 `library.marks.paste` writes them on the selection (`marks` to choose
 some; `mode`: `merge` adds labels and tags and sets the stars and title
 the copy has, `overwrite` makes each mark the copy's). Rating, labels
-and tags go through egui-pop's library steps, as a key's mark does, the
-title as a field; all reach the vault through the node's
-`library.fields.set`. Not built yet: the undo of a paste (marks have no
-library undo step yet, see "Library steps" above) and a menu for them.
+and tags go through egui-pop's library steps, as a key's mark does;
+with the title they reach the vault as one group edit, the node's
+`library.meta.set`: a paste is one step of the library's history
+("Paste marks on 3 photos"), and Ctrl+Z gives each photo its own marks
+back (2026-12-03). Not built yet: a menu for them.
 
 **L8. Remove and trash.** "Remove from Library" as a command on the
 selection (the flag, undoable: the vault does it already); "Move to
@@ -953,7 +954,9 @@ the selection as a group, each field its shared value or "‹mixed›";
 keywords and colour labels added or removed one by one, as one undoable
 step; templates are a library document (`meta`/`templates`). Left: a
 panel of its own (dockable), GPS (no field yet), templates at import
-(the import profile's Apply), the grid's mark keys as history steps.
+(the import profile's Apply). Built (2026-12-03): the mark keys
+(rating, flag, colour label, tag, from the grid, the filmstrip, culling
+or a command) are group edits too, each one step ("Rate 3 photos").
 
 **L14. Writing back.** Per L-C3: "Save metadata to files", a sidecar
 writer in `helios-xmp`, conflicts with files changed outside shown with

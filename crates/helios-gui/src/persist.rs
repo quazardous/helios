@@ -71,7 +71,7 @@ use crate::Shell;
 
 mod fixtures;
 use crate::dialogs::Level;
-use crate::library::{Change, Entry, NodeNote};
+use crate::library::{Entry, NodeNote};
 
 /// A search filter's answer: the photos it takes and the facet counts.
 type Searched = (Vec<String>, helios_vault::Facets);
@@ -221,8 +221,6 @@ enum Asked {
 
 /// A write of the library sent to the node.
 enum Write {
-    /// Fields of photos (`library.fields.set`).
-    Fields(Vec<Change>),
     /// A stack expanded or collapsed (`library.stacks.expand`).
     Expand(String, bool),
     /// Stacks proposed over images, every image when none
@@ -311,10 +309,6 @@ impl Write {
     /// The node's method and params.
     fn call(&self) -> (&'static str, Value) {
         match self {
-            Self::Fields(changes) => (
-                "library.fields.set",
-                json!({ "changes": changes.iter().map(change_json).collect::<Vec<_>>() }),
-            ),
             Self::Expand(stack, expanded) => (
                 "library.stacks.expand",
                 json!({ "stack": stack, "expanded": expanded }),
@@ -436,10 +430,11 @@ impl Write {
         }
     }
 
-    /// The images whose fields it writes.
-    fn images(&self) -> impl Iterator<Item = &str> {
-        let changes = match self {
-            Self::Fields(changes) => changes.as_slice(),
+    /// The images whose shown fields it writes (a mark, a group edit of
+    /// metadata): read back once it ends.
+    fn images(&self) -> Vec<&str> {
+        match self {
+            Self::Meta(edit, ..) => edit.images.iter().map(String::as_str).collect(),
             Self::Expand(..)
             | Self::Suggest(_)
             | Self::Accept(..)
@@ -454,15 +449,13 @@ impl Write {
             | Self::RemoveVersion(..)
             | Self::Stack(..)
             | Self::Keyword(..)
-            | Self::Meta(..)
             | Self::Pair(..)
             | Self::Document { .. }
             | Self::Session(..)
             | Self::Album(..)
             | Self::Edit(_)
-            | Self::Snapshots(..) => &[],
-        };
-        changes.iter().map(|c| c.image.as_str())
+            | Self::Snapshots(..) => Vec::new(),
+        }
     }
 }
 
@@ -518,18 +511,6 @@ fn album_params(edit: &crate::library::AlbumEdit) -> Value {
             json!({ "op": "quickRemove", "id": id, "images": images })
         }
     }
-}
-
-/// One change of `library.fields.set`.
-fn change_json(change: &Change) -> Value {
-    use helios_vault::fields::Op;
-    let (op, value) = match &change.op {
-        Op::Set(value) => ("set", value.clone().unwrap_or(Value::Null)),
-        Op::SetIfAbsent(value) => ("set_if_absent", value.clone()),
-        Op::Add(name) => ("add", json!(name)),
-        Op::Remove(name) => ("remove", json!(name)),
-    };
-    json!({ "image": change.image, "field": change.field, "op": op, "value": value })
 }
 
 /// The edit of the image shown.
@@ -1982,7 +1963,8 @@ impl<S: Store + 'static> Persist<S> {
                 match serde_json::from_value::<helios_vault::Changes>(answer["changes"].clone()) {
                     Ok(changes) if changes.is_empty() => {}
                     Ok(changes) => {
-                        let label = crate::library_history::meta_label(edit.images.len());
+                        let label =
+                            crate::library_history::meta_label(edit.what, edit.images.len());
                         shell
                             .library_history()
                             .record_in(batch.as_ref(), label, changes, *at);
@@ -1992,6 +1974,19 @@ impl<S: Store + 'static> Persist<S> {
                         format!("the metadata cannot be set back with undo: {e}"),
                     ),
                 }
+            }
+            // A mark or a paste of marks shows at once in the grid: when it
+            // fails, the read back below puts the stored value back, and the
+            // notice says so. No history step is recorded for it.
+            (Write::Meta(edit, ..), Err(e)) if edit.what != crate::library::MetaWhat::Edit => {
+                shell.notify(
+                    Level::Warning,
+                    Message::new(
+                        "gui-library-not-saved",
+                        "Not saved, the library shows what was saved last: { $error }",
+                    )
+                    .with("error", e.message),
+                );
             }
             (Write::Meta(..), Err(e)) => shell.notify(
                 Level::Warning,
@@ -2151,14 +2146,6 @@ impl<S: Store + 'static> Persist<S> {
                 )
                 .with("error", e.message),
             ),
-            (Write::Fields(_), Err(e)) => shell.notify(
-                Level::Warning,
-                Message::new(
-                    "gui-library-not-saved",
-                    "Not saved, the library shows what was saved last: { $error }",
-                )
-                .with("error", e.message),
-            ),
             (
                 Write::Expand(..)
                 | Write::Suggest(_)
@@ -2180,7 +2167,7 @@ impl<S: Store + 'static> Persist<S> {
         ) {
             self.ask_stacks();
         }
-        let touched: BTreeSet<String> = write.images().map(String::from).collect();
+        let touched: BTreeSet<String> = write.images().into_iter().map(String::from).collect();
         if touched.is_empty() {
             return;
         }
@@ -3174,10 +3161,6 @@ impl<S: Store + 'static> Persist<S> {
         self.listen_asks(shell);
         shell.app().handle().drain_asks();
         self.retry_save_on_quit(shell, now);
-        let changes = shell.take_library_changes();
-        if !changes.is_empty() {
-            held(&self.writes).push_back(Write::Fields(changes));
-        }
         if let Some(e) = &mut self.editing {
             e.session.set_meta(shell.session_meta());
         }

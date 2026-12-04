@@ -135,6 +135,7 @@ fn a_failed_write_puts_the_stored_value_back_and_says_why() {
     // Another process holds the write lock: the next write fails.
     let mut blocker = SqliteStore::open(&path).unwrap();
     blocker.begin().unwrap();
+    let steps = shell.library_history().line().undo.len();
     shell.library_mut().rate(5).unwrap();
     assert_eq!(shell.library().entries[0].rating, 5, "shown at once");
     persist.frame_settled(&mut shell, 2.0);
@@ -150,6 +151,11 @@ fn a_failed_write_puts_the_stored_value_back_and_says_why() {
         shell.library().entries[0].rating,
         2,
         "the grid shows the stored value again"
+    );
+    assert_eq!(
+        shell.library_history().line().undo.len(),
+        steps,
+        "a failed write leaves no history step"
     );
     blocker.rollback().unwrap();
     assert_eq!(stored(&path, RATING), Some(json!(2)));

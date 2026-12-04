@@ -2242,12 +2242,6 @@ impl Shell {
         self.focus.library.borrow().thumbnails()
     }
 
-    /// What the user changed in the library since the last call, for the
-    /// host to apply to the vault.
-    pub fn take_library_changes(&mut self) -> Vec<crate::library::Change> {
-        self.focus.library.borrow_mut().take_changes()
-    }
-
     /// The process's engine and its cache, which every window's viewport
     /// renders on, for renders made beside them (the Compare panel's head
     /// versions).

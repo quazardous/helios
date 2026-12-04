@@ -6,11 +6,12 @@
 //! ([`Shell::set_library`](crate::Shell::set_library)) and their stacks
 //! ([`Library::set_stacks`]), sends their thumbnails as they are read (from
 //! any thread, through [`Library::thumbnails`]: the embedded previews of
-//! raws, each burst of them waking an idle window once), and applies what the user changes, collected with
-//! [`Shell::take_library_changes`](crate::Shell::take_library_changes) as
-//! vault field commands. The shown values change at once; the host puts
-//! back what the vault holds ([`Library::show_field`]) when a write fails
-//! or another writer changes a field.
+//! raws, each burst of them waking an idle window once), and applies what the user changes. A mark
+//! (a rating, a flag, a colour label, a tag, a paste of marks) is asked
+//! of the vault as a group edit (`library.meta.set`), one step of the
+//! library's history that Ctrl+Z undoes. The shown values change at once;
+//! the host puts back what the vault holds ([`Library::show_field`]) when
+//! a write ends or fails, or another writer changes a field.
 //!
 //! Every mark goes through egui-pop's library steps (`library.rate`,
 //! `library.flag`, `library.label`, `library.tag`), whether it comes from
@@ -126,8 +127,8 @@ pub use keywords::{
     KEYWORD_SYNONYMS_COMMAND, KeywordAsk, KeywordReferences,
 };
 pub use metadata::{
-    META_GET_COMMAND, META_SET_COMMAND, MetaEdit, TEMPLATE_APPLY_COMMAND, TEMPLATE_DELETE_COMMAND,
-    TEMPLATE_LIST_COMMAND, TEMPLATE_SAVE_COMMAND, Template,
+    META_GET_COMMAND, META_SET_COMMAND, MetaEdit, MetaWhat, TEMPLATE_APPLY_COMMAND,
+    TEMPLATE_DELETE_COMMAND, TEMPLATE_LIST_COMMAND, TEMPLATE_SAVE_COMMAND, Template,
 };
 pub use pairing::{PAIR_COMMAND, PairAsk, UNPAIR_COMMAND};
 pub use search_keys::{SearchKey, SearchKeys, Term as KeyTerm, ValueText, Values as KeyValues};
@@ -827,28 +828,6 @@ impl Entry {
                 .collect(),
             flag: self.flag(),
         }
-    }
-}
-
-/// A command on one field of one image, for the vault.
-#[derive(Clone, Debug, PartialEq)]
-pub struct Change {
-    pub image: String,
-    pub field: String,
-    pub op: Op,
-}
-
-impl Change {
-    /// What a later change replaces: a set replaces a set, adding or
-    /// removing a name replaces a change of the same name.
-    fn replaces(&self, other: &Change) -> bool {
-        self.image == other.image
-            && self.field == other.field
-            && match (&self.op, &other.op) {
-                (Op::Add(a) | Op::Remove(a), Op::Add(b) | Op::Remove(b)) => a == b,
-                (Op::Set(_), Op::Set(_)) => true,
-                _ => false,
-            }
     }
 }
 
@@ -2354,7 +2333,9 @@ pub struct Library {
     /// Every tag the library's images carry, for completion.
     known_tags: Vec<String>,
     app: Option<AppHandle>,
-    changes: Vec<Change>,
+    /// The group edit a paste gathers its marks in, sent as one step
+    /// when it ends; `None` sends each mark as its own.
+    gathering: Option<MetaEdit>,
     /// An image opened (Enter, a double click), for the host.
     activated: Option<String>,
     /// A head's cell opened while another head was current: the photo
@@ -2601,7 +2582,7 @@ impl Default for Library {
             app: None,
             #[cfg(test)]
             unheard: Vec::new(),
-            changes: Vec::new(),
+            gathering: None,
             activated: None,
             open_after_switch: None,
             sink: ThumbnailSink {
@@ -4580,10 +4561,6 @@ impl Library {
         had
     }
 
-    pub fn take_changes(&mut self) -> Vec<Change> {
-        std::mem::take(&mut self.changes)
-    }
-
     /// Whether the user asked to import from the workspace's source,
     /// once.
     pub fn take_import_asked(&mut self) -> bool {
@@ -4813,8 +4790,9 @@ impl Library {
         }
     }
 
-    /// Shows a change on an image at once, and queues it.
-    fn change_at(&mut self, i: usize, field: &str, op: Op) {
+    /// Shows a mark on an image at once; its write goes to the vault as
+    /// a group edit ([`Library::send_marks`]).
+    fn show_at(&mut self, i: usize, field: &str, op: Op) {
         let entry = &mut self.entries[i];
         match &op {
             Op::Set(v) => entry.show(field, v.as_ref()),
@@ -4840,14 +4818,40 @@ impl Library {
                 }
             }
         }
-        let change = Change {
-            image: entry.id.clone(),
-            field: field.into(),
-            op,
-        };
-        // A later change replaces an earlier one of the same thing.
-        self.changes.retain(|c| !change.replaces(c));
-        self.changes.push(change);
+    }
+
+    /// The ids of the images at `places`.
+    fn ids_at(&self, places: &[usize]) -> Vec<String> {
+        places.iter().map(|&i| self.entries[i].id.clone()).collect()
+    }
+
+    /// Sends marks to the vault: each its own group edit
+    /// (`library.meta.set`), so one step of the library's history, in the
+    /// undo batch asked in; while a paste gathers, into its one edit.
+    fn send_marks(&mut self, edits: Vec<MetaEdit>) {
+        for edit in edits {
+            if edit.images.is_empty() || edit.is_empty() {
+                continue;
+            }
+            match &mut self.gathering {
+                Some(all) => {
+                    for id in edit.images {
+                        if !all.images.contains(&id) {
+                            all.images.push(id);
+                        }
+                    }
+                    all.fields.extend(edit.fields);
+                    all.keywords_add.extend(edit.keywords_add);
+                    all.keywords_remove.extend(edit.keywords_remove);
+                    all.labels_add.extend(edit.labels_add);
+                    all.labels_remove.extend(edit.labels_remove);
+                }
+                None => self.ask_write(crate::library_write::WriteAsk::Meta(
+                    edit,
+                    crate::library_history::current_batch(),
+                )),
+            }
+        }
     }
 
     fn at(&self, key: &str) -> Option<usize> {
@@ -4866,21 +4870,42 @@ impl Library {
             self.shown_changed();
         }
         let mut marked = false;
+        let mut edits = Vec::new();
         for s in signals {
             match s {
                 Signal::Rate { keys, rating } => {
-                    for i in self.places(&keys) {
+                    let places = self.places(&keys);
+                    let mut edit = MetaEdit {
+                        images: self.ids_at(&places),
+                        what: MetaWhat::Rate,
+                        ..MetaEdit::default()
+                    };
+                    edit.fields.insert(RATING.into(), Value::from(rating));
+                    for i in places {
                         // As in darktable, a rating takes back a reject.
                         if self.entries[i].rejected {
-                            self.change_at(i, REJECTED, Op::Set(None));
+                            self.show_at(i, REJECTED, Op::Set(None));
+                            edit.fields.insert(REJECTED.into(), Value::Null);
                         }
-                        self.change_at(i, RATING, Op::Set(Some(Value::from(rating))));
+                        self.show_at(i, RATING, Op::Set(Some(Value::from(rating))));
                     }
+                    edits.push(edit);
                     marked = true;
                 }
                 Signal::Label { keys, label, on } => {
                     let name = label.name().to_string();
-                    for i in self.places(&keys) {
+                    let places = self.places(&keys);
+                    let mut edit = MetaEdit {
+                        images: self.ids_at(&places),
+                        what: MetaWhat::Label,
+                        ..MetaEdit::default()
+                    };
+                    if on {
+                        edit.labels_add.push(name.clone());
+                    } else {
+                        edit.labels_remove.push(name.clone());
+                    }
+                    for i in places {
                         let has = self.entries[i].labels.contains(&name);
                         if on != has {
                             let op = if on {
@@ -4888,26 +4913,52 @@ impl Library {
                             } else {
                                 Op::Remove(name.clone())
                             };
-                            self.change_at(i, LABELS_FIELD, op);
+                            self.show_at(i, LABELS_FIELD, op);
                         }
                     }
+                    edits.push(edit);
                     marked = true;
                 }
                 Signal::Flag { keys, flag } => {
-                    for i in self.places(&keys) {
+                    let places = self.places(&keys);
+                    let mut edit = MetaEdit {
+                        images: self.ids_at(&places),
+                        what: MetaWhat::Flag,
+                        ..MetaEdit::default()
+                    };
+                    // A pick and a reject exclude each other; a field
+                    // cleared, not set false, so an unflagged photo
+                    // stays as it was.
+                    let (picked, rejected) = match flag {
+                        Flag::Pick => (Value::from(true), Value::Null),
+                        Flag::Reject => (Value::Null, Value::from(true)),
+                        Flag::None => (Value::Null, Value::Null),
+                    };
+                    edit.fields.insert(PICKED.into(), picked);
+                    edit.fields.insert(REJECTED.into(), rejected);
+                    for i in places {
                         self.flag_at(i, flag);
                     }
+                    edits.push(edit);
                     marked = true;
                 }
                 Signal::Tag { keys, add, remove } => {
-                    for i in self.places(&keys) {
+                    let places = self.places(&keys);
+                    for &i in &places {
                         for t in &remove {
-                            self.change_at(i, TAGS, Op::Remove(t.clone()));
+                            self.show_at(i, TAGS, Op::Remove(t.clone()));
                         }
                         for t in &add {
-                            self.change_at(i, TAGS, Op::Add(t.clone()));
+                            self.show_at(i, TAGS, Op::Add(t.clone()));
                         }
                     }
+                    edits.push(MetaEdit {
+                        images: self.ids_at(&places),
+                        keywords_add: add,
+                        keywords_remove: remove,
+                        what: MetaWhat::Tag,
+                        ..MetaEdit::default()
+                    });
                     self.reindex();
                     marked = true;
                 }
@@ -4927,6 +4978,7 @@ impl Library {
                 Signal::Vetoed { step, reason } => self.notes.push(format!("{step}: {reason}")),
             }
         }
+        self.send_marks(edits);
         if marked && !self.view.filter.is_empty() {
             // The vault answers again; what no longer matches goes now.
             self.view.query = Some(self.query_for(&self.view.filter));
@@ -4952,24 +5004,24 @@ impl Library {
         match flag {
             Flag::Pick => {
                 if rejected {
-                    self.change_at(i, REJECTED, Op::Set(None));
+                    self.show_at(i, REJECTED, Op::Set(None));
                 }
                 if !picked {
-                    self.change_at(i, PICKED, Op::Set(Some(Value::from(true))));
+                    self.show_at(i, PICKED, Op::Set(Some(Value::from(true))));
                 }
             }
             Flag::Reject => {
                 if picked {
-                    self.change_at(i, PICKED, Op::Set(None));
+                    self.show_at(i, PICKED, Op::Set(None));
                 }
-                self.change_at(i, REJECTED, Op::Set(Some(Value::from(true))));
+                self.show_at(i, REJECTED, Op::Set(Some(Value::from(true))));
             }
             Flag::None => {
                 if rejected {
-                    self.change_at(i, REJECTED, Op::Set(None));
+                    self.show_at(i, REJECTED, Op::Set(None));
                 }
                 if picked {
-                    self.change_at(i, PICKED, Op::Set(None));
+                    self.show_at(i, PICKED, Op::Set(None));
                 }
             }
         }
@@ -4986,13 +5038,18 @@ impl Library {
         Ok(())
     }
 
-    /// A mark asked for by a command (a key): then, culling with
-    /// auto-advance on, the cursor moves to the next image.
+    /// A mark asked for by a command (a key): then, culling one photo
+    /// with auto-advance on, the cursor moves to the next image.
     fn command_mark(&mut self, mark: Mark<String>) -> Result<(), String> {
+        // Only a mark on one photo advances: moving on selects the next
+        // photo alone, so on a selection of several the marks that follow
+        // (a batch's next command, the next key) would miss the photos
+        // the user chose.
+        let one = self.targets().is_ok_and(|keys| keys.len() == 1);
         self.mark(mark)?;
         // In Compare the mark went to its active photo: the gallery's
         // cursor stays where it was.
-        if self.view.auto_advance && self.compare_target().is_none() {
+        if one && self.view.auto_advance && self.compare_target().is_none() {
             self.step(1);
         }
         Ok(())
@@ -7083,6 +7140,14 @@ impl Library {
         use crate::library_write::WriteAsk as W;
         self.asked(|w| match w {
             W::Trash(t) => Some(t.clone()),
+            _ => None,
+        })
+    }
+
+    pub(crate) fn asked_meta(&mut self) -> Vec<MetaEdit> {
+        use crate::library_write::WriteAsk as W;
+        self.asked(|w| match w {
+            W::Meta(edit, _) => Some(edit.clone()),
             _ => None,
         })
     }

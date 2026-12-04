@@ -901,6 +901,16 @@ gui-history-library-remove = Remove { $count } photos from the Library
 
 gui-history-library-undoing = Undoing “{ $step }”…
 
+gui-history-marks-flag = Flag { $count } photos
+
+gui-history-marks-label = Label { $count } photos
+
+gui-history-marks-paste = Paste marks on { $count } photos
+
+gui-history-marks-rate = Rate { $count } photos
+
+gui-history-marks-tag = Tag { $count } photos
+
 gui-history-meta-set = Edit the metadata of { $count } photos
 
 gui-history-pair-files = Pair { $count } RAW+JPEG files

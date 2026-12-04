@@ -846,6 +846,11 @@ gui-history-library-redoing cbdd377051a38b0a
 gui-history-library-refused e7ec99b9ac78555d
 gui-history-library-remove 316eba503a12d95b
 gui-history-library-undoing 5993072ff069be28
+gui-history-marks-flag 1b99f811cc4b0dc3
+gui-history-marks-label 9a2dc181ae5e8fad
+gui-history-marks-paste 964260de3eef694f
+gui-history-marks-rate 119d6826c9a5df23
+gui-history-marks-tag 7e8040333823937f
 gui-history-meta-set f8e7426870bcee52
 gui-history-pair-files d4be8e17ae3ed040
 gui-history-pane-move 505471d12ea6ab2c

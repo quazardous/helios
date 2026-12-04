@@ -77,6 +77,23 @@ pub struct MetaEdit {
     pub keywords_remove: Vec<String>,
     pub labels_add: Vec<String>,
     pub labels_remove: Vec<String>,
+    /// What the user did, for the history step's label.
+    pub what: MetaWhat,
+}
+
+/// What a group edit is, as the library's history names its step: a mark
+/// key (rating, flag, label, tag), a paste of marks, else a metadata edit.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum MetaWhat {
+    /// The Metadata section, a template, an agent's `library.metadata.set`.
+    #[default]
+    Edit,
+    Rate,
+    Flag,
+    Label,
+    Tag,
+    /// Copied marks pasted (`library.marks.paste`).
+    Paste,
 }
 
 impl MetaEdit {
@@ -90,7 +107,7 @@ impl MetaEdit {
         })
     }
 
-    fn is_empty(&self) -> bool {
+    pub(super) fn is_empty(&self) -> bool {
         self.fields.is_empty()
             && self.keywords_add.is_empty()
             && self.keywords_remove.is_empty()

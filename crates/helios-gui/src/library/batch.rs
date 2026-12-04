@@ -5,9 +5,10 @@
 //! others, merged or overwriting, as darktable's metadata copy.
 //!
 //! The selection is the focus's (each window its own); the copied marks
-//! too. A paste writes as the marks do: rating, labels and tags through
-//! egui-pop's library steps (a plugin may veto them), the title as a
-//! field, all queued for the host's `library.fields.set`.
+//! too. A paste runs rating, labels and tags through egui-pop's library
+//! steps (a plugin may veto them), as the marks do, and writes them with
+//! the title as one group edit (`library.meta.set`): one step of the
+//! library's history, "Paste marks on 3 photos", that Ctrl+Z undoes.
 //!
 //! "Remove from Library" (L8) takes the selection out of the Library:
 //! the flag only, no file touched, through the node's
@@ -30,7 +31,7 @@ use crate::library_write::WriteAsk;
 use egui_pop::views::library::{Change as Mark, ColorLabel};
 use serde_json::{Value, json};
 
-use super::{LABELS, Library, Op};
+use super::{LABELS, Library, MetaEdit, MetaWhat, Op};
 use helios_vault::fields::TITLE;
 pub use helios_vault::rotation::Turn;
 
@@ -318,10 +319,33 @@ impl Library {
             }
             None => self.targets()?,
         };
+        let places = self.places(&keys);
+        self.gathering = Some(MetaEdit {
+            images: self.ids_at(&places),
+            what: MetaWhat::Paste,
+            ..MetaEdit::default()
+        });
+        let pasted = self.paste_gathered(&keys, &copy, kinds, mode);
+        // What ran is written, as one step, even when a plugin vetoed a
+        // later mark.
+        if let Some(all) = self.gathering.take() {
+            self.send_marks(vec![all]);
+        }
+        pasted.map(|()| keys.len())
+    }
+
+    /// The marks of a paste, gathered in its one group edit.
+    fn paste_gathered(
+        &mut self,
+        keys: &[String],
+        copy: &CopiedMarks,
+        kinds: &[&str],
+        mode: PasteMode,
+    ) -> Result<(), String> {
         let overwrite = mode == PasteMode::Overwrite;
         if kinds.contains(&"rating") && (overwrite || copy.rating > 0) {
             self.mark(Mark::Rate {
-                keys: keys.clone(),
+                keys: keys.to_vec(),
                 rating: u8::try_from(copy.rating.clamp(0, 5)).unwrap_or(0),
             })?;
         }
@@ -335,7 +359,7 @@ impl Library {
                     continue;
                 };
                 self.mark(Mark::Label {
-                    keys: keys.clone(),
+                    keys: keys.to_vec(),
                     label: parsed,
                     on,
                 })?;
@@ -344,7 +368,7 @@ impl Library {
         if kinds.contains(&"tags") {
             let remove: Vec<String> = if overwrite {
                 let mut gone: Vec<String> = self
-                    .places(&keys)
+                    .places(keys)
                     .into_iter()
                     .flat_map(|i| self.entries[i].tags.clone())
                     .filter(|t| !copy.tags.contains(t))
@@ -357,7 +381,7 @@ impl Library {
             };
             if !copy.tags.is_empty() || !remove.is_empty() {
                 self.mark(Mark::Tag {
-                    keys: keys.clone(),
+                    keys: keys.to_vec(),
                     add: copy.tags.clone(),
                     remove,
                 })?;
@@ -365,13 +389,17 @@ impl Library {
         }
         if kinds.contains(&"title") && (overwrite || copy.title.is_some()) {
             let value = copy.title.clone().map(Value::from);
-            for i in self.places(&keys) {
+            for i in self.places(keys) {
                 if self.entries[i].title != copy.title {
-                    self.change_at(i, TITLE, Op::Set(value.clone()));
+                    self.show_at(i, TITLE, Op::Set(value.clone()));
                 }
             }
+            if let Some(all) = &mut self.gathering {
+                all.fields
+                    .insert(TITLE.into(), value.unwrap_or(Value::Null));
+            }
         }
-        Ok(keys.len())
+        Ok(())
     }
 
     /// Queues `images` (those shown), else the selection, to be taken out
@@ -586,6 +614,7 @@ pub fn marks_entries() -> [MenuEntry; 3] {
 mod tests {
     use super::*;
     use crate::library::{Entry, StackOf};
+    use egui_pop::views::library::Flag;
 
     fn entry(id: &str, day: &str, stack: Option<&str>) -> Entry {
         Entry {
@@ -676,6 +705,50 @@ mod tests {
             ]
         );
         assert!(lib.asked_rotations().is_empty());
+    }
+
+    #[test]
+    fn each_mark_key_is_a_group_edit_and_a_paste_one_for_all_its_marks() {
+        let mut lib = library();
+        lib.select_ids(&["a".into(), "c".into()]);
+        lib.rate(4).unwrap();
+        lib.toggle_label("red").unwrap();
+        lib.flag(Flag::Pick).unwrap();
+        let asked = lib.asked_meta();
+        let what: Vec<MetaWhat> = asked.iter().map(|e| e.what).collect();
+        assert_eq!(what, [MetaWhat::Rate, MetaWhat::Label, MetaWhat::Flag]);
+        assert!(asked.iter().all(|e| e.images == ["a", "c"]), "{asked:?}");
+        assert_eq!(asked[0].fields["rating"], json!(4));
+        assert_eq!(asked[1].labels_add, ["red"]);
+        assert_eq!(asked[2].fields["picked"], json!(true));
+        assert_eq!(asked[2].fields["rejected"], Value::Null);
+        // Shown at once.
+        let a = lib.entry("a").unwrap();
+        assert_eq!(
+            (a.rating, a.picked, a.labels.as_slice()),
+            (4, true, &["red".to_string()][..])
+        );
+
+        // A paste: one edit, every mark in it.
+        lib.copy_marks(Some("a")).unwrap();
+        assert_eq!(
+            lib.paste_marks(
+                Some(vec!["b".into(), "d".into()]),
+                &MARK_KINDS,
+                PasteMode::Overwrite
+            ),
+            Ok(2)
+        );
+        let asked = lib.asked_meta();
+        assert_eq!(asked.len(), 1, "{asked:?}");
+        let paste = &asked[0];
+        assert_eq!(paste.what, MetaWhat::Paste);
+        assert_eq!(paste.images, ["b", "d"]);
+        assert_eq!(paste.fields["rating"], json!(4));
+        assert_eq!(paste.fields["title"], Value::Null);
+        assert_eq!(paste.labels_add, ["red"]);
+        assert_eq!(paste.labels_remove, ["yellow", "green", "blue", "purple"]);
+        assert_eq!(lib.entry("d").unwrap().rating, 4);
     }
 
     #[test]
