@@ -3253,7 +3253,7 @@ fn serve(args: &Args, stopper: &Stopper) -> ExitCode {
         _ => None,
     };
     // The node-to-node link over TLS: hello and objects on one port.
-    let _tls = match (&node.importer, &objects_service, args.listen) {
+    let tls_server = match (&node.importer, &objects_service, args.listen) {
         (Some(importer), Some(service), Some(listen)) => {
             match helios_node::tls::serve_with(
                 importer.vault().clone(),
@@ -3288,6 +3288,30 @@ fn serve(args: &Args, stopper: &Stopper) -> ExitCode {
         }
         _ => None,
     };
+    // The LAN announce (`[lan] discovery`, on by default): a listening
+    // node says where it is, and every node finds the known ones whose IP
+    // changed, by their key.
+    let _lan = node.importer.as_ref().and_then(|importer| {
+        // No config resolved (a node a client starts): on, unless the
+        // environment turns it off (test processes do).
+        let on = args.node.as_ref().map_or_else(
+            || {
+                !helios_node_core::lan::env_says_off(
+                    std::env::var(helios_node_core::lan::ENV).ok().as_deref(),
+                )
+            },
+            |n| n.lan_discovery.value,
+        );
+        let plan =
+            helios_node_core::lan::Plan::of(on, tls_server.as_ref().map(|s| s.addr().port()));
+        match helios_node_core::lan::Lan::start(importer.vault().clone(), &plan) {
+            Ok(lan) => lan,
+            Err(e) => {
+                log::warn!(target: "helios::node", "no LAN announce: {e}");
+                None
+            }
+        }
+    });
     // A node that does not listen calls in at the listening nodes it
     // knows, so the nodes it knows reach it through them (a brokered
     // link, a relay).

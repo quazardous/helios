@@ -31,6 +31,7 @@ pub mod init;
 pub mod job_promises;
 pub mod jobs;
 pub mod keyword_sources;
+pub mod lan;
 pub mod library;
 pub mod library_copies;
 pub mod link;
