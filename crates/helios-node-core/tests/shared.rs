@@ -862,7 +862,8 @@ fn the_desktop_link_watch_brings_in_the_nas_photos_and_their_thumbnails() {
     for id in first.iter().chain(&later) {
         assert!(said.contains(&id.hex()), "{} said in {said:?}", id.hex());
     }
-    // The NAS was said online, once.
+    // The NAS was said online, once: said when its ping answered, before
+    // the exchange that brought its photos.
     let online: Vec<_> = peers.try_iter().collect();
     assert_eq!(online.len(), 1, "{online:?}");
     // The node's quit stops the watch, as one of its listeners.

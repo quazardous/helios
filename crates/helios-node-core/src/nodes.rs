@@ -1603,7 +1603,13 @@ pub fn watch_with<S: Store + Send + 'static>(
                     if due > now {
                         continue;
                     }
-                    match ping(&vault, &id) {
+                    let pinged = ping(&vault, &id);
+                    // The ping wrote the node's state: it is said before
+                    // the exchange it opens, so the Library hears the node
+                    // online before its photos arrive, not after a long
+                    // first exchange.
+                    say_peers(&vault);
+                    match pinged {
                         Ok(answer) if answer["online"] == json!(true) => {
                             // The thumbnails told as they come, between the
                             // exchange's rounds: a long first exchange fills
