@@ -767,6 +767,24 @@ the selection (one step), "Delete" forgets it
 (`library.metadata.template.save`, `.apply`, `.delete`, `.list`). The
 rating, label and flag keys of the grid stay marks outside the history.
 
+**Save Metadata to Files** (L14, Ctrl+S in the Library, as Lightroom,
+and in the grid's menu): the selection's rating, colour labels,
+keywords, title, description, creator, copyright and turn are written
+into the XMP sidecar beside each copy of each photo, darktable's
+`photo.ext.xmp`, so darktable, digiKam and the applications reading
+that name see them. An existing sidecar is merged: only those
+properties change, darktable's history and everything else stay as
+they were. Raw files are never written. It runs as a journaled job (the
+node's `library.sidecars.write`, docs/protocol.md), its end said in the
+bell. A sidecar changed outside Helios since Helios last wrote it is
+not overwritten: its photo gets the "changed outside" badge, and the
+bell says how many. Keywords are written as Lightroom does:
+`lr:hierarchicalSubject` holds their paths, `dc:subject` their last
+part. Not yet: the keywords' synonyms in `dc:subject`, an "Overwrite" /
+"Read theirs" choice in the Decisions panel for a sidecar changed
+outside (`library.sidecars.write` with `job` and `overwrite` does the
+first), and an automatic mode.
+
 **Stacks.** A stack shows collapsed in the grid and the filmstrip: its
 top image with a count and a chevron; the chevron, S or
 `vault.stack.toggle` expands it (its members follow the top image), and

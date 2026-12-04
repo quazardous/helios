@@ -22,6 +22,8 @@
 //!   mask: both make the mask sub-network a masked module gets.
 //! - [`history`] reads an edit handed over as a history (an importer
 //!   reading darktable's library), as the sidecar it stands for.
+//! - [`metadata`] writes the library's metadata into a sidecar, every
+//!   property it does not own kept as it was, and reads it back.
 //! - [`files`] finds an image's sidecars in its folder: the base one, the
 //!   duplicates darktable writes as `_NN`, case variants, and the sidecars
 //!   whose image is not there.
@@ -34,6 +36,7 @@ pub mod import;
 pub mod iop_order;
 pub mod layout;
 pub mod legacy;
+pub mod metadata;
 pub mod sidecar;
 
 pub use import::{
