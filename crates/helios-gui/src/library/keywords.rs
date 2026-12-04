@@ -25,7 +25,6 @@
 use std::collections::BTreeMap;
 
 use egui_pop::api::bus::drag::{self, Seen};
-use egui_pop::core::ui::{TextRole, UiPop as _};
 use helios_core::Message;
 use helios_vault::keywords::{self, SEPARATOR};
 
@@ -436,10 +435,14 @@ impl Library {
                         .with("count", images_of(key).len())
                         .with("keyword", payload.0.as_str()),
                     );
-                    // egui hides hover tooltips while something is dragged.
-                    egui::Tooltip::for_widget(grid).at_pointer().show(|ui| {
-                        ui.text_role(TextRole::Body, text);
-                    });
+                    // Its symbol on the drag's ghost, its title beside it.
+                    super::drop_hint(
+                        ctx,
+                        &format!("library.cell:{key}"),
+                        drag::Action::Tag,
+                        true,
+                        text,
+                    );
                 }
                 Seen::Dropped(keyword) => {
                     crate::dialogs::request(

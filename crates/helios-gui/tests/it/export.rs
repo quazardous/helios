@@ -470,7 +470,12 @@ fn photos_dropped_on_an_empty_queue_export_with_the_last_settings() {
         d.h.run_steps(2);
     }
     assert!(d.h.state().queue_panel().drop_hovered());
-    d.h.get_by_label("Export 1 photos with the last export settings");
+    assert_eq!(
+        egui_pop::api::bus::drag::shown(&d.h.ctx)
+            .and_then(|s| s.hint)
+            .as_deref(),
+        Some("Export 1 photos with the last export settings")
+    );
     d.h.event(egui::Event::PointerButton {
         pos: at,
         button: egui::PointerButton::Primary,

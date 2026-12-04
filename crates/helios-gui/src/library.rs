@@ -1897,13 +1897,35 @@ impl DraggedPhotos {
 
 /// Starts egui-pop's drag session (`bus::drag`, which carries it to the
 /// window it is let go over) when a library view starts carrying photos
-/// out (`from`: the quick collection the view shows, if one); while
+/// out (`from`: the quick collection the view shows, if one), with the
+/// ghost the registry declares for photos: the first one's thumbnail
+/// (from `textures`, once received), a stack and their count. While
 /// photos or a keyword are carried, the grabbing hand, unless a drop
 /// target set its own cursor.
-fn carry_out(ctx: &egui::Context, signals: &[Signal<String>], from: Option<String>) {
+fn carry_out(
+    ctx: &egui::Context,
+    signals: &[Signal<String>],
+    from: Option<String>,
+    textures: &crate::thumb_textures::Resident,
+) {
     for s in signals {
         if let Signal::DragOut { keys } = s {
-            drag::start(ctx, "photos", DraggedPhotos(keys.clone(), from.clone()));
+            let thumb = keys.first().and_then(|k| textures.get(k)).map(|t| {
+                let [w, h] = t.size();
+                (t.id(), egui::vec2(w as f32, h as f32))
+            });
+            let ghost = crate::panel_registry::ghost(
+                crate::panel_registry::Payload::Photos,
+                thumb,
+                keys.len(),
+                "",
+            );
+            drag::start_with(
+                ctx,
+                "photos",
+                DraggedPhotos(keys.clone(), from.clone()),
+                ghost,
+            );
         }
     }
     let carried = drag::payload::<DraggedPhotos>(ctx).is_some()
@@ -2094,43 +2116,36 @@ fn hover_over(
             ),
         },
     };
-    drop_hint(row, refusal.is_none(), text);
+    let action = match target {
+        DropOn::Keyword(_) => drag::Action::Tag,
+        DropOn::VFolder(_) => drag::Action::Link,
+        DropOn::Quick(id) if matches!(quick_drop_kind(ctx, id, photos), QuickDrop::Move(_)) => {
+            drag::Action::Move
+        }
+        _ => drag::Action::Add,
+    };
+    drop_hint(ctx, &target.target_id(), action, refusal.is_none(), text);
 }
 
-/// A drop target hovered by a drag (egui-pop's drag session): its
-/// outline, the accent when it takes what hovers it, else the error
-/// colour and a "not allowed" cursor; beside the pointer, `text`: what a
-/// drop would do, or why not. Shared by the drop targets of the
-/// desktop (the Albums rows, the Queue panel).
-#[expect(
-    clippy::disallowed_methods,
-    reason = "hand-drawn, to replace by an egui-pop drop target outline (widget audit, see docs/design/ui-responsibilities.md)"
-)]
-pub(crate) fn drop_hint(target: &egui::Response, allowed: bool, text: String) {
-    let ctx = &target.ctx;
-    let visuals = ctx.global_style().visuals.clone();
-    let colour = if allowed {
-        visuals.selection.stroke.color
+/// A drop target hovered by a drag (egui-pop's drag session), `id` as
+/// it registered: what a drop would do (`action`, its title `text`),
+/// which egui-pop shows as a symbol on the drag's ghost and, after a
+/// pause, the title beside it, the target outlined; refused, the "not
+/// allowed" cursor (egui-pop shows the refusal's reason the target gave
+/// it). Shared by the drop targets of the desktop (the Albums rows, the
+/// Queue panel).
+pub(crate) fn drop_hint(
+    ctx: &egui::Context,
+    id: &str,
+    action: drag::Action,
+    allowed: bool,
+    text: String,
+) {
+    if allowed {
+        drag::verdict(ctx, id, action, Some(text));
     } else {
         ctx.set_cursor_icon(egui::CursorIcon::NotAllowed);
-        visuals.error_fg_color
-    };
-    let painter = ctx.layer_painter(egui::LayerId::new(
-        egui::Order::Foreground,
-        egui::Id::unique("helios.library.drop"),
-    ));
-    painter.rect_stroke(
-        target.rect.expand(1.0),
-        2.0,
-        egui::Stroke::new(2.0, colour),
-        egui::StrokeKind::Inside,
-    );
-    // The target's own tooltip, at the pointer: egui hides hover tooltips
-    // while something is dragged, so it is shown here, not through
-    // `on_hover_text`; it is no window, popup or menu of the panel's.
-    egui::Tooltip::for_widget(target).at_pointer().show(|ui| {
-        ui.text_role(TextRole::Body, text);
-    });
+    }
 }
 
 /// The albums as the Albums section shows them: each set's members, a
@@ -6231,7 +6246,7 @@ impl Library {
         self.after_pass(ui.ctx());
         let in_view = self.in_view.borrow().clone();
         self.feed_in_view(in_view, true);
-        carry_out(ui.ctx(), &out.signals, self.shown_quick());
+        carry_out(ui.ctx(), &out.signals, self.shown_quick(), &self.textures);
         self.drop_keyword_on_grid(&out.response);
         crate::name_rect(ui.ctx(), "helios.library.grid", out.response.rect);
         self.presence_hover(ui, "grid");
@@ -6657,7 +6672,7 @@ impl Library {
             strip.show(ui, &mut self.view.state, &items, &thumbs)
         };
         self.after_pass(ui.ctx());
-        carry_out(ui.ctx(), &out.signals, self.shown_quick());
+        carry_out(ui.ctx(), &out.signals, self.shown_quick(), &self.textures);
         crate::name_rect(ui.ctx(), name, out.response.rect);
         self.presence_hover(ui, "strip");
         self.photo_menu(ui, out.response.rect);

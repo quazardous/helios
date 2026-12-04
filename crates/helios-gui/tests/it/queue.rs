@@ -513,7 +513,12 @@ fn photos_dropped_on_the_panel_join_the_run() {
     }
     // Hovering: the panel takes them, and says what a drop does.
     assert!(h.state().queue_panel().drop_hovered());
-    h.get_by_label("Add 1 photos to the run queued at export");
+    assert_eq!(
+        egui_pop::api::bus::drag::shown(&h.ctx)
+            .and_then(|s| s.hint)
+            .as_deref(),
+        Some("Add 1 photos to the run queued at export")
+    );
     h.event(egui::Event::PointerButton {
         pos: at,
         button: egui::PointerButton::Primary,
