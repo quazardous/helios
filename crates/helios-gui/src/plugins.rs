@@ -751,8 +751,10 @@ pub const WINDOW_MENU: PluginId = PluginId::from_static("helios.windowMenu");
 /// one, the side bars' sides), then the OS windows.
 ///
 /// - A panel of the checklist opens through egui-pop's
-///   `workbench.panel.open` (`pop.panel.open`, `place: "last"`): where it
-///   was when it closed; ticked, it closes.
+///   `workbench.panel.open` (`pop.panel.open`, `place: "last"`), its
+///   `origin` filled in with the window whose menu ran it: where rule A
+///   sends it ([`crate::panel_home`]), never a window closed; ticked, it
+///   closes.
 /// - Its sections follow the panels' kind (`PanelSpec::kind`): those that
 ///   show (view and mixed panels), then those that edit, then "New
 ///   `<panel>`" for the panels opened many times.

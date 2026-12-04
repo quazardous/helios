@@ -236,13 +236,19 @@ pub fn seen(app: &AppHandle, library_window: Option<&str>) -> Vec<Seen> {
         if layout.area_of(&p).is_some() || layout.floating_of(&p).is_some() {
             return Some(MAIN_WINDOW.to_string());
         }
+        // In an application window's own areas (the Library window's).
+        if let Some((window, _)) = layout.window_place(&p) {
+            return Some(window.to_string());
+        }
         layout
             .auxiliary
             .iter()
             .find(|a| a.panel == p || a.tabs.contains(&p))
             .map(|a| a.panel.as_str().to_string())
     };
-    let members: Vec<Member> = panel_registry::PANELS
+    // The Library's panels docked in the Library window's own areas
+    // belong to its network; the others to the main window's.
+    let (in_window, members): (Vec<Member>, Vec<Member>) = panel_registry::PANELS
         .iter()
         .filter(|p| p.template == Some(panel_registry::LIBRARY))
         .filter_map(|p| {
@@ -252,7 +258,7 @@ pub fn seen(app: &AppHandle, library_window: Option<&str>) -> Vec<Seen> {
                 role: p.role,
             })
         })
-        .collect();
+        .partition(|m| library_window.is_some_and(|w| m.window == w));
     // Its main panels, the core first: the display, else the Filters.
     let core = [crate::library::RESULTS_PANEL, crate::library::FILTERS_PANEL]
         .into_iter()
@@ -271,14 +277,18 @@ pub fn seen(app: &AppHandle, library_window: Option<&str>) -> Vec<Seen> {
             window: window.to_string(),
             role: panel_registry::decl(panel).map_or(PanelRole::Display, |d| d.role),
         };
+        let mut members = vec![
+            member(crate::library::FILTERS_PANEL),
+            member(crate::library::RESULTS_PANEL),
+        ];
+        members.extend(in_window.into_iter().filter(|m| {
+            m.panel != crate::library::FILTERS_PANEL && m.panel != crate::library::RESULTS_PANEL
+        }));
         seen.push(Seen {
             template: panel_registry::LIBRARY,
             home: window.to_string(),
             core: crate::library::RESULTS_PANEL.to_string(),
-            members: vec![
-                member(crate::library::FILTERS_PANEL),
-                member(crate::library::RESULTS_PANEL),
-            ],
+            members,
         });
     }
     seen
