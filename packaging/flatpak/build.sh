@@ -44,6 +44,29 @@ flathub=https://dl.flathub.org/repo/flathub.flatpakrepo
 generator_url=https://raw.githubusercontent.com/flatpak/flatpak-builder-tools/9d86d336a39b9af38b86f114b6ce5820fe260f91/cargo/flatpak-cargo-generator.py
 generator_sha256=0a2db6be87d75910facef28ab46d4d6460802e8419ab850d0caa6a364d26b380
 
+# A command that fetches from Flathub, tried up to 3 times with a growing
+# wait between tries (HELIOS_FLATPAK_RETRY_DELAY seconds, 30 by default,
+# then twice that): Flathub's CDN fails now and then (redirect loops, 503).
+retry() {
+  local try delay="${HELIOS_FLATPAK_RETRY_DELAY:-30}"
+  local cmd=("$@")
+  for try in 1 2 3; do
+    "${cmd[@]}" && return 0
+    [ "$try" = 3 ] && break
+    # A static delta Flathub serves broken (a 503 on its superblock, again
+    # and again) is skipped from the second try: the objects themselves
+    # are pulled instead.
+    if [ "$1" = flatpak ] && { [ "$2" = install ] || [ "$2" = update ]; }; then
+      cmd=("$1" "$2" --no-static-deltas "${@:3}")
+    fi
+    echo "try $try of 3 failed: $*; again in ${delay}s" >&2
+    sleep "$delay"
+    delay=$((delay * 2))
+  done
+  echo "failed 3 times: $*" >&2
+  return 1
+}
+
 # This tree's version, as helios-gui's build.rs makes it from `git describe`.
 dev_version() {
   local pkg d sha count tag major minor patch
@@ -120,10 +143,10 @@ fetch() {
   # inside the org.flatpak.Builder sandbox).
   local branch
   branch="$(sed -n "s/^runtime-version: '\(.*\)'$/\1/p" "$manifest")"
-  flatpak remote-add --user --if-not-exists flathub "$flathub"
-  flatpak install --user -y --noninteractive flathub org.freedesktop.Platform//"$branch" \
+  retry flatpak remote-add --user --if-not-exists flathub "$flathub"
+  retry flatpak install --user -y --noninteractive flathub org.freedesktop.Platform//"$branch" \
     org.freedesktop.Sdk//"$branch" org.freedesktop.Sdk.Extension.rust-stable//"$branch"
-  flatpak update --user -y --noninteractive
+  retry flatpak update --user -y --noninteractive
 
   echo "== sources"
   # A build that failed leaves its folder: flatpak-builder refuses a full one.
