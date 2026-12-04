@@ -101,7 +101,16 @@ fn notices_asked_from_the_library_window_open_there_while_the_main_window_shows(
 #[test]
 fn a_library_panel_opened_from_the_library_window_lands_in_that_window() {
     let mut h = with_library_window();
-    assert_eq!(place(&h, DETAILS), None, "closed at the start");
+    let app = h.state().app().handle().clone();
+    // The Commander layout shows Details in the main window's end side.
+    assert_eq!(place(&h, DETAILS), Some(at("main", Area::EndSide)));
+    // Closed, then the main window closed: its remembered place is in a
+    // window no longer shown, so the network it is asked from wins.
+    app.change_workbench(Change::Hide(PanelId::new(DETAILS).unwrap()));
+    h.run_steps(2);
+    app.close_window(&WindowId::main());
+    h.run_steps(3);
+    assert_eq!(place(&h, DETAILS), None, "closed");
     open_from(&mut h, DETAILS, LIBRARY_WINDOW);
     assert_eq!(place(&h, DETAILS), Some(at(LIBRARY_WINDOW, Area::EndSide)));
     // A member of the Library window's network now.
