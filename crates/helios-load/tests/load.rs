@@ -2,6 +2,10 @@
 //! `src/tests/integration` submodule of a darktable checkout). The raw tests
 //! are skipped, saying so, when the images are not there: set
 //! `HELIOS_TEST_IMAGES` to their directory.
+#![expect(
+    clippy::disallowed_methods,
+    reason = "photo access: a test's own fixture files, not library photos"
+)]
 
 use std::path::{Path, PathBuf};
 

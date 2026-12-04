@@ -202,7 +202,7 @@ pub fn judge(hits: &[Hit], allow: &[Allowed]) -> Vec<String> {
 }
 
 /// The Rust files under `crates/*/src` and `plugins/*/*/src`, sorted.
-fn sources(root: &Path) -> Vec<PathBuf> {
+pub(crate) fn sources(root: &Path) -> Vec<PathBuf> {
     let mut srcs = Vec::new();
     for krate in subdirs(&root.join("crates")) {
         srcs.push(krate.join("src"));
@@ -251,6 +251,13 @@ pub fn exempt_path(rel: &str) -> bool {
     {
         return true;
     }
+    exempt_test_path(rel)
+}
+
+/// Whether a relative path is test code: a `tests/` folder, a fixture or
+/// a test module's file.
+pub fn exempt_test_path(rel: &str) -> bool {
+    let parts: Vec<&str> = rel.split('/').collect();
     let dirs = &parts[..parts.len().saturating_sub(1)];
     if dirs.iter().any(|d| *d == "tests" || *d == "fixtures") {
         return true;

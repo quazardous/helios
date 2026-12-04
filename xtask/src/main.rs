@@ -22,7 +22,9 @@
 //!   lines follow the workspace version, so a branch that lands after a
 //!   version bump fails its own CI rather than `--locked` builds on `next`.
 //!   Only the vault driver and the node open the vault file or a raw SQLite
-//!   connection (see `vault_access.rs`). The UI crates hold the same
+//!   connection (see `vault_access.rs`); only the vault and the photo-access
+//!   layer list a photo's copies, `locations(` (see `photo_locations.rs`).
+//!   The UI crates hold the same
 //!   `clippy.toml` (see `raw_egui::UI_CLIPPY`). Each Benchfile job has an
 //!   `about` the box takes (one line, at most 120 characters).
 //! - `i18n extract | check [--new-since REF] | stamp LOCALE [--all]`: the translation
@@ -116,6 +118,7 @@ mod i18n;
 mod install_dev;
 mod lint;
 mod manifest;
+mod photo_locations;
 mod pins;
 mod promote;
 mod raw_egui;
@@ -907,13 +910,14 @@ fn main() -> ExitCode {
             }
             problems.extend(vault_access::problems(&root));
             problems.extend(vault_access::gui_problems(&root));
+            problems.extend(photo_locations::problems(&root));
             problems.extend(raw_egui::clippy_copy_problems(&root));
             if let Ok(benchfile) = std::fs::read_to_string(root.join("tools/bench/Benchfile")) {
                 problems.extend(manifest::benchfile_problems(&benchfile));
             }
             if problems.is_empty() {
                 println!(
-                    "Changelog fragments, plugin ranges, Cargo.lock, vault access, the UI crates' Clippy rule and the Benchfile's box limits OK."
+                    "Changelog fragments, plugin ranges, Cargo.lock, vault access, photo locations, the UI crates' Clippy rule and the Benchfile's box limits OK."
                 );
                 ExitCode::SUCCESS
             } else {

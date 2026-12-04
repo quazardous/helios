@@ -172,6 +172,10 @@ fn centred(size: [f64; 2]) -> [[f64; 2]; 4] {
 
 /// The shot at `path`: its picture (a raw's embedded preview, stretched
 /// over its mosaic) and the measured image's size.
+#[expect(
+    clippy::disallowed_methods,
+    reason = "photo access: a file its user names, not a library photo"
+)]
 fn load(path: &Path) -> Result<Picture, String> {
     let loaded = helios_load::load(path)?;
     let r = loaded.image.region();

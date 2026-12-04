@@ -4,6 +4,10 @@
 //! `(reads − fixture) / READS` is one fast read (a cache miss: the file
 //! in the page cache) and `(hits − fixture) / HITS` one cache hit.
 //! Nothing is judged here but a generous ceiling.
+#![expect(
+    clippy::disallowed_methods,
+    reason = "photo access: a test's own fixture files, not library photos"
+)]
 
 use std::io::Cursor;
 use std::path::PathBuf;

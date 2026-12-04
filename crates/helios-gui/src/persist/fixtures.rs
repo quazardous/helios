@@ -11,6 +11,28 @@ use helios_vault::{Store, Vault};
 use super::Persist;
 
 impl<S: Store + 'static> Persist<S> {
+    /// A library on `store` of its own, announcing its changes on `bus`
+    /// (tests and tools), its node running the photo-access layer as the
+    /// desktop's does: its caches beside a catalogue of its own in the
+    /// temp folder, its points on a hook bus of its own. A test reading a
+    /// photo's bytes through it (a thumbnail, an original, an export)
+    /// reads them as the desktop does, never "no photo-access layer".
+    pub fn new(store: S, bus: Arc<Bus>) -> Self
+    where
+        Vault<S>: Send + Sync,
+    {
+        let vault = Arc::new(Vault::new(store).with_bus(bus.clone()));
+        let file = std::env::temp_dir()
+            .join(format!(
+                "helios-persist-{}-{:x}",
+                std::process::id(),
+                Arc::as_ptr(&vault).addr()
+            ))
+            .join("library.helios");
+        let hooks = Arc::new(egui_pop::api::bus::egui_pop_hooks::Kernel::new());
+        Self::with_photo_access(vault, bus, hooks, &file)
+    }
+
     /// The link to a vault opened by its owner, whose changes are
     /// announced on `bus`.
     pub fn on(vault: Arc<Vault<S>>, bus: Arc<Bus>) -> Self {

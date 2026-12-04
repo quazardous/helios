@@ -26,7 +26,7 @@
 //!   stays pinned a while ([`Caches::served`]).
 //!
 //! The fetches themselves ([`fetch_original`], [`fetch_thumb`]) are also
-//! what `library.original.fetch` and the link watch's thumbnails run.
+//! what `library.thumbs.fetch` and the link watch's thumbnails run.
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -36,7 +36,7 @@ use std::time::{Duration, Instant};
 use helios_core::jobs::{Jobs, Progress, Start};
 use helios_vault::shared::{DOCS, PHOTO};
 use helios_vault::{ImageId, Location, Store, Vault};
-use serde_json::{Value, json};
+use serde_json::json;
 
 use super::cache::{self, Caches};
 use super::{
@@ -166,7 +166,7 @@ pub(crate) fn fetch_original<S: Store>(
 /// file cannot be written.
 #[expect(
     clippy::disallowed_methods,
-    reason = "a photo-access driver: the node-link driver keeps the node thumbnails' files"
+    reason = "photo access: a driver: the node-link driver keeps the node thumbnails' files"
 )]
 pub(crate) fn fetch_thumb<S: Store>(
     vault: &Vault<S>,
@@ -277,7 +277,7 @@ where
     /// The thumbnail fetched from the holder, when it is here.
     #[expect(
         clippy::disallowed_methods,
-        reason = "a photo-access driver: the node-link driver keeps the node thumbnails' files"
+        reason = "photo access: a driver: the node-link driver keeps the node thumbnails' files"
     )]
     fn thumb_here(&self, photo: &str) -> Option<PathBuf> {
         let file = shared::remote_thumb(self.thumbs.as_ref()?, photo);
@@ -566,14 +566,5 @@ where
         // The object socket carries one transfer per connection: two
         // originals in flight, as the remote original's fetch had.
         Limits { per_target: 2 }
-    }
-}
-
-/// The answer `library.original.fetch` gave for a remote copy, from the
-/// node-link driver's fetch: kept for the clients of that command.
-pub(crate) fn offline_answer(photo: &str, name: &str, reason: Option<&str>) -> Value {
-    match reason {
-        Some(reason) => json!({ "photo": photo, "node": name, "offline": true, "reason": reason }),
-        None => json!({ "photo": photo, "node": name, "offline": true }),
     }
 }

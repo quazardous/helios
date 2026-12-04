@@ -110,6 +110,10 @@ impl Thumbs for Arc<ThumbCache> {
         self.contains(key, SMALL)
     }
 
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "photo access: kept out of the layer on purpose: the thumbnail check remakes the thumbnail of the very file it checks"
+    )]
     fn remake(&self, path: &Path, key: &Key) -> Result<bool, String> {
         self.remove(key, LARGE);
         match helios_thumbs::read::read(path, SMALL)? {
@@ -873,6 +877,10 @@ mod tests {
 
     /// The real cache and disk: a file rewritten gets a new entry.
     #[test]
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "photo access: a test's own fixture files, not library photos"
+    )]
     fn on_disk_a_rewritten_file_is_made_again() {
         let root = std::env::temp_dir().join(format!("helios-thumb-check-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);

@@ -9,6 +9,10 @@
 //! `tools/bench/fill-corpus.sh`), and darktable's integration images
 //! (`HELIOS_TEST_IMAGES`, else a darktable checkout next to Helios's).
 //! A file missing is skipped, saying so.
+#![expect(
+    clippy::disallowed_methods,
+    reason = "photo access: a test's own fixture files, not library photos"
+)]
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;

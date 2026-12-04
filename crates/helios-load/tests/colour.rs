@@ -4,6 +4,10 @@
 //!
 //! The round trips export with `helios-export` in every output space and
 //! format, load the file back and compare with the source colours.
+#![expect(
+    clippy::disallowed_methods,
+    reason = "photo access: a test's own fixture files, not library photos"
+)]
 
 use std::io::Cursor;
 use std::path::PathBuf;

@@ -1582,7 +1582,7 @@ fn export_source(
 /// layer's local drivers rank them (its own tests read through it).
 #[expect(
     clippy::disallowed_methods,
-    reason = "this test checks the read order the photo-access layer's local drivers stand on: which copy of a card import is read"
+    reason = "photo access: the read order itself: this test checks which copy of a card import is read"
 )]
 fn to_read(vault: &Vault<MemoryStore>, id: &ImageId) -> Result<Option<PathBuf>, String> {
     Ok(vault.file_to_read(id)?.map(|l| l.path))

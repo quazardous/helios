@@ -70,7 +70,7 @@ pub trait OriginalSource: Send + Sync {
     /// the file's size; `on <node>, offline` when its node is not reached.
     ///
     /// # Errors
-    /// As `library.original.fetch`.
+    /// As the layer's `photo.get`.
     fn original(
         &self,
         photo: &ImageId,

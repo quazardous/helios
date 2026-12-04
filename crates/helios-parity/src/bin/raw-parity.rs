@@ -24,6 +24,10 @@
 //! `junit.xml` (one case per raw: the chain), `summary.md`,
 //! `results.json`, and per raw an sRGB PNG side by side (Helios, darktable
 //! with Helios's chain, darktable's defaults) in `shots/`.
+#![expect(
+    clippy::disallowed_methods,
+    reason = "photo access: a tool's own files, not library photos"
+)]
 
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};

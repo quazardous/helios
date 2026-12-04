@@ -1,6 +1,10 @@
 //! Parity of Helios's raw chain with darktable's, on darktable's own
 //! integration images (`HELIOS_TEST_IMAGES`, else a darktable checkout next
 //! to Helios's). Skipped without darktable-cli or the images.
+#![expect(
+    clippy::disallowed_methods,
+    reason = "photo access: a test's own fixture files, not library photos"
+)]
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;

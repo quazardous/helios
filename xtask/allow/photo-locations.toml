@@ -1,0 +1,71 @@
+# Files allowed to list a photo's copies (`locations(`) outside the vault and
+# the photo-access layer (see `cargo xtask check` and
+# xtask/src/photo_locations.rs): they list the copies for another purpose
+# than reading a photo's bytes, which goes through the layer
+# (docs/design/photo-access.md, section 7.3). The list only shrinks: an
+# entry whose file no longer lists any copy is reported, and removed with
+# the code that needed it.
+
+# Kept out of the layer on purpose (docs/design/photo-access.md, 7.1):
+# backup, import, fixity and the node's own serving read the copy they
+# copy, measure or serve.
+[[allow]]
+path = "crates/helios-library/src/backup.rs"
+reason = "a backup copies each copy it counts, by volume: its purpose, not a choice of copy"
+
+[[allow]]
+path = "crates/helios-library/src/quorum.rs"
+reason = "the backup quorum counts the copies by volume, none read"
+
+[[allow]]
+path = "crates/helios-library/src/import.rs"
+reason = "an import names the places of a duplicate and counts the space its copies use, none read"
+
+[[allow]]
+path = "crates/helios-library/src/fetch.rs"
+reason = "an import's fetch names where a duplicate already is in the library, none read"
+
+[[allow]]
+path = "crates/helios-node-core/src/objects.rs"
+reason = "the object server sends its own copy to the node asking for it: the node-link driver's other end"
+
+[[allow]]
+path = "crates/helios-node-core/src/shared.rs"
+reason = "the node publishes its photos' places to its paired nodes, and renders the thumbnails it publishes from its own copy"
+
+# Listing the copies for what they are, no byte of a photo read.
+[[allow]]
+path = "crates/helios-library/src/trash.rs"
+reason = "the trash moves or deletes each copy of a trashed photo"
+
+[[allow]]
+path = "crates/helios-library/src/photo_trash.rs"
+reason = "a purge deletes each copy of a photo, and checks one is still present"
+
+[[allow]]
+path = "crates/helios-library/src/pairs.rs"
+reason = "pairing a raw with its JPEG reads the copies' names and extensions"
+
+[[allow]]
+path = "crates/helios-library/src/vfolders.rs"
+reason = "the folders are seeded from the place of each photo's copy"
+
+[[allow]]
+path = "crates/helios-storage/src/scan.rs"
+reason = "the storage scan lists every copy by volume"
+
+[[allow]]
+path = "crates/helios-storage/src/strategy.rs"
+reason = "the backup strategy counts each photo's copies by volume"
+
+[[allow]]
+path = "crates/helios-node-core/src/desktop.rs"
+reason = "says whether any copy of a photo is present, none read"
+
+[[allow]]
+path = "crates/helios-node-core/src/library.rs"
+reason = "the trash list names each photo by its copy's file name, none read"
+
+[[allow]]
+path = "crates/helios-node-core/src/workshops.rs"
+reason = "a workshop run names its photo by its copy's file name; the original comes from the layer"

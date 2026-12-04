@@ -27,6 +27,10 @@
 //! cargo run --release -p helios-gui --example thumb_bench -- \
 //!     --corpus <dir> --out <dir> --part grid --n 10000
 //! ```
+#![expect(
+    clippy::disallowed_methods,
+    reason = "photo access: a tool's own files, not library photos"
+)]
 
 use std::io::Write as _;
 use std::path::{Path, PathBuf};

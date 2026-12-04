@@ -1,6 +1,10 @@
 //! A picture's EXIF orientation: read at load with its pixels kept as
 //! stored (the `flip` step turns them), read without decoding for the
 //! geometry darktable's masks need, and applied to a glance.
+#![expect(
+    clippy::disallowed_methods,
+    reason = "photo access: a test's own fixture files, not library photos"
+)]
 
 use std::path::{Path, PathBuf};
 

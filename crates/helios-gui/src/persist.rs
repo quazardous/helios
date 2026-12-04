@@ -1568,12 +1568,6 @@ fn unreadable(shell: &mut Shell, error: String) {
 }
 
 impl<S: Store + 'static> Persist<S> {
-    /// A library on `store` of its own, announcing its changes on `bus`
-    /// (tests and tools).
-    pub fn new(store: S, bus: Arc<Bus>) -> Self {
-        Self::on_library(helios_node_core::desktop::Library::on_store(store, bus))
-    }
-
     /// The link to the node's `library`: the node's service in this
     /// process, reached through an in-process client.
     pub fn on_library(library: helios_node_core::desktop::Library<S>) -> Self {

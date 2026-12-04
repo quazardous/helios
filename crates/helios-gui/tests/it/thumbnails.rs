@@ -1,6 +1,10 @@
 //! The library's thumbnails through the cache: an offline photo shows its
 //! cached thumbnail, a file with no preview its placeholder, and the fast
 //! 8-bit read looks like the old floating-point path.
+#![expect(
+    clippy::disallowed_methods,
+    reason = "photo access: a test's own fixture files, not library photos"
+)]
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;

@@ -443,6 +443,10 @@ pub fn load(desc: Description) -> Result<Loaded, String> {
 
 /// [`load`] for a description whose files are relative to `base` (the
 /// directory of the network file): sources and exports.
+#[expect(
+    clippy::disallowed_methods,
+    reason = "photo access: a file its user names, not a library photo"
+)]
 pub fn load_in(mut desc: Description, base: &Path) -> Result<Loaded, String> {
     for e in &mut desc.exports {
         e.path = base.join(&e.path);

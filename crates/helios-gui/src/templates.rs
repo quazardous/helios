@@ -95,6 +95,10 @@ pub fn develop_file(path: &Path, bundle: &Bundle) -> Result<(Graph, NodeId), Str
     through(path, bundle, false)
 }
 
+#[expect(
+    clippy::disallowed_methods,
+    reason = "photo access: decodes the file the layer handed over"
+)]
 fn through(path: &Path, bundle: &Bundle, preview: bool) -> Result<(Graph, NodeId), String> {
     let catalogue = modules();
     let network = &bundle.template.network;

@@ -441,6 +441,10 @@ pub struct Photo {
 ///
 /// # Errors
 /// The file cannot be read.
+#[expect(
+    clippy::disallowed_methods,
+    reason = "photo access: decodes the file the layer handed over"
+)]
 pub fn photo(path: &Path) -> Result<Photo, Message> {
     let loaded = helios_load::load(path).map_err(|e| {
         Message::new(
@@ -1051,6 +1055,10 @@ fn raw_front<S: Store>(
 /// # Errors
 /// The shot cannot be found or read, the chart cannot be measured and
 /// solved as asked, or a save without a vault.
+#[expect(
+    clippy::disallowed_methods,
+    reason = "photo access: decodes the file the layer handed over"
+)]
 pub fn chart<S: Store>(
     vault: Option<&Vault<S>>,
     originals: &dyn Originals,

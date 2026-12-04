@@ -151,7 +151,7 @@ impl Caches {
     /// The thumbnail fetched from another node for photo `photo` (hex).
     #[expect(
         clippy::disallowed_methods,
-        reason = "the photo-access layer's cache owner names the node thumbnails' files"
+        reason = "photo access: a driver: the layer's cache owner names the node thumbnails' files"
     )]
     pub fn node_thumb(&self, photo: &str) -> PathBuf {
         crate::shared::remote_thumb(&self.node_thumbs(), photo)

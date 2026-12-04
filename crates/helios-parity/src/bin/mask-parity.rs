@@ -21,6 +21,10 @@
 //! migrates them to flexi masks as it reads them). Writes
 //! `junit.xml`, `summary.md`, `results.json` and the masks of both, a
 //! quarter of their size, as PGM (`masks/<fixture>.{helios,darktable}.pgm`).
+#![expect(
+    clippy::disallowed_methods,
+    reason = "photo access: a tool's own files, not library photos"
+)]
 
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};

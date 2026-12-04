@@ -6,6 +6,10 @@
 //! Helios does not apply turned off. Skipped, saying so, offline, without
 //! darktable-cli or without darktable's test images (`HELIOS_TEST_IMAGES`,
 //! else a darktable checkout next to Helios's).
+#![expect(
+    clippy::disallowed_methods,
+    reason = "photo access: a test's own fixture files, not library photos"
+)]
 
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};

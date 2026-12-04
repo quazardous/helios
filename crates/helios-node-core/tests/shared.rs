@@ -427,113 +427,6 @@ fn the_desktop_opens_a_photo_held_only_on_the_nas_from_its_place_there() {
 }
 
 #[test]
-fn a_full_size_open_fetches_the_original_once_then_reads_the_cache() {
-    let mut pair = Pair::new(true);
-    let ids = pair.nas_imports(&[("a.cr3", b"the original of photo a")]);
-    pair.sync().unwrap();
-    let originals = pair.caches();
-    originals.set_originals_limit(1 << 20);
-    let mut told = Vec::new();
-    let file = shared::original(&pair.pc, &ids[0], &originals, &mut |held, size| {
-        told.push((held, size));
-    })
-    .unwrap();
-    assert!(
-        file.starts_with(originals.originals()),
-        "{}",
-        file.display()
-    );
-    assert_eq!(file.extension().unwrap(), "cr3");
-    assert_eq!(std::fs::read(&file).unwrap(), b"the original of photo a");
-    assert_eq!(told.last(), Some(&(23, 23)), "progress: {told:?}");
-
-    // The NAS gone: the cached original is read, nothing fetched.
-    pair.stop();
-    let mut again = 0;
-    let cached = shared::original(&pair.pc, &ids[0], &originals, &mut |_, _| again += 1).unwrap();
-    assert_eq!((cached, again), (file.clone(), 0));
-
-    // Not cached and the NAS down: said so.
-    std::fs::remove_file(&file).unwrap();
-    assert!(pair.sync().is_err());
-    let err = shared::original(&pair.pc, &ids[0], &originals, &mut |_, _| {}).unwrap_err();
-    assert_eq!(err, "on nas, offline");
-}
-
-#[test]
-fn the_original_fetch_command_runs_as_a_node_job_and_says_its_node_offline() {
-    use helios_core::jobs;
-    let mut pair = Pair::new(true);
-    let ids = pair.nas_imports(&[("a.cr3", b"the original of photo a")]);
-    pair.sync().unwrap();
-    let bus = Arc::new(helios_core::Bus::new());
-    let node_jobs = jobs::Jobs::new(bus.clone());
-    let caches = pair.caches();
-    let photo = ids[0].hex();
-    let fetch = |pc: &Vault<MemoryStore>, params: serde_json::Value| {
-        shared::fetch_original(pc, &node_jobs, Some(&caches), &params)
-    };
-
-    // Asked where it is first: on the NAS, reached.
-    let plan = fetch(&pair.pc, json!({ "photo": photo, "plan": true })).unwrap();
-    assert_eq!(
-        (&plan["here"], &plan["node"], &plan["online"]),
-        (&json!(false), &json!("nas"), &json!(true))
-    );
-    assert!(bus.since(0).is_empty(), "a plan starts no job");
-
-    // Fetched as the node's job, its progress the bytes.
-    let answer = fetch(&pair.pc, json!({ "photo": photo, "cache_max": 1.0 })).unwrap();
-    let file = std::path::PathBuf::from(answer["path"].as_str().unwrap());
-    assert!(file.starts_with(caches.originals()), "{}", file.display());
-    assert_eq!(std::fs::read(&file).unwrap(), b"the original of photo a");
-    let events = bus.since(0);
-    let job = shared::original_job(&photo);
-    let of_job: Vec<_> = events
-        .iter()
-        .filter(|e| e.payload["id"] == job.as_str())
-        .collect();
-    assert_eq!(of_job.first().map(|e| e.kind), Some(jobs::STARTED));
-    assert_eq!(of_job[0].payload["kind"], shared::ORIGINAL_JOB);
-    assert_eq!(of_job.last().map(|e| e.kind), Some(jobs::FINISHED));
-    let last = of_job
-        .iter()
-        .rev()
-        .find(|e| e.kind == jobs::PROGRESS)
-        .unwrap();
-    assert_eq!(
-        (&last.payload["done"], &last.payload["total"]),
-        (&json!(23), &json!(23))
-    );
-
-    // Cached: answered at once, no job.
-    let seen = bus.last_seq();
-    let again = fetch(&pair.pc, json!({ "photo": photo })).unwrap();
-    assert_eq!(again["path"], answer["path"]);
-    assert_eq!(bus.last_seq(), seen);
-
-    // Not cached and the NAS down: its node named offline, nothing fetched.
-    std::fs::remove_file(&file).unwrap();
-    pair.stop();
-    assert!(pair.sync().is_err());
-    let offline = fetch(&pair.pc, json!({ "photo": photo })).unwrap();
-    assert_eq!(
-        (&offline["offline"], &offline["node"]),
-        (&json!(true), &json!("nas"))
-    );
-    assert!(!file.exists());
-
-    // A node keeping no originals refuses.
-    assert!(
-        shared::fetch_original(&pair.pc, &node_jobs, None, &json!({ "photo": photo })).is_err()
-    );
-}
-
-/// A display asks the thumbnails of photos held on the NAS at once
-/// (`library.thumbs.fetch`), rather than wait for the link watch: each
-/// comes into `thumbs/nodes` in the library's caches, or its
-/// node is said offline.
-#[test]
 fn the_thumbs_fetch_command_brings_a_node_photo_thumbnail_or_says_its_node_offline() {
     let mut pair = Pair::new(true);
     let ids = pair.nas_imports(&[("a.jpg", b"photo a")]);
@@ -584,7 +477,8 @@ fn the_thumbs_fetch_command_brings_a_node_photo_thumbnail_or_says_its_node_offli
 
 #[test]
 fn the_originals_cache_evicts_the_least_recently_used_past_its_limit() {
-    let pair = Pair::new(true);
+    use helios_node_core::photo_access::{Rendition, Service, node_link::NodeLink};
+    let mut pair = Pair::new(true);
     let ids = pair.nas_imports(&[
         ("a.cr3", b"aaaaaaaaaa"),
         ("b.cr3", b"bbbbbbbbbb"),
@@ -594,14 +488,27 @@ fn the_originals_cache_evicts_the_least_recently_used_past_its_limit() {
     let originals = pair.caches();
     originals.set_originals_limit(15);
     originals.set_served_lease(Duration::from_millis(300));
-    let a = shared::original(&pair.pc, &ids[0], &originals, &mut |_, _| {}).unwrap();
-    let b = shared::original(&pair.pc, &ids[1], &originals, &mut |_, _| {}).unwrap();
+    let pc = pc_of(&mut pair);
+    // The layer asked each original, its copies the PC's vault knows.
+    let hooks: Arc<dyn bus_contract::Bus> = Arc::new(egui_pop_hooks::Kernel::new());
+    let known = pc.clone();
+    let service = Service::new(
+        Arc::new(move |id| known.locations(id)),
+        hooks,
+        Arc::new(helios_core::Bus::new()),
+    );
+    service.listen().unwrap();
+    let driver = NodeLink::new(pc, originals.clone(), true, None);
+    service.add_driver(Arc::new(driver)).unwrap();
+    let fetch = |id| file_of(&original_of(&service, id, Rendition::Original));
+    let a = fetch(&ids[0]);
+    let b = fetch(&ids[1]);
     assert!(
         a.is_file() && b.is_file(),
         "a, handed out a moment ago, stays pinned: over the limit for now"
     );
     std::thread::sleep(Duration::from_millis(400));
-    let c = shared::original(&pair.pc, &ids[2], &originals, &mut |_, _| {}).unwrap();
+    let c = fetch(&ids[2]);
     assert!(c.is_file());
     assert!(
         !a.is_file() && !b.is_file(),
