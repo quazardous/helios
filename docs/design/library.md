@@ -982,6 +982,20 @@ Left: synonyms in `dc:subject` (with L12), the Decisions panel's
 falling back to `repair` by content. Test: journal, undo, a moved
 fixture folder found by prefix.
 
+Part 1 built (2026-12-03): `helios_library::files` plans, journals
+(`files/<job>`) and works rename and move jobs (every file of a photo,
+each with its sidecars; the kept sidecar hashes follow), refuses a name
+collision before anything moves, refuses cards, unplugged volumes and
+other nodes' copies (`helios-node:` places: that node renames its own),
+and undoes a job by its reverse job (`library.files.undo`). The node
+answers `library.files.rename`, `.move` (with `preview`), `.undo`,
+`.jobs` (`resume`) and `library.folder.relink`; the grid's menu has
+Rename… and Move to Folder…, the folders tree's menu Find Missing
+Folder… (offered for a folder gone from a disk at hand). Not yet: the
+undo as a step of the library's history (Ctrl+Z), the folder picked
+through egui-pop's file dialog (a form asks its path for now), and a
+drop on a physical folder refused with its reason (choice A).
+
 **L16. The Library window.** Window > Library (P10) opens the Library
 focus on its own once windows slice 4 has the list of foci: its layout
 is the browse tree, the grid, the filter bar and the metadata panel;

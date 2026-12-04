@@ -69,6 +69,11 @@ pub const IDS: &[&str] = &[
     TRASH_JOBS,
     SIDECARS_WRITE,
     SIDECARS_JOBS,
+    FILES_RENAME,
+    FILES_MOVE,
+    FILES_UNDO,
+    FILES_JOBS,
+    FOLDER_RELINK,
     "library.fields.get",
     "library.facets",
     helios_library::aggregate::COMMAND,
@@ -282,6 +287,31 @@ pub const SIDECARS_WRITE: &str = "library.sidecars.write";
 
 /// Reads the sidecar jobs kept, or one (`job`), with each file's outcome.
 pub const SIDECARS_JOBS: &str = "library.sidecars.jobs";
+
+/// Rename: each photo's files named by a pattern of the import's
+/// (`{date}-{seq}`…), the extension kept, their sidecars along, as a
+/// journaled job (`helios_library::files`). With `preview`, answers the
+/// new names and their collisions, nothing moved; a collision refuses
+/// the job before anything moves. A node's copies are refused: that
+/// node renames its own files.
+pub const FILES_RENAME: &str = "library.files.rename";
+
+/// Move to Folder: each photo's files put in a folder of this computer,
+/// their sidecars along, as a journaled job; `preview` as for rename.
+pub const FILES_MOVE: &str = "library.files.move";
+
+/// Undoes a rename or move job (`job`): its files put back, those whose
+/// old place was taken since failed with the reason.
+pub const FILES_UNDO: &str = "library.files.undo";
+
+/// Reads the rename and move jobs kept, or one (`job`); `resume` works a
+/// job left unfinished again.
+pub const FILES_JOBS: &str = "library.files.jobs";
+
+/// Find Missing Folder: the photos under `from` (missing) pointed at the
+/// same paths under `to` in one step, the rest looked for under `to` by
+/// content.
+pub const FOLDER_RELINK: &str = "library.folder.relink";
 
 /// Lists the import history (`helios_library::import_history`).
 pub const HISTORY_LIST: &str = "import.history.list";
@@ -567,6 +597,51 @@ pub fn specs() -> Vec<CommandSpec> {
                 false,
             ),
         ])),
+        library(FILES_RENAME, "Rename photos' files by a pattern, sidecars along, as a journaled job")
+            .params(object(&[
+                ("images", images(), true),
+                (
+                    "pattern",
+                    json!({ "type": "string",
+                            "description": "the new name without its extension: {date}, {time}, {year}, {month}, {day}, {camera}, {maker}, {frame}, {stem}, {seq}, {seq:N}" }),
+                    true,
+                ),
+                (
+                    "preview",
+                    json!({ "type": "boolean", "description": "answer the new names and collisions, move nothing" }),
+                    false,
+                ),
+            ])),
+        library(FILES_MOVE, "Move photos' files to a folder, sidecars along, as a journaled job")
+            .params(object(&[
+                ("images", images(), true),
+                (
+                    "folder",
+                    json!({ "type": "string", "description": "a folder of this computer, its full path" }),
+                    true,
+                ),
+                (
+                    "preview",
+                    json!({ "type": "boolean", "description": "answer the new places and collisions, move nothing" }),
+                    false,
+                ),
+            ])),
+        library(FILES_UNDO, "Put back the files a rename or move job moved")
+            .params(object(&[("job", string(), true)])),
+        library(FILES_JOBS, "Read the rename and move jobs, or resume one left unfinished")
+            .params(object(&[
+                ("job", string(), false),
+                (
+                    "resume",
+                    json!({ "type": "boolean", "description": "with `job`: work its pending and failed files again" }),
+                    false,
+                ),
+            ])),
+        library(FOLDER_RELINK, "Find a missing folder at its new place and relink its photos")
+            .params(object(&[
+                ("from", string(), true),
+                ("to", string(), true),
+            ])),
         library(SIDECARS_JOBS, "Read the sidecar jobs and each file's outcome")
             .params(object(&[("job", string(), false)]))
             .read_only(),
@@ -1360,6 +1435,90 @@ fn sidecars<S: Store>(
     }))
 }
 
+/// What a rename or move job did, for the host's bell.
+fn files_done(job: &helios_library::files::Job) -> Value {
+    use helios_library::files::Outcome;
+    let of = |outcome: Outcome| {
+        job.steps
+            .iter()
+            .filter(|s| s.outcome == outcome)
+            .collect::<Vec<_>>()
+    };
+    json!({
+        "job": job.id,
+        "moved": job.count(Outcome::Done),
+        "missing": job.count(Outcome::Missing),
+        "refused": to_json(&of(Outcome::Refused)),
+        "failed": to_json(&of(Outcome::Failed)),
+    })
+}
+
+/// `library.files.rename`, `.move`, `.undo`, `.jobs` and
+/// `library.folder.relink`.
+fn files<S: Store>(
+    vault: &Vault<S>,
+    bus: &Arc<Bus>,
+    id: &str,
+    params: &Value,
+    origin: &str,
+) -> Result<Value, String> {
+    use helios_library::files::{self, Action};
+    let volumes = helios_library::trash::volumes(vault)?;
+    let jobs = helios_core::jobs::Jobs::new(Arc::clone(bus));
+    let text = |field: &str| {
+        params[field]
+            .as_str()
+            .filter(|t| !t.trim().is_empty())
+            .ok_or_else(|| format!("`{field}` is required"))
+    };
+    let job = match id {
+        FILES_RENAME | FILES_MOVE => {
+            let ids = named(vault, params, "images")?;
+            if ids.is_empty() {
+                return Err("`images` names no photo".into());
+            }
+            let action = if id == FILES_RENAME {
+                Action::Rename {
+                    pattern: text("pattern")?.to_string(),
+                }
+            } else {
+                Action::Move {
+                    folder: std::path::PathBuf::from(text("folder")?),
+                }
+            };
+            if params["preview"].as_bool() == Some(true) {
+                let steps = files::plan(vault, &ids, &action, &volumes)?;
+                return Ok(json!({ "steps": to_json(&steps) }));
+            }
+            files::start(vault, &ids, action, &volumes, origin, now())?
+        }
+        FILES_UNDO => files::reverse(vault, text("job")?, origin, now())?,
+        FOLDER_RELINK => {
+            let done = files::relink(
+                vault,
+                std::path::Path::new(text("from")?),
+                std::path::Path::new(text("to")?),
+                &volumes,
+                now(),
+            )?;
+            return Ok(to_json(&done));
+        }
+        _ => match params["job"].as_str() {
+            Some(job) if params["resume"].as_bool() == Some(true) => {
+                files::get(vault, job)?.ok_or_else(|| format!("no file job {job}"))?
+            }
+            Some(job) => {
+                return files::get(vault, job)?
+                    .map(|job| json!({ "job": to_json(&job) }))
+                    .ok_or_else(|| format!("no file job {job}"));
+            }
+            None => return files::list(vault).map(|jobs| json!({ "jobs": to_json(&jobs) })),
+        },
+    };
+    let job = files::work(vault, &job.id, &volumes, Some(&jobs), now())?;
+    Ok(files_done(&job))
+}
+
 /// `library.copies.trash`: a plan, a new job worked, or a job resumed.
 fn copies<S: Store>(
     vault: &Vault<S>,
@@ -1686,6 +1845,12 @@ pub fn run<S: Store>(
     }
     if id == SIDECARS_WRITE {
         return sidecars(vault, bus, params, origin);
+    }
+    if matches!(
+        id,
+        FILES_RENAME | FILES_MOVE | FILES_UNDO | FILES_JOBS | FOLDER_RELINK
+    ) {
+        return files(vault, bus, id, params, origin);
     }
     if matches!(id, TRASH | RESTORE | TRASH_LIST | TRASH_EMPTY) {
         return photo_trash(vault, id, params, origin);
@@ -2455,6 +2620,11 @@ mod tests {
             json!({ "job": "trash-1700000000-1" }),
             json!({ "images": ["0a"] }),
             json!({ "job": "sidecars-1700000000-1" }),
+            json!({ "images": ["0a"], "pattern": "{date}-{seq}", "preview": true }),
+            json!({ "images": ["0a"], "folder": "/p/out" }),
+            json!({ "job": "files-1700000000-1" }),
+            json!({ "job": "files-1700000000-1", "resume": true }),
+            json!({ "from": "/p/old", "to": "/p/new" }),
             json!({ "images": ["/p/a.raf", "0a"], "fields": ["rating", "label"] }),
             json!({ "query": {} }),
             json!({ "query": "rating:>=3", "measure": "focus", "op": "max", "by": "stack" }),

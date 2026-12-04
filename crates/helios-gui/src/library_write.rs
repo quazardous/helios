@@ -41,6 +41,10 @@ pub enum WriteAsk {
     SaveMetadata(Vec<String>),
     /// Photos' files to the trash, confirmed or to ask first.
     Trash(TrashAsk),
+    /// Photos' files renamed or moved, or a missing folder relinked
+    /// (`library.files.*`, `library.folder.relink`): previewed and asked
+    /// first unless confirmed.
+    Files(crate::library::FilesAsk),
     /// Photos put back from the Library trash (`library.images.restore`).
     Restore(Vec<String>),
     /// Empty Trash (`library.trash.empty`): confirmed, else to ask first.
@@ -76,7 +80,7 @@ impl Point for LibraryWrite {
 /// The Library's write point, its contract with the application's bus:
 /// declared by [`declare`].
 pub const POINTS: &[PointDecl] = &[PointDecl::of::<LibraryWrite>(
-    "A write the Library asks of the vault (remove, turn, duplicate, save metadata to files, trash, stacks, keywords, metadata, pairs, versions, albums, expansions, templates), with its undo batch: heard after the drawing, sent to the node in ask order",
+    "A write the Library asks of the vault (remove, turn, duplicate, save metadata to files, rename, move and relink files, trash, stacks, keywords, metadata, pairs, versions, albums, expansions, templates), with its undo batch: heard after the drawing, sent to the node in ask order",
 )
 .fail_closed()];
 
