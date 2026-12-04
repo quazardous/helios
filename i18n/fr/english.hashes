@@ -1782,7 +1782,6 @@ gui-pick-choose-folder 6578df48c0ea7a86
 gui-picture-awaiting 70604b3e32fa1332
 gui-picture-fetch-failed 0c9928c2f402bc2e
 gui-picture-fetching defb2401039ca221
-gui-picture-not-here 5a35e83723c40758
 gui-picture-unreadable 97cb3e1086941f50
 gui-plugin-setting-file-dialog 980c2986ffec6712
 gui-plugin-setting-folder-dialog 81b148a3188447dc

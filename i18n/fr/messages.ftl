@@ -3818,7 +3818,6 @@ gui-remote-fetching-percent = Récupération depuis { $node }… { $percent } %
 gui-remote-offline = Sur { $node }, hors ligne
 gui-picture-awaiting = Sur un autre nœud : sa vignette vient de là-bas
 gui-picture-fetching = Sur un autre nœud : récupération de son image…
-gui-picture-not-here = Sur un autre nœud : rien ici ne récupère son image
 gui-picture-fetch-failed = Son nœud n’a pas pu donner son image : { $reason }
 gui-picture-unreadable = Son fichier n’a pas pu être lu : { $reason }
 gui-settings-nodes = Nœuds

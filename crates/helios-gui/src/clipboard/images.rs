@@ -105,6 +105,10 @@ impl Clip {
 
 /// Copies what the library's views act on: the selection, else the
 /// cursor's image.
+#[expect(
+    clippy::disallowed_methods,
+    reason = "a copy names a file, reads none of its bytes, for another application"
+)]
 pub fn take(library: &Library) -> Result<Clip, String> {
     let images = library
         .targets()?

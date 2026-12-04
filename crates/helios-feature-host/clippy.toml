@@ -95,11 +95,15 @@ disallowed-methods = [
     # cache owner's, which carry the one `#[expect]` each; a consumer asks
     # `helios.photo.rendition.get` (`thumb.256`). The loupe, the darkroom
     # and the warm-up ask the `original` the same way: the vault's
-    # picks of a copy to open or read are banned here. More entry points
-    # join as their consumers move onto the layer.
+    # picks of a copy to open or read are banned here. Compare's head
+    # renders and versions strips ask the `original` too: the library's
+    # own snapshot of a file here is banned, kept only to name a file
+    # (`allow-invalid`: the UI crates below the desktop do not see it).
+    # More entry points join as their consumers move onto the layer.
     { path = "helios_node_core::shared::remote_thumb", reason = "ask the photo-access layer (helios.photo.rendition.get, thumb.256); only its drivers name a node thumbnail's file" },
     { path = "helios_vault::Vault::place_to_open", reason = "ask the photo-access layer (helios.photo.rendition.get, original): it picks the copy to open, here or on another node" },
     { path = "helios_vault::Vault::file_to_read", reason = "ask the photo-access layer (helios.photo.rendition.get, original): it picks the copy to read, a card or another node included" },
+    { path = "helios_gui::library::Library::file", reason = "ask the photo-access layer (helios.photo.rendition.get, original): a copy on another node or a card is not in the library's snapshot", allow-invalid = true },
 ]
 disallowed-types = [
     { path = "egui::Button", reason = "use helios_ui::action" },

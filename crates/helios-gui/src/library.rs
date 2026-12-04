@@ -2360,14 +2360,6 @@ pub struct Library {
     no_pictures: HashMap<String, NoPicture>,
     /// The images with no copy at hand and nothing cached.
     unavailable: HashSet<String>,
-    /// The pictures of images on another node a display wants, for the
-    /// host to fetch ([`Library::take_picture_requests`]), and those
-    /// asked already.
-    pictures_wanted: Vec<String>,
-    pictures_asked: HashSet<String>,
-    /// The host fetches the pictures of images on another node
-    /// ([`Library::set_fetches_pictures`]).
-    fetches_pictures: bool,
     /// The grid's cells in view changed since the margin was asked.
     view_changed: std::cell::Cell<bool>,
     /// The placeholders' textures, by file type (`CR2`, `?`).
@@ -2608,9 +2600,6 @@ impl Default for Library {
             on_large: None,
             no_pictures: HashMap::new(),
             unavailable: HashSet::new(),
-            pictures_wanted: Vec::new(),
-            pictures_asked: HashSet::new(),
-            fetches_pictures: false,
             view_changed: std::cell::Cell::new(false),
             placeholders: HashMap::new(),
             in_view: RefCell::default(),
@@ -3021,6 +3010,9 @@ impl Library {
 
     /// Where an image's file is, when it is on disk here: not a file on
     /// another node ([`Library::on_node`]), which is fetched to be read.
+    /// Only to name the file: Clippy bans it in this crate, a display
+    /// asks the photo-access layer for a photo's bytes (Compare's
+    /// renders, [`crate::compare_originals`]).
     pub fn file(&self, id: &str) -> Option<&Path> {
         self.files
             .get(id)
@@ -4201,6 +4193,10 @@ impl Library {
     /// Tells the map's feed the files in view when they changed: the
     /// grid's cells (`grid`) or Compare's panes; each image's file is the
     /// sighting the library reads it from.
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "the map's fixity feed names a file, reads none of its bytes (it checks that copy)"
+    )]
     fn feed_in_view(&mut self, ids: Vec<String>, grid: bool) {
         let Some(feed) = &self.map_feed else {
             return;
@@ -4229,8 +4225,6 @@ impl Library {
     pub fn set_on_large(&mut self, on_large: impl Fn(&str) + 'static) {
         self.on_large = Some(Box::new(on_large));
         self.large_asked.clear();
-        // A new pool: the pictures not fetched are asked again.
-        self.pictures_asked.clear();
     }
 
     /// The thumbnails' textures budget, in bytes
@@ -4288,56 +4282,28 @@ impl Library {
         self.shown_changed();
     }
 
-    /// The host fetches the pictures of images held on another node that a
-    /// display wants ([`Library::take_picture_requests`]); without it,
-    /// such an image says that nothing here fetches it.
-    pub fn set_fetches_pictures(&mut self, fetches: bool) {
-        self.fetches_pictures = fetches;
-    }
-
-    /// The images held on another node whose pictures a display wanted
-    /// since the last call: the host fetches each through its node and
-    /// says how it went ([`Library::picture_fetched`],
-    /// [`Library::set_no_picture`]).
-    pub fn take_picture_requests(&mut self) -> Vec<String> {
-        std::mem::take(&mut self.pictures_wanted)
-    }
-
-    /// A display shows image `id` and holds no picture of it: when its
-    /// file is on another node and nothing here holds a picture of it, it
-    /// is asked of the host, once.
-    fn want_picture(&mut self, id: &str) {
-        // Its large entry may be its node's thumbnail, enlarged: the
-        // original is fetched all the same.
-        let shown = self.heads.renders.contains_key(id);
-        if shown || !self.unavailable.contains(id) || self.on_node(id).is_none() {
-            return;
-        }
-        if !self.fetches_pictures {
-            self.set_no_picture(id, Some(NoPicture::NotHere));
-            return;
-        }
-        if self.pictures_asked.insert(id.to_string()) {
-            self.pictures_wanted.push(id.to_string());
-            self.set_no_picture(id, Some(NoPicture::Fetching { node: None }));
+    /// The render of image `id`'s head version asked
+    /// ([`Library::take_head_requests`]) will not be made now: its
+    /// original cannot come, for `why` (said over its pane, not asked
+    /// again until its edit or the network changes), or, with no reason,
+    /// its ask was set aside (asked again when it is drawn again).
+    pub fn head_not_rendered(&mut self, id: &str, why: Option<NoPicture>) {
+        self.heads.pending.remove(id);
+        if let Some(why) = why {
+            self.heads.failed.insert(id.to_string());
+            self.set_no_picture(id, Some(why));
         }
     }
 
-    /// Image `id`'s picture is at hand now (its original fetched from its
-    /// node): its reason is cleared and its placeholder forgotten, so its
-    /// thumbnail and large entry are read again.
-    pub fn picture_fetched(&mut self, id: &str) {
-        self.unavailable.remove(id);
-        self.large_asked.remove(id);
-        self.forget_placeholder(id);
-        self.set_no_picture(id, None);
-    }
-
-    /// A fetch of image `id`'s picture ended without it, for `why`: said
-    /// over its placeholder until the library is shown again (a new
-    /// thumbnail pool asks again).
-    pub fn picture_not_fetched(&mut self, id: &str, why: NoPicture) {
-        self.set_no_picture(id, Some(why));
+    /// Image `id`'s original is at hand now (fetched from another node
+    /// for its renders): a reason said while it came is cleared.
+    pub fn original_at_hand(&mut self, id: &str) {
+        if matches!(
+            self.no_pictures.get(id),
+            Some(NoPicture::Fetching { .. } | NoPicture::Awaiting)
+        ) {
+            self.set_no_picture(id, None);
+        }
     }
 
     /// The large thumbnail Compare draws for an image until its render
@@ -6791,11 +6757,6 @@ impl Library {
             self.ask_heads(&keys, side.max(pane.y).ceil() as u32);
         }
         self.ask_compare_large(&keys);
-        // A photo held on another node with no picture here: fetched
-        // through its node, and why it shows none said over its pane.
-        for k in &keys {
-            self.want_picture(k);
-        }
         let out = {
             let thumbs = CompareThumbs {
                 heads: &self.heads.renders,
