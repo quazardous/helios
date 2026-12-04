@@ -325,8 +325,9 @@ pub fn vfolders_of(answer: &serde_json::Value) -> Vec<VFolderRow> {
 /// its tip, never by text on the row.
 #[derive(Clone, Debug, PartialEq)]
 pub struct FolderAbsence {
-    /// The symbol: a struck cloud for a node, the plugs for a disk.
-    pub absence: super::Absence,
+    /// Why, as the photo-access layer says it: its symbol is a struck
+    /// cloud for a node, the plugs for a disk.
+    pub absence: helios_node_core::photo_access::Reason,
     /// The reason: the support, when all the photos share one.
     pub reason: Message,
 }
@@ -549,21 +550,16 @@ impl super::Library {
             .filter(|(_, t)| !t.other)
             .filter_map(|(id, t)| {
                 let e = t.first?;
+                let absence = super::absence_of(e, self.offline_volume(&e.id).as_ref());
                 let reason = if t.mixed {
                     Message::new(
                         "gui-library-vfolder-offline-mixed",
                         "Its photos are on disks or nodes not at hand",
                     )
                 } else {
-                    super::absence_message(e, self.offline_volume(&e.id).as_ref())
+                    crate::no_picture::words(&absence)
                 };
-                Some((
-                    id,
-                    FolderAbsence {
-                        absence: super::absence_of(e),
-                        reason,
-                    },
-                ))
+                Some((id, FolderAbsence { absence, reason }))
             })
             .collect()
     }

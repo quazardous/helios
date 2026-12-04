@@ -5297,7 +5297,10 @@ fn a_virtual_folder_whose_photos_are_all_offline_is_greyed_with_its_reason() {
         .unwrap()
         .id;
     let a = &absences[&trip];
-    assert_eq!(a.absence, helios_gui::library::Absence::Unplugged);
+    assert!(matches!(
+        a.absence,
+        helios_node_core::photo_access::Reason::VolumeUnplugged { .. }
+    ));
     assert_eq!(a.absence.icon(), "phosphor:plugs");
     assert_eq!(a.reason.english, "On uuid:card, unplugged");
     assert_eq!(absences.len(), 2, "Trip and Trip/Day: {absences:?}");

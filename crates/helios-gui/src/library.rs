@@ -51,9 +51,9 @@ use egui_pop::core::ui::{TextRole, UiPop as _};
 use egui_pop::core::widgets;
 use helios_ui::{Action, Scroll};
 
-use crate::no_picture::NoPicture;
 use crate::thumb_textures::Resident;
 use egui_pop::views::library::compare::{CompareView, Intent, Pane};
+use helios_node_core::photo_access::Reason;
 
 /// The Compare surface's name.
 const COMPARE_SURFACE: &str = "helios.compare";
@@ -269,15 +269,10 @@ enum Arrival {
     Srgb(helios_thumbs::Rgb8),
     /// The cache's large entry (Compare's first paint), 8-bit sRGB.
     Large(helios_thumbs::Rgb8),
-    /// The file has no readable preview: its cell shows the placeholder.
-    NoPreview,
-    /// No copy at hand and nothing cached (its file on another node): its
-    /// cell shows the placeholder, and why ([`Library::no_picture`]).
-    /// With the photo-access layer's reason, when it said one.
-    Unavailable(Option<NoPicture>),
-    /// The file could not be read: its cell shows the placeholder, and
-    /// why.
-    Failed(String),
+    /// No picture to show, and the photo-access layer's reason: its cell
+    /// shows the placeholder, with why ([`Library::no_picture`]) unless
+    /// its file merely holds no preview.
+    Missing(Reason),
 }
 
 /// What a sink needs to wake the window.
@@ -337,26 +332,14 @@ impl ThumbnailSink {
         self.arrive(id, Arrival::Large(thumb)).is_ok()
     }
 
-    /// Says an image has no thumbnail to show: its cell shows the
-    /// placeholder (its file's type, "no preview"); `false` once the
-    /// library is gone.
-    pub fn send_no_preview(&self, id: String) -> bool {
-        self.arrive(id, Arrival::NoPreview).is_ok()
-    }
-
-    /// Says an image has no picture to hand and nothing cached, and why
-    /// when the photo-access layer said (`why`: its node offline, a card
-    /// unplugged): its cell shows the placeholder with the reason, and
-    /// Compare has its picture fetched from its node when its file is
-    /// there; `false` once the library is gone.
-    pub fn send_unavailable(&self, id: String, why: Option<NoPicture>) -> bool {
-        self.arrive(id, Arrival::Unavailable(why)).is_ok()
-    }
-
-    /// Says an image's file could not be read (`reason`): its cell shows
-    /// the placeholder with why; `false` once the library is gone.
-    pub fn send_failed(&self, id: String, reason: String) -> bool {
-        self.arrive(id, Arrival::Failed(reason)).is_ok()
+    /// Says an image has no picture to show, and why (`why`, the
+    /// photo-access layer's reason): its cell shows the placeholder (its
+    /// file's type), the reason over it (its node offline, a card
+    /// unplugged, its file unreadable; nothing for a file with no
+    /// preview), and Compare has its picture fetched from its node when
+    /// its file is there; `false` once the library is gone.
+    pub fn send_missing(&self, id: String, why: Reason) -> bool {
+        self.arrive(id, Arrival::Missing(why)).is_ok()
     }
 
     fn arrive(&self, id: String, arrival: Arrival) -> Result<(), SendError<(String, Arrival)>> {
@@ -532,32 +515,23 @@ pub struct NodeNote {
     pub online: bool,
 }
 
-/// Why a photo's copies are not at hand: on another node not reached,
-/// or on a disk of this node not plugged in.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Absence {
-    NodeOffline,
-    Unplugged,
-}
-
-impl Absence {
-    /// The registry icon that tells it: a struck cloud for a node (as the
-    /// viewport's notice, [`crate::remote_original::OFFLINE_ICON`]), the
-    /// plugs for a disk (as the import window's volumes).
-    pub fn icon(self) -> &'static str {
-        match self {
-            Self::NodeOffline => crate::remote_original::OFFLINE_ICON,
-            Self::Unplugged => "phosphor:plugs",
-        }
+/// Why an offline photo is not at hand, as the photo-access layer says
+/// it: on another node not reached ([`Reason::NodeOffline`], since it was
+/// last reached), or on a disk of this node not plugged in
+/// ([`Reason::VolumeUnplugged`]; `volume`: the disk it names, when
+/// known).
+pub fn absence_of(entry: &Entry, volume: Option<&VolumeNote>) -> Reason {
+    if let Some(node) = &entry.offline_node {
+        return Reason::NodeOffline {
+            node: node.name.clone(),
+            since: node.last_seen.map(|ms| ms / 1000),
+        };
     }
-}
-
-/// Why an offline photo is not at hand.
-pub fn absence_of(entry: &Entry) -> Absence {
-    if entry.offline_node.is_some() {
-        Absence::NodeOffline
-    } else {
-        Absence::Unplugged
+    let disk = volume
+        .map(|v| v.name.clone())
+        .or_else(|| entry.offline_on.clone());
+    Reason::VolumeUnplugged {
+        volume: disk.unwrap_or_default(),
     }
 }
 
@@ -565,30 +539,7 @@ pub fn absence_of(entry: &Entry) -> Absence {
 /// "On cloudy, offline since 17:42" for a node not reached, "On Ann's
 /// disk, unplugged" for a disk; `volume`: the disk it names, when known.
 pub fn absence_message(entry: &Entry, volume: Option<&VolumeNote>) -> Message {
-    if let Some(node) = &entry.offline_node {
-        return match node.last_seen {
-            Some(ms) => Message::new(
-                "gui-library-node-offline-since",
-                "On { $node }, offline since { $time }",
-            )
-            .with("node", node.name.clone())
-            .with("time", seen_text(ms)),
-            None => Message::new("gui-remote-offline", "On { $node }, offline")
-                .with("node", node.name.clone()),
-        };
-    }
-    let disk = volume
-        .map(|v| v.name.clone())
-        .or_else(|| entry.offline_on.clone());
-    match disk {
-        Some(disk) => {
-            Message::new("gui-library-disk-unplugged", "On { $disk }, unplugged").with("disk", disk)
-        }
-        None => Message::new(
-            "gui-library-offline-unknown",
-            "On a disk that is not plugged in",
-        ),
-    }
+    crate::no_picture::words(&absence_of(entry, volume))
 }
 
 /// When a node was last reached, short and in the system's time zone:
@@ -2348,7 +2299,7 @@ pub struct Library {
     on_large: Option<Box<OnLarge>>,
     /// Why an image shows no picture, for every display that draws it
     /// (`crate::no_picture`).
-    no_pictures: HashMap<String, NoPicture>,
+    no_pictures: HashMap<String, Reason>,
     /// The images with no copy at hand and nothing cached.
     unavailable: HashSet<String>,
     /// The grid's cells in view changed since the margin was asked.
@@ -2783,7 +2734,7 @@ struct Items<'a> {
     /// The volumes the vault knows: the disk an offline photo names.
     volumes: &'a HashMap<String, VolumeNote>,
     /// Why photos show no picture (`crate::no_picture`).
-    no_pictures: &'a HashMap<String, NoPicture>,
+    no_pictures: &'a HashMap<String, Reason>,
 }
 
 impl Items<'_> {
@@ -2838,8 +2789,9 @@ impl LibraryItems<String> for Items<'_> {
                     .offline_on
                     .as_deref()
                     .and_then(|v| self.volumes.get(v));
-                let said = crate::i18n::text(&self.words.ctx, absence_message(entry, volume));
-                badges.push(Badge::icon(absence_of(entry).icon(), said).tone(BadgeTone::Warning));
+                let absence = absence_of(entry, volume);
+                let said = crate::i18n::text(&self.words.ctx, crate::no_picture::words(&absence));
+                badges.push(Badge::icon(absence.icon(), said).tone(BadgeTone::Warning));
             }
             helios_vault::Presence::Missing => {
                 badges.push(
@@ -2850,11 +2802,11 @@ impl LibraryItems<String> for Items<'_> {
         // No picture to show, and why: fetching from its node, its node
         // offline, the fetch or the read failed.
         if let Some(no) = self.no_pictures.get(&entry.id) {
-            let said = crate::i18n::text(&self.words.ctx, no.message());
-            let tone = if no.failed() {
-                BadgeTone::Warning
-            } else {
+            let said = crate::i18n::text(&self.words.ctx, crate::no_picture::words(no));
+            let tone = if no.on_the_way() {
                 BadgeTone::Info
+            } else {
+                BadgeTone::Warning
             };
             badges.push(Badge::icon(no.icon(), said).tone(tone));
         }
@@ -4251,19 +4203,19 @@ impl Library {
 
     /// Why image `id` shows no picture, when it does not and why is
     /// known: what every display draws over its placeholder.
-    pub fn no_picture(&self, id: &str) -> Option<&NoPicture> {
+    pub fn no_picture(&self, id: &str) -> Option<&Reason> {
         self.no_pictures.get(id)
     }
 
     /// Records why image `id` shows no picture (`None`: it shows one, or
     /// will). A new reason is logged once, and the displays redrawn.
-    pub fn set_no_picture(&mut self, id: &str, why: Option<NoPicture>) {
+    pub fn set_no_picture(&mut self, id: &str, why: Option<Reason>) {
         if self.no_pictures.get(id) == why.as_ref() {
             return;
         }
         match why {
             Some(why) => {
-                why.log(id);
+                crate::no_picture::log(&why, id);
                 self.no_pictures.insert(id.to_string(), why);
             }
             None => {
@@ -4278,7 +4230,7 @@ impl Library {
     /// original cannot come, for `why` (said over its pane, not asked
     /// again until its edit or the network changes), or, with no reason,
     /// its ask was set aside (asked again when it is drawn again).
-    pub fn head_not_rendered(&mut self, id: &str, why: Option<NoPicture>) {
+    pub fn head_not_rendered(&mut self, id: &str, why: Option<Reason>) {
         self.heads.pending.remove(id);
         if let Some(why) = why {
             self.heads.failed.insert(id.to_string());
@@ -4291,7 +4243,7 @@ impl Library {
     pub fn original_at_hand(&mut self, id: &str) {
         if matches!(
             self.no_pictures.get(id),
-            Some(NoPicture::Fetching { .. } | NoPicture::Awaiting)
+            Some(Reason::Coming { .. } | Reason::Awaiting { .. })
         ) {
             self.set_no_picture(id, None);
         }
@@ -5208,28 +5160,24 @@ impl Library {
                     }
                     continue;
                 }
-                Arrival::Unavailable(_) | Arrival::Failed(_) | Arrival::NoPreview => {
-                    match arrival {
-                        Arrival::Unavailable(why) => {
+                Arrival::Missing(why) => {
+                    match why {
+                        // The file type's placeholder says it all.
+                        Reason::NoPreview => {}
+                        Reason::Unreadable { .. } => self.set_no_picture(&id, Some(why)),
+                        // On another node: its cell says so, until a
+                        // picture comes (a display may fetch it).
+                        Reason::Awaiting { .. } => {
                             self.unavailable.insert(id.clone());
-                            match why {
-                                // Why, as the photo-access layer said.
-                                Some(why) => self.set_no_picture(&id, Some(why)),
-                                // On another node: its cell says so, until
-                                // a picture comes (a display may fetch it).
-                                None => {
-                                    if self.on_node(&id).is_some()
-                                        && !self.no_pictures.contains_key(&id)
-                                    {
-                                        self.set_no_picture(&id, Some(NoPicture::Awaiting));
-                                    }
-                                }
+                            if self.on_node(&id).is_some() && !self.no_pictures.contains_key(&id) {
+                                self.set_no_picture(&id, Some(why));
                             }
                         }
-                        Arrival::Failed(reason) => {
-                            self.set_no_picture(&id, Some(NoPicture::Unreadable { reason }));
+                        // Why, as the photo-access layer said.
+                        why => {
+                            self.unavailable.insert(id.clone());
+                            self.set_no_picture(&id, Some(why));
                         }
-                        _ => {}
                     }
                     // A picture shown already (the large entry missing
                     // while the small one is there) stays.
@@ -5261,7 +5209,7 @@ impl Library {
             );
             // A thumbnail came (the node's, fetched by the link watch):
             // nothing is awaited any more.
-            if self.no_pictures.get(&id) == Some(&NoPicture::Awaiting) {
+            if matches!(self.no_pictures.get(&id), Some(Reason::Awaiting { .. })) {
                 self.unavailable.remove(&id);
                 self.set_no_picture(&id, None);
             }

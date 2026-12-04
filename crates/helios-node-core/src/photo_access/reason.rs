@@ -4,10 +4,14 @@
 //! Each reason carries a registry symbol and its plain words (the
 //! tooltip and the accessible name, English with French in the
 //! catalogue), so a display draws the picture, a progress bar or the
-//! reason's symbol, never a bare placeholder. It is meant to replace the
-//! readers' own reason types (the thumbnail pool's outcome, the library's
-//! absence, the remote original's steps, the desktop's no-picture) as
-//! they move onto the layer.
+//! reason's symbol, never a bare placeholder. Every display says it with
+//! this one type: the grid's cells and badges, the virtual folders and
+//! node rows, Compare's panes, the viewport's notice, the thumbnail pool's
+//! outcome.
+//!
+//! A name a display does not know is left empty (`node`, `from`,
+//! `volume`, `driver`): its words then say "another node", "a disk" or
+//! nothing, instead of an empty name.
 
 use helios_core::Message;
 use serde::{Deserialize, Serialize};
@@ -31,10 +35,11 @@ pub enum ReasonKind {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "reason", rename_all = "snake_case")]
 pub enum Reason {
-    /// Being fetched from `from` (a node's or a driver's name): `done`
-    /// of `total` bytes, `total` 0 while unknown.
+    /// Being fetched from `from` (a node's or a driver's name, empty
+    /// while unknown): `done` of `total` bytes, `total` 0 while unknown.
     Coming { from: String, done: u64, total: u64 },
-    /// On `node`: its thumbnail comes from there with the node's own.
+    /// On `node` (empty: not named yet): its thumbnail comes from there
+    /// with the node's own.
     Awaiting { node: String },
     /// On `node`, which is not reached, since `since` (seconds since the
     /// epoch) when known.
@@ -43,13 +48,15 @@ pub enum Reason {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         since: Option<u64>,
     },
-    /// On `volume` (its name), which is not plugged in.
+    /// On `volume` (its name, empty when unknown), which is not plugged
+    /// in.
     VolumeUnplugged { volume: String },
     /// Held by `connector`, whose account is signed out.
     AccountSignedOut { connector: String },
     /// No copy of the photo is known anywhere.
     NoCopy,
-    /// `driver` was asked and could not give it: why.
+    /// `driver` (a node's or a driver's name, empty when unknown) was
+    /// asked and could not give it: why.
     FetchFailed { driver: String, detail: String },
     /// Its file is at hand but cannot be read: why.
     Unreadable { detail: String },
@@ -88,9 +95,20 @@ impl Reason {
         }
     }
 
-    /// Its plain words: the tooltip and the accessible name.
+    /// Its plain words: the tooltip and the accessible name. A node's
+    /// `since` is left out (see [`Reason::message_with`]).
     pub fn message(&self) -> Message {
+        self.message_with(|_| None)
+    }
+
+    /// Its plain words, a node offline said with when it was last reached
+    /// as `time` writes `since` (seconds since the epoch; none: left out).
+    pub fn message_with(&self, time: impl Fn(u64) -> Option<String>) -> Message {
         match self {
+            Self::Coming { from, .. } if from.is_empty() => Message::new(
+                "photo-reason-coming-elsewhere",
+                "On another node: fetching its picture…",
+            ),
             Self::Coming { from, done, total } => {
                 if *total == 0 {
                     Message::new("photo-reason-coming", "Fetching from { $from }…")
@@ -105,15 +123,29 @@ impl Reason {
                     .with("percent", percent)
                 }
             }
+            Self::Awaiting { node } if node.is_empty() => Message::new(
+                "photo-reason-awaiting-elsewhere",
+                "On another node: its thumbnail comes from there",
+            ),
             Self::Awaiting { node } => Message::new(
                 "photo-reason-awaiting",
                 "On { $node }: its thumbnail comes from there",
             )
             .with("node", node.as_str()),
-            Self::NodeOffline { node, .. } => {
-                Message::new("photo-reason-node-offline", "On { $node }, offline")
-                    .with("node", node.as_str())
-            }
+            Self::NodeOffline { node, since } => match since.and_then(&time) {
+                Some(when) => Message::new(
+                    "photo-reason-node-offline-since",
+                    "On { $node }, offline since { $time }",
+                )
+                .with("node", node.as_str())
+                .with("time", when),
+                None => Message::new("photo-reason-node-offline", "On { $node }, offline")
+                    .with("node", node.as_str()),
+            },
+            Self::VolumeUnplugged { volume } if volume.is_empty() => Message::new(
+                "photo-reason-volume-unknown",
+                "On a disk that is not plugged in",
+            ),
             Self::VolumeUnplugged { volume } => {
                 Message::new("photo-reason-volume-unplugged", "On { $volume }, unplugged")
                     .with("volume", volume.as_str())
@@ -123,6 +155,11 @@ impl Reason {
                     .with("connector", connector.as_str())
             }
             Self::NoCopy => Message::new("photo-reason-no-copy", "No copy of this photo is known"),
+            Self::FetchFailed { driver, detail } if driver.is_empty() => Message::new(
+                "photo-reason-fetch-failed-unnamed",
+                "Could not fetch it: { $detail }",
+            )
+            .with("detail", detail.as_str()),
             Self::FetchFailed { driver, detail } => Message::new(
                 "photo-reason-fetch-failed",
                 "Could not fetch it from { $driver }: { $detail }",
@@ -145,6 +182,24 @@ impl Reason {
     /// only, never a state nor an availability (said once per target).
     pub fn logged(&self) -> bool {
         self.kind() == ReasonKind::Failure
+    }
+
+    /// Whether it is a step on the way (the picture comes), not a reason
+    /// the picture cannot come: a display says it in a calm tone.
+    pub fn on_the_way(&self) -> bool {
+        self.kind() == ReasonKind::State
+    }
+}
+
+/// The thumbnail pool's two reasons of its own, found reading the file
+/// the layer handed: the pool sends them as the layer's.
+impl helios_thumbs::Why for Reason {
+    fn no_preview() -> Self {
+        Self::NoPreview
+    }
+
+    fn unreadable(detail: String) -> Self {
+        Self::Unreadable { detail }
     }
 }
 
@@ -201,6 +256,56 @@ mod tests {
         keys.sort();
         keys.dedup();
         assert_eq!(keys.len(), all().len(), "one key per reason");
+    }
+
+    #[test]
+    fn a_name_not_known_is_said_plainly() {
+        let unnamed = [
+            (
+                Reason::Awaiting {
+                    node: String::new(),
+                },
+                "On another node: its thumbnail comes from there",
+            ),
+            (
+                Reason::Coming {
+                    from: String::new(),
+                    done: 1,
+                    total: 2,
+                },
+                "On another node: fetching its picture…",
+            ),
+            (
+                Reason::VolumeUnplugged {
+                    volume: String::new(),
+                },
+                "On a disk that is not plugged in",
+            ),
+            (
+                Reason::FetchFailed {
+                    driver: String::new(),
+                    detail: "refused".into(),
+                },
+                "Could not fetch it: refused",
+            ),
+        ];
+        for (reason, said) in unnamed {
+            assert_eq!(reason.message().english, said);
+            assert!(reason.message().key.starts_with("photo-reason-"));
+        }
+    }
+
+    #[test]
+    fn a_node_offline_says_since_when_asked() {
+        let offline = Reason::NodeOffline {
+            node: "cloudy".into(),
+            since: Some(60),
+        };
+        assert_eq!(offline.message().english, "On cloudy, offline");
+        assert_eq!(
+            offline.message_with(|s| Some(format!("{s}s"))).english,
+            "On cloudy, offline since 60s"
+        );
     }
 
     #[test]

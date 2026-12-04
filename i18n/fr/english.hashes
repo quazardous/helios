@@ -1240,7 +1240,6 @@ gui-library-cull-unmeasured cc20513cabdb8620
 gui-library-culling-strip 28da21ad10a6a95f
 gui-library-dates-none 96969184f2ee7d54
 gui-library-delete-rejected fea035c0029f3686
-gui-library-disk-unplugged 5747caed22422d36
 gui-library-drop-add bc4b76c3fcf7a86e
 gui-library-drop-move 9c13188c91346e2b
 gui-library-drop-set ec3d777987cd5744
@@ -1351,7 +1350,6 @@ gui-library-metadata 230b8e9c18c42446
 gui-library-missing-note 02e4f67d1be418c9
 gui-library-no-cursor 581a49943aeb231e
 gui-library-node-offline-badge c170cda1263fdbee
-gui-library-node-offline-since 19e733be7a816e36
 gui-library-node-online 8cd6493c0d4be18b
 gui-library-node-this 288f28f54a120d68
 gui-library-node-this-tip bb6fd902d8ff1297
@@ -1792,10 +1790,6 @@ gui-params-port-member 6b3de0179d0cc50e
 gui-params-show-values 1ca86a61fcd25ceb
 gui-params-values 0e265cf773d72c36
 gui-pick-choose-folder 6578df48c0ea7a86
-gui-picture-awaiting 70604b3e32fa1332
-gui-picture-fetch-failed 0c9928c2f402bc2e
-gui-picture-fetching defb2401039ca221
-gui-picture-unreadable 97cb3e1086941f50
 gui-plugin-setting-file-dialog 980c2986ffec6712
 gui-plugin-setting-folder-dialog 81b148a3188447dc
 gui-pointer-choice-close 4ee816d1021e4e6e
@@ -1881,9 +1875,6 @@ gui-recent-filters-smart 52b24d21f2b7d415
 gui-recent-filters-title 3ad85b9fbf46be65
 gui-recording-saved a76310c7e51efad9
 gui-recording-stopped 2162a30bfb25f825
-gui-remote-fetching 16edb089ca26812b
-gui-remote-fetching-percent 8d6c19eb333f3f43
-gui-remote-offline 754b1011de88354d
 gui-reset-about a8a87f824d25e725
 gui-reset-cancel 9ebf86135303b361
 gui-reset-cancel-verb 68010cc9002a2716
@@ -2896,14 +2887,19 @@ param-whitebalance-red.label c52ebe3823cca04a
 photo-no-layer 7cde904cfda859fd
 photo-on-node-not-fetched cef8e10d885b7e1a
 photo-reason-awaiting d9d9b36f51cdbd47
+photo-reason-awaiting-elsewhere 70604b3e32fa1332
 photo-reason-coming f029591fb5afbeb3
+photo-reason-coming-elsewhere defb2401039ca221
 photo-reason-coming-percent 85fabbb5b56727bb
 photo-reason-fetch-failed f619a6c45c42e081
+photo-reason-fetch-failed-unnamed a6b395966e1f2fa9
 photo-reason-no-copy d77cbeac9bca8ceb
 photo-reason-no-preview e3d1cd3caee1ba20
 photo-reason-node-offline 754b1011de88354d
+photo-reason-node-offline-since 19e733be7a816e36
 photo-reason-signed-out 6b31b114d5ca52ba
 photo-reason-unreadable 5ce7c74b1d68efba
+photo-reason-volume-unknown c646373072f8d849
 photo-reason-volume-unplugged 203b643b7c117fd1
 plugin-egui-pop-imaging.title 219716cbb2031449
 plugin-egui-pop-notices.title 221679b021efde7c

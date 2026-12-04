@@ -24,7 +24,7 @@ use egui_kittest::kittest::Queryable as _;
 use egui_pop::model::commands::Origin as PopOrigin;
 use helios_core::ContentHash;
 use helios_gui::contexts::{self, Opened};
-use helios_gui::remote_original::{self, NodeSource, Opening, Step};
+use helios_gui::remote_original::{self, NodeSource, Opening};
 use helios_gui::{Shell, headless, helios_panels};
 use helios_node_core::photo_access::drivers::{FileDriver, Places};
 use helios_node_core::photo_access::{
@@ -238,7 +238,10 @@ fn a_node_only_photo_shows_its_large_thumbnail_then_its_original() {
     let mut large = None;
     loop {
         let step = fetch.follow(&h.ctx.clone(), &mut h.state().viewport_mut());
-        assert_eq!(step, Step::Waiting, "the original is held back");
+        assert!(
+            matches!(step, Err(Reason::Coming { .. })),
+            "the original is held back: {step:?}"
+        );
         h.step();
         large = large.or_else(|| fetch.take_large());
         if large.is_some()
@@ -258,13 +261,13 @@ fn a_node_only_photo_shows_its_large_thumbnail_then_its_original() {
     let step = loop {
         let step = fetch.follow(&h.ctx.clone(), &mut h.state().viewport_mut());
         h.step();
-        if step != Step::Waiting {
+        if !matches!(step, Err(Reason::Coming { .. })) {
             break step;
         }
         assert!(Instant::now() < deadline, "its original within 30 s");
         std::thread::sleep(Duration::from_millis(5));
     };
-    assert_eq!(step, Step::Ready(dir.join("nas.cr3")));
+    assert_eq!(step, Ok(dir.join("nas.cr3")));
     let served = driver.served.lock().unwrap().clone();
     assert!(
         served.contains(&Rendition::Thumb1024) && served.contains(&Rendition::Original),

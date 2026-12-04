@@ -16,7 +16,7 @@ pub mod read;
 pub mod settings;
 
 pub use cache::{DEFAULT_LIMIT, Key, READER, ThumbCache};
-pub use pool::{Files, Found, Job, Loader, Outcome, Purpose, Source, workers};
+pub use pool::{Files, Found, Job, Loader, Missing, Outcome, Purpose, Source, Why, workers};
 
 /// The library's thumbnails: their long side, in pixels.
 pub const SMALL: u32 = 256;

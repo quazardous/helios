@@ -1282,7 +1282,7 @@ impl App {
     /// over the photo's thumbnail, its node offline said there, the photo
     /// opened once it is at hand. Whether it still comes.
     fn follow_fetch(&mut self, ctx: &egui::Context) -> bool {
-        use helios_gui::remote_original::Step;
+        use helios_node_core::photo_access::Reason;
         let Some(fetch) = &mut self.fetching else {
             return false;
         };
@@ -1301,20 +1301,25 @@ impl App {
             loader.large_from(&fetch.id, large);
         }
         match step {
-            Step::Waiting => true,
+            Err(Reason::Coming { .. }) => true,
             // Said over the greyed thumbnail; kept until another opening.
-            Step::Offline => false,
-            Step::Ready(path) => {
+            Err(Reason::NodeOffline { .. }) => false,
+            Ok(path) => {
                 let (id, image) = (fetch.id.clone(), fetch.image);
                 self.fetching = None;
                 let bundle = self.bundle();
                 self.open_library_file(&id, image, path, bundle);
                 false
             }
-            Step::Failed(e) => {
+            Err(why) => {
                 self.fetching = None;
                 self.shell.viewport_mut().await_stand_in(false);
-                self.shell.notify(helios_gui::dialogs::Level::Error, e);
+                // The fetch's own error, as it said it.
+                let said = match why {
+                    Reason::FetchFailed { detail, .. } => detail,
+                    other => self.shell.text(helios_gui::no_picture::words(&other)),
+                };
+                self.shell.notify(helios_gui::dialogs::Level::Error, said);
                 false
             }
         }

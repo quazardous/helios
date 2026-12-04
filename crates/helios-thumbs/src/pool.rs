@@ -4,8 +4,10 @@
 //! desktop's is the node's photo-access layer, `helios.photo.rendition.get`)
 //! for a picture of the photo at the size wanted, by batches, and reads
 //! the file it hands; a photo with no picture comes back with the
-//! source's own reason ([`Outcome::Unavailable`]), so a display tells a
-//! node offline from a file it cannot read.
+//! source's own reason ([`Outcome::Missing`]), so a display tells a
+//! node offline from a file it cannot read. The two reasons the pool finds
+//! itself, reading the file handed (no preview in it, unreadable), are
+//! said in the source's own type ([`Why`]): one type for every reason.
 //!
 //! The pool reads no photo file itself: an entry an older reader stored
 //! ([`crate::cache::READER`]) is set aside and the source asked again,
@@ -54,11 +56,41 @@ pub struct Found {
     pub fill: bool,
 }
 
+/// Why a photo has no thumbnail, in a [`Source`]'s own type: its own
+/// reasons, and the two the pool finds reading the file it handed.
+pub trait Why: Send + 'static {
+    /// The file handed holds nothing readable as a picture.
+    fn no_preview() -> Self;
+    /// The file handed could not be read: why.
+    fn unreadable(detail: String) -> Self;
+}
+
+/// The reasons of a source with no layer behind it ([`Files`]).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Missing {
+    /// It was given no file of the photo.
+    NotGiven,
+    /// The file holds nothing readable as a picture.
+    NoPreview,
+    /// The file could not be read: why.
+    Unreadable(String),
+}
+
+impl Why for Missing {
+    fn no_preview() -> Self {
+        Self::NoPreview
+    }
+
+    fn unreadable(detail: String) -> Self {
+        Self::Unreadable(detail)
+    }
+}
+
 /// Where the pool's pictures come from on a cache miss.
 pub trait Source: Send + Sync + 'static {
     /// Why a photo has no picture: the source's reason, handed to the
     /// pool's sink as it is.
-    type Why: Send + 'static;
+    type Why: Why;
 
     /// A picture of each photo `ids` at `size` pixels on its long side
     /// ([`SMALL`] or [`LARGE`]), asked off the window's thread: each
@@ -72,7 +104,8 @@ pub trait Source: Send + Sync + 'static {
 }
 
 /// A source of files at hand: each photo's file, given (a test, a reader
-/// with no photo-access layer). A photo it was not given has none (`()`).
+/// with no photo-access layer). A photo it was not given has none
+/// ([`Missing::NotGiven`]).
 #[derive(Clone, Debug, Default)]
 pub struct Files {
     files: HashMap<String, PathBuf>,
@@ -88,16 +121,21 @@ impl Files {
 }
 
 impl Source for Files {
-    type Why = ();
+    type Why = Missing;
 
-    fn pictures(&self, ids: &[String], _: u32, _: Purpose) -> Vec<(String, Result<Found, ()>)> {
+    fn pictures(
+        &self,
+        ids: &[String],
+        _: u32,
+        _: Purpose,
+    ) -> Vec<(String, Result<Found, Missing>)> {
         ids.iter()
             .map(|id| {
                 let found = self.files.get(id).map(|file| Found {
                     file: file.clone(),
                     fill: true,
                 });
-                (id.clone(), found.ok_or(()))
+                (id.clone(), found.ok_or(Missing::NotGiven))
             })
             .collect()
     }
@@ -111,13 +149,10 @@ pub enum Outcome<W> {
     /// The [`LARGE`] entry asked by [`Loader::large`]: Compare's and the
     /// loupe's first paint.
     Large(Rgb8),
-    /// The file handed holds nothing readable as a picture.
-    NoPreview,
-    /// The cache has no thumbnail and the source handed no picture: its
-    /// reason.
-    Unavailable(W),
-    /// The file handed could not be read.
-    Failed(String),
+    /// No picture: the source's reason (it handed none, and the cache
+    /// has no thumbnail), or the pool's own in the source's type (the
+    /// file handed has no preview, or could not be read).
+    Missing(W),
 }
 
 /// Where outcomes go, from the pool's threads; `false` once nobody
@@ -148,7 +183,7 @@ struct Queue {
     fresh: HashSet<String>,
 }
 
-struct Shared<W: Send + 'static> {
+struct Shared<W: Why> {
     queue: Mutex<Queue>,
     ready: Condvar,
     cache: Option<Arc<ThumbCache>>,
@@ -158,7 +193,7 @@ struct Shared<W: Send + 'static> {
 
 /// The pool: its threads stop when it is dropped (after the job each one
 /// is on).
-pub struct Loader<W: Send + 'static = ()> {
+pub struct Loader<W: Why = Missing> {
     shared: Arc<Shared<W>>,
 }
 
@@ -167,7 +202,7 @@ pub fn workers() -> usize {
     std::thread::available_parallelism().map_or(2, |n| (n.get() / 2).clamp(2, 4))
 }
 
-impl<W: Send + 'static> Loader<W> {
+impl<W: Why> Loader<W> {
     /// Starts `threads` threads reading through `cache` (none: every
     /// thumbnail is asked of `source`), asking `source` on a miss,
     /// sending to `sink`. The threads list the cache's folder first
@@ -234,9 +269,8 @@ impl<W: Send + 'static> Loader<W> {
     /// Asks an image's [`LARGE`] thumbnail (Compare's and the loupe's
     /// first paint), before any other job: from the cache, else asked of
     /// the source and stored. Sent as [`Outcome::Large`]; with no picture
-    /// handed, [`Outcome::Unavailable`] and the source's reason; a file
-    /// that cannot be read, [`Outcome::Failed`]; nothing for a file with
-    /// no preview.
+    /// handed, or a file that cannot be read, [`Outcome::Missing`] and
+    /// the reason; nothing for a file with no preview.
     pub fn large(&self, id: &str) {
         large(&self.shared, id);
     }
@@ -271,25 +305,25 @@ impl<W: Send + 'static> Loader<W> {
     }
 }
 
-impl<W: Send + 'static> Drop for Loader<W> {
+impl<W: Why> Drop for Loader<W> {
     fn drop(&mut self) {
         close(&self.shared);
     }
 }
 
-fn close<W: Send + 'static>(shared: &Shared<W>) {
+fn close<W: Why>(shared: &Shared<W>) {
     shared.queue.lock().expect("the pool's queue").closed = true;
     shared.ready.notify_all();
 }
 
-fn large<W: Send + 'static>(shared: &Shared<W>, id: &str) {
+fn large<W: Why>(shared: &Shared<W>, id: &str) {
     let mut queue = shared.queue.lock().expect("the pool's queue");
     queue.show_large.push_back(Job::new(id));
     drop(queue);
     shared.ready.notify_all();
 }
 
-fn prefer<W: Send + 'static>(shared: &Shared<W>, ids: &[String]) {
+fn prefer<W: Why>(shared: &Shared<W>, ids: &[String]) {
     let mut queue = shared.queue.lock().expect("the pool's queue");
     let place: HashMap<&str, usize> = ids
         .iter()
@@ -331,7 +365,7 @@ enum Task {
     FillLarge(Job),
 }
 
-fn work<W: Send + 'static>(shared: &Shared<W>) {
+fn work<W: Why>(shared: &Shared<W>) {
     if let Some(cache) = &shared.cache {
         cache.list();
     }
@@ -377,7 +411,7 @@ fn work<W: Send + 'static>(shared: &Shared<W>) {
 
 /// The pictures of `ids` at `size`: the file given for one (its holder's),
 /// else asked of the source, by one ask.
-fn pictures<W: Send + 'static>(
+fn pictures<W: Why>(
     shared: &Shared<W>,
     ids: &[String],
     size: u32,
@@ -426,7 +460,7 @@ fn read_found(
 /// Thumbnails to show: each from the cache, else asked of the source, the
 /// misses in one ask (and stored, their large entries queued when their
 /// copy is at hand).
-fn small<W: Send + 'static>(shared: &Shared<W>, jobs: &[Job]) -> Vec<(String, Outcome<W>)> {
+fn small<W: Why>(shared: &Shared<W>, jobs: &[Job]) -> Vec<(String, Outcome<W>)> {
     let cache = shared.cache.as_deref();
     let mut out = Vec::with_capacity(jobs.len());
     let mut misses = Vec::new();
@@ -455,13 +489,13 @@ fn small<W: Send + 'static>(shared: &Shared<W>, jobs: &[Job]) -> Vec<(String, Ou
                     }
                     Outcome::Thumb(thumb)
                 }
-                Ok(None) => Outcome::NoPreview,
-                Err(e) => Outcome::Failed(e),
+                Ok(None) => Outcome::Missing(W::no_preview()),
+                Err(e) => Outcome::Missing(W::unreadable(e)),
             },
             Err(why) => match (stale.remove(&id), cache) {
                 // Nothing new: the old entry back, shown as it was.
                 (Some(old), Some(cache)) => Outcome::Thumb(old.put_back(cache, &key)),
-                _ => Outcome::Unavailable(why),
+                _ => Outcome::Missing(why),
             },
         };
         out.push((id, outcome));
@@ -517,7 +551,7 @@ fn cached(cache: &ThumbCache, key: &Key, size: u32) -> Option<Cached> {
     Some(Cached::Stale(Stale { thumb, jpegs }))
 }
 
-fn queue_large<W: Send + 'static>(shared: &Shared<W>, id: &str) {
+fn queue_large<W: Why>(shared: &Shared<W>, id: &str) {
     shared
         .queue
         .lock()
@@ -526,7 +560,7 @@ fn queue_large<W: Send + 'static>(shared: &Shared<W>, id: &str) {
         .push_back(Job::new(id));
 }
 
-fn fill_large<W: Send + 'static>(shared: &Shared<W>, job: &Job) {
+fn fill_large<W: Why>(shared: &Shared<W>, job: &Job) {
     let Some(cache) = shared.cache.as_deref() else {
         return;
     };
@@ -542,10 +576,10 @@ fn fill_large<W: Send + 'static>(shared: &Shared<W>, job: &Job) {
 
 /// A [`LARGE`] thumbnail to show: from the cache, else asked of the
 /// source (and stored). Never silent when it cannot come: no picture
-/// handed is [`Outcome::Unavailable`] with the source's reason, a file
-/// that cannot be read [`Outcome::Failed`]; a file with no preview says
-/// nothing (its small thumbnail already said so).
-fn show_large<W: Send + 'static>(shared: &Shared<W>, job: &Job) -> Option<Outcome<W>> {
+/// handed, or a file that cannot be read, is [`Outcome::Missing`] with
+/// the reason; a file with no preview says nothing (its small thumbnail
+/// already said so).
+fn show_large<W: Why>(shared: &Shared<W>, job: &Job) -> Option<Outcome<W>> {
     let key = key_of(&job.id);
     let cache = shared.cache.as_deref();
     let fresh = shared
@@ -568,7 +602,7 @@ fn show_large<W: Send + 'static>(shared: &Shared<W>, job: &Job) -> Option<Outcom
         Some((_, Err(why))) => {
             return Some(match (stale, cache) {
                 (Some(old), Some(cache)) => Outcome::Large(old.put_back(cache, &key)),
-                _ => Outcome::Unavailable(why),
+                _ => Outcome::Missing(why),
             });
         }
         None => return None,
@@ -576,6 +610,6 @@ fn show_large<W: Send + 'static>(shared: &Shared<W>, job: &Job) -> Option<Outcom
     match read_found(cache, &key, LARGE, &found) {
         Ok(Some(thumb)) => Some(Outcome::Large(thumb)),
         Ok(None) => None,
-        Err(e) => Some(Outcome::Failed(e)),
+        Err(e) => Some(Outcome::Missing(W::unreadable(e))),
     }
 }

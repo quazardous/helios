@@ -12,7 +12,6 @@ use std::time::{Duration, Instant};
 use egui::vec2;
 use egui_kittest::Harness;
 use helios_gui::library::Entry;
-use helios_gui::no_picture::NoPicture;
 use helios_gui::thumbnails::Loader;
 use helios_gui::{Shell, headless, helios_panels};
 use helios_thumbs::ThumbCache;
@@ -78,7 +77,10 @@ fn a_node_photo_in_the_grid_says_it_awaits_its_node() {
     let dir = scratch("grid-awaiting");
     let (mut h, loader) = library(&dir);
     until(&mut h, "the awaiting reason", &|h| {
-        h.state().library().no_picture(ID) == Some(&NoPicture::Awaiting)
+        matches!(
+            h.state().library().no_picture(ID),
+            Some(helios_node_core::photo_access::Reason::Awaiting { .. })
+        )
     });
     assert!(h.state().library().has_placeholder(ID));
     drop(h);

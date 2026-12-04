@@ -241,12 +241,10 @@ fn a_node_photo_reads_its_thumbnail_through_the_photo_access_layer() {
     let mut h = headless::harness(shell, vec2(1024.0, 700.0));
     // Its node offline: the placeholder, and why.
     wait_for(&mut h, &|s| s.library().has_placeholder(&id));
-    assert_eq!(
+    assert!(matches!(
         h.state().library().no_picture(&id),
-        Some(&helios_gui::no_picture::NoPicture::Offline {
-            node: "cloudy".into()
-        })
-    );
+        Some(helios_node_core::photo_access::Reason::NodeOffline { node, .. }) if node == "cloudy"
+    ));
     let badges = h.state().library().badge_marks_of(&h.ctx, &id);
     assert!(
         badges.iter().any(|(_, said)| said == "On cloudy, offline"),
