@@ -325,7 +325,7 @@ impl Library {
         });
         // A rule moved anywhere else differs exactly when it names the
         // branch.
-        let elsewhere = format!("{from}{SEPARATOR}{SEPARATOR}");
+        let elsewhere = format!("{from}{sep}{sep}", sep = keywords::SEPARATOR);
         let smart_albums = self.albums().map_or(0, |list| {
             list.iter()
                 .filter_map(|a| a.rules.as_ref())
