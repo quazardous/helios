@@ -51,9 +51,14 @@ use serde_json::{Map, Value, json};
 use crate::node::NodeJobs;
 
 /// The kinds of jobs not mirrored: the node's background upkeep (the
-/// image map's passes, the stacks' suggestions) and the import window's
-/// listings of its sources.
-pub const QUIET: &[&str] = &["map", "stacks.suggest", "importer.scan"];
+/// image map's passes, the stacks' suggestions, the link watch's library
+/// publish) and the import window's listings of its sources.
+pub const QUIET: &[&str] = &[
+    "map",
+    "stacks.suggest",
+    "importer.scan",
+    crate::nodes::PUBLISH_KIND,
+];
 
 /// How often a running job's progress is written at most.
 pub const EVERY: Duration = Duration::from_millis(250);
@@ -825,8 +830,15 @@ mod tests {
         let batch = jobs.start(Start::new("batch-1", "Export 2 photos", "batch").total(2));
         let child = jobs.start(Start::new("export-1", "Export a", "export").parent("batch-1", 1.0));
         let map = jobs.start(Start::new("map-1", "Image map", "map"));
+        // The link watch's publish: mirrored, it would wake the next round.
+        let publish = jobs.start(Start::new(
+            crate::nodes::PUBLISH_JOB,
+            "Publish the library",
+            crate::nodes::PUBLISH_KIND,
+        ));
         child.finished();
         map.finished();
+        publish.finished();
         batch.finished_with(
             json!([{ "title": "Open folder", "command": "library.openFolder",
                                        "args": { "path": "/out" } }]),
