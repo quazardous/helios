@@ -388,7 +388,11 @@ that photos carry already is refused (a merge). `library.keywords.merge`
 becoming one keyword. A branch never goes inside itself. Both carry
 every reference to the branch in the same step: its synonyms, the smart
 albums' `tag` and `keyword` conditions, the metadata templates'
-keywords and the pinned and recent filters name the new path after it.
+keywords and the pinned and recent filters name the new path after it,
+and so do the saved import sources' Apply keywords (the person's
+document `user/import-sources`, rewritten on the node and announced as
+`helios.settings.layerChanged`; `sources` says how many changed, and the
+step's `changes` holds the document, so the revert sets it back too).
 Both set each
 photo's `tags` by the call's origin with its audit row, answer how many
 `photos` changed and `changes`, the step the vault's revert undoes (the
@@ -397,7 +401,7 @@ desktop's Ctrl+Z), and announce each photo as `helios.vault.field_changed`:
 ```json
 {"id": 14, "method": "library.keywords.rename",
  "params": {"from": "Animals", "to": "Fauna"}}
-{"id": 14, "result": {"photos": 12, "changes": {…}}}
+{"id": 14, "result": {"photos": 12, "sources": 1, "changes": {…}}}
 {"id": 15, "method": "library.keywords.merge",
  "params": {"from": "Fauna|Dog", "into": "Pets|Dog"}}
 {"id": 15, "result": {"photos": 3, "changes": {…}}}

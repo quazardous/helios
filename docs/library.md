@@ -733,7 +733,10 @@ photo at once, through the node's `library.keywords.rename` and
 Undo takes back. A keyword keeps its identity through it: the smart
 albums' rules, the metadata templates, the pinned and recent filters and
 the synonyms that named the branch name the new path, so a smart album
-or a saved filter still finds the same photos. `library.keyword.list` lists the branches with their
+or a saved filter still finds the same photos; the saved import sources
+that add a keyword of it to what they import add the new path (said in
+Activity, and set back by Undo too). The Rename dialog says what else
+it updates ("Also updates templates: 2, smart albums: 1"). `library.keyword.list` lists the branches with their
 counts and synonyms. "Synonyms…" in a branch's menu (or
 `library.keyword.synonyms`) gives a keyword other names, separated by
 commas: its photos are then found under them too (`tag:hound`,

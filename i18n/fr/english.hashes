@@ -1277,6 +1277,10 @@ gui-library-key-gps 0044bee0256f0dcb
 gui-library-key-keyword 3fef6870e4952c62
 gui-library-key-tag cfe1790e829def03
 gui-library-keyword-add deefecde3f847e06
+gui-library-keyword-also 26c36ad87e6746f2
+gui-library-keyword-also-albums 1fe70541144c021b
+gui-library-keyword-also-sources f80f3df25ce9516c
+gui-library-keyword-also-templates 9417170f3a0bc12d
 gui-library-keyword-drop 7e336e16fcea1d0e
 gui-library-keyword-merge 7675ead1c146f95d
 gui-library-keyword-merge-none 730df59fe821b0bd
@@ -1287,6 +1291,7 @@ gui-library-keyword-remove 934528c56c8da9f0
 gui-library-keyword-rename d18d5eae53db6fcd
 gui-library-keyword-rename-title e266210071ee809b
 gui-library-keyword-rename-verb 81224e15032bac73
+gui-library-keyword-sources-moved 7f670d03013bf6a7
 gui-library-keyword-synonyms 398b3988b53bad45
 gui-library-keyword-synonyms-field bd15f89683a433d9
 gui-library-keyword-synonyms-title dad1440ad8bfab8e

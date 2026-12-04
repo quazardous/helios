@@ -1953,7 +1953,26 @@ pub fn run<S: Store>(
             } else {
                 vault.merge_keyword(from, text(params, "into"), origin, now())
             };
-            moved.map(|m| json!({ "photos": m.photos, "changes": to_json(&m.changes) }))
+            let mut m = moved?;
+            // The saved import sources' keywords follow, in the same step
+            // ([`crate::keyword_sources`]).
+            let to = text(params, if id == KEYWORDS_RENAME { "to" } else { "into" });
+            let (from, to) = (
+                helios_vault::keywords::path(from)?,
+                helios_vault::keywords::path(to)?,
+            );
+            let sources = match crate::keyword_sources::follow_move(vault, bus, &from, &to) {
+                Ok(Some((change, n))) => {
+                    m.changes.documents.push(change);
+                    n
+                }
+                Ok(None) => 0,
+                Err(e) => {
+                    log::warn!("{}: not rewritten: {e}", crate::keyword_sources::DOCUMENT);
+                    0
+                }
+            };
+            Ok(json!({ "photos": m.photos, "sources": sources, "changes": to_json(&m.changes) }))
         }
         KEYWORDS_SYNONYMS_GET => vault
             .keyword_synonyms()
@@ -2201,6 +2220,11 @@ pub fn run<S: Store>(
             } else {
                 vault.revert(&changes)
             };
+            // The saved import sources set back or moved again are read
+            // again by the import window.
+            if walked.is_ok() && crate::keyword_sources::touches(&changes) {
+                crate::keyword_sources::announce(bus);
+            }
             walked.map(|done| to_json(&done))
         }
         STORAGE_GET => {
@@ -2734,6 +2758,59 @@ mod tests {
         vault.revert(&undo).unwrap();
         assert_eq!(call(HEADS, json!({})).unwrap()["heads"][&hex], 2);
         assert!(call(VERSIONS_SWITCH, json!({ "image": hex, "version": "zz" })).is_err());
+    }
+
+    /// A rename moves the branch in the saved import sources' keywords in
+    /// the same step, said and announced; its undo sets them back.
+    #[test]
+    fn a_keyword_rename_rewrites_the_saved_sources_and_its_undo_restores_them() {
+        use crate::keyword_sources::DOCUMENT;
+        let vault = Vault::new(helios_vault::MemoryStore::default());
+        let bus = Arc::new(Bus::new());
+        let dir = std::env::temp_dir().join(format!("helios-kw-sources-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("shot.raw");
+        std::fs::write(&path, "photo").unwrap();
+        let id = vault.import_file(&path, 1).unwrap().hex();
+        std::fs::remove_dir_all(&dir).unwrap();
+        let call = |id: &str, params: Value| run(&vault, &bus, id, &params, "user");
+        call(
+            "library.fields.set",
+            json!({ "changes": [{ "image": id, "field": "tags", "value": ["Animals|Dog"] }] }),
+        )
+        .unwrap();
+        let saved = "[[source]]\nconnector = \"local\"\npath = \"/cards\"\n\n\
+                     [source.choices.apply]\nkeywords = [\"Animals|Dog\", \"Trips\"]\n";
+        vault.set_config_layer(DOCUMENT, Some(saved)).unwrap();
+        let heard = bus.subscribe();
+        let renamed = call(KEYWORDS_RENAME, json!({ "from": "Animals", "to": "Fauna" })).unwrap();
+        assert_eq!(renamed["sources"], 1, "{renamed}");
+        let now = vault.config_layer(DOCUMENT).unwrap().unwrap();
+        assert!(now.contains("\"Fauna|Dog\""), "{now}");
+        assert!(!now.contains("Animals"), "{now}");
+        let said = |heard: &std::sync::mpsc::Receiver<helios_core::Envelope>| {
+            heard.try_iter().any(|e| {
+                e.kind == <crate::settings::LayerChanged as helios_core::Event>::KIND
+                    && e.payload["layer"] == DOCUMENT
+            })
+        };
+        assert!(said(&heard), "the import window is told");
+        call(
+            "library.changes.apply",
+            json!({ "changes": renamed["changes"], "forward": false }),
+        )
+        .unwrap();
+        assert_eq!(
+            vault.config_layer(DOCUMENT).unwrap().as_deref(),
+            Some(saved)
+        );
+        assert!(said(&heard), "and told of the undo");
+        call(
+            "library.changes.apply",
+            json!({ "changes": renamed["changes"], "forward": true }),
+        )
+        .unwrap();
+        assert_eq!(vault.config_layer(DOCUMENT).unwrap(), Some(now), "redone");
     }
 
     #[test]

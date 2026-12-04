@@ -1765,6 +1765,14 @@ gui-library-key-tag = Tag
 
 gui-library-keyword-add = Add to the selected photos
 
+gui-library-keyword-also = Also updates { $what }
+
+gui-library-keyword-also-albums = smart albums: { $count }
+
+gui-library-keyword-also-sources = saved import sources: { $count }
+
+gui-library-keyword-also-templates = templates: { $count }
+
 gui-library-keyword-drop = Tag { $count } photos with { $keyword }
 
 gui-library-keyword-merge = Merge into…
@@ -1784,6 +1792,8 @@ gui-library-keyword-rename = Rename…
 gui-library-keyword-rename-title = Rename “{ $name }”
 
 gui-library-keyword-rename-verb = Rename
+
+gui-library-keyword-sources-moved = Saved import sources whose keywords follow: { $count }
 
 gui-library-keyword-synonyms = Synonyms…
 

@@ -756,3 +756,72 @@ fn with_the_darktable_package_f5_stays_purple_and_f7_copies_f8_moves() {
     assert_eq!(result["done"], true, "{result}");
     assert_eq!(result["to"], json!({ "kind": "album", "id": "trip" }));
 }
+
+/// The rename dialog says what else the rename updates: the templates
+/// and smart albums naming the branch, counted from the library's copies.
+#[test]
+fn the_keyword_rename_dialog_notes_what_else_it_updates() {
+    let mut h = harness();
+    {
+        let mut lib = h.state().library_mut();
+        let tagged: Vec<Entry> = entries()
+            .into_iter()
+            .map(|mut e| {
+                e.tags = vec!["Animals|Dog".into()];
+                e
+            })
+            .collect();
+        lib.set_entries(tagged);
+        lib.set_templates(vec![
+            helios_gui::library::Template {
+                name: "Pets".into(),
+                keywords: vec!["Animals|Dog".into()],
+                ..Default::default()
+            },
+            helios_gui::library::Template {
+                name: "Sea".into(),
+                keywords: vec!["sea".into()],
+                ..Default::default()
+            },
+        ]);
+        let rule = |value: &str| {
+            helios_vault::rules::Rule::parse(&json!({ "match": "all", "rules": [
+                { "field": "keyword", "op": "has", "value": value },
+            ] }))
+            .unwrap()
+        };
+        let smart = |id: &str, value: &str| helios_vault::collections::Album {
+            kind: helios_vault::collections::SMART,
+            id: id.into(),
+            name: id.into(),
+            images: Vec::new(),
+            rules: Some(rule(value)),
+            set: None,
+            count: None,
+        };
+        lib.set_albums(vec![smart("dogs", "Animals"), smart("beach", "sea")]);
+    }
+    h.run_steps(3);
+    answer(
+        &mut h,
+        "library.keyword.rename",
+        json!({ "from": "Animals" }),
+    )
+    .unwrap();
+    h.run_steps(3);
+    h.get_by_label("Rename “Animals”");
+    h.get_by_label("Also updates templates: 1, smart albums: 1");
+    // Nothing else names it: no note.
+    h.get_by_label("Cancel").click();
+    h.run_steps(3);
+    assert!(h.query_by_label("Rename “Animals”").is_none(), "closed");
+    answer(
+        &mut h,
+        "library.keyword.rename",
+        json!({ "from": "Animals|Dog" }),
+    )
+    .unwrap();
+    h.run_steps(3);
+    h.get_by_label("Rename “Animals|Dog”");
+    h.get_by_label("Also updates templates: 1");
+}
