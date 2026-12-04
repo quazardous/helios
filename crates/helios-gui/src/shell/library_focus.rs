@@ -191,17 +191,17 @@ impl Shell {
     }
 
     /// Each frame of the main window, before the panels are drawn: the
-    /// Library's displays open (the main Results and each Library view)
+    /// Library's displays (the main Results and each Library view open)
     /// publish their photo in view, said on the bus when it changed
     /// (`helios.contract.photo-in-view`); the panel focused is the last
-    /// focused provider; the links are said when they changed.
+    /// focused provider; the links are said when they changed. The main
+    /// Results always provide: its gallery holds the Library's selection
+    /// while its panel is closed too (the Compare focus, whose culling
+    /// strip follows it).
     pub(super) fn panel_contracts_frame(&mut self) {
         use crate::panel_contracts::{PHOTO_IN_VIEW, PHOTO_IN_VIEW_FACT};
         let handle = self.core.app.handle().clone();
-        let mut providers: Vec<String> = Vec::new();
-        if crate::workbench::is_open(&handle, crate::library::RESULTS_PANEL) {
-            providers.push(crate::library::RESULTS_PANEL.to_string());
-        }
+        let mut providers: Vec<String> = vec![crate::library::RESULTS_PANEL.to_string()];
         providers.extend(crate::library_views::open_views(&handle));
         let mut board = self.contracts.borrow_mut();
         board.set_open(providers.clone());

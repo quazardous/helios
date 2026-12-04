@@ -517,6 +517,8 @@ fn drawn_in_filters(h: &Harness<'_, Shell>) -> Vec<String> {
         .expect("the Filters drawn");
     h.root()
         .children_recursive()
+        // A node with no place of its own (a hidden part) is in no panel.
+        .filter(|n| n.accesskit_node().bounding_box().is_some())
         .filter(|n| rect.contains(n.rect().center()))
         .filter_map(|n| n.accesskit_node().label())
         .filter(|l| !l.is_empty())
