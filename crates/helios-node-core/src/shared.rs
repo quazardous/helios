@@ -2733,8 +2733,18 @@ pub(crate) fn thumb_file<S: Store>(vault: &Vault<S>, thumb: &ImageId) -> Option<
         .ok()?
         .into_iter()
         .find(|(k, _)| *k == hex)
-        .and_then(|(_, d)| d["path"].as_str().map(PathBuf::from))
-        .filter(|p| p.is_file())
+        .and_then(|(_, d)| thumb_at(&d))
+}
+
+/// The file of a thumbnail document: its recorded path, or where the
+/// caches' move put it when it was recorded under the older layout
+/// ([`crate::photo_access::cache::moved`]). `None` when neither is a file.
+fn thumb_at(doc: &Value) -> Option<PathBuf> {
+    let path = PathBuf::from(doc["path"].as_str()?);
+    if path.is_file() {
+        return Some(path);
+    }
+    crate::photo_access::cache::moved(&path).filter(|p| p.is_file())
 }
 
 /// The thumbnail this node holds for `photo` (its own, or one fetched
@@ -2748,8 +2758,7 @@ pub fn thumbnail<S: Store>(vault: &Vault<S>, photo: &ImageId) -> Result<Option<P
         .shared_documents(THUMBS)?
         .into_iter()
         .filter(|(_, d)| d["photo"] == hex)
-        .filter_map(|(_, d)| d["path"].as_str().map(PathBuf::from))
-        .find(|p| p.is_file()))
+        .find_map(|(_, d)| thumb_at(&d)))
 }
 
 /// This node's library, for `nodes.library`: its id, what it has seen of

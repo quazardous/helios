@@ -317,6 +317,28 @@ pub fn migrate(library: &Path, root: &Path) -> Migrated {
     done
 }
 
+/// Where [`migrate`] put the file recorded at `path` under the older
+/// layout (`<library>/.helios/thumbs/…` or `.helios/originals/…`):
+/// the same file under the library's `.cache/helios`. `None` for a path
+/// outside the older caches.
+///
+/// The paths recorded before the move (a published thumbnail's, in the
+/// shared documents) still name the old place; their readers look here
+/// when it is gone, so a node keeps serving what it moved.
+pub fn moved(path: &Path) -> Option<PathBuf> {
+    let old = path
+        .ancestors()
+        .find(|a| a.file_name() == Some(helios_inspect::discovery::DIR.as_ref()))?;
+    let rest = path.strip_prefix(old).ok()?;
+    let kind = rest.components().next()?.as_os_str();
+    if kind != THUMBS && kind != ORIGINALS {
+        return None;
+    }
+    let library = old.parent()?;
+    let root = helios_cache::library_cache_dir(&library.join("library"));
+    Some(root.join(rest))
+}
+
 /// Moves the files of `from` into `to`, recursively (see [`migrate`]).
 fn move_tree(from: &Path, to: &Path, done: &mut Migrated) {
     let Ok(entries) = std::fs::read_dir(from) else {

@@ -1162,6 +1162,54 @@ fn the_node_link_driver_serves_the_holder_s_thumbnail() {
     ));
 }
 
+/// A thumbnail published before the caches moved to `.cache/helios` is
+/// still served: its document names the older place (`.helios/thumbs`),
+/// the file now lives in the new one, and the holder looks there instead
+/// of answering it knows no copy.
+#[test]
+fn a_thumbnail_published_before_the_caches_moved_is_still_served() {
+    use helios_node_core::photo_access::cache::{migrate, moved};
+    use helios_node_core::photo_access::{Answer, Rendition};
+    let mut pair = Pair::new(true);
+    let ids = pair.nas_imports(&[("a.cr3", b"the original of photo a")]);
+    // Published from the older layout, as a node before the move did.
+    let hex = ids[0].hex();
+    let library = pair.dir.join("nas-library");
+    let old = library
+        .join(".helios/thumbs")
+        .join(&hex[..2])
+        .join(format!("{hex}.preview.256.jpg"));
+    std::fs::create_dir_all(old.parent().unwrap()).unwrap();
+    std::fs::rename(pair.dir.join("nas-thumbs/a.cr3.jpg"), &old).unwrap();
+    shared::publish_thumbnail(&*pair.nas, &ids[0], &old).unwrap();
+    // The next start moves the caches; the document keeps the old path.
+    let root = helios_cache::library_cache_dir(&library.join("library.helios"));
+    assert_eq!(migrate(&library, &root).moved, 1);
+    assert!(!old.exists());
+    assert_eq!(
+        moved(&old).unwrap(),
+        root.join("thumbs")
+            .join(&hex[..2])
+            .join(format!("{hex}.preview.256.jpg"))
+    );
+    assert!(moved(&pair.dir.join("disk/Photos/2026/a.cr3")).is_none());
+
+    shared::sync(&pair.pc, &pair.remote, None).unwrap();
+    let pc = pc_of(&mut pair);
+    let copies = pc.locations(&ids[0]).unwrap();
+    let service = layer(pc, &pair.dir, copies, None);
+    let answer = original_of(&service, &ids[0], Rendition::Thumb256);
+    assert!(
+        matches!(answer, Answer::Ready { .. }),
+        "the moved thumbnail is served: {answer:?}"
+    );
+    assert!(
+        std::fs::read(file_of(&answer))
+            .unwrap()
+            .ends_with(b"photo a")
+    );
+}
+
 /// A first exchange of many rounds tells the thumbnails as they come,
 /// between its rounds, not only after its last.
 #[test]
