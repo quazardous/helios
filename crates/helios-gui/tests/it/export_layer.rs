@@ -80,7 +80,7 @@ fn copy(path: &str, volume: Option<&str>, presence: Presence) -> Location {
 struct Cloudy {
     dir: PathBuf,
     go: Mutex<Option<Receiver<()>>>,
-    /// Told when a serve starts.
+    /// Told when a serve starts, its part file written.
     started: Mutex<Sender<String>>,
     /// How long each serve takes once released.
     takes: Duration,
@@ -106,9 +106,11 @@ impl Cloudy {
     }
 
     fn fetch(&self, photo: &str, job: &Serving) -> Result<Handle, ServeError> {
-        let _ = self.started.lock().unwrap().send(photo.to_string());
         let part = self.dir.join("parts").join(format!("{photo}.part"));
         std::fs::write(&part, b"the first bytes").unwrap();
+        // Told once its part file exists: a test that heard `started`
+        // finds it.
+        let _ = self.started.lock().unwrap().send(photo.to_string());
         let held = self.go.lock().unwrap().take();
         let until = Instant::now() + LONG;
         loop {
