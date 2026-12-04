@@ -15,6 +15,7 @@ use std::path::Path;
 
 use helios_calibrate::look::edit::{self, COLOUR, TONE};
 use helios_core::{Message, Params, Value as Param};
+use helios_library::original::{Original, Passed};
 use helios_vault::{Changes, ImageId, Store, Vault};
 use serde_json::{Value, json};
 
@@ -222,12 +223,18 @@ static LOOKS_ON_IMPORT: std::sync::Mutex<()> = std::sync::Mutex::new(());
 /// photo takes the version in, so undoing the import takes it back too.
 /// Answers how many photos got a look.
 ///
+/// Each file is the one `original` names (the layer's file at hand,
+/// [`crate::photo_access::background_original`]): a step of an import
+/// fetches nothing from another node. A photo it cannot read gets no
+/// look, and the log says each reason once with its count.
+///
 /// # Errors
 /// The vault cannot be read or written.
 pub fn default_on_import<S: Store>(
     vault: &Vault<S>,
     changes: &mut Changes,
     now: u64,
+    original: &Original<'_>,
     camera_of: &dyn Fn(&Path) -> Option<String>,
 ) -> Result<usize, Message> {
     let looks: BTreeMap<String, (Params, Params)> = vault
@@ -246,6 +253,7 @@ pub fn default_on_import<S: Store>(
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let mut put = 0;
+    let mut passed = Passed::default();
     for change in &mut changes.images {
         if change.before.is_some() || change.after.is_none() {
             continue;
@@ -254,18 +262,23 @@ pub fn default_on_import<S: Store>(
         if !vault.versions(&image).map_err(store_error)?.is_empty() {
             continue;
         }
-        let Some((colour, tone)) = vault
-            .file_to_read(&image)
-            .map_err(store_error)?
-            .and_then(|l| camera_of(&l.path))
-            .and_then(|camera| looks.get(&camera))
-        else {
+        let file = match original(&image) {
+            Ok(file) => file,
+            Err(why) => {
+                passed.add(why);
+                continue;
+            }
+        };
+        let Some((colour, tone)) = camera_of(&file).and_then(|camera| looks.get(&camera)) else {
             continue;
         };
         if save_look(vault, image, colour, tone, IMPORT_ORIGIN, now)? {
             change.after = vault.rows(&image).map_err(store_error)?;
             put += 1;
         }
+    }
+    for line in passed.lines() {
+        log::info!(target: "helios::node", "camera looks at import: not read, {line}");
     }
     Ok(put)
 }

@@ -290,9 +290,13 @@ impl Runner {
         let photo = self.photo(image)?;
         let head: Option<Version> =
             serde_json::from_value(photo["head"].clone()).map_err(|e| format!("a version: {e}"))?;
-        let file = photo["file"]
-            .as_str()
-            .ok_or("no file of the photo is at hand")?;
+        // No file: the layer's reason, in its words.
+        let file = photo["file"].as_str().ok_or_else(|| {
+            photo["reason"]["english"]
+                .as_str()
+                .unwrap_or("no file of the photo is at hand")
+                .to_string()
+        })?;
         let name = photo["name"].as_str().map(str::to_string);
         let mut graph = (self.load)(std::path::Path::new(file), &ask.bundle)?;
         if let Some(v) = &head {

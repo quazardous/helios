@@ -532,10 +532,16 @@ fn ended<S: Store + Send + 'static>(
     let looks = if request["camera_look"] == false {
         0
     } else {
+        // The import runs on its own thread, handed the vault alone: the
+        // layer started on that vault reads the files.
+        let photos = crate::photo_access::of_vault(vault);
         crate::calibrate::look::default_on_import(
             vault,
             &mut report.changes,
             now(),
+            &|id: &helios_vault::ImageId| {
+                crate::photo_access::background_original_on(photos.as_deref(), id)
+            },
             &crate::calibrate::look::raw_camera,
         )
         .map_err(|m| m.english)?

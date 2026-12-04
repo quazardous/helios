@@ -146,6 +146,11 @@ pub struct SentImage {
 pub trait ImageSource {
     /// The image sent for `image` (its content hash).
     fn image(&self, image: &str) -> Result<SentImage, String>;
+
+    /// A run stopped working (finished, stopped, or waiting on rows of
+    /// another worker): a source that passed photos over says why in the
+    /// log, each reason once with its count.
+    fn said(&self) {}
 }
 
 /// A run's counts, over its (image, node) rows.
@@ -395,6 +400,7 @@ impl<S: Store> ExtractRun<S> {
             for index in 0..self.nodes.len() {
                 loop {
                     if stop.load(Ordering::Relaxed) {
+                        source.said();
                         self.publish(bus, "stopped");
                         return Ended::Stopped;
                     }
@@ -418,6 +424,7 @@ impl<S: Store> ExtractRun<S> {
                 break;
             }
         }
+        source.said();
         let open = self.nodes.iter().any(|n| {
             self.items
                 .iter()
@@ -1135,12 +1142,21 @@ mod tests {
             let (ai, runtime) = ai("runner-library-ai");
             let ai = Arc::new(ai);
             let opened = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+            // The node's photo-access layer reads the photos' files.
+            let layer = helios_node_core::photo_access::start(
+                vault.clone(),
+                &dir.join("library.sqlite"),
+                Arc::new(egui_pop_hooks::Kernel::new()),
+                bus.clone(),
+                Jobs::new(bus.clone()),
+            )
+            .unwrap();
             {
-                let (ai, vault, opened) = (ai.clone(), vault.clone(), opened.clone());
+                let (ai, opened) = (ai.clone(), opened.clone());
                 runner.set_opener(Box::new(move || {
                     opened.fetch_add(1, Ordering::SeqCst);
                     let source: Arc<dyn ImageSource + Send + Sync> =
-                        Arc::new(LibraryPreviews::new(vault.clone()));
+                        Arc::new(LibraryPreviews::new(Some(layer.clone())));
                     Ok((ai.clone(), source))
                 }));
             }

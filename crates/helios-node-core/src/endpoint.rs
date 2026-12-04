@@ -191,19 +191,23 @@ pub fn command<S: Store>(
     }
     validate(&spec.params, &checked).map_err(|e| format!("`{id}` refused its params: {e}"))?;
     bus.publish(SOURCE, None, &CommandRan { id, origin });
-    run_on(vault, bus, id, &checked, origin)
+    run_on(vault, bus, None, id, &checked, origin)
 }
 
-/// Runs a library or calibration command whose params are checked.
+/// Runs a library or calibration command whose params are checked, the
+/// photos' originals read through `photos`, the node's layer (none: no
+/// photo is read).
 fn run_on<S: Store>(
     vault: &Vault<S>,
     bus: &Arc<Bus>,
+    photos: Option<&crate::photo_access::Service>,
     id: &str,
     params: &Value,
     origin: &str,
 ) -> Result<(Value, Changes), String> {
+    let originals = crate::photo_access::Layer::new(photos, origin);
     if calibrate::handles(id) {
-        return calibrate::run_as(Some(vault), id, params, origin, now())
+        return calibrate::run_with(Some(vault), &originals, id, params, origin, now())
             .map(|done| (done.answer, done.changes))
             .map_err(|m| m.english);
     }
@@ -214,7 +218,8 @@ fn run_on<S: Store>(
         return reads::run(vault, id, params).map(|answer| (answer, Changes::default()));
     }
     if workshops::handles(id) {
-        return workshops::run(vault, id, params).map(|answer| (answer, Changes::default()));
+        return workshops::run(vault, &originals, id, params)
+            .map(|answer| (answer, Changes::default()));
     }
     if nodes::handles(id) {
         return nodes::run(vault, id, params).map(|answer| (answer, Changes::default()));
@@ -475,8 +480,10 @@ impl<S: Store + Send + 'static> VaultService<S> {
             // A fit stops before its next photo once the call is
             // cancelled.
             let step = |_: usize, _: usize| !call.is_cancelled();
+            let originals = crate::photo_access::Layer::new(self.photos.as_deref(), &origin);
             let done = calibrate::look::fit_with_progress(
                 &self.vault,
+                &originals,
                 params,
                 &origin,
                 now(),
@@ -486,7 +493,14 @@ impl<S: Store + Send + 'static> VaultService<S> {
             .map_err(|m| m.english)?;
             return Ok(with_changes(done.answer, &done.changes));
         } else if id != library::IMPORT {
-            let (answer, changes) = run_on(&self.vault, &self.bus, id, params, origin_of(params))?;
+            let (answer, changes) = run_on(
+                &self.vault,
+                &self.bus,
+                self.photos.as_deref(),
+                id,
+                params,
+                origin_of(params),
+            )?;
             // A calibration write answers what it changed, for a client's
             // history to undo (a library write says it in its own answer).
             return Ok(if calibrate::handles(id) {
@@ -529,10 +543,14 @@ impl<S: Store + Send + 'static> VaultService<S> {
         let looks = if params["camera_look"] == false {
             0
         } else {
+            let photos = self.photos.as_deref();
             crate::calibrate::look::default_on_import(
                 &self.vault,
                 &mut report.changes,
                 now(),
+                &|id: &helios_vault::ImageId| {
+                    crate::photo_access::background_original_on(photos, id)
+                },
                 &crate::calibrate::look::raw_camera,
             )
             .map_err(|m| m.english)?

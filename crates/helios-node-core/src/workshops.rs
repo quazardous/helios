@@ -3,9 +3,11 @@
 //! review never hold the vault:
 //!
 //! - `workshop.photo` (`image`) reads what a run opens a photo with: its
-//!   head version (null: never edited), the file read (null: none at
-//!   hand), that file's name and the photo's rows (a review's revert
-//!   takes the run's version out of them).
+//!   head version (null: never edited), the file read (its original as
+//!   the photo-access layer hands it, fetched from the node holding it
+//!   when needed; null with the layer's `reason` when it cannot come),
+//!   that file's name and the photo's rows (a review's revert takes the
+//!   run's version out of them).
 //! - `workshop.version.add` (`version`) writes a version and answers the
 //!   photo's rows before and after it (`change`), for the run's library
 //!   step.
@@ -20,6 +22,7 @@ use helios_vault::{Change, ImageId, Store, Vault, Version, edit};
 use serde_json::{Value, json};
 
 use crate::commands::{CommandSpec, Need, object};
+use crate::photo_access::Originals;
 
 /// Reads what a run opens a photo with.
 pub const PHOTO: &str = "workshop.photo";
@@ -114,17 +117,29 @@ pub fn specs() -> Vec<CommandSpec> {
 }
 
 /// Runs command `id` (params already checked against its schema) on
-/// `vault`.
+/// `vault`, a photo's original read through `originals` (the node's
+/// photo-access layer).
 ///
 /// # Errors
 /// The vault's refusal, or params that do not read.
-pub fn run<S: Store>(vault: &Vault<S>, id: &str, params: &Value) -> Result<Value, String> {
+pub fn run<S: Store>(
+    vault: &Vault<S>,
+    originals: &dyn Originals,
+    id: &str,
+    params: &Value,
+) -> Result<Value, String> {
     let text = |key: &str| params[key].as_str().unwrap_or_default();
     match id {
         PHOTO => {
             let image = ImageId::from_hex(text("image"))?;
             let (_, head) = edit::EditSession::open(vault, image)?;
-            let file = vault.file_to_read(&image)?.map(|l| l.path);
+            // A run opens the photos someone chose: one held only by
+            // another node is fetched (two at a time).
+            let (file, reason) = match originals.fetch(&image) {
+                Ok(file) => (Some(file), None),
+                Err(why) => (None, Some(why)),
+            };
+            // Its name, as the library shows it: no file is read.
             let locations = vault.locations(&image)?;
             let order = vault.read_order()?;
             let name = order
@@ -133,7 +148,11 @@ pub fn run<S: Store>(vault: &Vault<S>, id: &str, params: &Value) -> Result<Value
                 .and_then(|l| l.path.file_name())
                 .map(|n| n.to_string_lossy().into_owned());
             let rows = vault.rows(&image)?;
-            Ok(json!({ "head": head, "file": file, "name": name, "rows": rows }))
+            let mut answer = json!({ "head": head, "file": file, "name": name, "rows": rows });
+            if let Some(reason) = reason {
+                answer["reason"] = json!(reason);
+            }
+            Ok(answer)
         }
         VERSION_ADD => {
             let version: Version = serde_json::from_value(params["version"].clone())
@@ -201,6 +220,13 @@ mod tests {
         std::fs::write(&path, b"a photo").unwrap();
         let image = vault.import_file(&path, 1).unwrap();
         let hex = image.hex();
+        // The layer's file of the photo (`tests/originals_layer.rs` runs
+        // the real layer).
+        let file = path.clone();
+        let originals = move |_: &ImageId| Ok::<_, helios_core::Message>(file.clone());
+        let run = |vault: &Vault<MemoryStore>, id: &str, params: &Value| {
+            super::run(vault, &originals, id, params)
+        };
 
         let opened = run(&vault, PHOTO, &json!({ "image": hex })).unwrap();
         assert!(opened["head"].is_null(), "{opened}");
