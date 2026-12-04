@@ -37,6 +37,21 @@ fn picture(path: &Path, w: u32, h: u32, shade: u8) {
         .unwrap();
 }
 
+/// Stands in for the node's photo-access layer: a photo's first present
+/// copy here, in the vault's read order (the layer's own tests cover its
+/// choice of a copy).
+fn first_present<S: Store>(vault: &Vault<S>) -> impl Fn(&ImageId) -> Result<PathBuf, String> + '_ {
+    move |id| {
+        let mut copies = vault.locations(id)?;
+        vault.read_order()?.sort(&mut copies);
+        copies
+            .into_iter()
+            .find(|l| l.present() && !l.is_remote())
+            .map(|l| l.path)
+            .ok_or_else(|| "no copy at hand".to_string())
+    }
+}
+
 fn jobs() -> Jobs {
     Jobs::new(Arc::new(Bus::new()))
 }
@@ -171,7 +186,15 @@ fn the_backfill_fills_an_existing_vault_and_resumes_where_it_stopped() {
         stop_after: 1,
         cancel: cancel.clone(),
     };
-    let first = capture::backfill_by(&vault, &jobs(), &reader, Some(cancel), 2).unwrap();
+    let first = capture::backfill_by(
+        &vault,
+        &jobs(),
+        &reader,
+        &first_present(&vault),
+        Some(cancel),
+        2,
+    )
+    .unwrap();
     assert!(!first.finished);
     assert_eq!((first.done, first.total), (2, 7));
     assert_eq!(first.after, Some(ids[1].hex()));
@@ -189,7 +212,8 @@ fn the_backfill_fills_an_existing_vault_and_resumes_where_it_stopped() {
         stop_after: usize::MAX,
         cancel: Arc::new(AtomicBool::new(false)),
     };
-    let rest = capture::backfill_by(&vault, &jobs(), &reader, None, 2).unwrap();
+    let rest =
+        capture::backfill_by(&vault, &jobs(), &reader, &first_present(&vault), None, 2).unwrap();
     assert!(rest.finished);
     assert_eq!((rest.done, rest.total), (7, 7));
     assert_eq!(
@@ -213,7 +237,7 @@ fn the_backfill_fills_an_existing_vault_and_resumes_where_it_stopped() {
         }
     }
     // Finished: it does not run again.
-    let again = capture::backfill(&vault, &jobs(), &reader, None).unwrap();
+    let again = capture::backfill(&vault, &jobs(), &reader, &first_present(&vault), None).unwrap();
     assert_eq!(again, rest);
     assert_eq!(reader.reads.load(Ordering::SeqCst), 4);
     // The fourth of May 2023, by the camera's clock: one query.
@@ -324,7 +348,8 @@ fn the_backfill_at_scale_measured_and_a_date_filter_is_one_query() {
     let vault = Vault::new(SqliteStore::open(&path).unwrap());
     let q0 = vault.reads().queries;
     let start = Instant::now();
-    let done = capture::backfill(&vault, &jobs(), &Synthetic, None).unwrap();
+    let done =
+        capture::backfill(&vault, &jobs(), &Synthetic, &first_present(&vault), None).unwrap();
     let backfill = start.elapsed();
     assert!(done.finished);
     assert_eq!((done.done, done.read, done.kept), (50_000, 45_000, 5_000));
@@ -374,7 +399,7 @@ fn the_date_filter_uses_the_index() {
     let path = dir.join("vault.db");
     synthetic(&path, 50);
     let vault = Vault::new(SqliteStore::open(&path).unwrap());
-    capture::backfill(&vault, &jobs(), &Synthetic, None).unwrap();
+    capture::backfill(&vault, &jobs(), &Synthetic, &first_present(&vault), None).unwrap();
     drop(vault);
     let plan = SqliteStore::open(&path)
         .unwrap()
@@ -415,7 +440,14 @@ fn a_backfill_finished_before_positions_runs_again_for_them_only() {
     assert_eq!(vault.import(&photos, 1).unwrap().added, 3);
     let ids: Vec<ImageId> = vault.images().unwrap().iter().map(|i| i.id).collect();
     // The older backfill: every capture read, no position.
-    let old = capture::backfill(&vault, &jobs(), &capture::Files, None).unwrap();
+    let old = capture::backfill(
+        &vault,
+        &jobs(),
+        &capture::Files,
+        &first_present(&vault),
+        None,
+    )
+    .unwrap();
     assert!(old.finished && old.gps, "a first run reads positions too");
     vault
         .set_captures(
@@ -448,7 +480,7 @@ fn a_backfill_finished_before_positions_runs_again_for_them_only() {
     .unwrap();
     vault.set_meta(&edit, "user", 2).unwrap();
     let before = vault.captures_of(&ids).unwrap();
-    let done = capture::backfill(&vault, &jobs(), &Placed, None).unwrap();
+    let done = capture::backfill(&vault, &jobs(), &Placed, &first_present(&vault), None).unwrap();
     assert!(done.finished && done.gps, "{done:?}");
     let lyon = Position::checked(45.764, 4.8357, Some(170.0)).unwrap();
     assert_eq!(
@@ -462,7 +494,7 @@ fn a_backfill_finished_before_positions_runs_again_for_them_only() {
         "captures untouched"
     );
     // Finished with positions: it does not run again.
-    let again = capture::backfill(&vault, &jobs(), &Placed, None).unwrap();
+    let again = capture::backfill(&vault, &jobs(), &Placed, &first_present(&vault), None).unwrap();
     assert_eq!(again, done);
     let _ = std::fs::remove_dir_all(&dir);
 }

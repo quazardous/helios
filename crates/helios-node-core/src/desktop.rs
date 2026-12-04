@@ -262,19 +262,36 @@ impl<S: Store + 'static> Library<S> {
     /// virtual folder tree of a library made before it
     /// (`helios_library::vfolders::seed`); each says why it stopped to
     /// `warn`. Runs on the caller's thread.
+    ///
+    /// Each photo's file is the one the photo-access layer has at hand
+    /// ([`crate::photo_access::background_original`]): a background run
+    /// fetches no original from another node. Without the layer the two
+    /// backfills wait for a start that has it, rather than count every
+    /// photo missing and finish.
     pub fn backfill(&self, jobs: &Jobs, warn: impl Fn(String)) {
-        if let Err(e) = helios_library::capture::backfill(
-            &self.vault,
-            jobs,
-            &helios_library::capture::Files,
-            None,
-        ) {
-            warn(format!("capture backfill: {e}"));
-        }
-        if let Err(e) =
-            helios_library::cull::backfill(&self.vault, jobs, &helios_library::cull::Files, None)
-        {
-            warn(format!("cull backfill: {e}"));
+        match &self.photos {
+            Some(photos) => {
+                let original = |id: &ImageId| crate::photo_access::background_original(photos, id);
+                if let Err(e) = helios_library::capture::backfill(
+                    &self.vault,
+                    jobs,
+                    &helios_library::capture::Files,
+                    &original,
+                    None,
+                ) {
+                    warn(format!("capture backfill: {e}"));
+                }
+                if let Err(e) = helios_library::cull::backfill(
+                    &self.vault,
+                    jobs,
+                    &helios_library::cull::Files,
+                    &original,
+                    None,
+                ) {
+                    warn(format!("cull backfill: {e}"));
+                }
+            }
+            None => warn("capture and cull backfills: no photo-access layer, not run".into()),
         }
         if let Err(e) = helios_library::vfolders::seed(&self.vault) {
             warn(format!("virtual folders: {e}"));

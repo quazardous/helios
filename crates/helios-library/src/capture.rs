@@ -9,8 +9,11 @@
 //!   id order, [`BATCH`] images at a time, each batch written in one
 //!   transaction with its progress, so a run stopped anywhere (cancelled,
 //!   Helios closed) resumes after the last batch kept. Each image is read
-//!   from its first present copy; with none at hand (an offline disk, a
-//!   missing file) or one that cannot be read, from what the vault kept:
+//!   from the copy the caller's [`Original`] names (the node's
+//!   photo-access layer, which picks it); with none it can read now (its
+//!   card unplugged, its node offline, a missing file, each reason said
+//!   once in the job's log) or one that cannot be read, from what the
+//!   vault kept:
 //!   the import's signals (the time, the settings, the camera) and the
 //!   sightings (camera, lens, the file's time). An image that has its
 //!   capture already (imported since) is passed over, but for its
@@ -29,6 +32,7 @@ use helios_vault::capture::{Backfill, Capture, Position};
 use helios_vault::{ImageId, Query, Sighting, Store, Vault};
 use serde_json::Value;
 
+use crate::original::{Original, Passed};
 use crate::signals::exif_time;
 
 /// The jobs-centre kind of the backfill.
@@ -188,9 +192,10 @@ pub fn backfill<S: Store>(
     vault: &Vault<S>,
     jobs: &Jobs,
     reader: &dyn Reader,
+    original: &Original<'_>,
     cancel: Option<Arc<AtomicBool>>,
 ) -> Result<Backfill, String> {
-    backfill_by(vault, jobs, reader, cancel, BATCH)
+    backfill_by(vault, jobs, reader, original, cancel, BATCH)
 }
 
 /// [`backfill`], `batch` images per transaction.
@@ -198,6 +203,7 @@ pub fn backfill_by<S: Store>(
     vault: &Vault<S>,
     jobs: &Jobs,
     reader: &dyn Reader,
+    original: &Original<'_>,
     cancel: Option<Arc<AtomicBool>>,
     batch: usize,
 ) -> Result<Backfill, String> {
@@ -245,7 +251,7 @@ pub fn backfill_by<S: Store>(
     }
     let stopped =
         || stop.load(Ordering::SeqCst) || cancel.as_ref().is_some_and(|c| c.load(Ordering::SeqCst));
-    let order = vault.read_order()?;
+    let mut passed = Passed::default();
     for batch in left.chunks(batch.max(1)) {
         while paused.load(Ordering::SeqCst) && !stopped() {
             std::thread::sleep(Duration::from_millis(100));
@@ -255,6 +261,7 @@ pub fn backfill_by<S: Store>(
                 "stopped after {} of {} photos",
                 progress.done, progress.total
             ));
+            say(&job, &passed);
             job.cancelled();
             return Ok(progress);
         }
@@ -271,28 +278,27 @@ pub fn backfill_by<S: Store>(
                 // Only its position is read, when it has none.
                 if progress.gps
                     && placed.is_none()
-                    && let Some(gps) = present_read(vault, &order, reader, id)?.and_then(|c| c.gps)
+                    && let Some(gps) = original(id)
+                        .ok()
+                        .and_then(|file| reader.read(&file).ok())
+                        .and_then(|c| c.gps)
                 {
                     positions.push((*id, gps));
                 }
                 continue;
             }
             let sightings = vault.sightings(id)?;
-            // The library's copy, a card's file only without one: the
-            // present locations in read order, through the reader (a
-            // library copy deleted since the last scan gives way to the
-            // next), with no look at the disk of its own.
-            let mut locations = vault.locations(id)?;
-            order.sort(&mut locations);
-            let mut from_file = None;
-            for l in locations.iter().filter(|l| l.present()) {
-                let read = reader.read(&l.path);
-                let ok = read.is_ok();
-                from_file = Some(read);
-                if ok {
-                    break;
+            // The copy the layer reads (the library's, a card's file only
+            // without one, a library copy deleted since the last scan
+            // giving way to the next); one it cannot read now is taken
+            // from what the catalogue kept, its reason said once.
+            let from_file = match original(id) {
+                Ok(file) => Some(reader.read(&file)),
+                Err(why) => {
+                    passed.add(why);
+                    None
                 }
-            }
+            };
             match from_file {
                 Some(Ok(c)) => {
                     progress.read += 1;
@@ -319,6 +325,7 @@ pub fn backfill_by<S: Store>(
     }
     progress.finished = true;
     vault.set_captures(&[], Some(&progress))?;
+    say(&job, &passed);
     job.log(format!(
         "{} photos: {} read from their files, {} from what the catalogue kept",
         progress.done, progress.read, progress.kept
@@ -327,20 +334,12 @@ pub fn backfill_by<S: Store>(
     Ok(progress)
 }
 
-/// The capture of `id` read from its first present location that reads,
-/// in read order; `None` when none does.
-fn present_read<S: Store>(
-    vault: &Vault<S>,
-    order: &helios_vault::ReadOrder,
-    reader: &dyn Reader,
-    id: &ImageId,
-) -> Result<Option<Capture>, String> {
-    let mut locations = vault.locations(id)?;
-    order.sort(&mut locations);
-    Ok(locations
-        .iter()
-        .filter(|l| l.present())
-        .find_map(|l| reader.read(&l.path).ok()))
+/// Says in `job`'s log why photos were read from what the catalogue
+/// kept: each reason once.
+fn say(job: &helios_core::jobs::Report, passed: &Passed) {
+    for line in passed.lines() {
+        job.log(format!("not read from a file, {line}"));
+    }
 }
 
 #[cfg(test)]

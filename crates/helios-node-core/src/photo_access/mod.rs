@@ -31,7 +31,7 @@ use serde::{Deserialize, Serialize};
 
 pub use driver::{Availability, Cost, Driver, Limits, Offer, ServeError, Serving, Tier};
 pub use reason::{Reason, ReasonKind};
-pub use service::{Best, Service};
+pub use service::{Best, NotHere, Service};
 
 /// The layer of a node holding `vault` (its catalogue `file`): the
 /// service over its copies, with the cache (the library's thumbnails
@@ -81,6 +81,27 @@ where
         Some(jobs),
     )))?;
     Ok(service)
+}
+
+/// The original of photo `photo` for a background run (the culling and
+/// capture backfills): the file the layer has at hand now (the library's
+/// copy, a card's while it is plugged in, an original fetched earlier),
+/// never a fetch from another node, which would move a whole node's
+/// library for a measure.
+///
+/// # Errors
+/// Why it cannot be read now, in the layer's words ("On Ann's card,
+/// unplugged"), or the node it is on, not fetched.
+pub fn background_original(
+    service: &Service,
+    photo: &helios_vault::ImageId,
+) -> Result<PathBuf, String> {
+    match service.at_hand(photo, Rendition::Original) {
+        Ok(Handle::Path { path }) => Ok(path),
+        Ok(other) => Err(format!("served as {other:?}, not a file")),
+        Err(NotHere::Unavailable(reason)) => Err(reason.message().english),
+        Err(NotHere::On(node)) => Err(format!("On {node}, not fetched for a background run")),
+    }
 }
 
 /// What a consumer wants of a photo.
@@ -218,8 +239,10 @@ mod tests {
     /// (`shared::remote_thumb`); the loupe, the darkroom and the warm-up
     /// (`Vault::place_to_open`, and in the UI crates `Vault::file_to_read`,
     /// whose last readers outside them move later); Compare's renders
-    /// (`Library::file`, in the UI crates); export (`ReadOrder::file`, in
-    /// the UI crates, whose last readers below them move later).
+    /// (`Library::file`, in the UI crates); export, then the culling and
+    /// capture backfills (`ReadOrder::file`, in the whole workspace, with
+    /// reasoned exceptions: the read order's own readers, the node's
+    /// thumbnail publishing and `library.original.fetch`).
     #[test]
     fn clippy_bans_the_old_entry_points_outside_the_layer() {
         let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
@@ -235,6 +258,7 @@ mod tests {
         let workspace = [
             "helios_node_core::shared::remote_thumb",
             "helios_vault::Vault::place_to_open",
+            "helios_vault::read_order::ReadOrder::file",
         ];
         bans("clippy.toml", &workspace);
         for ui in [
@@ -251,7 +275,6 @@ mod tests {
                 &[
                     "helios_vault::Vault::file_to_read",
                     "helios_gui::library::Library::file",
-                    "helios_vault::read_order::ReadOrder::file",
                 ],
             );
         }
@@ -307,6 +330,27 @@ mod tests {
             "the export renders the layer's file, not the plan's path"
         );
         assert!(export.contains("originals.file("), "it asks the layer");
+        // The culling and capture backfills read the file their caller's
+        // layer names: they rank no copy and filter no location.
+        let library = root.join("crates/helios-library/src");
+        for file in ["cull.rs", "capture.rs"] {
+            let text = std::fs::read_to_string(library.join(file)).unwrap();
+            for gone in ["read_order", ".file(&", "locations("] {
+                assert!(!text.contains(gone), "{file} uses no `{gone}`");
+            }
+            assert!(text.contains("original(id)"), "{file} asks its `Original`");
+        }
+        // `ReadOrder::file`'s exceptions, each a reasoned `#[expect]`: the
+        // read order's own readers (and its test), the node's thumbnail
+        // publishing, and `library.original.fetch`.
+        let excepted = |file: &str| {
+            std::fs::read_to_string(root.join(file))
+                .unwrap()
+                .matches("clippy::disallowed_methods")
+                .count()
+        };
+        assert_eq!(excepted("crates/helios-vault/src/read_order.rs"), 3);
+        assert_eq!(excepted("crates/helios-node-core/src/shared.rs"), 2);
         let layer = root.join("crates/helios-node-core/src/photo_access");
         let expects: usize = ["cache.rs", "node_link.rs"]
             .iter()

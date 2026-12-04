@@ -86,6 +86,10 @@ impl ReadOrder {
     /// The place a photo is opened from: its file here ([`ReadOrder::file`]),
     /// else a present place on another node, which no file of this
     /// machine has: its original is fetched over the node's link.
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "the read order's own readers, which the photo-access layer's local drivers stand on; its consumers ask the layer"
+    )]
     pub fn place<'a>(&self, locations: &'a [Location]) -> Option<&'a Location> {
         self.file(locations)
             .or_else(|| locations.iter().find(|l| l.present() && l.is_remote()))
@@ -146,6 +150,10 @@ impl<S: Store> Vault<S> {
     /// The location an image's file is read from ([`ReadOrder::file`]):
     /// the library's copy before any other, a card's file only when no
     /// other is at hand; `None` when none is.
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "the read order's own readers, which the photo-access layer's local drivers stand on; its consumers ask the layer"
+    )]
     pub fn file_to_read(&self, id: &ImageId) -> Result<Option<Location>, String> {
         let locations = self.locations(id)?;
         Ok(self.read_order()?.file(&locations).cloned())
@@ -188,6 +196,7 @@ mod tests {
     }
 
     #[test]
+    #[expect(clippy::disallowed_methods, reason = "the read order's own test")]
     fn a_photo_held_only_on_another_node_is_opened_from_its_place_there() {
         let order = ReadOrder::default();
         let remote = at("helios-node:nas/uuid:p/2026/a.jpg", Some("uuid:p"));

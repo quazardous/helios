@@ -27,9 +27,12 @@
 //! walks the Library in id order, [`BATCH`] images at a time, each batch's
 //! signals written in one transaction with its progress, so a run stopped
 //! anywhere resumes after the last batch kept. An image whose signals have
-//! the current [`VERSION`] is passed over; one with no copy at hand is
-//! counted as missing. Once the whole Library is done it never runs again,
-//! until [`VERSION`] changes.
+//! the current [`VERSION`] is passed over. Each image's file is the one
+//! the caller's [`Original`] names (the node's photo-access layer): one it
+//! cannot read now (its card unplugged, its node offline) is counted as
+//! missing, and the run's log says each reason once with its count. Once
+//! the whole Library is done it never runs again, until [`VERSION`]
+//! changes.
 
 use std::path::Path;
 use std::sync::Arc;
@@ -42,6 +45,7 @@ use helios_vault::{ImageId, Query, Store, Vault};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
+use crate::original::{Original, Passed};
 use crate::signals::Signals;
 
 /// The version of these measures: a change of method bumps it, and the
@@ -274,9 +278,10 @@ pub fn backfill<S: Store>(
     vault: &Vault<S>,
     jobs: &Jobs,
     measurer: &dyn Measurer,
+    original: &Original<'_>,
     cancel: Option<Arc<AtomicBool>>,
 ) -> Result<Backfill, String> {
-    backfill_by(vault, jobs, measurer, cancel, BATCH)
+    backfill_by(vault, jobs, measurer, original, cancel, BATCH)
 }
 
 /// [`backfill`], `batch` images per transaction.
@@ -284,6 +289,7 @@ pub fn backfill_by<S: Store>(
     vault: &Vault<S>,
     jobs: &Jobs,
     measurer: &dyn Measurer,
+    original: &Original<'_>,
     cancel: Option<Arc<AtomicBool>>,
     batch: usize,
 ) -> Result<Backfill, String> {
@@ -330,7 +336,7 @@ pub fn backfill_by<S: Store>(
     }
     let stopped =
         || stop.load(Ordering::SeqCst) || cancel.as_ref().is_some_and(|c| c.load(Ordering::SeqCst));
-    let order = vault.read_order()?;
+    let mut passed = Passed::default();
     for batch in left.chunks(batch.max(1)) {
         while paused.load(Ordering::SeqCst) && !stopped() {
             std::thread::sleep(Duration::from_millis(100));
@@ -340,6 +346,7 @@ pub fn backfill_by<S: Store>(
                 "stopped after {} of {} photos",
                 progress.done, progress.total
             ));
+            say(&job, &passed);
             job.cancelled();
             return Ok(progress);
         }
@@ -358,10 +365,15 @@ pub fn backfill_by<S: Store>(
                 }
                 continue;
             }
-            // The library's copy, a card's file only without one.
-            let Some(file) = order.file(&vault.locations(id)?).map(|l| l.path.clone()) else {
-                progress.missing += 1;
-                continue;
+            // The copy the layer reads: the library's, a card's file
+            // only without one.
+            let file = match original(id) {
+                Ok(file) => file,
+                Err(why) => {
+                    progress.missing += 1;
+                    passed.add(why);
+                    continue;
+                }
             };
             match measurer.measure(&file) {
                 Ok(signals) => {
@@ -391,12 +403,20 @@ pub fn backfill_by<S: Store>(
     progress.finished = true;
     let doc = serde_json::to_value(&progress).map_err(|e| e.to_string())?;
     vault.merge_signals(&[], Some((PROGRESS.0, PROGRESS.1, &doc)))?;
+    say(&job, &passed);
     job.log(format!(
         "{} photos: {} measured, {} with no copy at hand, {} failed",
         progress.done, progress.measured, progress.missing, progress.failed
     ));
     job.finished();
     Ok(progress)
+}
+
+/// Says in `job`'s log why photos were passed over: each reason once.
+fn say(job: &helios_core::jobs::Report, passed: &Passed) {
+    for line in passed.lines() {
+        job.log(format!("not measured, {line}"));
+    }
 }
 
 #[cfg(test)]
