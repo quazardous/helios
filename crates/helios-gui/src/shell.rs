@@ -4380,6 +4380,10 @@ impl Shell {
                 "Move to Trash…: the photos' files to the system trash (`images`: ids, else the selection), asked first unless `confirmed`; refused on cards and backup volumes, the photos taken out of the Library; the system trash undoes it, not Ctrl+Z",
             ),
             (
+                crate::library::SAVE_METADATA_COMMAND,
+                "Save Metadata to Files: the photos' rating, labels, keywords, title, description, creator, copyright and turn written into each copy's XMP sidecar, darktable's history kept (`images`: ids, else the selection); a sidecar changed outside Helios is not overwritten, its photo marked changed outside",
+            ),
+            (
                 crate::library::DELETE_REJECTED_COMMAND,
                 "Delete Rejected…: the rejected photos shown to the system trash (`images`: of them, those named), asked first unless `confirmed`",
             ),
@@ -6985,6 +6989,9 @@ impl Shell {
             ROTATE_LEFT_COMMAND => Ok(json!({ "rotated": lib.rotate(images()?, Turn::Left)? })),
             ROTATE_RIGHT_COMMAND => Ok(json!({ "rotated": lib.rotate(images()?, Turn::Right)? })),
             RESET_ROTATION_COMMAND => Ok(json!({ "rotated": lib.rotate(images()?, Turn::Reset)? })),
+            crate::library::SAVE_METADATA_COMMAND => {
+                Ok(json!({ "images": lib.save_metadata(images()?)? }))
+            }
             DUPLICATE_COMMAND => Ok(json!({
                 "duplicated": lib.duplicate(images()?, helios_vault::versions::DuplicateFrom::Current)?
             })),

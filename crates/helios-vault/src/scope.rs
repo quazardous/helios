@@ -340,6 +340,18 @@ pub const SCOPES: &[Entry] = &[
         "this node's own identity and role",
     ),
     ns(
+        "library/sidecar_hashes",
+        Library,
+        LIBRARY,
+        "the hash of each XMP sidecar Helios wrote, to find those changed outside since",
+    ),
+    ns(
+        "library/sidecars",
+        Library,
+        LIBRARY,
+        "the Save Metadata to Files jobs, with each sidecar's outcome",
+    ),
+    ns(
         "library/trash",
         Library,
         LIBRARY,

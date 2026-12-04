@@ -1122,6 +1122,7 @@ themselves, so a key taken away in the shortcuts editor stays away.
 | library | `Ctrl+Alt+Shift+Delete` | Move to Trash…: the selected photos' files to the system trash, asked first (`library.trash`, Lightroom's "Remove and Delete from Disk"); not while a text field is typed in |
 | library | `Ctrl+Backspace` | Delete Rejected…: the rejected photos shown to the system trash, asked first (`library.deleteRejected`, Lightroom's "Delete Rejected Photos"); not while a text field is typed in |
 | library | `Ctrl+[`, `Ctrl+]` | Rotate Left, Rotate Right: the selected photos a quarter counter-clockwise or clockwise (`library.rotateLeft`, `library.rotateRight`, Lightroom, darktable); Ctrl+Z turns them back; not while a text field is typed in |
+| library | `Ctrl+S` | Save Metadata to Files: the selected photos' marks and turn written into their XMP sidecars, darktable's history kept (`library.metadata.save`, Lightroom); a sidecar changed outside Helios is left alone; not while a text field is typed in |
 | library | `Ctrl+'` | Duplicate: a new version of each selected photo from its current edit, beside the others (`library.duplicate`, Lightroom's "Create Virtual Copy"); the grid's badge counts the versions; not while a text field is typed in |
 | library | `Ctrl+Shift+K` | the recent and pinned filters and the smart albums, to apply one (`library.filter.switch`; darktable's Ctrl+K, which starts chords here); not while a text field is typed in |
 | Compare place | `Right`, `Left` | the next, previous photo active (`compare.next`, `compare.previous`) |

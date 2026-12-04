@@ -268,6 +268,15 @@ pub fn defaults() -> Vec<Binding> {
             );
         }
     }
+    // Save Metadata to Files, as Lightroom's Ctrl+S in the library.
+    for (scope, when) in [(MAIN, &library), (LIBRARY_WINDOW, &in_library_window)] {
+        bind_in(
+            scope,
+            "Ctrl+S",
+            crate::library::SAVE_METADATA_COMMAND,
+            &format!("{} && !textInputFocus", behind_no_picker(when)),
+        );
+    }
     // Duplicate, as Lightroom's "Create Virtual Copy" (Ctrl+'); the
     // darktable package adds its Ctrl+D and Ctrl+Shift+D.
     for (scope, when) in [(MAIN, &library), (LIBRARY_WINDOW, &in_library_window)] {
