@@ -43,7 +43,7 @@
 //! skips its turn while the file is there (`docs/cli.md`).
 //!
 //! `[lan] discovery` (on by default) announces a listening node on the
-//! LAN (mDNS `_helios._tcp`, its id and key fingerprint, never a secret)
+//! LAN (`mDNS` `_helios._tcp`, its id and key fingerprint, never a secret)
 //! and browses for known nodes, so one whose IP changed is found again
 //! (`helios_node_core::lan`); `false` turns both off.
 //!

@@ -1021,6 +1021,6 @@ fn lan_discovery_is_on_by_default_and_the_file_turns_it_off() {
     assert_eq!(n.lan_discovery.origin, Origin::File);
     assert!(n.print(&[]).contains("lan.discovery = off  (file)"));
     // With it off, nothing is announced nor browsed.
-    let plan = helios_node_core::lan::Plan::from(n.lan_discovery.value, Some(7879));
+    let plan = helios_node_core::lan::Plan::of(n.lan_discovery.value, Some(7879));
     assert_eq!(plan, helios_node_core::lan::Plan::Off);
 }

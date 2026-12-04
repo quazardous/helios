@@ -3253,7 +3253,7 @@ fn serve(args: &Args, stopper: &Stopper) -> ExitCode {
         _ => None,
     };
     // The node-to-node link over TLS: hello and objects on one port.
-    let _tls = match (&node.importer, &objects_service, args.listen) {
+    let tls_server = match (&node.importer, &objects_service, args.listen) {
         (Some(importer), Some(service), Some(listen)) => {
             match helios_node::tls::serve_with(
                 importer.vault().clone(),
@@ -3293,7 +3293,8 @@ fn serve(args: &Args, stopper: &Stopper) -> ExitCode {
     // changed, by their key.
     let _lan = node.importer.as_ref().and_then(|importer| {
         let on = args.node.as_ref().is_none_or(|n| n.lan_discovery.value);
-        let plan = helios_node_core::lan::Plan::from(on, _tls.as_ref().map(|s| s.addr().port()));
+        let plan =
+            helios_node_core::lan::Plan::of(on, tls_server.as_ref().map(|s| s.addr().port()));
         match helios_node_core::lan::Lan::start(importer.vault().clone(), &plan) {
             Ok(lan) => lan,
             Err(e) => {

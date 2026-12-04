@@ -2,7 +2,7 @@
 //! when their IP changes (a new DHCP lease, another Wi-Fi).
 //!
 //! - A node that listens for other nodes (its TLS port) announces the
-//!   DNS-SD service [`SERVICE`] over mDNS, its TXT record carrying its
+//!   DNS-SD service [`SERVICE`] over `mDNS`, its TXT record carrying its
 //!   vault id ([`TXT_ID`]) and its certificate fingerprint ([`TXT_KEY`])
 //!   only: never a pairing token nor any secret. The announce says "I am
 //!   here", nothing more: trust still comes from the pinned key.
@@ -11,11 +11,11 @@
 //!   hints (`crate::nodes::add_hint`), which pings then try. An unknown
 //!   fingerprint is ignored: pairing is unchanged.
 //! - On by default; a node's config turns it off (`[lan] discovery =
-//!   false`, [`Plan::from`]): then nothing is announced nor browsed.
+//!   false`, [`Plan::of`]): then nothing is announced nor browsed.
 //! - Quiet: a hint is written, and logged, only when the list changes;
 //!   an announce heard again changes nothing.
 //!
-//! mDNS is the pure-Rust `mdns-sd` crate: no Avahi or Bonjour needed.
+//! `mDNS` is the pure-Rust `mdns-sd` crate: no Avahi or Bonjour needed.
 
 use std::net::IpAddr;
 use std::sync::Arc;
@@ -91,7 +91,7 @@ pub enum Plan {
 impl Plan {
     /// The plan for a node whose config turns discovery `on` (the
     /// default) and that serves TLS on `port`, if it does.
-    pub fn from(on: bool, port: Option<u16>) -> Self {
+    pub fn of(on: bool, port: Option<u16>) -> Self {
         if on { Plan::On { port } } else { Plan::Off }
     }
 
@@ -192,7 +192,7 @@ impl Lan {
     /// [`Plan::Off`].
     ///
     /// # Errors
-    /// mDNS cannot start (no network interface, a socket refused), or the
+    /// `mDNS` cannot start (no network interface, a socket refused), or the
     /// announce cannot be made.
     pub fn start<S: Store + Send + 'static>(
         vault: Arc<Vault<S>>,
@@ -257,7 +257,11 @@ impl Lan {
                         &Heard {
                             fingerprint: key.to_string(),
                             port: found.port,
-                            addresses: found.addresses.iter().map(|a| a.to_ip_addr()).collect(),
+                            addresses: found
+                                .addresses
+                                .iter()
+                                .map(mdns_sd::ScopedIp::to_ip_addr)
+                                .collect(),
                         },
                     );
                 }
@@ -300,10 +304,10 @@ mod tests {
 
     #[test]
     fn with_discovery_off_nothing_is_announced_nor_started() {
-        assert_eq!(Plan::from(false, Some(7879)), Plan::Off);
-        assert!(!Plan::from(false, Some(7879)).announces());
-        assert!(Plan::from(true, Some(7879)).announces());
-        assert!(!Plan::from(true, None).announces());
+        assert_eq!(Plan::of(false, Some(7879)), Plan::Off);
+        assert!(!Plan::of(false, Some(7879)).announces());
+        assert!(Plan::of(true, Some(7879)).announces());
+        assert!(!Plan::of(true, None).announces());
         let vault = Arc::new(Vault::new(helios_vault::MemoryStore::default()));
         assert!(Lan::start(vault, &Plan::Off).unwrap().is_none());
     }
