@@ -298,12 +298,19 @@ pub const PANELS: &[PanelDecl] = &[
     PanelDecl {
         role: PanelRole::Display,
         provides: &[PHOTO_IN_VIEW],
+        // Photos dropped on it: the first shown there
+        // ([`display_surfaces::take_photo_drop`]).
+        accepts: &[DropDecl {
+            payload: Payload::Photos,
+            on: DropOn::Background,
+            command: display_surfaces::SHOW_COMMAND,
+        }],
         side: HomeSide::Centre,
         area: Area::Center,
         areas: CENTRE,
         open: true,
         kind: PanelKind::Mixed,
-        ..PanelDecl::new("helios.viewport", "Image", "phosphor:image")
+        ..PanelDecl::new(display_surfaces::IMAGE, "Image", "phosphor:image")
     },
     PanelDecl {
         role: PanelRole::Display,

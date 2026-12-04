@@ -360,6 +360,29 @@ pub struct Seen {
     pub target: Option<String>,
 }
 
+/// Photos dragged out of a gallery and let go over the Image (`area`,
+/// its panel), from any window (egui-pop's drag session): the first one
+/// shown there, through [`SHOW_COMMAND`] with the Image as its surface, the
+/// request a double click and an agent send. Hovering, the panel is
+/// outlined as a target that takes them, as Compare is. The Image shows
+/// one photo, so of several dragged the first goes.
+pub fn take_photo_drop(ctx: &egui::Context, area: egui::Rect) {
+    use egui_pop::api::bus::drag::{self, Seen};
+    if let Seen::Dropped(photos) =
+        drag::target::<crate::library::DraggedPhotos>(ctx, IMAGE, area, |_| None)
+        && let Some(photo) = photos.0.first()
+    {
+        crate::dialogs::request(
+            ctx,
+            crate::dialogs::Request::Run(
+                SHOW_COMMAND.into(),
+                serde_json::json!({ "photo": photo, "surface": IMAGE, "origin": "drop" }),
+                helios_shell::commands::Origin::User,
+            ),
+        );
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

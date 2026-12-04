@@ -1634,6 +1634,8 @@ impl Shell {
                     viewport.ui(ui, &values);
                     viewport.take_leave()
                 };
+                // Photos dragged out of a gallery and dropped here.
+                crate::display_surfaces::take_photo_drop(ui.ctx(), area);
                 if marked {
                     let at = egui::Rect::from_min_size(
                         area.right_top() + egui::vec2(-200.0, 4.0),
