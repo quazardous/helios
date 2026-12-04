@@ -364,7 +364,7 @@ fn a_disk_plugged_in_is_scanned_before_its_backup_starts() {
     let scanner = node.library().scan_volumes(
         volumes.clone(),
         "studio".into(),
-        Duration::from_hours(1),
+        helios_storage::scan::Pace::every(Duration::from_hours(1)),
         move |outcome| {
             outcome.unwrap();
             counted.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
@@ -450,7 +450,7 @@ fn the_volume_points_listeners_run_in_a_declared_order() {
     let scanner = node.library().scan_volumes(
         plugged.clone(),
         "studio".into(),
-        Duration::from_hours(1),
+        helios_storage::scan::Pace::every(Duration::from_hours(1)),
         |_| {},
     );
     node_volumes::listen_scan(&*bus, scanner).unwrap();

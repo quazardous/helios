@@ -2647,13 +2647,14 @@ fn main() -> Result<(), String> {
             // The import window's cards, from the node's volume watch.
             shell.follow_volumes(volume_watch.clone());
             // The volumes and where each photo is: present, offline or
-            // missing, scanned at start, when a volume comes or goes and
-            // every five minutes.
+            // missing, scanned in full at start and once a day, a volume
+            // that comes or goes alone, a photo folder when its files
+            // change (watched, the unwatched ones hourly).
             if let Some(library) = library.clone() {
                 let scanner = library.scan_volumes(
                     helios_storage::system(),
                     helios_storage::node(),
-                    std::time::Duration::from_mins(5),
+                    helios_storage::scan::Pace::default(),
                     |outcome| match outcome {
                         Ok(report) => log::debug!("volumes scanned: {report:?}"),
                         Err(e) => log::warn!("volumes: the scan failed: {e}"),

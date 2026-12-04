@@ -19,6 +19,10 @@ serde_json.workspace = true
 # MIT: reads the property lists macOS's `diskutil` writes (already in the
 # tree through helios-xmp).
 quick-xml = "0.42"
+# CC0-1.0 OR Artistic-2.0 (already in the tree through helios-node): the
+# folders holding the photos watched (inotify on Linux), so a change
+# rescans its folder instead of a timer rescanning everything (`scan`).
+notify = "8"
 
 [target.'cfg(any(target_os = "linux", target_os = "macos"))'.dependencies]
 # Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT: `statvfs` without
