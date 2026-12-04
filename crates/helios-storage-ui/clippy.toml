@@ -99,10 +99,15 @@ disallowed-methods = [
     # renders and versions strips ask the `original` too: the library's
     # own snapshot of a file here is banned, kept only to name a file
     # (`allow-invalid`: the UI crates below the desktop do not see it).
-    # More entry points join as their consumers move onto the layer.
+    # An export asks the `original` of each item too: the read order's own
+    # pick of a file, which its plan used, is banned here (its last
+    # readers below the UI, cull and the node's thumbnail publishing, move
+    # later). More entry points join as their consumers move onto the
+    # layer.
     { path = "helios_node_core::shared::remote_thumb", reason = "ask the photo-access layer (helios.photo.rendition.get, thumb.256); only its drivers name a node thumbnail's file" },
     { path = "helios_vault::Vault::place_to_open", reason = "ask the photo-access layer (helios.photo.rendition.get, original): it picks the copy to open, here or on another node" },
     { path = "helios_vault::Vault::file_to_read", reason = "ask the photo-access layer (helios.photo.rendition.get, original): it picks the copy to read, a card or another node included" },
+    { path = "helios_vault::read_order::ReadOrder::file", reason = "ask the photo-access layer (helios.photo.rendition.get, original): it ranks the copies by the read order and reaches a card or another node too" },
     { path = "helios_gui::library::Library::file", reason = "ask the photo-access layer (helios.photo.rendition.get, original): a copy on another node or a card is not in the library's snapshot", allow-invalid = true },
 ]
 disallowed-types = [

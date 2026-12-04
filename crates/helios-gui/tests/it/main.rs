@@ -50,6 +50,7 @@ mod engine_source;
 mod english_on_a_french_system;
 mod exit;
 mod export;
+mod export_layer;
 mod fonts;
 mod fullscreen;
 mod graph_panel;

@@ -29,6 +29,7 @@ fn item(name: &str, out: &Path) -> Item {
         image: format!("{name:0>64}"),
         version: None,
         source: PathBuf::from(format!("/photos/{name}.png")),
+        from: None,
         turns: 0,
         output: out.to_path_buf(),
         skip: None,
@@ -84,7 +85,7 @@ fn a_batch_writes_its_files_and_lists_the_image_that_failed() {
     let request = request(&d, output, items);
     // The request goes through JSON, as it would to a node.
     let request = BatchRequest::from_json(&request.to_json()).unwrap();
-    let render: batch::Render = Arc::new(|item: &Item| {
+    let render: batch::Render = Arc::new(|item: &Item, _: &batch::Stopped<'_>| {
         if item.name() == "broken.png" {
             return Err("cannot load the image: truncated".into());
         }
@@ -188,7 +189,8 @@ fn a_finished_batch_offers_its_actions_and_writes_each_format() {
         ),
     ] {
         let request = request(&d, format.into(), vec![item("a", &d.join(name))]);
-        let render: batch::Render = Arc::new(|_: &Item| Ok(ramp(Region::sized(8, 4), 4)));
+        let render: batch::Render =
+            Arc::new(|_: &Item, _: &batch::Stopped<'_>| Ok(ramp(Region::sized(8, 4), 4)));
         let (tx, said) = channel();
         let tx = std::sync::Mutex::new(tx);
         let parent = batch::run(
@@ -246,7 +248,7 @@ fn cancelling_a_batch_cancels_its_exports_and_writes_nothing() {
         std::sync::Mutex::new(started_tx),
         Arc::new(std::sync::Mutex::new(release_rx)),
     );
-    let render: batch::Render = Arc::new(move |_: &Item| {
+    let render: batch::Render = Arc::new(move |_: &Item, _: &batch::Stopped<'_>| {
         let _ = started_tx.lock().unwrap().send(());
         let _ = release_rx.lock().unwrap().recv_timeout(LONG);
         Ok(ramp(Region::sized(8, 4), 4))

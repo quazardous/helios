@@ -112,8 +112,15 @@ pub struct Item {
     /// for; none for an image never edited (the network as it is).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub version: Option<String>,
-    /// Where the image is read from.
+    /// The copy the image is read from, as the photo-access layer named
+    /// it when the batch was asked for (a file here, a card's, or a
+    /// `helios-node:` place on another node): it names the item. The run
+    /// asks the layer for the file it renders.
     pub source: PathBuf,
+    /// The node its original is fetched from, when it is not at hand
+    /// here: the run fetches a bounded number of them at a time.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub from: Option<String>,
     /// The quarter turns clockwise the library gave the image (its
     /// `rotation`): it is exported turned, as the library shows it.
     #[serde(default, skip_serializing_if = "is_unturned")]
@@ -124,8 +131,8 @@ pub struct Item {
     /// Left out, and why (its file exists and clashes skip).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub skip: Option<String>,
-    /// Refused when the batch was asked for, and why (no copy of the
-    /// image is present): a failure.
+    /// Refused when the batch was asked for, and why (the layer's reason:
+    /// its card unplugged, its node offline, no copy known): a failure.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub error: Option<String>,
 }
@@ -230,9 +237,14 @@ pub struct Summary {
     pub folder: PathBuf,
 }
 
+/// Whether the export was asked to stop (its batch or itself cancelled):
+/// a render that waits (an original fetched from another node) asks it
+/// as it goes.
+pub type Stopped<'a> = dyn Fn() -> bool + 'a;
+
 /// How an image is rendered: the image's network with its version, as
-/// the item names them.
-pub type Render = Arc<dyn Fn(&Item) -> Result<Image, String> + Send + Sync>;
+/// the item names them; it stops early once `stopped` says so.
+pub type Render = Arc<dyn Fn(&Item, &Stopped<'_>) -> Result<Image, String> + Send + Sync>;
 
 /// The batches' job ids in this process: `batch-export-1`…
 static NEXT: AtomicU64 = AtomicU64::new(1);
@@ -392,7 +404,7 @@ pub fn run(
         };
         let render = {
             let (render, item) = (render.clone(), item.clone());
-            move || render(&item)
+            move |stopped: &Stopped<'_>| render(&item, stopped)
         };
         let job = crate::submit_counted(
             scheduler,
@@ -456,6 +468,7 @@ mod tests {
                 image: "ab".repeat(32),
                 version: Some("cd".repeat(16)),
                 source: "/photos/a.png".into(),
+                from: None,
                 turns: 0,
                 output: "/out/a.jpg".into(),
                 skip: None,

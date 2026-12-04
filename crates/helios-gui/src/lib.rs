@@ -38,6 +38,7 @@ pub mod ending;
 pub mod engine_source;
 pub mod event_loop;
 pub mod export;
+pub mod export_originals;
 pub mod export_start;
 pub mod graph;
 pub mod handle_snap;

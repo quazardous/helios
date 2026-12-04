@@ -45,21 +45,29 @@ an export under way.
 
 ## How it runs
 
-1. **Planned** over the library (`helios_library::export::plan`): each
-   photo's first copy present, its head version, and its output path,
+1. **Planned** over the library (`helios_library::export::plan`, run by
+   the node as `export.plan`): each photo's copy as the node's
+   photo-access layer would serve it (a file here, a card's, the cached
+   original, or a copy on another node, whose name the item keeps), its
+   head version, and its output path,
    decided now and never again against the files on disk. The pattern's
    fields come from what the import measured of the photo (its capture
    date, camera, frame number) and its place in the batch (`{seq}`).
    Two photos never get one name; a name taken on disk is numbered,
-   replaced or left out as `clash` says. A photo with no copy present is
-   refused in the request (a failure); one left out by `skip` is counted
+   replaced or left out as `clash` says. A photo the layer cannot read
+   now is refused in the request with the layer's reason ("On Ann's
+   card, unplugged", "On cloudy, offline": a failure, the other photos
+   go on); one left out by `skip` is counted
    as skipped. The result is a **batch request** (below).
 2. **Run** on the desktop's own scheduler (`helios_export::batch::run`,
    driven by `helios_gui::export::Exporter`): every export is queued at
    once, and a quarter of the cores (one to four) render side by side,
    as a raw's render holds a lot of memory.
-3. **Rendered** as the darkroom shows the photo: its file through the
-   workspace's network, the version's edit applied by node name (a part
+3. **Rendered** as the darkroom shows the photo: its original asked of
+   the layer (`photo.get`, `original`; `helios_gui::export_originals`),
+   a file at hand at once, one on another node fetched two at a time
+   (cancelling the export cancels the fetch, leaving no part file), then
+   through the workspace's network, the version's edit applied by node name (a part
    of it this network has no place for is left out), the network's view
    node rendered whole, then scaled down to `long_edge`, converted to the
    colour space and encoded. A raw goes through its sensor data (a raw

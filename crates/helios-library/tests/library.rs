@@ -771,14 +771,16 @@ fn files_an_importer_listed_take_its_values_without_overwriting_the_library() {
     );
 }
 
-/// A batch export planned over library images: each image's file and
-/// head version, names from the import's renaming fields with the
-/// format's extension, a name taken on disk numbered, an image without a
-/// copy refused in the request.
+/// A batch export planned over library images: each image's copy as the
+/// caller's locate names it (the node's photo-access layer), its head
+/// version, names from the import's renaming fields with the format's
+/// extension, a name taken on disk numbered, an image the layer cannot
+/// read refused in the request with its reason.
 #[test]
 fn an_export_is_planned_with_each_image_s_head_and_its_name() {
     use helios_export::batch::{Clash, Settings};
     use helios_export::{Format, Output};
+    use helios_library::export::Source;
     use helios_vault::EditSession;
 
     let place = Place::new("export-plan");
@@ -810,18 +812,46 @@ fn an_export_is_planned_with_each_image_s_head_and_its_name() {
         pattern: "{stem}-x".into(),
         clash: Clash::Number,
     };
-    let request =
-        helios_library::export::plan(&v, &[ia, ib, missing], settings, Some("exposure".into()))
-            .unwrap();
+    // Here, `b` on the node `cloudy`; `missing` nowhere.
+    let (fa, fb) = (a.clone(), b.clone());
+    let locate = move |id: &ImageId| {
+        if *id == ia {
+            Ok(Source {
+                copy: fa.clone(),
+                from: None,
+            })
+        } else if *id == ib {
+            Ok(Source {
+                copy: fb.clone(),
+                from: Some("cloudy".into()),
+            })
+        } else {
+            Err("No copy of the photo is known".to_string())
+        }
+    };
+    let request = helios_library::export::plan(
+        &v,
+        &[ia, ib, missing],
+        settings,
+        Some("exposure".into()),
+        &locate,
+    )
+    .unwrap();
     assert_eq!(request.node.as_deref(), Some("exposure"));
     let items = &request.items;
     assert_eq!(items.len(), 3);
     assert_eq!(items[0].source, a);
     assert_eq!(items[0].version, Some(saved.id.hex()));
     assert_eq!(items[0].output, out.join("IMG_0001-x-2.jpg"), "numbered");
+    assert_eq!(items[0].from, None, "at hand");
     assert_eq!(items[1].version, None, "never edited");
     assert_eq!(items[1].output, out.join("IMG_0002-x.jpg"));
-    assert!(items[2].error.as_deref().unwrap().contains("no copy"));
+    assert_eq!(items[1].from.as_deref(), Some("cloudy"), "fetched");
+    assert_eq!(
+        items[2].error.as_deref(),
+        Some("No copy of the photo is known"),
+        "the layer's reason"
+    );
     // `{seq}` is the image's place in the batch; a bad pattern is refused.
     let numbered = Settings {
         output: Output::from(Format::Png { bits: 8 }),
@@ -829,7 +859,7 @@ fn an_export_is_planned_with_each_image_s_head_and_its_name() {
         pattern: "trip-{seq:3}".into(),
         clash: Clash::Number,
     };
-    let request = helios_library::export::plan(&v, &[ib, ia], numbered, None).unwrap();
+    let request = helios_library::export::plan(&v, &[ib, ia], numbered, None, &locate).unwrap();
     assert_eq!(request.items[0].output, out.join("trip-001.png"));
     assert_eq!(request.items[1].output, out.join("trip-002.png"));
     let bad = Settings {
@@ -838,7 +868,7 @@ fn an_export_is_planned_with_each_image_s_head_and_its_name() {
         pattern: "{nope}".into(),
         clash: Clash::Number,
     };
-    assert!(helios_library::export::plan(&v, &[ia], bad, None).is_err());
+    assert!(helios_library::export::plan(&v, &[ia], bad, None, &locate).is_err());
 }
 
 /// Waits up to `seconds` for an event `kind` on `bus`: its payload.
@@ -1389,6 +1419,7 @@ fn copied_from_a_card(name: &str) -> (Place, Vault<MemoryStore>, ImageId, PathBu
     (p, vault, id, std::path::absolute(&on_card).unwrap(), copy)
 }
 
+/// The batch item exporting `id` into `out`, its copy named `a.png`.
 fn export_source(
     vault: &Vault<MemoryStore>,
     id: ImageId,
@@ -1396,13 +1427,20 @@ fn export_source(
 ) -> helios_export::batch::Item {
     use helios_export::batch::{Clash, Settings};
     use helios_export::{Format, Output};
+    use helios_library::export::Source;
     let settings = Settings {
         output: Output::from(Format::Jpeg { quality: 90 }),
         folder: out.to_path_buf(),
         pattern: "{stem}".into(),
         clash: Clash::Number,
     };
-    helios_library::export::plan(vault, &[id], settings, None)
+    let locate = |_: &ImageId| {
+        Ok(Source {
+            copy: PathBuf::from("a.png"),
+            from: None,
+        })
+    };
+    helios_library::export::plan(vault, &[id], settings, None, &locate)
         .unwrap()
         .items
         .remove(0)
@@ -1417,17 +1455,17 @@ fn culled(vault: &Vault<MemoryStore>) -> (helios_library::cull::Backfill, Vec<Pa
 }
 
 /// An image copied from a card has two locations, the library copy and
-/// the card's file: export, cull and a library view read the library
-/// copy, the card plugged in or not; without the library copy, the
-/// card's file; without either, the image is said missing.
+/// the card's file: cull and a library view read the library copy, the
+/// card plugged in or not; without the library copy, the card's file;
+/// without either, the image is said missing. (Export asks the node's
+/// photo-access layer, whose local drivers rank copies by the same read
+/// order: its own tests.)
 #[test]
 fn an_image_copied_from_a_card_is_read_from_its_library_copy() {
-    let (p, vault, id, on_card, copy) = copied_from_a_card("read-library-copy");
-    let out = p.join("out");
+    let (_p, vault, id, on_card, copy) = copied_from_a_card("read-library-copy");
     assert!(on_card.is_file() && copy.is_file());
 
-    // Both at hand: the library copy, for export, cull and a view.
-    assert_eq!(export_source(&vault, id, &out).source, copy);
+    // Both at hand: the library copy, for cull and a view.
     assert_eq!(vault.file_to_read(&id).unwrap().unwrap().path, copy);
     let (done, read) = culled(&vault);
     assert_eq!((done.measured, read), (1, vec![copy.clone()]));
@@ -1437,15 +1475,10 @@ fn an_image_copied_from_a_card_is_read_from_its_library_copy() {
 
     // The library copy gone: the card's file.
     std::fs::remove_file(&copy).unwrap();
-    assert_eq!(export_source(&vault, id, &out).source, on_card);
+    assert_eq!(vault.file_to_read(&id).unwrap().unwrap().path, on_card);
 
-    // Neither: a clear "no copy" in the request.
+    // Neither: none to read.
     std::fs::remove_file(&on_card).unwrap();
-    let item = export_source(&vault, id, &out);
-    assert!(
-        item.error.as_deref().is_some_and(|e| e.contains("no copy")),
-        "{item:?}"
-    );
     assert_eq!(vault.file_to_read(&id).unwrap(), None);
 }
 

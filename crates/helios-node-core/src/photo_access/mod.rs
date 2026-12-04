@@ -31,7 +31,7 @@ use serde::{Deserialize, Serialize};
 
 pub use driver::{Availability, Cost, Driver, Limits, Offer, ServeError, Serving, Tier};
 pub use reason::{Reason, ReasonKind};
-pub use service::Service;
+pub use service::{Best, Service};
 
 /// The layer of a node holding `vault` (its catalogue `file`): the
 /// service over its copies, with the cache (the library's thumbnails
@@ -218,7 +218,8 @@ mod tests {
     /// (`shared::remote_thumb`); the loupe, the darkroom and the warm-up
     /// (`Vault::place_to_open`, and in the UI crates `Vault::file_to_read`,
     /// whose last readers outside them move later); Compare's renders
-    /// (`Library::file`, in the UI crates).
+    /// (`Library::file`, in the UI crates); export (`ReadOrder::file`, in
+    /// the UI crates, whose last readers below them move later).
     #[test]
     fn clippy_bans_the_old_entry_points_outside_the_layer() {
         let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
@@ -250,6 +251,7 @@ mod tests {
                 &[
                     "helios_vault::Vault::file_to_read",
                     "helios_gui::library::Library::file",
+                    "helios_vault::read_order::ReadOrder::file",
                 ],
             );
         }
@@ -291,6 +293,20 @@ mod tests {
             })
             .sum();
         assert_eq!(named, 4, "one `#[expect]` per place that names a file");
+        // An export names each copy as the layer would serve it and asks
+        // the layer for each original: its plan picks no file, its render
+        // opens none of the plan's paths itself.
+        let plan =
+            std::fs::read_to_string(root.join("crates/helios-library/src/export.rs")).unwrap();
+        for gone in ["read_order", ".file(&", "locations("] {
+            assert!(!plan.contains(gone), "the export's plan uses no `{gone}`");
+        }
+        let export = std::fs::read_to_string(gui.join("export.rs")).unwrap();
+        assert!(
+            !export.contains("item.source"),
+            "the export renders the layer's file, not the plan's path"
+        );
+        assert!(export.contains("originals.file("), "it asks the layer");
         let layer = root.join("crates/helios-node-core/src/photo_access");
         let expects: usize = ["cache.rs", "node_link.rs"]
             .iter()

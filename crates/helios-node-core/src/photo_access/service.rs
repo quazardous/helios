@@ -85,6 +85,18 @@ struct State {
     busy: BTreeMap<String, usize>,
 }
 
+/// Where a photo's rendition would come from ([`Service::best`]).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Best {
+    /// The best offer: its copy names the file.
+    pub offer: Offer,
+    /// Whether it is here now (a file read in place, a cache entry): an
+    /// ask answers it ready, no fetch started.
+    pub at_hand: bool,
+    /// Where it comes from ([`Driver::source`]): a node's name.
+    pub from: String,
+}
+
 /// The photo-access layer of a node.
 pub struct Service {
     copies: Copies,
@@ -252,6 +264,48 @@ impl Service {
             answers.insert(photo.photo, answer);
         }
         Answers { answers }
+    }
+
+    /// Where photo `photo`'s `want` would come from, asked without
+    /// serving it and without starting any fetch (an export's plan names
+    /// each file and says which ones a node must send, before any is
+    /// asked): the best offer, or why none can serve it now.
+    ///
+    /// # Errors
+    /// The layer's reason: no copy known, or the best copy not reachable
+    /// now (its node offline, its card unplugged).
+    pub fn best(&self, photo: &ImageId, want: Rendition) -> Result<Best, Reason> {
+        let copies = match (self.copies)(photo) {
+            Ok(copies) if !copies.is_empty() => copies,
+            Ok(_) => return Err(Reason::NoCopy),
+            Err(e) => {
+                log::debug!(target: "helios::node", "photo access: {}: {e}", photo.hex());
+                return Err(Reason::NoCopy);
+            }
+        };
+        let collected = self.hooks.collect::<PhotoDrivers>(DriversAsk {
+            photos: vec![PhotoCopies {
+                photo: photo.hex(),
+                copies,
+            }],
+            rendition: want,
+        });
+        let mut offers: Vec<Offer> = collected.parts.into_iter().flat_map(|(_, o)| o).collect();
+        rank(&mut offers, want);
+        let offer = offers.into_iter().next().ok_or(Reason::NoCopy)?;
+        if let Availability::No { reason } = &offer.available {
+            return Err(reason.clone());
+        }
+        let driver = self.driver(&offer.driver);
+        let at_hand = driver
+            .as_ref()
+            .is_some_and(|d| d.at_hand(&offer, want).is_some());
+        let from = driver.map_or_else(|| offer.driver.clone(), |d| d.source(&offer));
+        Ok(Best {
+            offer,
+            at_hand,
+            from,
+        })
     }
 
     /// One photo's answer, from its ranked offers.

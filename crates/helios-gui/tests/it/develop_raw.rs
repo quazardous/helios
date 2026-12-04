@@ -213,12 +213,13 @@ fn exports_as_develop_shows(raw: &Path) {
         image: "0".repeat(64),
         version: None,
         source: raw.to_path_buf(),
+        from: None,
         turns: 0,
         output: raw.with_extension("jpg"),
         skip: None,
         error: None,
     };
-    let exported = helios_gui::export::render_item(&client, &engine, &image_network(), &item)
+    let exported = helios_gui::export::render_item(&client, &engine, &image_network(), &item, raw)
         .unwrap_or_else(|e| panic!("{name}: {e}"));
     let (graph, node) = templates::open_file(raw, &develop()).unwrap();
     let extent = graph.extent(node).unwrap().unwrap();
@@ -234,7 +235,7 @@ fn exports_as_develop_shows(raw: &Path) {
     assert!(worst < 1e-5, "{name}: the export differs by {worst}");
     let mut pictures = image_network();
     pictures.template.network.image_sources.clear();
-    let e = helios_gui::export::render_item(&client, &engine, &pictures, &item)
+    let e = helios_gui::export::render_item(&client, &engine, &pictures, &item, raw)
         .err()
         .unwrap();
     assert!(e.contains("cannot develop a raw"), "{name}: {e}");

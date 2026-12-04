@@ -143,12 +143,13 @@ fn a_photo_turned_in_the_library_exports_turned() {
             image: "0".repeat(64),
             version: None,
             source: source.to_path_buf(),
+            from: None,
             turns,
             output: source.with_extension("out.jpg"),
             skip: None,
             error: None,
         };
-        helios_gui::export::render_item(&client, &engine, &bundle, &item).unwrap()
+        helios_gui::export::render_item(&client, &engine, &bundle, &item, source).unwrap()
     };
     let stored = export(&one, 0);
     assert_eq!(stored.region(), Region::sized(W, H), "unturned");

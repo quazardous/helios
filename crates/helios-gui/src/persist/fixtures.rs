@@ -17,6 +17,24 @@ impl<S: Store + 'static> Persist<S> {
         Self::on_library(Library::on(vault, bus))
     }
 
+    /// [`Persist::on`] with the node's photo-access layer started, its
+    /// caches beside the catalogue `file` (which need not exist), its
+    /// points on `hooks`, the application bus the caller (a test, standing
+    /// for the application) supplies: the desktop's reads of a photo's
+    /// bytes (its exports among them) ask it, as they ask the desktop's
+    /// node.
+    pub fn with_photo_access(
+        vault: Arc<Vault<S>>,
+        bus: Arc<Bus>,
+        hooks: Arc<dyn egui_pop::api::bus::bus_contract::Bus>,
+        file: &std::path::Path,
+    ) -> Self
+    where
+        Vault<S>: Send + Sync,
+    {
+        Self::on_library(Library::on(vault, bus).with_photo_access(file, hooks))
+    }
+
     /// The vault under the node's library.
     pub fn vault(&self) -> &Arc<Vault<S>> {
         self.library().vault()

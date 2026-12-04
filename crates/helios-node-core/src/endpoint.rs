@@ -451,6 +451,13 @@ impl<S: Store + Send + 'static> VaultService<S> {
                 params,
             );
         }
+        // An export names each image's copy as the node's layer would
+        // serve it.
+        if id == reads::EXPORT_PLAN
+            && let Some(photos) = &self.photos
+        {
+            return reads::export_plan(&self.vault, photos, params);
+        }
         // Every read of a photo's bytes asks the node's layer.
         if crate::photo_access::command::handles(id) {
             let photos = self

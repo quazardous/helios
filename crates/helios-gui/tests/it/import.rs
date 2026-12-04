@@ -3166,7 +3166,13 @@ fn an_export_keeps_running_when_its_window_closes() {
     let link = node.link();
     let client = node.connect();
     h.state_mut().attach_node(link.clone());
-    let persist = helios_gui::persist::Persist::on(node.vault().clone(), bus);
+    // Its layer answers the export's asks for originals.
+    let persist = helios_gui::persist::Persist::with_photo_access(
+        node.vault().clone(),
+        bus,
+        std::sync::Arc::new(egui_pop::api::bus::egui_pop_hooks::Kernel::new()),
+        &dir.join("library.helios"),
+    );
     persist
         .vault()
         .import_file(&dir.join("Shoot").join("IMG_0000.JPG"), 1)

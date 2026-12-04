@@ -6,8 +6,9 @@
 //! - `library.version.get` (`version`) reads one version, its edit
 //!   included; null when the vault has none of that id.
 //! - `export.plan` (`images`, `settings`, `node`) plans an export over
-//!   the library (`helios_library::export::plan`): the batch request a
-//!   run takes.
+//!   the library (`helios_library::export::plan`, [`export_plan`]): the
+//!   batch request a run takes, each image's copy named by the node's
+//!   photo-access layer, which the run then asks for the file.
 //! - `import.known` reads the library's images as `[size, partial]` and
 //!   the present copies as `[image, path, size, modified]`.
 //! - `import.recorded` (`folder`) reads what the image map saw under a
@@ -15,10 +16,12 @@
 
 use std::path::{Path, PathBuf};
 
+use helios_library::export::Source;
 use helios_vault::{ImageId, Store, Vault, VersionId};
 use serde_json::{Value, json};
 
 use crate::commands::{CommandSpec, Need, object};
+use crate::photo_access::{Rendition, Service};
 
 /// Reads one version of an image, by id.
 pub const VERSION_GET: &str = "library.version.get";
@@ -97,19 +100,9 @@ pub fn run<S: Store>(vault: &Vault<S>, id: &str, params: &Value) -> Result<Value
             let id = VersionId::from_hex(params["version"].as_str().unwrap_or_default())?;
             Ok(json!({ "version": vault.version(&id)? }))
         }
-        EXPORT_PLAN => {
-            let images = params["images"]
-                .as_array()
-                .into_iter()
-                .flatten()
-                .map(|i| ImageId::from_hex(i.as_str().unwrap_or_default()))
-                .collect::<Result<Vec<_>, _>>()?;
-            let settings = serde_json::from_value(params["settings"].clone())
-                .map_err(|e| format!("`settings`: {e}"))?;
-            let node = params["node"].as_str().map(str::to_string);
-            let request = helios_library::export::plan(vault, &images, settings, node)?;
-            Ok(json!({ "request": request }))
-        }
+        EXPORT_PLAN => Err(format!(
+            "`{EXPORT_PLAN}` asks the photo-access layer: this node runs none"
+        )),
         IMPORT_KNOWN => {
             let partials: Vec<Value> = vault
                 .images()?
@@ -130,6 +123,40 @@ pub fn run<S: Store>(vault: &Vault<S>, id: &str, params: &Value) -> Result<Value
         }
         other => Err(format!("no command `{other}` here")),
     }
+}
+
+/// Plans an export (`export.plan`'s `params`) over `vault`, each image's
+/// copy named by the photo-access layer `photos` without fetching it
+/// ([`Service::best`]): a copy at hand, or one on another node (the item
+/// then says the node, and the run fetches a bounded number at a time);
+/// an image the layer cannot read now is refused in the request with the
+/// layer's reason, the others planned.
+///
+/// # Errors
+/// Params that do not read, or the vault's refusal.
+pub fn export_plan<S: Store>(
+    vault: &Vault<S>,
+    photos: &Service,
+    params: &Value,
+) -> Result<Value, String> {
+    let images = params["images"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .map(|i| ImageId::from_hex(i.as_str().unwrap_or_default()))
+        .collect::<Result<Vec<_>, _>>()?;
+    let settings = serde_json::from_value(params["settings"].clone())
+        .map_err(|e| format!("`settings`: {e}"))?;
+    let node = params["node"].as_str().map(str::to_string);
+    let locate = |image: &ImageId| match photos.best(image, Rendition::Original) {
+        Ok(best) => Ok(Source {
+            copy: best.offer.copy.path,
+            from: (!best.at_hand).then_some(best.from),
+        }),
+        Err(reason) => Err(reason.message().english),
+    };
+    let request = helios_library::export::plan(vault, &images, settings, node, &locate)?;
+    Ok(json!({ "request": request }))
 }
 
 /// The sightings of image files under `folder`, on the known volume last
@@ -212,22 +239,38 @@ mod tests {
         assert_eq!(recorded["sightings"], json!([]), "{recorded}");
         assert_eq!(recorded["mount"], Value::Null);
 
+        // Without the layer, an export is refused; with it, each image's
+        // copy is the one the layer names.
         let output = helios_export::Output::from(helios_export::Format::Tiff);
         let settings = json!({ "output": output, "folder": dir.join("out") });
-        let plan = run(
-            &vault,
-            EXPORT_PLAN,
-            &json!({ "images": [image.hex()], "settings": settings }),
-        )
-        .unwrap();
+        let params = json!({ "images": [image.hex()], "settings": settings });
+        assert!(run(&vault, EXPORT_PLAN, &params).is_err());
+        let vault = std::sync::Arc::new(vault);
+        let hooks: std::sync::Arc<dyn bus_contract::Bus> =
+            std::sync::Arc::new(egui_pop_hooks::Kernel::new());
+        let copies = vault.clone();
+        let photos = Service::new(
+            std::sync::Arc::new(move |id| copies.locations(id)),
+            hooks,
+            std::sync::Arc::new(helios_core::Bus::new()),
+        );
+        photos.listen().unwrap();
+        photos
+            .add_driver(std::sync::Arc::new(
+                crate::photo_access::drivers::FileDriver::local(
+                    std::sync::Arc::new(crate::photo_access::drivers::VaultPlaces::new(
+                        vault.clone(),
+                    )),
+                    None,
+                ),
+            ))
+            .unwrap();
+        let plan = export_plan(&vault, &photos, &params).unwrap();
         let item = &plan["request"]["items"][0];
         assert_eq!(item["image"], image.hex(), "{plan}");
         assert_eq!(item["source"], json!(file), "{plan}");
-        let refused = run(
-            &vault,
-            EXPORT_PLAN,
-            &json!({ "images": [], "settings": {} }),
-        );
+        assert_eq!(item.get("from"), None, "at hand: {plan}");
+        let refused = export_plan(&vault, &photos, &json!({ "images": [], "settings": {} }));
         assert!(refused.unwrap_err().contains("`settings`"));
         drop(std::fs::remove_dir_all(&dir));
     }
