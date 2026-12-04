@@ -1197,7 +1197,12 @@ fn vfolder_row(
 ) {
     let ctx = &r.ctx;
     if r.interact(egui::Sense::drag()).drag_started() {
-        drag::start(ctx, "vfolder", DraggedVFolder(path.to_string()));
+        let name = helios_vault::vfolders::path_names(path)
+            .pop()
+            .unwrap_or_default();
+        let ghost =
+            crate::panel_registry::ghost(crate::panel_registry::Payload::Folder, None, 1, &name);
+        drag::start_with(ctx, "vfolder", DraggedVFolder(path.to_string()), ghost);
     }
     drop_target(r, DropOn::VFolder(path.to_string()), None, hover);
     let refusal = |d: &DraggedVFolder| move_refusal(&d.0, path);
@@ -1220,7 +1225,13 @@ fn vfolder_row(
                     ),
                 ),
             };
-            super::drop_hint(r, refusal(&payload).is_none(), text);
+            super::drop_hint(
+                ctx,
+                &format!("library.vfolder-move:{path}"),
+                drag::Action::Move,
+                refusal(&payload).is_none(),
+                text,
+            );
         }
         Seen::Refused { reason, .. } => crate::dialogs::request(
             ctx,
@@ -1247,7 +1258,13 @@ fn keyword_row(
 ) {
     let ctx = &r.ctx;
     if r.interact(egui::Sense::drag()).drag_started() {
-        drag::start(ctx, "keyword", DraggedKeyword(path.to_string()));
+        let name = path
+            .rsplit(helios_vault::keywords::SEPARATOR)
+            .next()
+            .unwrap_or(path);
+        let ghost =
+            crate::panel_registry::ghost(crate::panel_registry::Payload::Keyword, None, 1, name);
+        drag::start_with(ctx, "keyword", DraggedKeyword(path.to_string()), ghost);
     }
     keyword_menu(r, path, selection);
     drop_target(r, DropOn::Keyword(path.to_string()), None, hover);

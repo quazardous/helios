@@ -10,6 +10,8 @@
 //!   and the **contracts** it provides and consumes, by name;
 //! - what it **accepts by drag and drop** ([`DropDecl`]), nested: on its
 //!   background or on one of its elements, the most specific winning;
+//!   and what it **offers as a drag source** ([`DragDecl`]): the payload
+//!   and its ghost ([`GhostKind`]), the drag session painting it;
 //! - its **side** in a network's home window ([`HomeSide`]);
 //! - what egui-pop's workbench needs today: its title, its area and the
 //!   areas it may move to, whether it starts open, its kind
@@ -75,14 +77,85 @@ pub enum HomeSide {
     Bottom,
 }
 
-/// What can be dropped on a panel.
+/// What can be dropped on a panel, or dragged out of one.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Payload {
     /// Photos of the Library (dragged out of a gallery).
     Photos,
     /// Files from the operating system.
     OsFiles,
+    /// A keyword branch of the Library (dragged out of Explore).
+    Keyword,
+    /// A virtual folder of the Library (dragged out of Explore).
+    Folder,
 }
+
+/// What a drag carries under the pointer, as a source declares it: egui-pop
+/// paints it (`egui_pop::api::bus::drag::Ghost`), and the target it hovers
+/// adds its verdict as a symbol.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum GhostKind {
+    /// Items with a picture: the first one's thumbnail, the edges of a
+    /// stack behind it and a count when more go.
+    Thumbs,
+    /// One object: its icon (a name of egui-pop's icon registry) and its
+    /// name.
+    Object { icon: &'static str },
+}
+
+/// One drag a panel offers: what goes, from which of its elements, and
+/// its ghost.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct DragDecl {
+    pub payload: Payload,
+    /// The element it starts on, by kind (`gallery-cell`).
+    pub from: &'static str,
+    pub ghost: GhostKind,
+}
+
+impl DragDecl {
+    /// The ghost of a drag of `payload` out of any panel: one declaration
+    /// per payload, the same ghost wherever it starts.
+    pub fn ghost_of(payload: Payload) -> Option<GhostKind> {
+        PANELS
+            .iter()
+            .flat_map(|p| p.offers)
+            .find(|d| d.payload == payload)
+            .map(|d| d.ghost)
+    }
+}
+
+/// The ghost egui-pop paints for a drag of `payload`, as the registry
+/// declares it: `thumb` the first item's thumbnail (its texture and size)
+/// and `count` how many go for pictures, `name` the object's for one.
+pub fn ghost(
+    payload: Payload,
+    thumb: Option<(egui::TextureId, egui::Vec2)>,
+    count: usize,
+    name: &str,
+) -> egui_pop::api::bus::drag::Ghost {
+    use egui_pop::api::bus::drag::Ghost;
+    match DragDecl::ghost_of(payload) {
+        Some(GhostKind::Thumbs) => Ghost::thumbs(thumb, count),
+        Some(GhostKind::Object { icon }) => Ghost::object(icon, name),
+        None => Ghost::None,
+    }
+}
+
+/// The ghost of a keyword branch dragged out of Explore.
+pub const KEYWORD_GHOST: GhostKind = GhostKind::Object {
+    icon: "phosphor:tag",
+};
+/// The ghost of a virtual folder dragged out of Explore.
+pub const FOLDER_GHOST: GhostKind = GhostKind::Object { icon: "folder" };
+
+/// The photos a gallery offers: its cells (or rows), the selection when
+/// the drag starts on it.
+const PHOTO_DRAGS: &[DragDecl] = &[DragDecl {
+    payload: Payload::Photos,
+    from: "gallery-cell",
+    ghost: GhostKind::Thumbs,
+}];
 
 /// Where in a panel a drop lands.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -138,6 +211,8 @@ pub struct PanelDecl {
     pub consumes: &'static [&'static str],
     /// What it accepts by drag and drop.
     pub accepts: &'static [DropDecl],
+    /// What it offers as a drag source, and the ghost of each.
+    pub offers: &'static [DragDecl],
     /// Its side in a network's home window.
     pub side: HomeSide,
     /// The workbench area it starts in.
@@ -176,6 +251,7 @@ impl PanelDecl {
             provides: &[],
             consumes: &[],
             accepts: &[],
+            offers: &[],
             side: HomeSide::Right,
             area: Area::EndSide,
             areas: SIDES,
@@ -251,6 +327,7 @@ pub const PANELS: &[PanelDecl] = &[
             on: DropOn::Background,
             command: library::QUICK_ADD_COMMAND,
         }],
+        offers: PHOTO_DRAGS,
         side: HomeSide::Centre,
         area: Area::StartSide,
         areas: ANYWHERE,
@@ -311,6 +388,7 @@ pub const PANELS: &[PanelDecl] = &[
     PanelDecl {
         role: PanelRole::Navigator,
         provides: &[PHOTO_SET],
+        offers: PHOTO_DRAGS,
         side: HomeSide::Bottom,
         area: Area::Bottom,
         open: true,
@@ -366,6 +444,18 @@ pub const PANELS: &[PanelDecl] = &[
         template: Some(LIBRARY),
         provides: &[PHOTO_SET],
         accepts: SOURCE_DROPS,
+        offers: &[
+            DragDecl {
+                payload: Payload::Keyword,
+                from: "keyword-row",
+                ghost: KEYWORD_GHOST,
+            },
+            DragDecl {
+                payload: Payload::Folder,
+                from: "virtual-folder-row",
+                ghost: FOLDER_GHOST,
+            },
+        ],
         side: HomeSide::Left,
         area: Area::StartSide,
         open: true,
@@ -494,6 +584,25 @@ mod tests {
                     assert!(!kind.is_empty() && !kind.contains(' '), "{}: {kind}", p.id);
                 }
             }
+        }
+    }
+
+    /// Every drag a panel offers has a ghost, the same for one payload
+    /// wherever it starts, an object's with an icon; the
+    /// Library's sources (photos, keywords, folders) are declared.
+    #[test]
+    fn every_drag_offered_declares_its_ghost() {
+        for p in PANELS {
+            for d in p.offers {
+                assert!(!d.from.is_empty() && !d.from.contains(' '), "{}", p.id);
+                assert_eq!(DragDecl::ghost_of(d.payload), Some(d.ghost), "{}", p.id);
+                if let GhostKind::Object { icon } = d.ghost {
+                    assert!(!icon.is_empty(), "{}", p.id);
+                }
+            }
+        }
+        for payload in [Payload::Photos, Payload::Keyword, Payload::Folder] {
+            assert!(DragDecl::ghost_of(payload).is_some(), "{payload:?}");
         }
     }
 

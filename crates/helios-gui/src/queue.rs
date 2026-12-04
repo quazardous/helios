@@ -410,8 +410,13 @@ impl QueuePanel {
                 }
                 .with("count", count)
                 .with("node", node.as_str());
-                let target = ui.interact(area, ui.scope_id().with(PANEL), egui::Sense::hover());
-                crate::library::drop_hint(&target, true, crate::i18n::text(ctx, hint));
+                crate::library::drop_hint(
+                    ctx,
+                    PANEL,
+                    egui_pop::api::bus::drag::Action::Add,
+                    true,
+                    crate::i18n::text(ctx, hint),
+                );
             }
             Seen::Dropped(photos) => {
                 let (command, args) = match args {

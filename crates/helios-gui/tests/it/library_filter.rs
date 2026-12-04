@@ -1828,7 +1828,12 @@ fn photos_dragged_onto_an_album_or_the_quick_collection_go_in_a_smart_album_refu
             h.state().library().drop_hover(),
             Some((DropOn::Album("trip".into()), true))
         );
-        h.get_by_label("Add 2 photos");
+        assert_eq!(
+            egui_pop::api::bus::drag::shown(&h.ctx)
+                .and_then(|s| s.hint)
+                .as_deref(),
+            Some("Add 2 photos")
+        );
     });
     settle(&mut h, &mut persist, 4.0);
     assert_eq!(h.state().library().drop_hover(), None);
@@ -1862,7 +1867,12 @@ fn photos_dragged_onto_an_album_or_the_quick_collection_go_in_a_smart_album_refu
             h.state().library().drop_hover(),
             Some((DropOn::Album("best".into()), false))
         );
-        h.get_by_label(reason);
+        assert_eq!(
+            egui_pop::api::bus::drag::shown(&h.ctx)
+                .and_then(|s| s.hint)
+                .as_deref(),
+            Some(reason)
+        );
     });
     settle(&mut h, &mut persist, 6.0);
     assert_eq!(steps(&h).len(), before);
@@ -3509,7 +3519,12 @@ fn the_keyword_tree_counts_scopes_tags_by_drag_and_renames_and_merges_with_undo(
     // branch take it.
     let (from, to) = (row(&h, "sea, 1"), cell_at(&h, "c.nef"));
     drag_onto(&mut h, from, to, |h| {
-        h.get_by_label("Tag 1 photos with sea");
+        assert_eq!(
+            egui_pop::api::bus::drag::shown(&h.ctx)
+                .and_then(|s| s.hint)
+                .as_deref(),
+            Some("Tag 1 photos with sea")
+        );
     });
     settle(&mut h, &mut persist, 7.0);
     assert_eq!(tags_of(&persist, 3), json!(["sea"]));
@@ -3520,7 +3535,12 @@ fn the_keyword_tree_counts_scopes_tags_by_drag_and_renames_and_merges_with_undo(
             h.state().library().drop_hover(),
             Some((DropOn::Keyword("Animals|Cat".into()), true))
         );
-        h.get_by_label("Tag 1 photos with Animals|Cat");
+        assert_eq!(
+            egui_pop::api::bus::drag::shown(&h.ctx)
+                .and_then(|s| s.hint)
+                .as_deref(),
+            Some("Tag 1 photos with Animals|Cat")
+        );
     });
     settle(&mut h, &mut persist, 8.0);
     assert_eq!(tags_of(&persist, 3), json!(["Animals|Cat", "sea"]));
@@ -5222,7 +5242,12 @@ fn photos_and_folders_dropped_onto_a_virtual_folder_go_in_a_folder_not_into_itse
             h.state().library().drop_hover(),
             Some((helios_gui::library::DropOn::VFolder("Japan".into()), true))
         );
-        h.get_by_label("Add 2 photos");
+        assert_eq!(
+            egui_pop::api::bus::drag::shown(&h.ctx)
+                .and_then(|s| s.hint)
+                .as_deref(),
+            Some("Add 2 photos")
+        );
     });
     settle(&mut h, &mut persist, 3.0);
     h.get_by_label("Japan, 2");
@@ -5238,7 +5263,12 @@ fn photos_and_folders_dropped_onto_a_virtual_folder_go_in_a_folder_not_into_itse
     settle(&mut h, &mut persist, 4.0);
     let (from, to) = (row(&h, "Japan, 2"), row(&h, "Kyoto, 0"));
     drag_onto(&mut h, from, to, |h| {
-        h.get_by_label("Not here: a folder cannot go into itself or a folder it holds");
+        assert_eq!(
+            egui_pop::api::bus::drag::shown(&h.ctx)
+                .and_then(|s| s.hint)
+                .as_deref(),
+            Some("Not here: a folder cannot go into itself or a folder it holds")
+        );
     });
     settle(&mut h, &mut persist, 5.0);
     assert_eq!(steps(&h).len(), before, "nothing done");
@@ -5247,7 +5277,12 @@ fn photos_and_folders_dropped_onto_a_virtual_folder_go_in_a_folder_not_into_itse
     // Dragged onto another folder: it moves below it, one step.
     let (from, to) = (row(&h, "Best, 0"), row(&h, "Kyoto, 0"));
     drag_onto(&mut h, from, to, |h| {
-        h.get_by_label("Move “Best” here");
+        assert_eq!(
+            egui_pop::api::bus::drag::shown(&h.ctx)
+                .and_then(|s| s.hint)
+                .as_deref(),
+            Some("Move “Best” here")
+        );
     });
     settle(&mut h, &mut persist, 6.0);
     assert!(
@@ -5820,6 +5855,153 @@ fn f5_copies_and_f6_moves_the_selection_to_the_other_pane_s_album_each_undone() 
     settle(&mut h, &mut persist, 14.0);
     assert_eq!(album_count(&h, "Best"), 0);
     assert_eq!(album_count(&h, "Trip"), 2);
+    drop((h, persist));
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+/// Presses at `from` and moves to `to` over a few frames, the button
+/// held: a drag mid-way, as a hand holds it over a target.
+fn hold_drag(h: &mut Harness<'static, Shell>, from: egui::Pos2, to: egui::Pos2) {
+    h.drag_at(from);
+    h.settle();
+    for i in 1..=6 {
+        h.hover_at(from + (to - from) * (i as f32 / 6.0));
+        h.settle();
+    }
+    h.settle();
+}
+
+/// Lets a held drag go without a drop: `Escape` cancels it.
+fn cancel_drag(h: &mut Harness<'static, Shell>, at: egui::Pos2) {
+    h.key_press(Key::Escape);
+    h.drop_at(at);
+    h.settle();
+}
+
+/// Each drag source of the Library carries the ghost the registry
+/// declares for its payload (`panel_registry::DragDecl`), and each target
+/// it hovers gives its verdict, shown as a symbol on the ghost: photos (a
+/// thumbnail stack and their count) over an album (add) and over a smart
+/// album (refused), over a keyword (tag) and over a virtual folder
+/// (link); a keyword (its tag icon and name) over a photo (tag); a
+/// virtual folder (its folder icon and name) over another (move) and over
+/// itself (refused). Mid-drag pictures regenerated by the box's
+/// `gui-snapshots` job with `test=library_filter`.
+#[test]
+fn drag_sources_carry_their_declared_ghost_and_targets_give_their_verdict() {
+    use crate::shot::Shots as _;
+    use egui_pop::api::bus::drag::{self, Action, Ghost, Verdict};
+    use helios_library::vfolders;
+
+    let root = temp("drag-ghosts");
+    let path = vault_file(&root);
+    {
+        let mut store = SqliteStore::open(&path).unwrap();
+        store
+            .set_field(&id(1), "tags", Some(&json!(["sea"])))
+            .unwrap();
+    }
+    let (mut h, mut persist) = window(&root, &path);
+    run(
+        &mut h,
+        "library.collection.create",
+        json!({ "name": "Trip", "images": [id(3).hex()] }),
+    );
+    run(
+        &mut h,
+        "library.collection.create",
+        json!({ "name": "Best", "kind": "smart", "rules": {"match": "all", "rules": [
+            {"field": "rating", "op": ">=", "value": 3},
+        ]} }),
+    );
+    {
+        let vrun = |command: &str, args: Value| {
+            vfolders::run(persist.vault(), command, &args).unwrap();
+        };
+        vrun(vfolders::CREATE, json!({ "name": "Japan" }));
+        vrun(vfolders::CREATE, json!({ "name": "Kyoto" }));
+    }
+    h.state_mut().library_mut().forget_vfolders();
+    h.state_mut()
+        .library_mut()
+        .select_ids(&[id(1).hex(), id(2).hex()]);
+    settle(&mut h, &mut persist, 1.0);
+    let row = |h: &Harness<'_, Shell>, label: &str| h.get_by_label(label).rect().center();
+    let tab = |h: &mut Harness<'static, Shell>, persist: &mut Persist<SqliteStore>, name: &str| {
+        h.query_all_by_label(name).next().unwrap().click();
+        settle(h, persist, 2.0);
+    };
+    let around = |at: egui::Pos2| {
+        egui::Rect::from_min_max(at - egui::vec2(120.0, 40.0), at + egui::vec2(220.0, 150.0))
+    };
+    let mut results = egui_kittest::SnapshotResults::new();
+    let shown = |h: &Harness<'_, Shell>| drag::shown(&h.ctx).expect("a ghost shown");
+    let photos = |shown: &drag::GhostShown| {
+        assert!(
+            matches!(shown.ghost, Ghost::Thumbs { count: 2, .. }),
+            "{:?}",
+            shown.ghost
+        );
+    };
+
+    // Photos over an album, then over a smart album.
+    tab(&mut h, &mut persist, "Albums");
+    let (from, to) = (cell_at(&h, "a.jpg"), row(&h, "Trip, 1"));
+    hold_drag(&mut h, from, to);
+    let s = shown(&h);
+    photos(&s);
+    assert_eq!(s.verdict, Some(Verdict::Takes(Some(Action::Add))));
+    results.add(h.try_shot_of("drag-ghost-photos-album-pop-dark-1x", around(to)));
+    cancel_drag(&mut h, to);
+    let to = h
+        .query_all_by(|n| n.label().is_some_and(|l| l.contains("Best")))
+        .next()
+        .unwrap()
+        .rect()
+        .center();
+    hold_drag(&mut h, from, to);
+    let s = shown(&h);
+    photos(&s);
+    assert_eq!(s.verdict, Some(Verdict::Refuses));
+    results.add(h.try_shot_of("drag-ghost-photos-refused-pop-dark-1x", around(to)));
+    cancel_drag(&mut h, to);
+
+    // A keyword over a photo; photos over a keyword.
+    tab(&mut h, &mut persist, "Keywords");
+    let (from, to) = (row(&h, "sea, 1"), cell_at(&h, "c.nef"));
+    hold_drag(&mut h, from, to);
+    let s = shown(&h);
+    assert_eq!(s.ghost, Ghost::object("phosphor:tag", "sea"));
+    assert_eq!(s.verdict, Some(Verdict::Takes(Some(Action::Tag))));
+    results.add(h.try_shot_of("drag-ghost-keyword-pop-dark-1x", around(to)));
+    cancel_drag(&mut h, to);
+    let (from, to) = (cell_at(&h, "a.jpg"), row(&h, "sea, 1"));
+    hold_drag(&mut h, from, to);
+    let s = shown(&h);
+    photos(&s);
+    assert_eq!(s.verdict, Some(Verdict::Takes(Some(Action::Tag))));
+    cancel_drag(&mut h, to);
+
+    // A virtual folder over another, over itself; photos over one.
+    tab(&mut h, &mut persist, "Folders");
+    let (from, to) = (row(&h, "Japan, 0"), row(&h, "Kyoto, 0"));
+    hold_drag(&mut h, from, to);
+    let s = shown(&h);
+    assert_eq!(s.ghost, Ghost::object("folder", "Japan"));
+    assert_eq!(s.verdict, Some(Verdict::Takes(Some(Action::Move))));
+    results.add(h.try_shot_of("drag-ghost-folder-pop-dark-1x", around(to)));
+    cancel_drag(&mut h, to);
+    let from = row(&h, "Japan, 0");
+    hold_drag(&mut h, from, from + egui::vec2(4.0, 2.0));
+    assert_eq!(shown(&h).verdict, Some(Verdict::Refuses));
+    cancel_drag(&mut h, from);
+    let (from, to) = (cell_at(&h, "a.jpg"), row(&h, "Japan, 0"));
+    hold_drag(&mut h, from, to);
+    let s = shown(&h);
+    photos(&s);
+    assert_eq!(s.verdict, Some(Verdict::Takes(Some(Action::Link))));
+    cancel_drag(&mut h, to);
+    drop(results);
     drop((h, persist));
     let _ = std::fs::remove_dir_all(&root);
 }
