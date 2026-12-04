@@ -1,7 +1,8 @@
 //! The drivers of the files at hand (the design note, section 4.2): the
 //! cache ([`CacheDriver`]), a disk of this machine and a removable volume
-//! ([`FileDriver::local`], [`FileDriver::volume`]). The node-link and
-//! connector drivers come in their own slices.
+//! ([`FileDriver::local`], [`FileDriver::volume`]). The node-link driver
+//! is [`super::node_link`]; the connector drivers come in their own
+//! slices.
 //!
 //! The file drivers wrap the vault's place picking: which copies are a
 //! card's and in which order a photo's copies are read come from

@@ -152,6 +152,7 @@ pub fn specs() -> Vec<CommandSpec> {
         .chain(workshops::specs())
         .chain(nodes::specs())
         .chain(crate::shared::original_specs())
+        .chain(crate::photo_access::command::specs())
         .collect()
 }
 
@@ -178,6 +179,7 @@ pub fn command<S: Store>(
             && s.id != library::AGAIN
             && s.id != crate::shared::ORIGINAL_FETCH
             && s.id != crate::shared::THUMBS_FETCH
+            && !crate::photo_access::command::handles(s.id.as_str())
             && !cursor::handles(s.id.as_str())
             && !promises::handles(s.id.as_str())
     }) else {
@@ -264,6 +266,8 @@ pub struct VaultService<S: Store> {
     /// The folder of the originals fetched from other nodes
     /// (`library.original.fetch`), when this node keeps them.
     originals: Option<PathBuf>,
+    /// The node's photo-access layer (`photo.get`), when it runs one.
+    photos: Option<Arc<crate::photo_access::Service>>,
 }
 
 impl<S: Store + 'static> VaultService<S> {
@@ -283,7 +287,16 @@ impl<S: Store + 'static> VaultService<S> {
             windows: None,
             cursors: cursor::Cursors::default(),
             originals: None,
+            photos: None,
         }
+    }
+
+    /// Answers the photo-access layer's commands (`photo.get`,
+    /// `photo.stream.read`, `photo.cancel`) with `photos`, the node's.
+    #[must_use]
+    pub fn with_photos(mut self, photos: Arc<crate::photo_access::Service>) -> Self {
+        self.photos = Some(photos);
+        self
     }
 
     /// Keeps the originals fetched from other nodes in `dir`
@@ -436,6 +449,14 @@ impl<S: Store + Send + 'static> VaultService<S> {
                 self.originals.as_deref(),
                 params,
             );
+        }
+        // Every read of a photo's bytes asks the node's layer.
+        if crate::photo_access::command::handles(id) {
+            let photos = self
+                .photos
+                .as_ref()
+                .ok_or("this node runs no photo access layer")?;
+            return crate::photo_access::command::run(photos, id, params, &origin);
         }
         // An import of the history run again is that import, as asked now.
         let (again, expanded);

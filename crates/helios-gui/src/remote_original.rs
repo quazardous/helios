@@ -1,9 +1,10 @@
 //! Opening a photo whose file is on another node, full size (the loupe,
-//! the darkroom): its original is brought here by the node
-//! (`library.original.fetch`, `helios_node_core::shared`: a copy at
-//! hand, the cached original, or the other node's over the object link),
-//! then opened as any other. The desktop asks its node's client and
-//! follows the node's job; it never opens the vault.
+//! the darkroom): its original is brought here by the node's
+//! photo-access layer (`photo.get`, `helios.photo.rendition.get`, the
+//! original asked: a copy at hand, the cached original, or a copy on
+//! another node over the object link, every node holding it tried in
+//! turn), then opened as any other. The desktop asks its node's client
+//! and follows the node's job; it never opens the vault.
 //!
 //! - **While it comes**, the viewport draws its large thumbnail with the
 //!   [`FETCHING_ICON`] and a bar over it, named "Fetching from cloudy…
@@ -27,7 +28,8 @@ use std::time::Duration;
 use egui_pop::api::jobs::JobsService;
 use helios_core::Message;
 use helios_inspect::client::Client;
-use helios_node_core::shared::{ORIGINAL_FETCH, THUMBS_FETCH, original_job};
+use helios_node_core::photo_access::{Reason, command::GET};
+use helios_node_core::shared::{THUMBS_FETCH, original_job};
 use helios_vault::ImageId;
 use serde_json::{Value, json};
 
@@ -96,10 +98,10 @@ fn thumbnail_of(answer: &Value) -> Result<PathBuf, String> {
         .to_string())
 }
 
-/// The desktop's source: its node, asked through its client
-/// (`library.original.fetch`), the node's job read from egui-pop's jobs
-/// centre for the progress (the centre is the desktop's one listener of
-/// the job facts; the fetch subscribes to no bus).
+/// The desktop's source: its node, asked through its client for the
+/// photo's original (`photo.get`), the node's job read from egui-pop's
+/// jobs centre for the progress (the centre is the desktop's one listener
+/// of the job facts; the fetch subscribes to no bus).
 pub struct NodeSource {
     node: Arc<Client>,
     jobs: Option<Arc<JobsService>>,
@@ -117,18 +119,50 @@ impl NodeSource {
             cache_max,
         }
     }
+
+    /// The ask of `photo`'s original, waiting `wait` ms for it.
+    fn ask(&self, photo: &ImageId, wait: u64) -> Value {
+        json!({
+            "photos": [photo.hex()],
+            "rendition": "original",
+            "purpose": "show",
+            "wait": wait,
+            "cache_max": self.cache_max,
+        })
+    }
 }
 
-/// The file `library.original.fetch` answered, or its node offline.
-fn fetched(answer: &Value) -> Result<PathBuf, String> {
-    if answer["offline"] == true {
-        let node = answer["node"].as_str().unwrap_or("?");
-        return Err(format!("on {node}, offline"));
+/// How long one ask waits for the original before it is asked again (the
+/// same fetch, joined), in milliseconds.
+const WAIT_MS: u64 = 30_000;
+
+/// What `photo.get` answered for photo `hex`.
+#[derive(Debug, PartialEq)]
+enum Answered {
+    /// The file to open.
+    File(PathBuf),
+    /// Still coming, from the node named when it was said.
+    Coming(Option<String>),
+    /// It cannot come: why (`on <node>, offline` for its node offline).
+    Not(String),
+}
+
+/// Reads what `photo.get` answered for photo `hex`.
+fn answered(answer: &Value, hex: &str) -> Answered {
+    let one = &answer["answers"][hex];
+    match one["answer"].as_str() {
+        Some("ready") => one["handle"]["path"].as_str().map_or_else(
+            || Answered::Not(format!("`{GET}` answered no file")),
+            |p| Answered::File(PathBuf::from(p)),
+        ),
+        Some("coming") => Answered::Coming(answer["from"][hex].as_str().map(str::to_string)),
+        Some("unavailable") => match serde_json::from_value::<Reason>(one["reason"].clone()) {
+            Ok(Reason::NodeOffline { node, .. }) => Answered::Not(format!("on {node}, offline")),
+            Ok(reason) => Answered::Not(reason.message().english),
+            Err(e) => Answered::Not(format!("`{GET}`: {e}")),
+        },
+        _ => Answered::Not(format!("`{GET}` answered nothing for {hex}")),
     }
-    answer["path"]
-        .as_str()
-        .map(PathBuf::from)
-        .ok_or_else(|| format!("`{ORIGINAL_FETCH}` answered no file"))
 }
 
 impl OriginalSource for NodeSource {
@@ -146,14 +180,14 @@ impl OriginalSource for NodeSource {
     }
 
     fn node(&self, photo: &ImageId) -> Option<String> {
-        let answer = self
-            .node
-            .request(
-                ORIGINAL_FETCH,
-                json!({ "photo": photo.hex(), "plan": true }),
-            )
-            .ok()?;
-        answer["node"].as_str().map(str::to_string)
+        // Asked without waiting: its fetch starts, and the answer names
+        // the node it comes from (or the node that is offline).
+        let answer = self.node.request(GET, self.ask(photo, 0)).ok()?;
+        match answered(&answer, &photo.hex()) {
+            Answered::Coming(node) => node,
+            Answered::Not(e) => offline_node(&e).map(str::to_string),
+            Answered::File(_) => None,
+        }
     }
 
     fn original(
@@ -162,25 +196,30 @@ impl OriginalSource for NodeSource {
         progress: &mut dyn FnMut(u64, u64),
     ) -> Result<PathBuf, String> {
         let job = original_job(&photo.hex());
-        let pending = self.node.call(
-            ORIGINAL_FETCH,
-            json!({ "photo": photo.hex(), "cache_max": self.cache_max }),
-        );
         let mut said = None;
         loop {
-            let answer = pending.wait_timeout(Duration::from_millis(50));
-            if let Some(counts) = self
-                .jobs
-                .as_ref()
-                .and_then(|jobs| jobs.job(&job))
-                .and_then(|j| Some((j.done, j.total?)))
-                && said != Some(counts)
-            {
-                said = Some(counts);
-                progress(counts.0, counts.1);
-            }
-            if let Some(answer) = answer {
-                return fetched(&answer.map_err(|e| e.message)?);
+            // Asked again while it comes: the node joins the same fetch.
+            let pending = self.node.call(GET, self.ask(photo, WAIT_MS));
+            let answer = loop {
+                let answer = pending.wait_timeout(Duration::from_millis(50));
+                if let Some(counts) = self
+                    .jobs
+                    .as_ref()
+                    .and_then(|jobs| jobs.job(&job))
+                    .and_then(|j| Some((j.done, j.total?)))
+                    && said != Some(counts)
+                {
+                    said = Some(counts);
+                    progress(counts.0, counts.1);
+                }
+                if let Some(answer) = answer {
+                    break answer.map_err(|e| e.message)?;
+                }
+            };
+            match answered(&answer, &photo.hex()) {
+                Answered::File(file) => return Ok(file),
+                Answered::Not(e) => return Err(e),
+                Answered::Coming(_) => {}
             }
         }
     }
@@ -381,15 +420,33 @@ mod tests {
     use super::*;
 
     #[test]
-    fn the_node_answer_is_a_file_or_its_node_offline() {
+    fn the_node_answer_is_a_file_coming_or_its_node_offline() {
+        let ready = json!({ "answers": { "ab": { "answer": "ready",
+            "handle": { "handle": "path", "path": "/l/.helios/originals/ab.cr3" } } } });
         assert_eq!(
-            fetched(&json!({ "photo": "ab", "path": "/l/.helios/originals/ab.cr3" })),
-            Ok(PathBuf::from("/l/.helios/originals/ab.cr3"))
+            answered(&ready, "ab"),
+            Answered::File(PathBuf::from("/l/.helios/originals/ab.cr3"))
         );
-        let offline = fetched(&json!({ "photo": "ab", "node": "cloudy", "offline": true }));
-        assert_eq!(offline, Err("on cloudy, offline".to_string()));
-        assert_eq!(offline_node(&offline.unwrap_err()), Some("cloudy"));
-        assert!(fetched(&json!({ "photo": "ab" })).is_err());
+        let coming = json!({ "answers": { "ab": { "answer": "coming", "ticket": "photo-1" } },
+            "from": { "ab": "cloudy" } });
+        assert_eq!(
+            answered(&coming, "ab"),
+            Answered::Coming(Some("cloudy".into()))
+        );
+        let offline = json!({ "answers": { "ab": { "answer": "unavailable",
+            "reason": { "reason": "node_offline", "node": "cloudy" } } } });
+        let Answered::Not(e) = answered(&offline, "ab") else {
+            panic!("not offline");
+        };
+        assert_eq!(e, "on cloudy, offline");
+        assert_eq!(offline_node(&e), Some("cloudy"));
+        let none = json!({ "answers": { "ab": { "answer": "unavailable",
+            "reason": { "reason": "no_copy" } } } });
+        assert_eq!(
+            answered(&none, "ab"),
+            Answered::Not("No copy of this photo is known".into())
+        );
+        assert!(matches!(answered(&json!({}), "ab"), Answered::Not(_)));
     }
 
     #[test]

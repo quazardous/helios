@@ -206,6 +206,13 @@ pub trait Driver: Send + Sync {
         None
     }
 
+    /// Where `offer`'s bytes come from, for the displays ("Fetching from
+    /// cloudy…"): a node's name, a connector's. The default: its id.
+    fn source(&self, offer: &Offer) -> String {
+        let _ = offer;
+        self.id().to_string()
+    }
+
     /// How many serves may run at once per target.
     fn limits(&self) -> Limits;
 }

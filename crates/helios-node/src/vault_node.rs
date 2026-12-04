@@ -320,6 +320,7 @@ impl VaultNode {
             file,
             options.hooks.clone(),
             bus.clone(),
+            jobs.clone(),
         )
         .map_err(|e| eprintln!("helios-node: photo access: {e}"))
         .ok();

@@ -1003,3 +1003,240 @@ fn an_idle_link_watch_reads_and_writes_nothing_until_the_library_changes() {
     assert!(watch.wait(nodes::LINKS_STOP), "stopped within its deadline");
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// A known node `attic` on the PC, holding no socket: `state` as given.
+fn attic(pc: &Vault<MemoryStore>, state: &str, dir: &Path) {
+    pc.set_known_node(
+        "attic",
+        Some(&json!({
+            "format": nodes::FORMAT, "name": "attic",
+            "reach": format!("ssh://attic{}", dir.join("attic.sock").display()),
+            "vault_id": "attic-vault", "state": state, "supports": [],
+        })),
+    )
+    .unwrap();
+}
+
+/// A copy of a photo on `attic`, of `size` bytes.
+fn on_attic(name: &str, size: u64) -> Location {
+    Location {
+        path: PathBuf::from(
+            helios_vault::Place::remote("attic-vault", Some(SUPPORT), format!("Photos/{name}"))
+                .key(),
+        ),
+        size,
+        modified: 0,
+        last_verified: 0,
+        volume: Some(VolumeId(SUPPORT.into())),
+        rel_path: Some(PathBuf::from("Photos").join(name)),
+        presence: Presence::Offline,
+    }
+}
+
+/// The PC's vault, out of the pair, shared.
+fn pc_of(pair: &mut Pair) -> Arc<Vault<MemoryStore>> {
+    Arc::new(std::mem::replace(
+        &mut pair.pc,
+        Vault::new(MemoryStore::default()),
+    ))
+}
+
+#[test]
+fn the_node_link_driver_passes_the_contract() {
+    use helios_node_core::photo_access::{contract, node_link::NodeLink};
+    let mut pair = Pair::new(true);
+    let ids = pair.nas_imports(&[("a.cr3", b"the original of photo a")]);
+    pair.sync().unwrap();
+    let pc = pc_of(&mut pair);
+    attic(&pc, "offline", &pair.dir);
+    let originals = pair.dir.join("pc-originals");
+    let available = pc.locations(&ids[0]).unwrap().remove(0);
+    let fixture = contract::Fixture {
+        photo: ids[0],
+        unavailable: on_attic("a.cr3", available.size),
+        available,
+        scratch: vec![originals.clone(), pair.thumbs()],
+        read: Box::new(contract::read_path),
+    };
+    let driver = NodeLink::new(
+        pc,
+        originals,
+        Arc::new(std::sync::atomic::AtomicU64::new(1 << 20)),
+        Some(pair.thumbs()),
+        None,
+    );
+    contract::check(Arc::new(driver), &fixture).unwrap();
+}
+
+/// The layer over the PC's vault with only the node-link driver, the
+/// photos' copies those of `copies`, its fetches reported on `jobs`.
+fn layer(
+    pc: Arc<Vault<MemoryStore>>,
+    dir: &Path,
+    copies: Vec<Location>,
+    jobs: Option<helios_core::jobs::Jobs>,
+) -> Arc<helios_node_core::photo_access::Service> {
+    use helios_node_core::photo_access::{Service, node_link::NodeLink};
+    let hooks: Arc<dyn bus_contract::Bus> = Arc::new(egui_pop_hooks::Kernel::new());
+    let service = Service::new(
+        Arc::new(move |_| Ok(copies.clone())),
+        hooks,
+        Arc::new(helios_core::Bus::new()),
+    );
+    service.listen().unwrap();
+    let driver = NodeLink::new(
+        pc,
+        dir.join("pc-originals"),
+        service.originals_limit(),
+        Some(dir.join("pc-thumbs")),
+        jobs,
+    );
+    service.add_driver(Arc::new(driver)).unwrap();
+    service
+}
+
+/// Asks the original of `photo` and waits for it: its file, or why not.
+fn original_of(
+    service: &Arc<helios_node_core::photo_access::Service>,
+    photo: &ImageId,
+    rendition: helios_node_core::photo_access::Rendition,
+) -> helios_node_core::photo_access::Answer {
+    use helios_node_core::photo_access::points::{Answers, Ask, RenditionGet};
+    use helios_node_core::photo_access::service::Waited;
+    use helios_node_core::photo_access::{Answer, Purpose};
+    let ask = Ask {
+        photos: vec![photo.hex()],
+        rendition,
+        purpose: Purpose::Show,
+        asker: "test".into(),
+    };
+    let answer = service
+        .hooks()
+        .alter::<RenditionGet>(ask, Answers::default())
+        .value
+        .answers
+        .remove(&photo.hex())
+        .unwrap();
+    match answer {
+        Answer::Coming { ticket } => match service.wait(&ticket, Duration::from_secs(20)) {
+            Waited::Ended(answer) => answer,
+            other => panic!("the fetch did not end: {other:?}"),
+        },
+        other => other,
+    }
+}
+
+fn file_of(answer: &helios_node_core::photo_access::Answer) -> PathBuf {
+    use helios_node_core::photo_access::{Answer, Handle};
+    match answer {
+        Answer::Ready {
+            handle: Handle::Path { path },
+        } => path.clone(),
+        other => panic!("not a file: {other:?}"),
+    }
+}
+
+/// A photo on two nodes: the first offline, the layer fetches it from
+/// the second; the first said online but not reached, it is tried, said
+/// offline, and the second gives it.
+#[test]
+fn an_offline_first_node_falls_through_to_a_second_node_holding_the_photo() {
+    use helios_node_core::photo_access::{Answer, Reason, Rendition};
+    let mut pair = Pair::new(true);
+    let ids = pair.nas_imports(&[("a.cr3", b"the original of photo a")]);
+    pair.sync().unwrap();
+    let pc = pc_of(&mut pair);
+    attic(&pc, "offline", &pair.dir);
+    let on_nas = pc.locations(&ids[0]).unwrap().remove(0);
+    let copies = vec![on_attic("a.cr3", on_nas.size), on_nas.clone()];
+    let bus = Arc::new(helios_core::Bus::new());
+    let jobs = helios_core::jobs::Jobs::new(bus.clone());
+    let service = layer(pc.clone(), &pair.dir, copies.clone(), Some(jobs));
+
+    let file = file_of(&original_of(&service, &ids[0], Rendition::Original));
+    assert_eq!(std::fs::read(&file).unwrap(), b"the original of photo a");
+    // Fetched as the node's job, which Activity shows.
+    let job = shared::original_job(&ids[0].hex());
+    assert!(
+        bus.since(0)
+            .iter()
+            .any(|e| e.kind == helios_core::jobs::FINISHED && e.payload["id"] == job.as_str()),
+        "the fetch ran as job {job}"
+    );
+
+    // The attic said online, but not reached: tried, said offline, and
+    // the NAS gives it.
+    std::fs::remove_file(&file).unwrap();
+    attic(&pc, "online", &pair.dir);
+    let again = file_of(&original_of(&service, &ids[0], Rendition::Original));
+    assert_eq!(std::fs::read(&again).unwrap(), b"the original of photo a");
+    assert_eq!(pc.known_node("attic").unwrap().unwrap()["state"], "offline");
+
+    // Both nodes down: unavailable, the node named.
+    std::fs::remove_file(&again).unwrap();
+    pair.stop();
+    nodes_down(&pc, &pair.remote);
+    assert!(matches!(
+        original_of(&service, &ids[0], Rendition::Original),
+        Answer::Unavailable {
+            reason: Reason::NodeOffline { .. }
+        }
+    ));
+}
+
+fn nodes_down(pc: &Vault<MemoryStore>, remote: &str) {
+    let mut doc = pc.known_node(remote).unwrap().unwrap();
+    doc["state"] = json!("offline");
+    pc.set_known_node(remote, Some(&doc)).unwrap();
+}
+
+/// The holder's published thumbnail is served at the source: the
+/// original is not moved.
+#[test]
+fn the_node_link_driver_serves_the_holder_s_thumbnail() {
+    use helios_node_core::photo_access::{Answer, Rendition};
+    let mut pair = Pair::new(true);
+    let ids = pair.nas_imports(&[("a.cr3", b"the original of photo a")]);
+    // Exchanged without its thumbnails: they come from the layer.
+    shared::sync(&pair.pc, &pair.remote, None).unwrap();
+    let pc = pc_of(&mut pair);
+    let copies = pc.locations(&ids[0]).unwrap();
+    let service = layer(pc, &pair.dir, copies, None);
+    let thumb = file_of(&original_of(&service, &ids[0], Rendition::Thumb256));
+    assert_eq!(thumb, shared::remote_thumb(&pair.thumbs(), &ids[0].hex()));
+    assert!(std::fs::read(&thumb).unwrap().ends_with(b"photo a"));
+    assert!(!pair.dir.join("pc-originals").exists(), "no original moved");
+    // Here now: ready at once.
+    assert!(matches!(
+        original_of(&service, &ids[0], Rendition::Thumb256),
+        Answer::Ready { .. }
+    ));
+}
+
+/// A first exchange of many rounds tells the thumbnails as they come,
+/// between its rounds, not only after its last.
+#[test]
+fn thumbnails_come_between_the_rounds_of_a_long_exchange() {
+    let pair = Pair::new(true);
+    let names: Vec<String> = (0..160).map(|i| format!("p{i:03}.cr3")).collect();
+    let bytes: Vec<Vec<u8>> = (0..160)
+        .map(|i| format!("photo number {i:03}, with some bytes to make it a file").into_bytes())
+        .collect();
+    let files: Vec<(&str, &[u8])> = names
+        .iter()
+        .zip(&bytes)
+        .map(|(n, b)| (n.as_str(), b.as_slice()))
+        .collect();
+    let ids = pair.nas_imports(&files);
+    let mut told: Vec<usize> = Vec::new();
+    let synced = shared::sync_telling(&pair.pc, &pair.remote, Some(&pair.thumbs()), &mut |came| {
+        told.push(came.len());
+    })
+    .unwrap();
+    assert_eq!(synced.thumbs, ids.len(), "{synced:?}");
+    assert_eq!(told.iter().sum::<usize>(), ids.len());
+    assert!(
+        told.len() >= 2,
+        "the thumbnails came in one batch, after the exchange: {told:?}"
+    );
+}

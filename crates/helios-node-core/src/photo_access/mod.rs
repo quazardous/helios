@@ -19,6 +19,7 @@ pub mod command;
 pub mod contract;
 pub mod driver;
 pub mod drivers;
+pub mod node_link;
 pub mod points;
 pub mod reason;
 pub mod service;
@@ -33,8 +34,10 @@ pub use service::Service;
 
 /// The layer of a node holding `vault` (its catalogue `file`): the
 /// service over its copies, with the cache (the library's thumbnails
-/// and the originals fetched from other nodes), local disk and removable
-/// volume drivers, answering on `hooks` and saying its facts on `facts`.
+/// and the originals fetched from other nodes), local disk, removable
+/// volume and node-link drivers, answering on `hooks` and saying its
+/// facts on `facts`, an original's fetch from another node reported on
+/// `jobs`.
 ///
 /// # Errors
 /// The bus refused one of its listeners (the layer started twice on it).
@@ -43,6 +46,7 @@ pub fn start<S: helios_vault::Store + 'static>(
     file: &std::path::Path,
     hooks: std::sync::Arc<dyn bus_contract::Bus>,
     facts: std::sync::Arc<helios_core::Bus>,
+    jobs: helios_core::jobs::Jobs,
 ) -> Result<std::sync::Arc<Service>, String>
 where
     helios_vault::Vault<S>: Send + Sync,
@@ -57,18 +61,26 @@ where
     .map(Arc::new);
     let originals = crate::shared::Originals::of(file, 0).dir;
     let places: Arc<dyn drivers::Places> = Arc::new(drivers::VaultPlaces::new(vault.clone()));
+    let linked = vault.clone();
     let copies: service::Copies = Arc::new(move |id| vault.locations(id));
     let service = Service::new(copies, hooks, facts);
     service.listen()?;
     service.add_driver(Arc::new(drivers::CacheDriver::new(
         thumbs.clone(),
-        Some(originals),
+        Some(originals.clone()),
     )))?;
     service.add_driver(Arc::new(drivers::FileDriver::local(
         places.clone(),
         thumbs.clone(),
     )))?;
     service.add_driver(Arc::new(drivers::FileDriver::volume(places, thumbs)))?;
+    service.add_driver(Arc::new(node_link::NodeLink::new(
+        linked,
+        originals,
+        service.originals_limit(),
+        Some(crate::shared::thumbs_dir(file)),
+        Some(jobs),
+    )))?;
     Ok(service)
 }
 

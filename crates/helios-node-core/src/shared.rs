@@ -2382,9 +2382,10 @@ pub struct Synced {
     pub refused: usize,
 }
 
-/// Exchanges the library documents with the known node `remote`, then
+/// Exchanges the library documents with the known node `remote`, and
 /// fetches the thumbnails of its photos into `thumbs` (this node's
-/// thumbnail folder), when given.
+/// thumbnail folder), when given: between the exchange's rounds, so a
+/// long first exchange brings them as it goes, and after its last.
 ///
 /// # Errors
 /// The node cannot be reached, refused, or holds another library.
@@ -2392,6 +2393,21 @@ pub fn sync<S: Store>(
     vault: &Vault<S>,
     remote: &str,
     thumbs: Option<&Path>,
+) -> Result<Synced, String> {
+    sync_telling(vault, remote, thumbs, &mut |_| {})
+}
+
+/// [`sync`], telling `arrived` the photos (ids, hex) whose thumbnails
+/// came as each batch of them comes, between the exchange's rounds and
+/// after its last: the Library's cells that can show them now.
+///
+/// # Errors
+/// As [`sync`].
+pub fn sync_telling<S: Store>(
+    vault: &Vault<S>,
+    remote: &str,
+    thumbs: Option<&Path>,
+    arrived: &mut dyn FnMut(&[String]),
 ) -> Result<Synced, String> {
     // Its own reach first, then through each listening node known: a
     // member that listens nowhere is reached that way (`crate::broker`).
@@ -2408,32 +2424,52 @@ pub fn sync<S: Store>(
         .known_node(remote)?
         .and_then(|d| d["vault_id"].as_str().map(str::to_string))
         .unwrap_or_default();
-    let (mut synced, remote_vault) = rounds(vault, remote, &format!("node {remote}"), |header| {
-        let mut header = header.clone();
-        header["token"] = json!(token);
-        let answer = objects::exchange(&link, &header).map_err(|e| {
-            crate::nodes::object_link_failed(remote, &e);
-            if e.code == "offline"
-                && let Err(down) = crate::nodes::link_down(vault, remote)
-            {
-                return format!("{remote}: {e}; {down}");
+    // Thumbnails that failed in this exchange wait for the next one.
+    let mut tried: BTreeSet<String> = BTreeSet::new();
+    let mut fetched: Vec<String> = Vec::new();
+    let mut between = |remote_vault: &str| {
+        let Some(dir) = thumbs else { return };
+        match fetch_thumbs(vault, remote, remote_vault, dir, &mut tried) {
+            Ok(came) if !came.is_empty() => {
+                arrived(&came);
+                fetched.extend(came);
             }
-            format!("{remote}: {e}")
-        })?;
-        let answered = answer["vault_id"].as_str().unwrap_or_default();
-        if !expected.is_empty() && answered != expected {
-            return Err(format!(
-                "{remote}: identity: it answers as vault {answered}, not the vault {expected} \
-                 it was recorded with"
-            ));
+            Ok(_) => {}
+            Err(e) => log::info!(target: "helios::node", "thumbnails from {remote}: {e}"),
         }
-        Ok(answer)
-    })?;
+    };
+    let rounds = rounds(
+        vault,
+        remote,
+        &format!("node {remote}"),
+        &mut between,
+        |header| {
+            let mut header = header.clone();
+            header["token"] = json!(token);
+            let answer = objects::exchange(&link, &header).map_err(|e| {
+                crate::nodes::object_link_failed(remote, &e);
+                if e.code == "offline"
+                    && let Err(down) = crate::nodes::link_down(vault, remote)
+                {
+                    return format!("{remote}: {e}; {down}");
+                }
+                format!("{remote}: {e}")
+            })?;
+            let answered = answer["vault_id"].as_str().unwrap_or_default();
+            if !expected.is_empty() && answered != expected {
+                return Err(format!(
+                    "{remote}: identity: it answers as vault {answered}, not the vault {expected} \
+                 it was recorded with"
+                ));
+            }
+            Ok(answer)
+        },
+    );
+    let (mut synced, remote_vault) = rounds?;
     crate::nodes::link_up(vault, remote)?;
-    if let Some(dir) = thumbs {
-        synced.arrived = fetch_thumbs(vault, remote, &remote_vault, dir)?;
-        synced.thumbs = synced.arrived.len();
-    }
+    between(&remote_vault);
+    synced.arrived = fetched;
+    synced.thumbs = synced.arrived.len();
     Ok(synced)
 }
 
@@ -2445,19 +2481,21 @@ pub fn sync<S: Store>(
 /// The other vault refused, or holds another library.
 pub fn sync_with<S: Store, T: Store>(vault: &Vault<S>, other: &Vault<T>) -> Result<Synced, String> {
     let label = format!("vault {}", own_vault(other)?);
-    rounds(vault, &label, &label, |header| {
+    rounds(vault, &label, &label, &mut |_| {}, |header| {
         answer(other, header).map_err(|e| format!("{}: {}", e.code, e.message))
     })
     .map(|(synced, _)| synced)
 }
 
 /// The rounds of one exchange with `name`, each message sent by `send`,
-/// the changes received journaled as come `via`: what was sent and
+/// the changes received journaled as come `via`, `between` told the other
+/// side's vault id after each round another follows: what was sent and
 /// received, and the other side's vault id.
 fn rounds<S: Store>(
     vault: &Vault<S>,
     name: &str,
     via: &str,
+    between: &mut dyn FnMut(&str),
     mut send: impl FnMut(&Value) -> Result<Value, String>,
 ) -> Result<(Synced, String), String> {
     let library = library_id(vault)?;
@@ -2507,6 +2545,7 @@ fn rounds<S: Store>(
         if !in_more && !out_more && outgoing.is_empty() {
             break;
         }
+        between(&remote_vault);
     }
     collect(vault)?;
     Ok((synced, remote_vault))
@@ -2608,13 +2647,15 @@ impl Pace {
 }
 
 /// Fetches the thumbnails of `remote`'s photos this node does not hold
-/// yet into `dir`: the photos whose thumbnails came. One that fails is
-/// left for the next sync.
+/// yet into `dir`, those of `tried` aside (each one tried is added): the
+/// photos whose thumbnails came. One that fails is left for the next
+/// exchange.
 fn fetch_thumbs<S: Store>(
     vault: &Vault<S>,
     remote: &str,
     remote_vault: &str,
     dir: &Path,
+    tried: &mut BTreeSet<String>,
 ) -> Result<Vec<String>, String> {
     let held: BTreeSet<String> = vault
         .shared_documents(THUMBS)?
@@ -2631,32 +2672,17 @@ fn fetch_thumbs<S: Store>(
             }
             let thumb = ImageId::from_hex(value["thumb"].as_str()?).ok()?;
             let photo = value["image"].as_str()?.to_string();
-            (!held.contains(&thumb.hex())).then_some((thumb, photo))
+            (!held.contains(&thumb.hex()) && !tried.contains(&thumb.hex()))
+                .then_some((thumb, photo))
         })
         .collect();
-    if wanted.is_empty() {
-        return Ok(Vec::new());
-    }
-    std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
     let mut fetched = Vec::new();
     for (thumb, photo) in wanted {
-        let part = dir.join(format!("{}.part", thumb.hex()));
+        tried.insert(thumb.hex());
         // By the photo's id: what the Library's thumbnail pool looks for
         // ([`remote_thumb`]); a newer thumbnail of the photo replaces it.
-        let file = remote_thumb(dir, &photo);
-        match crate::nodes::fetch(vault, remote, &thumb, &part) {
-            Ok(_) => {
-                // A rename that fails (the `.part` gone) is logged and
-                // left for the next sync, not the end of this one.
-                if let Err(e) = std::fs::rename(&part, &file) {
-                    log::warn!(target: "helios::node",
-                        "thumbnail {} from {remote}: cannot keep {}: {e}", thumb.hex(), file.display());
-                    let _ = std::fs::remove_file(&part);
-                    continue;
-                }
-                record_thumb(vault, &thumb, &photo, &file, false)?;
-                fetched.push(photo);
-            }
+        match crate::photo_access::node_link::fetch_thumb(vault, remote, &thumb, &photo, dir) {
+            Ok(_) => fetched.push(photo),
             Err(e) => {
                 log::info!(target: "helios::node", "thumbnail {} from {remote}: {e}", thumb.hex());
             }
@@ -2665,7 +2691,7 @@ fn fetch_thumbs<S: Store>(
     Ok(fetched)
 }
 
-fn record_thumb<S: Store>(
+pub(crate) fn record_thumb<S: Store>(
     vault: &Vault<S>,
     thumb: &ImageId,
     photo: &str,
@@ -2855,7 +2881,7 @@ impl Originals {
 
     /// The cached file of photo `id` (hex), named as its original `name`
     /// (its extension kept, for the readers that go by it).
-    fn file(&self, id: &str, name: &Path) -> PathBuf {
+    pub(crate) fn file(&self, id: &str, name: &Path) -> PathBuf {
         match name.extension() {
             Some(ext) => self.dir.join(format!("{id}.{}", ext.to_string_lossy())),
             None => self.dir.join(id),
@@ -2864,7 +2890,7 @@ impl Originals {
 
     /// Removes the files used least recently until the cache holds at
     /// most its limit, `keep` aside: what was removed, in bytes.
-    fn evict(&self, keep: &Path) -> u64 {
+    pub(crate) fn evict(&self, keep: &Path) -> u64 {
         let Ok(dir) = std::fs::read_dir(&self.dir) else {
             return 0;
         };
@@ -2897,7 +2923,7 @@ impl Originals {
 }
 
 /// Marks a cached original used now: the last the eviction takes.
-fn touch(file: &Path) {
+pub(crate) fn touch(file: &Path) {
     if let Ok(f) = std::fs::File::options().append(true).open(file) {
         let _ = f.set_modified(SystemTime::now());
     }
@@ -2907,19 +2933,13 @@ fn touch(file: &Path) {
 enum Source {
     /// At hand: a file here, or the original already fetched.
     Here(PathBuf),
-    /// On another node, to fetch into `file`.
-    Remote {
-        /// The node's id and name.
-        node: String,
-        name: String,
-        online: bool,
-        size: u64,
-        file: PathBuf,
-    },
+    /// On other nodes, the online ones first, to fetch into the cache.
+    Remote(Vec<crate::photo_access::node_link::Remote>),
 }
 
 /// Where photo `photo`'s original is: here (a file of this node, or the
-/// one fetched into `originals`), or on a known node.
+/// one fetched into `originals` from any node holding it), or on the
+/// known nodes holding a copy.
 fn source<S: Store>(
     vault: &Vault<S>,
     photo: &ImageId,
@@ -2935,66 +2955,74 @@ fn source<S: Store>(
     if let Some(file) = order.file(&here) {
         return Ok(Source::Here(file.path.clone()));
     }
-    let Some(remote) = locations.iter().find(|l| l.is_remote()) else {
+    if !locations.iter().any(Location::is_remote) {
         return Err(format!("no copy of {} at hand", photo.hex()));
-    };
-    let name = remote
-        .rel_path
-        .clone()
-        .unwrap_or_else(|| remote.path.clone());
-    let file = originals.file(&photo.hex(), &name);
-    if file.is_file() {
+    }
+    let remotes = crate::photo_access::node_link::remotes(vault, &locations)?;
+    if remotes.is_empty() {
+        return Err(format!("{}: on a node this one does not know", photo.hex()));
+    }
+    let hex = photo.hex();
+    if let Some(file) = remotes
+        .iter()
+        .map(|r| r.file(originals, &hex))
+        .find(|f| f.is_file())
+    {
         touch(&file);
         return Ok(Source::Here(file));
     }
-    let vault_id = node_of(&remote.path).unwrap_or_default();
-    let (node, doc) = vault
-        .known_nodes()?
-        .into_iter()
-        .find(|(_, d)| d["vault_id"] == vault_id)
-        .ok_or_else(|| format!("{}: on a node this one does not know", photo.hex()))?;
-    Ok(Source::Remote {
-        name: doc["name"].as_str().unwrap_or(&node).to_string(),
-        online: doc["state"] == "online",
-        node,
-        size: remote.size,
-        file,
-    })
+    Ok(Source::Remote(remotes))
 }
 
-/// What a fetch over the object link got.
-enum Got {
+/// How fetching an original from the nodes holding it ended.
+enum Fetched {
     File(PathBuf),
-    /// The link went down on the way: the node is offline now.
-    Offline(String),
+    /// Every node holding it is offline (or went offline on the way):
+    /// the last one's name, and why when a link was cut.
+    Offline(String, Option<String>),
 }
 
-/// Fetches photo `photo`'s original from node `node` into `file`, in
-/// `originals`, `progress` told the bytes come.
-fn fetch_into<S: Store>(
+/// Fetches photo `photo`'s original from each online node of `remotes`
+/// in turn until one gives it, `progress` told the bytes come and the
+/// copy's size.
+fn fetch_any<S: Store>(
     vault: &Vault<S>,
-    node: &str,
     photo: &ImageId,
-    file: PathBuf,
+    remotes: &[crate::photo_access::node_link::Remote],
     originals: &Originals,
-    progress: &mut dyn FnMut(u64),
-) -> Result<Got, String> {
-    std::fs::create_dir_all(&originals.dir)
-        .map_err(|e| format!("{}: {e}", originals.dir.display()))?;
-    let part = file.with_extension("part");
-    match crate::nodes::fetch_with(vault, node, photo, &part, progress) {
-        Ok(_) => {}
-        // The part removed: the bytes were wrong, not the link.
-        Err(e) if !part.exists() => return Err(e),
-        Err(e) => {
-            crate::nodes::link_down(vault, node)?;
-            return Ok(Got::Offline(e));
+    progress: &mut dyn FnMut(u64, u64),
+) -> Result<Fetched, String> {
+    use crate::photo_access::node_link::{Got, fetch_original};
+    let hex = photo.hex();
+    let mut ended = Fetched::Offline(
+        remotes.first().map(|r| r.name.clone()).unwrap_or_default(),
+        None,
+    );
+    let mut failed = None;
+    for remote in remotes.iter().filter(|r| r.online) {
+        let size = remote.copy.size;
+        let file = remote.file(originals, &hex);
+        match fetch_original(
+            vault,
+            &remote.node,
+            photo,
+            file,
+            originals,
+            &mut |held| progress(held, size),
+            &|| false,
+        ) {
+            Ok(Got::File(file)) => return Ok(Fetched::File(file)),
+            Ok(Got::Offline(e)) => ended = Fetched::Offline(remote.name.clone(), Some(e)),
+            Err(e) => {
+                log::info!(target: "helios::node", "original {hex} from {}: {e}", remote.name);
+                failed = Some(e);
+            }
         }
     }
-    std::fs::rename(&part, &file).map_err(|e| format!("{}: {e}", file.display()))?;
-    touch(&file);
-    originals.evict(&file);
-    Ok(Got::File(file))
+    match (failed, ended) {
+        (Some(e), Fetched::Offline(_, None)) => Err(e),
+        (_, ended) => Ok(ended),
+    }
 }
 
 /// The file to open photo `photo` full size from: its original at hand
@@ -3014,18 +3042,10 @@ pub fn original<S: Store>(
 ) -> Result<PathBuf, String> {
     match source(vault, photo, originals)? {
         Source::Here(file) => Ok(file),
-        Source::Remote { name, online, .. } if !online => Err(format!("on {name}, offline")),
-        Source::Remote {
-            node,
-            name,
-            size,
-            file,
-            ..
-        } => match fetch_into(vault, &node, photo, file, originals, &mut |held| {
-            progress(held, size);
-        })? {
-            Got::File(file) => Ok(file),
-            Got::Offline(e) => Err(format!("on {name}, offline: {e}")),
+        Source::Remote(remotes) => match fetch_any(vault, photo, &remotes, originals, progress)? {
+            Fetched::File(file) => Ok(file),
+            Fetched::Offline(name, None) => Err(format!("on {name}, offline")),
+            Fetched::Offline(name, Some(e)) => Err(format!("on {name}, offline: {e}")),
         },
     }
 }
@@ -3106,16 +3126,12 @@ pub fn fetch_thumbnails<S: Store>(
                 Some((node, doc)) => {
                     let name = doc["name"].as_str().unwrap_or(node).to_string();
                     if doc["state"] == "online" {
-                        std::fs::create_dir_all(&dir)
-                            .map_err(|e| format!("{}: {e}", dir.display()))?;
-                        let part = dir.join(format!("{}.part", thumb.hex()));
-                        match crate::nodes::fetch(vault, node, thumb, &part) {
-                            Ok(_) => {
-                                std::fs::rename(&part, &file)
-                                    .map_err(|e| format!("{}: {e}", file.display()))?;
-                                record_thumb(vault, thumb, &hex, &file, false)?;
-                                json!({ "path": file })
-                            }
+                        // The node-link driver's fetch: the one way a
+                        // thumbnail comes from another node.
+                        match crate::photo_access::node_link::fetch_thumb(
+                            vault, node, thumb, &hex, &dir,
+                        ) {
+                            Ok(file) => json!({ "path": file }),
                             Err(e) => json!({ "node": name, "error": e }),
                         }
                     } else {
@@ -3204,40 +3220,45 @@ pub fn fetch_original<S: Store>(
     match source(vault, &photo, &originals)? {
         Source::Here(file) if plan => Ok(json!({ "photo": hex, "here": true, "path": file })),
         Source::Here(file) => Ok(json!({ "photo": hex, "path": file })),
-        Source::Remote { name, online, .. } if plan => {
-            Ok(json!({ "photo": hex, "here": false, "node": name, "online": online }))
+        // The first node it would come from: an online one when any is.
+        Source::Remote(remotes) if plan => Ok(json!({
+            "photo": hex, "here": false, "node": remotes[0].name, "online": remotes[0].online,
+        })),
+        Source::Remote(remotes) if !remotes[0].online => {
+            Ok(json!({ "photo": hex, "node": remotes[0].name, "offline": true }))
         }
-        Source::Remote { name, online, .. } if !online => {
-            Ok(json!({ "photo": hex, "node": name, "offline": true }))
-        }
-        Source::Remote {
-            node,
-            name,
-            size,
-            file,
-            ..
-        } => {
+        Source::Remote(remotes) => {
+            let size = remotes[0].copy.size;
             let job = jobs.start(
                 Start::new(
                     &original_job(&hex),
-                    &format!("Fetching from {name}"),
+                    &format!("Fetching from {}", remotes[0].name),
                     ORIGINAL_JOB,
                 )
                 .images([hex.clone()])
                 .total(size)
                 .not_cancellable(),
             );
-            let got = fetch_into(vault, &node, &photo, file, &originals, &mut |held| {
+            let got = fetch_any(vault, &photo, &remotes, &originals, &mut |held, size| {
                 job.progress(Progress::new().counts(held, size).item(&hex));
             });
             match got {
-                Ok(Got::File(file)) => {
+                Ok(Fetched::File(file)) => {
                     job.finished_result(json!({ "path": file }));
-                    Ok(json!({ "photo": hex, "node": name, "path": file }))
+                    let from = remotes
+                        .iter()
+                        .find(|r| r.file(&originals, &hex) == file)
+                        .map_or(&remotes[0].name, |r| &r.name);
+                    Ok(json!({ "photo": hex, "node": from, "path": file }))
                 }
-                Ok(Got::Offline(e)) => {
-                    job.failed(&format!("on {name}, offline: {e}"));
-                    Ok(json!({ "photo": hex, "node": name, "offline": true, "reason": e }))
+                Ok(Fetched::Offline(name, reason)) => {
+                    let said = reason.as_deref().unwrap_or("offline");
+                    job.failed(&format!("on {name}, offline: {said}"));
+                    Ok(crate::photo_access::node_link::offline_answer(
+                        &hex,
+                        &name,
+                        reason.as_deref(),
+                    ))
                 }
                 Err(e) => {
                     job.failed(&e);

@@ -29,6 +29,7 @@ pub struct Library<S: Store> {
     bus: Arc<Bus>,
     promises: Option<Arc<Promises<S>>>,
     originals: Option<PathBuf>,
+    photos: Option<Arc<crate::photo_access::Service>>,
 }
 
 impl<S: Store> Clone for Library<S> {
@@ -38,6 +39,7 @@ impl<S: Store> Clone for Library<S> {
             bus: self.bus.clone(),
             promises: self.promises.clone(),
             originals: self.originals.clone(),
+            photos: self.photos.clone(),
         }
     }
 }
@@ -57,6 +59,7 @@ impl<S: Store + 'static> Library<S> {
             bus,
             promises: None,
             originals: None,
+            photos: None,
         }
     }
 
@@ -67,6 +70,33 @@ impl<S: Store + 'static> Library<S> {
     pub fn with_originals(mut self, dir: PathBuf) -> Self {
         self.originals = Some(dir);
         self
+    }
+
+    /// Starts the photo-access layer on this library (its catalogue
+    /// `file`), answering on `hooks`: its service answers `photo.get`, the
+    /// desktop's reads of a photo's bytes (`crate::photo_access::start`).
+    /// Without it, those commands are refused.
+    #[must_use]
+    pub fn with_photo_access(mut self, file: &Path, hooks: Arc<dyn bus_contract::Bus>) -> Self
+    where
+        Vault<S>: Send + Sync,
+    {
+        match crate::photo_access::start(
+            self.vault.clone(),
+            file,
+            hooks,
+            self.bus.clone(),
+            Jobs::new(self.bus.clone()),
+        ) {
+            Ok(photos) => self.photos = Some(photos),
+            Err(e) => log::warn!(target: "helios::node", "photo access: {e}"),
+        }
+        self
+    }
+
+    /// The photo-access layer it runs, once started.
+    pub fn photos(&self) -> Option<&Arc<crate::photo_access::Service>> {
+        self.photos.as_ref()
     }
 
     /// Its promises (the imports by rule) run by `promises`, the node's.
@@ -100,6 +130,10 @@ impl<S: Store + 'static> Library<S> {
         );
         let service = match &self.originals {
             Some(dir) => service.with_originals(dir.clone()),
+            None => service,
+        };
+        let service = match &self.photos {
+            Some(photos) => service.with_photos(photos.clone()),
             None => service,
         };
         match &self.promises {

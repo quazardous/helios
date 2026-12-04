@@ -2,7 +2,9 @@
 //! `helios.photo.rendition.get` on the node's bus, as any consumer does,
 //! and may wait for what comes and hand a file as a stream ticket, whose
 //! bytes [`READ`] gives by chunks; [`CANCEL`] asks
-//! `helios.photo.rendition.cancel`.
+//! `helios.photo.rendition.cancel`. A [`GET`] answers, besides each
+//! photo's answer, `from`: where each fetch still under way comes from
+//! (a node's name), for a display to say it.
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -76,6 +78,12 @@ pub fn specs() -> Vec<CommandSpec> {
                     "stream",
                     json!({ "type": "boolean",
                             "description": "a ready file is answered as a stream ticket, read with `photo.stream.read`" }),
+                    false,
+                ),
+                (
+                    "cache_max",
+                    json!({ "type": "number", "exclusiveMinimum": 0,
+                            "description": "the limit of the originals fetched from other nodes, in GB (library.remote.cache_max), kept from now on" }),
                     false,
                 ),
             ])),
@@ -157,6 +165,9 @@ fn get(service: &Arc<Service>, params: &Value, origin: &str) -> Result<Value, St
     };
     let wait = Duration::from_millis(params["wait"].as_u64().unwrap_or(0).min(WAIT_MAX));
     let stream = params["stream"].as_bool().unwrap_or(false);
+    if let Some(gb) = params["cache_max"].as_f64() {
+        service.set_originals_limit(crate::shared::cache_max_bytes(gb));
+    }
     let ask = Ask {
         photos,
         rendition,
@@ -167,7 +178,9 @@ fn get(service: &Arc<Service>, params: &Value, origin: &str) -> Result<Value, St
         .hooks()
         .alter::<RenditionGet>(ask, Answers::default())
         .value;
-    for answer in answers.answers.values_mut() {
+    // Where each fetch still under way comes from: a node's name.
+    let mut from = serde_json::Map::new();
+    for (photo, answer) in &mut answers.answers {
         if let Answer::Coming { ticket } = answer
             && !wait.is_zero()
         {
@@ -184,6 +197,11 @@ fn get(service: &Arc<Service>, params: &Value, origin: &str) -> Result<Value, St
                 Waited::Running | Waited::Unknown => {}
             }
         }
+        if let Answer::Coming { ticket } = answer
+            && let Some(source) = service.from(ticket)
+        {
+            from.insert(photo.clone(), json!(source));
+        }
         if stream
             && let Answer::Ready { handle } = answer
             && let Handle::Path { path } = handle
@@ -194,7 +212,9 @@ fn get(service: &Arc<Service>, params: &Value, origin: &str) -> Result<Value, St
             };
         }
     }
-    serde_json::to_value(&answers).map_err(|e| e.to_string())
+    let mut value = serde_json::to_value(&answers).map_err(|e| e.to_string())?;
+    value["from"] = Value::Object(from);
+    Ok(value)
 }
 
 #[cfg(test)]
