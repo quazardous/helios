@@ -55,6 +55,10 @@ pub fn fit(image: RgbImage, long: u32) -> Rgb8 {
 ///
 /// # Errors
 /// The file cannot be read.
+#[expect(
+    clippy::disallowed_methods,
+    reason = "photo access: the decoders' own crate, each built on the others"
+)]
 pub fn read(path: &Path, long: u32) -> Result<Option<Rgb8>, String> {
     if Kind::of(path) == Kind::Raw {
         // A raw's sensor data is left out: its previews and tags are read.

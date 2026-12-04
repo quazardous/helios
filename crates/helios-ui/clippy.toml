@@ -90,24 +90,26 @@ disallowed-methods = [
     { path = "egui::Painter::extend", reason = "Helios paints nothing: use egui-pop's parts" },
     { path = "egui::Painter::set", reason = "Helios paints nothing: use egui-pop's parts" },
     # A photo's bytes are reached through the photo-access layer
-    # (docs/design/photo-access.md, section 7.3): the files of the
-    # thumbnails fetched from other nodes are its node-link driver's and
-    # cache owner's, which carry the one `#[expect]` each; a consumer asks
-    # `helios.photo.rendition.get` (`thumb.256`). The loupe, the darkroom
-    # and the warm-up ask the `original` the same way: the vault's
-    # picks of a copy to open or read are banned here. Compare's head
-    # renders and versions strips ask the `original` too: the library's
-    # own snapshot of a file here is banned, kept only to name a file
-    # (`allow-invalid`: the UI crates below the desktop do not see it).
-    # An export asks the `original` of each item too: the read order's own
-    # pick of a file, which its plan used, is banned here as in the whole
-    # workspace (the root `clippy.toml`, since the culling and capture
-    # backfills moved). More entry points join as their consumers move
-    # onto the layer.
+    # (docs/design/photo-access.md, section 7.3): every entry point that
+    # picks a photo's copy or reads its file is banned in the whole
+    # workspace. The exceptions are `#[expect]`s whose reason starts with
+    # "photo access: " and says which kind it is: the layer's drivers and
+    # the read order they stand on, the files the layer handed over, the
+    # paths the design keeps out on purpose (import, fixity, backup, the
+    # node's thumbnail publishing), the places that name a file and read
+    # none of its bytes, and the tests and tools reading files of their
+    # own. A test of the layer counts them file by file. Compare's head
+    # renders and versions strips ask the `original` too: the library's own
+    # snapshot of a file here is banned in the UI crates (`allow-invalid`:
+    # the UI crates below the desktop do not see it). Clippy cannot see
+    # a location filtered by hand: `cargo xtask check` greps `locations(`.
     { path = "helios_node_core::shared::remote_thumb", reason = "ask the photo-access layer (helios.photo.rendition.get, thumb.256); only its drivers name a node thumbnail's file" },
-    { path = "helios_vault::Vault::place_to_open", reason = "ask the photo-access layer (helios.photo.rendition.get, original): it picks the copy to open, here or on another node" },
-    { path = "helios_vault::Vault::file_to_read", reason = "ask the photo-access layer (helios.photo.rendition.get, original): it picks the copy to read, a card or another node included" },
+    { path = "helios_vault::Vault::file_to_read", reason = "ask the photo-access layer (helios.photo.rendition.get, original; photo_access::originals for a consumer that reads the file): it reads a copy here, fetches one from another node, and says why a photo cannot come" },
     { path = "helios_vault::read_order::ReadOrder::file", reason = "ask the photo-access layer (helios.photo.rendition.get, original): it ranks the copies by the read order and reaches a card or another node too" },
+    { path = "helios_vault::read_order::ReadOrder::pick", reason = "ask the photo-access layer (helios.photo.rendition.get): it picks the copy to read, a card or another node included" },
+    { path = "helios_load::load", reason = "ask the photo-access layer for the file (helios.photo.rendition.get, original); decoding the file it hands over carries a reasoned #[expect]" },
+    { path = "helios_load::preview_bytes", reason = "ask the photo-access layer for the rendition (helios.photo.rendition.get, preview or original)" },
+    { path = "helios_thumbs::read::read", reason = "ask the photo-access layer for the thumbnail (helios.photo.rendition.get, thumb.256 or thumb.1024)" },
     { path = "helios_gui::library::Library::file", reason = "ask the photo-access layer (helios.photo.rendition.get, original): a copy on another node or a card is not in the library's snapshot", allow-invalid = true },
 ]
 disallowed-types = [

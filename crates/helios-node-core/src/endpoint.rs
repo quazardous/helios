@@ -177,7 +177,6 @@ pub fn command<S: Store>(
         s.id == id
             && s.id != library::IMPORT
             && s.id != library::AGAIN
-            && s.id != crate::shared::ORIGINAL_FETCH
             && s.id != crate::shared::THUMBS_FETCH
             && !crate::photo_access::command::handles(s.id.as_str())
             && !cursor::handles(s.id.as_str())
@@ -268,8 +267,8 @@ pub struct VaultService<S: Store> {
     windows: Option<Arc<dyn WindowCommands>>,
     cursors: cursor::Cursors,
     promises: Arc<promises::Promises<S>>,
-    /// The library's caches, with the originals fetched from other nodes
-    /// (`library.original.fetch`), when this node keeps them.
+    /// The library's caches, with the thumbnails fetched from other nodes
+    /// (`library.thumbs.fetch`), when this node keeps them.
     caches: Option<Arc<crate::photo_access::cache::Caches>>,
     /// The node's photo-access layer (`photo.get`), when it runs one.
     photos: Option<Arc<crate::photo_access::Service>>,
@@ -305,8 +304,7 @@ impl<S: Store + 'static> VaultService<S> {
     }
 
     /// Keeps the originals and thumbnails fetched from other nodes in the
-    /// library's caches, `caches` (`library.original.fetch`,
-    /// `library.thumbs.fetch`).
+    /// library's caches, `caches` (`library.thumbs.fetch`).
     #[must_use]
     pub fn with_caches(mut self, caches: Arc<crate::photo_access::cache::Caches>) -> Self {
         self.caches = Some(caches);
@@ -443,18 +441,9 @@ impl<S: Store + Send + 'static> VaultService<S> {
 
     fn run(&self, id: &str, params: &Value, call: &Call) -> Result<Value, String> {
         let origin = origin_of(params).to_string();
-        // A photo's original brought here, as a job of the node's.
         // Thumbnails of other nodes' photos brought here now.
         if id == crate::shared::THUMBS_FETCH {
             return crate::shared::fetch_thumbnails(&self.vault, self.caches.as_deref(), params);
-        }
-        if id == crate::shared::ORIGINAL_FETCH {
-            return crate::shared::fetch_original(
-                &self.vault,
-                &self.jobs,
-                self.caches.as_deref(),
-                params,
-            );
         }
         // An export names each image's copy as the node's layer would
         // serve it.

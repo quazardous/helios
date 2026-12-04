@@ -3012,8 +3012,8 @@ impl Library {
     }
 
     /// The place of an image's file on another node, reached now, when
-    /// that is where it is read from (`helios_node_core::shared::original`
-    /// fetches it).
+    /// that is where it is read from (the photo-access layer's node-link
+    /// driver fetches it).
     pub fn on_node(&self, id: &str) -> Option<&Path> {
         self.files
             .get(id)
@@ -4186,7 +4186,7 @@ impl Library {
     /// sighting the library reads it from.
     #[expect(
         clippy::disallowed_methods,
-        reason = "the map's fixity feed names a file, reads none of its bytes (it checks that copy)"
+        reason = "photo access: names a file, reads none of its bytes: the map's fixity feed (it checks that copy)"
     )]
     fn feed_in_view(&mut self, ids: Vec<String>, grid: bool) {
         let Some(feed) = &self.map_feed else {

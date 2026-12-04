@@ -1019,6 +1019,7 @@ mod tests {
                 workers: 1,
                 owner: "node-test".into(),
                 keep_ms: 0,
+                photos: None,
             });
             workflows.attach_extracts(runner.clone());
             let runs = workflows.runs();

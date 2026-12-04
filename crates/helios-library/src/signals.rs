@@ -284,6 +284,10 @@ pub fn name_frame(path: &Path) -> Option<u32> {
 
 /// Measures a file: its preview (or picture, or a small decode of its
 /// mosaic) hashed and measured, how it was shot, and when.
+#[expect(
+    clippy::disallowed_methods,
+    reason = "photo access: kept out of the layer on purpose: an import measures the very file it reads"
+)]
 pub fn measure(path: &Path) -> Result<Signals, String> {
     let look = helios_load::look(path)?;
     let picture = helios_load::Kind::of(path) == helios_load::Kind::Picture;

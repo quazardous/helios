@@ -3353,7 +3353,7 @@ fn boot(from: BootFrom) -> Booted {
         }
     }
     // The originals fetched from other nodes are kept in the library's
-    // caches (`library.original.fetch`), and every read of a photo's
+    // caches (the layer's node-link driver), and every read of a photo's
     // bytes asks the node's photo-access layer (`photo.get`).
     let library = node.as_ref().map(|n| match library_file.as_deref() {
         Some(file) => n

@@ -407,6 +407,10 @@ fn decode(path: &Path) -> Result<RawImage, String> {
 }
 
 /// Observes a file that decodes: rawler's view, then Helios's loader.
+#[expect(
+    clippy::disallowed_methods,
+    reason = "photo access: a tool's own files, not library photos"
+)]
 fn observe(path: &Path, raw: &RawImage) -> (Observed, Thumb) {
     let (x0, y0, w, h) = area(raw);
     let mut check = Check {

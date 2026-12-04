@@ -106,6 +106,7 @@ impl World {
         let persist = Persist::new(
             SqliteStore::open(&dir.join("vault.db")).unwrap(),
             Arc::new(Bus::new()),
+            crate::hooks(),
         );
         let vault = persist.vault().clone();
         let photo = vault.import_file(&file, 1).unwrap().hex();

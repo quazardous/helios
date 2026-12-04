@@ -4,11 +4,11 @@
 //! is shown; its node offline, the viewport says "On cloudy, offline".
 //! Nothing pops up.
 //!
-//! The fetch itself (the object link, the cache, its limit) is
-//! `helios-node-core`'s `tests/shared.rs`; here a source of the test's
+//! The fetch itself (the object link, the cache, its limit) is the
+//! node-link driver's, tested in `helios-node-core`; here a source of the test's
 //! own stands behind `remote_original::OriginalSource`, the seam the
 //! desktop fills with its node's client (`NodeSource`, the node's
-//! `library.original.fetch`): the two-node fixture (an ssh stand-in, two
+//! `photo.get`): the two-node fixture (an ssh stand-in, two
 //! vaults) is not reachable from a kittest.
 
 use std::path::{Path, PathBuf};

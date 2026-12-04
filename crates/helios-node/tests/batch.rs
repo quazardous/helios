@@ -3,8 +3,11 @@
 //! applied, darktable's test raws, an interrupt that leaves no file, and
 //! the batch as a job on its node (its exports as children, cancelled by
 //! `job.cancel`).
-
 #![cfg(unix)]
+#![expect(
+    clippy::disallowed_methods,
+    reason = "photo access: a test's own fixture files, not library photos"
+)]
 
 use std::io::{BufRead, BufReader};
 use std::path::{Path, PathBuf};

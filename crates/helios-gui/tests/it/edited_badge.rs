@@ -61,7 +61,11 @@ fn network() -> (helios_core::Graph, helios_core::NodeId) {
 /// A shell whose library is filled from the vault at `path`.
 fn open(path: &Path) -> (Shell, Persist<SqliteStore>) {
     let mut shell = Shell::new(helios_panels(), None);
-    let persist = Persist::new(SqliteStore::open(path).unwrap(), Arc::new(Bus::new()));
+    let persist = Persist::new(
+        SqliteStore::open(path).unwrap(),
+        Arc::new(Bus::new()),
+        crate::hooks(),
+    );
     persist.fill_library(&mut shell).unwrap();
     (shell, persist)
 }

@@ -58,7 +58,11 @@ fn vault_file(dir: &Path) -> PathBuf {
 /// image selected, drawn headless.
 fn open(path: &Path) -> (Harness<'static, Shell>, Persist<SqliteStore>) {
     let mut shell = Shell::new(helios_panels(), None);
-    let persist = Persist::new(SqliteStore::open(path).unwrap(), Arc::new(Bus::new()));
+    let persist = Persist::new(
+        SqliteStore::open(path).unwrap(),
+        Arc::new(Bus::new()),
+        crate::hooks(),
+    );
     persist.fill_library(&mut shell).unwrap();
     shell.library_mut().select(0);
     let mut h = headless::harness(shell, vec2(1280.0, 800.0));

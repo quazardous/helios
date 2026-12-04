@@ -64,7 +64,7 @@ impl<S: Store + 'static> Library<S> {
     }
 
     /// Its service keeps the originals and thumbnails fetched from other
-    /// nodes in the library's caches (`library.original.fetch`,
+    /// nodes in the library's caches (`photo.get`,
     /// `library.thumbs.fetch`): those of its catalogue `file`, by their
     /// owner (`crate::photo_access::cache::Caches::of`).
     #[must_use]

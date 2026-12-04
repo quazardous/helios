@@ -507,6 +507,9 @@ pub struct Context {
     pub owner: String,
     /// How long a finished run is kept, in milliseconds.
     pub keep_ms: u64,
+    /// The node's photo-access layer, when it keeps a library: a library
+    /// image's original is read through it.
+    pub photos: Option<Arc<helios_node_core::photo_access::Service>>,
 }
 
 /// A batch to submit as a run (`workflow.submit`).
@@ -852,10 +855,11 @@ fn pick_export(
 /// Submission.
 impl Workflows {
     /// The items with each library image (`image:` and its content hash,
-    /// as a photo dragged out of the library names it) made the file of
-    /// its first present copy (one the vault holds present and on disk),
-    /// its parameters kept; files stay as given. A library image needs
-    /// the node's vault, and a copy at hand.
+    /// as a photo dragged out of the library names it) made the file the
+    /// node's photo-access layer has at hand for it (the library's copy, a
+    /// card's while plugged in, an original fetched earlier), its
+    /// parameters kept; files stay as given. A library image needs the
+    /// node's library, and a copy at hand.
     fn library_images(&self, items: &[RunItem]) -> Result<Vec<RunItem>, Message> {
         items
             .iter()
@@ -867,7 +871,7 @@ impl Workflows {
                 else {
                     return Ok(item.clone());
                 };
-                let vault = self.ctx.vault.as_ref().ok_or_else(|| {
+                let photos = self.ctx.photos.as_deref().ok_or_else(|| {
                     Message::new(
                         "workflow-image-no-vault",
                         "{ $image }: a library photo needs the node's vault (start it with --vault)",
@@ -882,13 +886,9 @@ impl Workflows {
                     .with("image", hex)
                 };
                 let id = helios_vault::ImageId::from_hex(hex).map_err(|_| not_at_hand())?;
-                let path = vault
-                    .locations(&id)
-                    .map_err(Message::plain)?
-                    .into_iter()
-                    .find(|l| l.present() && l.path.is_file())
-                    .ok_or_else(not_at_hand)?
-                    .path;
+                let path =
+                    helios_node_core::photo_access::background_original(photos, &id)
+                        .map_err(|_| not_at_hand())?;
                 Ok(match item {
                     RunItem::Path(_) => RunItem::Path(path),
                     RunItem::With { params, .. } => RunItem::With {
@@ -2008,6 +2008,10 @@ impl Workflows {
     #[allow(
         clippy::type_complexity,
         reason = "the job, and what its render says of a failure"
+    )]
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "photo access: decodes the file the layer handed over"
     )]
     fn start_export(
         &self,

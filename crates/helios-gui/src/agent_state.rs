@@ -218,7 +218,7 @@ impl Plugin for AgentState {
 /// `helios.library`'s snapshot, the viewport aside.
 #[expect(
     clippy::disallowed_methods,
-    reason = "the snapshot names a file, reads none of its bytes"
+    reason = "photo access: names a file, reads none of its bytes: the agents' snapshot"
 )]
 fn library_snapshot(lib: &Library) -> Json {
     let (count, picked, rejected) = lib.counts();
@@ -287,7 +287,7 @@ pub fn query_matches(
 /// [`crate::privacy::REDACTED`]: the id, marks, dates and states stay.
 #[expect(
     clippy::disallowed_methods,
-    reason = "the snapshot names a file, reads none of its bytes"
+    reason = "photo access: names a file, reads none of its bytes: the agents' snapshot"
 )]
 pub fn photos_answer(
     lib: &Library,

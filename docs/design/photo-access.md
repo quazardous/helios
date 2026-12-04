@@ -484,15 +484,20 @@ except the gap it names.
   `disallowed-methods`, which already holds one ban:
   - `helios_load::load` and `helios_load::preview_bytes`;
   - `helios_thumbs::read::read`;
-  - `helios_vault::Vault::file_to_read` and `Vault::place_to_open`;
-  - `helios_vault::ReadOrder::file`, `pick` and `place`.
+  - `helios_vault::Vault::file_to_read` (`Vault::place_to_open` is gone);
+  - `helios_vault::ReadOrder::file` and `pick` (`place` is gone).
 - **Drivers carry the exception.** A driver module carries
-  `#[expect(clippy::disallowed_methods, reason = "a photo-access driver")]`,
-  the narrow exception the zero-warning rule allows.
+  `#[expect(clippy::disallowed_methods, reason = "photo access: a driver…")]`,
+  the narrow exception the zero-warning rule allows. The other kinds of
+  exception (a file the layer handed over, decoded; the paths kept out in
+  7.1; a file named, not read; a test's or tool's own files) start the
+  same way, and a test of the layer counts them file by file.
 - **Clippy cannot see a by-hand location filter**, such as
   `vault.locations(…)` followed by `.is_file()`. A grep test in
   `cargo xtask check` catches `locations(` outside the drivers and the
-  vault.
+  vault; the files that list a photo's copies for another purpose (a
+  trash, a backup, the storage view) are allowed one by one, with their
+  reason, in `xtask/allow/photo-locations.toml`.
 
 ## 8. Options and recommendation
 

@@ -1,5 +1,9 @@
 //! A raw's thumbnail read without its sensor data is the one read from
 //! the whole file, pixel for pixel.
+#![expect(
+    clippy::disallowed_methods,
+    reason = "photo access: a test's own fixture files, not library photos"
+)]
 
 use std::path::{Path, PathBuf};
 

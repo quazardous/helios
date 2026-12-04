@@ -105,6 +105,10 @@ fn by_photo(locations: &[(ImageId, Location)]) -> BTreeMap<ImageId, Vec<Location
 /// group read through `order`. Groups sorted by the bytes their local
 /// extra copies take (largest first), then by id; at most `limit`, the
 /// answer's `more` counting those left out. The totals count them all.
+#[expect(
+    clippy::disallowed_methods,
+    reason = "photo access: names a file, reads none of its bytes"
+)]
 pub fn duplicates(
     locations: &[(ImageId, Location)],
     order: &ReadOrder,

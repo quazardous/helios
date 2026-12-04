@@ -171,3 +171,10 @@ mod workspace_keys;
 mod workspace_live;
 mod workspaces;
 mod zero_copy;
+
+/// A fresh application bus for a [`helios_gui::persist::Persist`]'s
+/// photo-access layer: the test stands for the application, which
+/// supplies the bus.
+fn hooks() -> std::sync::Arc<dyn egui_pop::api::bus::bus_contract::Bus> {
+    std::sync::Arc::new(egui_pop::api::bus::egui_pop_hooks::Kernel::new())
+}

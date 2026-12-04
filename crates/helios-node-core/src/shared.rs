@@ -72,9 +72,9 @@
 //! naming the support. Its thumbnail object is fetched from the node over
 //! the object link and kept in this node's thumbnail folder
 //! ([`remote_thumb`]), so it is still shown once the node is gone; its
-//! original is fetched only when it is opened ([`original`]). A node
-//! renders and publishes its own photos' thumbnails
-//! ([`render_thumbnails`]).
+//! original is fetched only when it is opened, through the photo-access
+//! layer ([`crate::photo_access`]). A node renders and publishes its own
+//! photos' thumbnails ([`render_thumbnails`]).
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
@@ -2797,7 +2797,7 @@ pub fn remote_thumb(dir: &Path, photo: &str) -> PathBuf {
 /// The vault's.
 #[expect(
     clippy::disallowed_methods,
-    reason = "thumbnail publishing reads this node's own copy to make the thumbnail it serves: kept out of the photo-access layer on purpose (docs/design/photo-access.md, 7.1)"
+    reason = "photo access: kept out of the layer on purpose: the node's thumbnail publishing reads this node's own copy to make the thumbnail it serves"
 )]
 pub fn render_thumbnails<S: Store>(
     vault: &Vault<S>,
@@ -2852,134 +2852,6 @@ pub fn cache_max_bytes(gb: f64) -> u64 {
     (gb.max(0.001) * 1e9) as u64
 }
 
-/// Where a photo's original is read from.
-enum Source {
-    /// At hand: a file here, or the original already fetched.
-    Here(PathBuf),
-    /// On other nodes, the online ones first, to fetch into the cache.
-    Remote(Vec<crate::photo_access::node_link::Remote>),
-}
-
-/// Where photo `photo`'s original is: here (a file of this node, or the
-/// one fetched into `originals` from any node holding it), or on the
-/// known nodes holding a copy.
-#[expect(
-    clippy::disallowed_methods,
-    reason = "`library.original.fetch`, which predates the photo-access layer and is retired with its old reason types (docs/design/photo-access.md, 7.1, PR 12)"
-)]
-fn source<S: Store>(
-    vault: &Vault<S>,
-    photo: &ImageId,
-    originals: &Caches,
-) -> Result<Source, String> {
-    let locations = vault.locations(photo)?;
-    let order = vault.read_order()?;
-    let here: Vec<Location> = locations
-        .iter()
-        .filter(|l| !l.is_remote())
-        .cloned()
-        .collect();
-    if let Some(file) = order.file(&here) {
-        return Ok(Source::Here(file.path.clone()));
-    }
-    if !locations.iter().any(Location::is_remote) {
-        return Err(format!("no copy of {} at hand", photo.hex()));
-    }
-    let remotes = crate::photo_access::node_link::remotes(vault, &locations)?;
-    if remotes.is_empty() {
-        return Err(format!("{}: on a node this one does not know", photo.hex()));
-    }
-    let hex = photo.hex();
-    if let Some(file) = remotes
-        .iter()
-        .map(|r| r.file(originals, &hex))
-        .find(|f| f.is_file())
-    {
-        crate::photo_access::cache::touch(&file);
-        originals.served(&file);
-        return Ok(Source::Here(file));
-    }
-    Ok(Source::Remote(remotes))
-}
-
-/// How fetching an original from the nodes holding it ended.
-enum Fetched {
-    File(PathBuf),
-    /// Every node holding it is offline (or went offline on the way):
-    /// the last one's name, and why when a link was cut.
-    Offline(String, Option<String>),
-}
-
-/// Fetches photo `photo`'s original from each online node of `remotes`
-/// in turn until one gives it, `progress` told the bytes come and the
-/// copy's size.
-fn fetch_any<S: Store>(
-    vault: &Vault<S>,
-    photo: &ImageId,
-    remotes: &[crate::photo_access::node_link::Remote],
-    originals: &Caches,
-    progress: &mut dyn FnMut(u64, u64),
-) -> Result<Fetched, String> {
-    use crate::photo_access::node_link::{Got, fetch_original};
-    let hex = photo.hex();
-    let mut ended = Fetched::Offline(
-        remotes.first().map(|r| r.name.clone()).unwrap_or_default(),
-        None,
-    );
-    let mut failed = None;
-    for remote in remotes.iter().filter(|r| r.online) {
-        let size = remote.copy.size;
-        let file = remote.file(originals, &hex);
-        match fetch_original(
-            vault,
-            &remote.node,
-            photo,
-            file,
-            originals,
-            &mut |held| progress(held, size),
-            &|| false,
-        ) {
-            Ok(Got::File(file)) => return Ok(Fetched::File(file)),
-            Ok(Got::Offline(e)) => ended = Fetched::Offline(remote.name.clone(), Some(e)),
-            Err(e) => {
-                log::info!(target: "helios::node", "original {hex} from {}: {e}", remote.name);
-                failed = Some(e);
-            }
-        }
-    }
-    match (failed, ended) {
-        (Some(e), Fetched::Offline(_, None)) => Err(e),
-        (_, ended) => Ok(ended),
-    }
-}
-
-/// The file to open photo `photo` full size from: its original at hand
-/// here, else the copy of its original on another node, fetched over the
-/// object link (`nodes::fetch`) into `originals` once, then read from
-/// there. `progress` is told the bytes come and the file's size while it
-/// comes. Only the photo asked is fetched.
-///
-/// # Errors
-/// No copy of the photo here nor on a known node; its node offline
-/// (`on <node>, offline`); the fetch failed.
-pub fn original<S: Store>(
-    vault: &Vault<S>,
-    photo: &ImageId,
-    originals: &Caches,
-    progress: &mut dyn FnMut(u64, u64),
-) -> Result<PathBuf, String> {
-    match source(vault, photo, originals)? {
-        Source::Here(file) => Ok(file),
-        Source::Remote(remotes) => match fetch_any(vault, photo, &remotes, originals, progress)? {
-            Fetched::File(file) => Ok(file),
-            Fetched::Offline(name, None) => Err(format!("on {name}, offline")),
-            Fetched::Offline(name, Some(e)) => Err(format!("on {name}, offline: {e}")),
-        },
-    }
-}
-
-/// Brings a photo's original to this node, for a full-size open.
-pub const ORIGINAL_FETCH: &str = "library.original.fetch";
 /// The kind of the job an original's fetch reports as; its id is
 /// `remote-original-<photo>`.
 pub const ORIGINAL_JOB: &str = "remote-original";
@@ -3073,31 +2945,10 @@ pub fn fetch_thumbnails<S: Store>(
     Ok(json!({ "thumbnails": answers }))
 }
 
-/// The commands on the originals: [`ORIGINAL_FETCH`], [`THUMBS_FETCH`].
+/// The commands on the originals: [`THUMBS_FETCH`].
 pub fn original_specs() -> Vec<crate::commands::CommandSpec> {
     use crate::commands::{CommandSpec, Need, object};
     vec![
-        CommandSpec::new(ORIGINAL_FETCH, "Fetch a photo's original from its node", "Library")
-            .needs(Need::Vault)
-            .params(object(&[
-                (
-                    "photo",
-                    json!({ "type": "string", "description": "the photo's id (hex)" }),
-                    true,
-                ),
-                (
-                    "plan",
-                    json!({ "type": "boolean",
-                            "description": "only say where it is (`node`, `online`, `here`), fetch nothing" }),
-                    false,
-                ),
-                (
-                    "cache_max",
-                    json!({ "type": "number", "exclusiveMinimum": 0,
-                            "description": format!("the originals' cache limit in GB ({CACHE_MAX}, kept from now on; {DEFAULT_CACHE_MAX_GB} until one is given)") }),
-                    false,
-                ),
-            ])),
         CommandSpec::new(
             THUMBS_FETCH,
             "Fetch the thumbnails of photos held on other nodes",
@@ -3111,87 +2962,6 @@ pub fn original_specs() -> Vec<crate::commands::CommandSpec> {
             true,
         )])),
     ]
-}
-
-/// `library.original.fetch`: photo `photo`'s original brought to this
-/// node, into the originals of the library's caches `caches` (`cache_max`,
-/// GB, sets their limit from now on).
-/// A fetch over the object link runs as a job ([`original_job`], kind
-/// [`ORIGINAL_JOB`]) on `jobs`, its progress the bytes come; the answer
-/// waits for it.
-///
-/// It answers `path` (the file to open) once it is here; `offline: true`
-/// and `node` (its name) when its node is not reached, nothing fetched;
-/// with `plan`, only where it is: `here`, `node` and `online`.
-///
-/// # Errors
-/// No originals' cache on this node, a photo id that is not one, no copy
-/// of the photo anywhere known, or the fetch failed.
-pub fn fetch_original<S: Store>(
-    vault: &Vault<S>,
-    jobs: &helios_core::jobs::Jobs,
-    caches: Option<&Caches>,
-    params: &Value,
-) -> Result<Value, String> {
-    use helios_core::jobs::{Progress, Start};
-    let hex = params["photo"].as_str().unwrap_or_default();
-    let photo = ImageId::from_hex(hex).map_err(|e| format!("`photo` {hex}: {e}"))?;
-    let originals = caches.ok_or("this node keeps no originals from other nodes")?;
-    if let Some(gb) = params["cache_max"].as_f64() {
-        originals.set_originals_limit(cache_max_bytes(gb));
-    }
-    let hex = photo.hex();
-    let plan = params["plan"] == true;
-    match source(vault, &photo, originals)? {
-        Source::Here(file) if plan => Ok(json!({ "photo": hex, "here": true, "path": file })),
-        Source::Here(file) => Ok(json!({ "photo": hex, "path": file })),
-        // The first node it would come from: an online one when any is.
-        Source::Remote(remotes) if plan => Ok(json!({
-            "photo": hex, "here": false, "node": remotes[0].name, "online": remotes[0].online,
-        })),
-        Source::Remote(remotes) if !remotes[0].online => {
-            Ok(json!({ "photo": hex, "node": remotes[0].name, "offline": true }))
-        }
-        Source::Remote(remotes) => {
-            let size = remotes[0].copy.size;
-            let job = jobs.start(
-                Start::new(
-                    &original_job(&hex),
-                    &format!("Fetching from {}", remotes[0].name),
-                    ORIGINAL_JOB,
-                )
-                .images([hex.clone()])
-                .total(size)
-                .not_cancellable(),
-            );
-            let got = fetch_any(vault, &photo, &remotes, originals, &mut |held, size| {
-                job.progress(Progress::new().counts(held, size).item(&hex));
-            });
-            match got {
-                Ok(Fetched::File(file)) => {
-                    job.finished_result(json!({ "path": file }));
-                    let from = remotes
-                        .iter()
-                        .find(|r| r.file(originals, &hex) == file)
-                        .map_or(&remotes[0].name, |r| &r.name);
-                    Ok(json!({ "photo": hex, "node": from, "path": file }))
-                }
-                Ok(Fetched::Offline(name, reason)) => {
-                    let said = reason.as_deref().unwrap_or("offline");
-                    job.failed(&format!("on {name}, offline: {said}"));
-                    Ok(crate::photo_access::node_link::offline_answer(
-                        &hex,
-                        &name,
-                        reason.as_deref(),
-                    ))
-                }
-                Err(e) => {
-                    job.failed(&e);
-                    Err(e)
-                }
-            }
-        }
-    }
 }
 
 #[cfg(test)]

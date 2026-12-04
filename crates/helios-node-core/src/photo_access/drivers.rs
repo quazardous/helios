@@ -299,6 +299,10 @@ impl FileDriver {
     }
 
     /// Renders thumbnail `want` of `offer`'s file into the cache.
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "photo access: a driver, which reads the copy it serves"
+    )]
     fn thumb(&self, offer: &Offer, size: u32, job: &Serving) -> Result<Handle, ServeError> {
         let Some(cache) = &self.thumbs else {
             return Err(ServeError::Failed(Reason::Unreadable {

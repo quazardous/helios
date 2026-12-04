@@ -80,7 +80,11 @@ fn shown(shell: &Shell) -> f64 {
 /// A shell on the vault at `path`, the photo open with its saved edit.
 fn open(path: &Path, photo: &Path) -> (Shell, Persist<SqliteStore>, ImageId) {
     let mut shell = Shell::new(helios_panels(), None);
-    let mut persist = Persist::new(SqliteStore::open(path).unwrap(), Arc::new(Bus::new()));
+    let mut persist = Persist::new(
+        SqliteStore::open(path).unwrap(),
+        Arc::new(Bus::new()),
+        crate::hooks(),
+    );
     persist.fill_library(&mut shell).unwrap();
     shell.library_mut().select(0);
     let image = persist.vault().import_file(photo, 1).unwrap();

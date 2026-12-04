@@ -89,6 +89,10 @@ impl ImageSource for LibraryPreviews {
 
 /// A raw's embedded colour preview, at least [`SIDE`] long when it has
 /// one so large, as a JPEG.
+#[expect(
+    clippy::disallowed_methods,
+    reason = "photo access: decodes the file the layer handed over"
+)]
 fn raw_preview(path: &Path) -> Result<Vec<u8>, String> {
     let bytes = helios_load::preview_bytes(path)?;
     let found = embedded_jpegs(&bytes);

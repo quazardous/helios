@@ -87,6 +87,10 @@ pub struct Shot {
 ///
 /// # Errors
 /// The file cannot be read.
+#[expect(
+    clippy::disallowed_methods,
+    reason = "photo access: decodes the file the layer handed over"
+)]
 pub fn shot(path: &Path) -> Result<Option<Shot>, Message> {
     let failed = |e: String| {
         Message::new("look-load-failed", "cannot read the photo: { $error }").with("error", e)

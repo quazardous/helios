@@ -26,6 +26,10 @@
 //!   gives up to 1.7 on the near-black colours.
 //! - JPEG (quality 100): 4.0 from L* 20 up, and linear channels within
 //!   6e-3 below, where CIELAB magnifies a code value of difference.
+#![expect(
+    clippy::disallowed_methods,
+    reason = "photo access: a test's own fixture files, not library photos"
+)]
 
 use std::io::Cursor;
 use std::path::PathBuf;

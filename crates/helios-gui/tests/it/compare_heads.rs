@@ -67,7 +67,7 @@ fn mean(image: &Image) -> f64 {
 fn a_raw_s_head_version_renders_developed_pixels_not_its_preview() {
     let Some(path) = mire() else { return };
     let bus = Arc::new(Bus::new());
-    let persist = Persist::new(MemoryStore::default(), bus.clone());
+    let persist = Persist::new(MemoryStore::default(), bus.clone(), crate::hooks());
     let vault = persist.vault().clone();
     let image = vault.import_file(&path, 0).unwrap();
     let engine = Engine::new(Arc::new(Bus::new()));

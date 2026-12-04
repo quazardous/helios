@@ -662,6 +662,10 @@ impl Node {
 
     /// Gives a source the image of a file: read and decoded with no lock
     /// held, then swapped in under the graph's write lock.
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "photo access: a file its user names, not a library photo"
+    )]
     fn load_source(&self, name: &str, path: &Path) -> Result<helios_node::SourceLoaded, Message> {
         absolute(path)?;
         let id = self.id(name)?;
@@ -2986,6 +2990,7 @@ fn serve(args: &Args, stopper: &Stopper) -> ExitCode {
         },
         owner: inspector.instance().to_string(),
         keep_ms: (config.number("system.workflow.keep_days") * 86_400_000.0) as u64,
+        photos: photos.clone(),
     }));
     workflows.start(&loaded.graph);
     // Extract runs, listed beside the runs: worked with the AI service the

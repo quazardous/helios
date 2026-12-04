@@ -788,6 +788,7 @@ impl Unsaved {
         let mut persist = helios_gui::persist::Persist::new(
             SqliteStore::open_with(&path, &options).unwrap(),
             std::sync::Arc::new(helios_core::Bus::new()),
+            crate::hooks(),
         );
         let mut h = harness();
         let (graph, exp) = network();

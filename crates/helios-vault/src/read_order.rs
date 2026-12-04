@@ -82,18 +82,6 @@ impl ReadOrder {
         present.sort_by_key(|l| self.rank(l));
         present.into_iter().find(|l| l.path.is_file())
     }
-
-    /// The place a photo is opened from: its file here ([`ReadOrder::file`]),
-    /// else a present place on another node, which no file of this
-    /// machine has: its original is fetched over the node's link.
-    #[expect(
-        clippy::disallowed_methods,
-        reason = "the read order's own readers, which the photo-access layer's local drivers stand on; its consumers ask the layer"
-    )]
-    pub fn place<'a>(&self, locations: &'a [Location]) -> Option<&'a Location> {
-        self.file(locations)
-            .or_else(|| locations.iter().find(|l| l.present() && l.is_remote()))
-    }
 }
 
 /// Whether a volume document names a source: an ingest role, or a card
@@ -152,22 +140,19 @@ impl<S: Store> Vault<S> {
     /// other is at hand; `None` when none is.
     #[expect(
         clippy::disallowed_methods,
-        reason = "the read order's own readers, which the photo-access layer's local drivers stand on; its consumers ask the layer"
+        reason = "photo access: the read order itself, which the layer's local drivers stand on; its consumers ask the layer"
     )]
     pub fn file_to_read(&self, id: &ImageId) -> Result<Option<Location>, String> {
         let locations = self.locations(id)?;
         Ok(self.read_order()?.file(&locations).cloned())
     }
-
-    /// The place an image is opened from ([`ReadOrder::place`]): its file
-    /// here, else its place on another node while that node is reached.
-    pub fn place_to_open(&self, id: &ImageId) -> Result<Option<Location>, String> {
-        let locations = self.locations(id)?;
-        Ok(self.read_order()?.place(&locations).cloned())
-    }
 }
 
 #[cfg(test)]
+#[expect(
+    clippy::disallowed_methods,
+    reason = "photo access: the read order itself, its own test"
+)]
 mod tests {
     use super::*;
     use crate::Presence;
@@ -196,20 +181,10 @@ mod tests {
     }
 
     #[test]
-    #[expect(clippy::disallowed_methods, reason = "the read order's own test")]
-    fn a_photo_held_only_on_another_node_is_opened_from_its_place_there() {
+    fn no_file_of_this_machine_is_read_for_a_photo_held_on_another_node() {
         let order = ReadOrder::default();
         let remote = at("helios-node:nas/uuid:p/2026/a.jpg", Some("uuid:p"));
-        // No file of this machine: nothing to read here...
         assert_eq!(order.file(std::slice::from_ref(&remote)), None);
-        // ...but it opens from the node, its original fetched.
-        assert_eq!(order.place(std::slice::from_ref(&remote)), Some(&remote));
-        // Offline: nothing to open.
-        let offline = Location {
-            presence: Presence::Offline,
-            ..remote
-        };
-        assert_eq!(order.place(&[offline]), None);
     }
 
     #[test]

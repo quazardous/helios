@@ -402,6 +402,10 @@ fn pictures<W: Send + 'static>(
 /// Reads `found` at `size`, stored in the cache under `key`: the cache's
 /// own entry (the photo-access layer rendered it there) is counted, not
 /// written again.
+#[expect(
+    clippy::disallowed_methods,
+    reason = "photo access: decodes the file the layer handed over"
+)]
 fn read_found(
     cache: Option<&ThumbCache>,
     key: &Key,

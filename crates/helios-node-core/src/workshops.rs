@@ -122,6 +122,10 @@ pub fn specs() -> Vec<CommandSpec> {
 ///
 /// # Errors
 /// The vault's refusal, or params that do not read.
+#[expect(
+    clippy::disallowed_methods,
+    reason = "photo access: names a file, reads none of its bytes"
+)]
 pub fn run<S: Store>(
     vault: &Vault<S>,
     originals: &dyn Originals,

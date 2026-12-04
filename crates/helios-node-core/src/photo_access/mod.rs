@@ -282,19 +282,97 @@ mod tests {
         assert!(Rendition::Stream.is_original() && !Rendition::Preview.is_original());
     }
 
-    /// The consumers moved onto the layer reach no photo's file
-    /// themselves: Clippy bans the old entry points in the workspace and
-    /// in the UI crates (each reads its nearest `clippy.toml`), the layer's
-    /// drivers carrying the one `#[expect]` each. The grid's thumbnails
-    /// (`shared::remote_thumb`); the loupe, the darkroom and the warm-up
-    /// (`Vault::place_to_open`); Compare's renders (`Library::file`, in the
-    /// UI crates); export, then the culling and capture backfills
-    /// (`ReadOrder::file`, in the whole workspace, with reasoned
-    /// exceptions: the read order's own readers, the node's thumbnail
-    /// publishing and `library.original.fetch`); calibration, the
-    /// workshops, the camera looks at import and the workflow source
-    /// (`Vault::file_to_read`, in the whole workspace, its one exception
-    /// the read order's own test).
+    /// The kinds of exception to the photo-access bans: each exception is
+    /// an `#[expect(clippy::disallowed_methods)]` whose reason reads
+    /// "photo access: " then its kind.
+    const KINDS: &[&str] = &[
+        // The layer's drivers, and the read order they stand on.
+        "a driver",
+        "the read order itself",
+        // The file a consumer was handed by the layer, decoded.
+        "decodes the file the layer handed over",
+        // The paths docs/design/photo-access.md (7.1) keeps out: import,
+        // fixity, backup, the node's thumbnail publishing.
+        "kept out of the layer on purpose",
+        // A file named for someone else (an agent, another application,
+        // the fixity feed), none of its bytes read.
+        "names a file, reads none of its bytes",
+        // Files that are not a library's photos.
+        "a test's own fixture files",
+        "a tool's own files",
+        "a file its user names",
+        "the decoders' own crate",
+    ];
+
+    /// Every exception to the photo-access bans, file by file: a new one
+    /// is a choice a review sees here, not a silent `#[expect]`.
+    const EXCEPTIONS: &[(&str, usize)] = &[
+        ("crates/helios-corpus/src/lib.rs", 1),
+        ("crates/helios-gui/examples/thumb_bench.rs", 1),
+        ("crates/helios-gui/src/agent_state.rs", 2),
+        ("crates/helios-gui/src/clipboard/images.rs", 1),
+        ("crates/helios-gui/src/library.rs", 1),
+        ("crates/helios-gui/src/shell/calibrate_focus.rs", 1),
+        ("crates/helios-gui/src/templates.rs", 1),
+        ("crates/helios-gui/tests/it/develop_raw.rs", 1),
+        ("crates/helios-gui/tests/it/thumbnails.rs", 1),
+        ("crates/helios-library/src/signals.rs", 1),
+        ("crates/helios-library/src/thumb_check.rs", 2),
+        ("crates/helios-library/tests/library.rs", 1),
+        ("crates/helios-load/src/lib.rs", 1),
+        ("crates/helios-load/tests/colour.rs", 1),
+        ("crates/helios-load/tests/load.rs", 1),
+        ("crates/helios-load/tests/orientation.rs", 1),
+        ("crates/helios-load/tests/roundtrip.rs", 1),
+        ("crates/helios-node-core/src/calibrate.rs", 2),
+        ("crates/helios-node-core/src/calibrate/look.rs", 1),
+        ("crates/helios-node-core/src/library_copies.rs", 1),
+        ("crates/helios-node-core/src/objects.rs", 1),
+        ("crates/helios-node-core/src/photo_access/cache.rs", 1),
+        ("crates/helios-node-core/src/photo_access/drivers.rs", 1),
+        ("crates/helios-node-core/src/photo_access/node_link.rs", 2),
+        ("crates/helios-node-core/src/shared.rs", 1),
+        ("crates/helios-node-core/src/workshops.rs", 1),
+        ("crates/helios-node/src/lib.rs", 1),
+        ("crates/helios-node/src/main.rs", 1),
+        ("crates/helios-node/src/workflow/library_source.rs", 1),
+        ("crates/helios-node/src/workflow/runs.rs", 1),
+        ("crates/helios-node/tests/batch.rs", 1),
+        ("crates/helios-parity/src/bin/mask-parity.rs", 1),
+        ("crates/helios-parity/src/bin/raw-parity.rs", 1),
+        ("crates/helios-parity/tests/corpus.rs", 1),
+        ("crates/helios-parity/tests/raw.rs", 1),
+        ("crates/helios-thumbs/src/pool.rs", 1),
+        ("crates/helios-thumbs/src/read.rs", 1),
+        ("crates/helios-thumbs/tests/sparse.rs", 1),
+        ("crates/helios-thumbs/tests/times.rs", 1),
+        ("crates/helios-vault/src/read_order.rs", 2),
+    ];
+
+    /// The Rust files under `dir`, `/`-separated paths from `root`.
+    fn rust_files(root: &std::path::Path, dir: &std::path::Path, out: &mut Vec<String>) {
+        for entry in std::fs::read_dir(dir).into_iter().flatten().flatten() {
+            let path = entry.path();
+            let name = entry.file_name();
+            if path.is_dir() && name != "target" && name != ".git" {
+                rust_files(root, &path, out);
+            } else if path.extension().is_some_and(|e| e == "rs") {
+                let rel = path.strip_prefix(root).unwrap_or(&path);
+                out.push(rel.to_string_lossy().replace('\\', "/"));
+            }
+        }
+    }
+
+    /// No consumer reaches a photo's file itself: Clippy bans every entry
+    /// point that picks a copy or reads a photo's file, in the workspace
+    /// and in the UI crates (each reads its nearest `clippy.toml`). The
+    /// grid's thumbnails (`shared::remote_thumb`); the read order's and
+    /// the vault's picks of a copy (`ReadOrder::file` and `pick`,
+    /// `Vault::file_to_read`); the decoders' file entry points
+    /// (`helios_load::load` and `preview_bytes`, `helios_thumbs::read::read`);
+    /// Compare's renders (`Library::file`, in the UI crates). Each
+    /// exception is a reasoned `#[expect]` of a known kind ([`KINDS`]),
+    /// counted file by file ([`EXCEPTIONS`]).
     #[test]
     fn clippy_bans_the_old_entry_points_outside_the_layer() {
         let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
@@ -309,9 +387,12 @@ mod tests {
         };
         let workspace = [
             "helios_node_core::shared::remote_thumb",
-            "helios_vault::Vault::place_to_open",
-            "helios_vault::read_order::ReadOrder::file",
             "helios_vault::Vault::file_to_read",
+            "helios_vault::read_order::ReadOrder::file",
+            "helios_vault::read_order::ReadOrder::pick",
+            "helios_load::load",
+            "helios_load::preview_bytes",
+            "helios_thumbs::read::read",
         ];
         bans("clippy.toml", &workspace);
         for ui in [
@@ -325,17 +406,58 @@ mod tests {
             bans(&file, &workspace);
             bans(&file, &["helios_gui::library::Library::file"]);
         }
-        // The desktop's own picks of a copy are gone: it asks the layer.
+
+        // Every exception, of a known kind, where the table says.
+        let mut files = Vec::new();
+        for dir in ["crates", "plugins", "xtask"] {
+            rust_files(&root, &root.join(dir), &mut files);
+        }
+        files.sort();
+        let mut found = Vec::new();
+        for file in &files {
+            let text = std::fs::read_to_string(root.join(file)).unwrap();
+            let reasons: Vec<&str> = text.split("reason = \"photo access: ").skip(1).collect();
+            for reason in &reasons {
+                assert!(
+                    KINDS.iter().any(|k| reason.starts_with(k)),
+                    "{file}: an exception of no known kind: `{}`",
+                    reason.split('"').next().unwrap_or_default()
+                );
+            }
+            if !reasons.is_empty() {
+                found.push((file.as_str(), reasons.len()));
+            }
+        }
+        assert_eq!(
+            found, EXCEPTIONS,
+            "the photo-access exceptions, file by file"
+        );
+
+        // The pickers nothing needs any more are gone: the desktop's, the
+        // vault's place to open, `library.original.fetch` and the
+        // original's source it read.
         let desktop =
             std::fs::read_to_string(root.join("crates/helios-node-core/src/desktop.rs")).unwrap();
         for gone in ["fn place_to_open", "fn file_to_read"] {
             assert!(!desktop.contains(gone), "the desktop's `{gone}` is gone");
         }
+        let order =
+            std::fs::read_to_string(root.join("crates/helios-vault/src/read_order.rs")).unwrap();
+        for gone in ["fn place_to_open", "fn place<"] {
+            assert!(!order.contains(gone), "the read order's `{gone}` is gone");
+        }
+        let shared =
+            std::fs::read_to_string(root.join("crates/helios-node-core/src/shared.rs")).unwrap();
+        for gone in ["library.original.fetch", "enum Source", "fn fetch_original"] {
+            assert!(!shared.contains(gone), "`{gone}` is gone from `shared`");
+        }
+
         // Compare's head renders and versions strips ask the layer too:
         // the library's snapshot of a file here is banned in the UI crates
         // (above), kept only where a file is named, not read (the agents'
-        // snapshot, the clipboard's reference, the map's fixity feed); the
-        // follower that read thumbnails from fetched originals is gone.
+        // snapshot, the clipboard's reference, the map's fixity feed, in
+        // `EXCEPTIONS`); the follower that read thumbnails from fetched
+        // originals is gone.
         let gui = root.join("crates/helios-gui/src");
         assert!(
             !gui.join("remote_picture.rs").exists(),
@@ -353,16 +475,6 @@ mod tests {
                 "{file} reads no library snapshot"
             );
         }
-        let named: usize = ["agent_state.rs", "clipboard/images.rs", "library.rs"]
-            .iter()
-            .map(|f| {
-                std::fs::read_to_string(gui.join(f))
-                    .unwrap()
-                    .matches("names a file, reads none of its bytes")
-                    .count()
-            })
-            .sum();
-        assert_eq!(named, 4, "one `#[expect]` per place that names a file");
         // An export names each copy as the layer would serve it and asks
         // the layer for each original: its plan picks no file, its render
         // opens none of the plan's paths itself.
@@ -387,17 +499,6 @@ mod tests {
             }
             assert!(text.contains("original(id)"), "{file} asks its `Original`");
         }
-        // `ReadOrder::file`'s exceptions, each a reasoned `#[expect]`: the
-        // read order's own readers (and its test), the node's thumbnail
-        // publishing, and `library.original.fetch`.
-        let excepted = |file: &str| {
-            std::fs::read_to_string(root.join(file))
-                .unwrap()
-                .matches("clippy::disallowed_methods")
-                .count()
-        };
-        assert_eq!(excepted("crates/helios-vault/src/read_order.rs"), 3);
-        assert_eq!(excepted("crates/helios-node-core/src/shared.rs"), 2);
         // Calibration, the workshops, the camera looks at import and the
         // workflow source read the original the layer hands them: no
         // pick of a copy, no location filtered by hand. The interactive
@@ -442,22 +543,6 @@ mod tests {
             assert!(code.contains(asks), "{file} asks the layer (`{asks}`)");
         }
         assert_eq!(originals::AT_ONCE, 2, "Compare's and export's bound");
-        // `Vault::file_to_read`'s one exception: the read order's test.
-        assert_eq!(excepted("crates/helios-library/tests/library.rs"), 1);
-        let layer = root.join("crates/helios-node-core/src/photo_access");
-        let expects: usize = ["cache.rs", "node_link.rs"]
-            .iter()
-            .map(|f| {
-                std::fs::read_to_string(layer.join(f))
-                    .unwrap()
-                    .matches("clippy::disallowed_methods")
-                    .count()
-            })
-            .sum();
-        assert_eq!(
-            expects, 3,
-            "one `#[expect]` per item of the layer that names the files"
-        );
     }
 
     #[test]

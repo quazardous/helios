@@ -44,6 +44,7 @@ pub(crate) fn window(root: &Path) -> (Harness<'static, Shell>, Persist<SqliteSto
     let mut persist = Persist::new(
         SqliteStore::open(&root.join("vault.db")).unwrap(),
         Arc::new(Bus::new()),
+        crate::hooks(),
     );
     let file = dir.join("a.png");
     image::RgbImage::from_fn(12, 8, |x, y| {

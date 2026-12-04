@@ -846,6 +846,10 @@ impl<S: Store> Shared<S> {
 
     /// The 1024 px thumbnail of the photo `id`, from its original held
     /// here: the cache's entry, rendered into it first when missing.
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "photo access: kept out of the layer on purpose: the holder renders the large thumbnail of its own copy, the node-link driver's other end"
+    )]
     fn render_large(&self, id: &ImageId) -> Result<PathBuf, Refused> {
         let cache = self
             .rendition_cache()

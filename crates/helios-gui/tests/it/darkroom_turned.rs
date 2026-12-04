@@ -94,7 +94,11 @@ fn desktop(root: &Path) -> Desktop {
     let file = picture(root);
     let path = vault_file(root, &file);
     let shell = Shell::new(helios_panels(), None);
-    let persist = Persist::new(SqliteStore::open(&path).unwrap(), Arc::new(Bus::new()));
+    let persist = Persist::new(
+        SqliteStore::open(&path).unwrap(),
+        Arc::new(Bus::new()),
+        crate::hooks(),
+    );
     let mut shell = shell;
     persist.fill_library(&mut shell).unwrap();
     let mut h = headless::harness(shell, vec2(1280.0, 800.0));

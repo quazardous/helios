@@ -19,6 +19,10 @@
 //! - **how a raw was shot** ([`Shot`]): its capture time, exposure and
 //!   frame number from its EXIF, read with its preview ([`look`]) for an
 //!   import's near-duplicate signals.
+#![expect(
+    clippy::disallowed_methods,
+    reason = "photo access: the decoders' own crate, each built on the others"
+)]
 
 pub mod capture;
 mod colour;
