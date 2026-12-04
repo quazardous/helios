@@ -337,6 +337,10 @@ jobs:
   # privileged so bubblewrap can sandbox each build step: no apt, so an
   # outage of Ubuntu's archive (UBUNTU_ARCHIVE_DOWN, docs/bench.md) does
   # not touch it, and no AppArmor user-namespace restriction to lift.
+  # The Release does not wait for it: publish goes out without the bundle,
+  # and flatpak-attach adds it once this job passes. Flathub's fetches are
+  # retried (build.sh, smoke.sh); after an outage, this job is rerun alone
+  # (`gh run rerun RUN --job JOB`), which reruns flatpak-attach after it.
   flatpak:
     runs-on: ubuntu-24.04
     timeout-minutes: 150
@@ -580,12 +584,14 @@ jobs:
 
   # Publishes when every Linux and Windows job passed; the macOS image and
   # the static node's tarballs are attached when their jobs passed too.
+  # The Flatpak is not waited for: flatpak-attach adds it to the Release,
+  # and its checksum to SHA256SUMS, once its job passes; until then the
+  # notes say it is coming.
   publish:
-    needs: [build-linux, smoke-linux, flatpak, build-windows, smoke-windows, macos, node-musl]
+    needs: [build-linux, smoke-linux, build-windows, smoke-windows, macos, node-musl]
     if: >-
       ${{ !cancelled()
       && needs.build-linux.result == 'success' && needs.smoke-linux.result == 'success'
-      && needs.flatpak.result == 'success'
       && needs.build-windows.result == 'success' && needs.smoke-windows.result == 'success'
       && ((github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')) || inputs.publish == true) }}
     runs-on: ubuntu-22.04
@@ -602,10 +608,6 @@ jobs:
         with:
           name: helios-${{ needs.build-windows.outputs.version }}-windows-x86_64
           path: dist-windows
-      - uses: actions/download-artifact@v8
-        with:
-          name: helios-${{ needs.flatpak.outputs.version }}-flatpak-x86_64
-          path: dist-flatpak
       - uses: actions/download-artifact@v8
         if: needs.macos.result == 'success'
         with:
@@ -625,8 +627,6 @@ jobs:
           cat dist/SHA256SUMS-packages >> dist/SHA256SUMS
           cat dist/SHA256SUMS-node >> dist/SHA256SUMS
           cat dist-windows/SHA256SUMS-windows >> dist/SHA256SUMS
-          mv dist-flatpak/io.github.quazardous.Helios-"$VERSION"-x86_64.flatpak dist/
-          cat dist-flatpak/SHA256SUMS-flatpak >> dist/SHA256SUMS
           if [ -f dist-macos/SHA256SUMS-macos ]; then
             mv dist-macos/helios-"$VERSION"-macos-arm64.dmg dist/
             cat dist-macos/SHA256SUMS-macos >> dist/SHA256SUMS
@@ -655,7 +655,6 @@ jobs:
             dist/helios-node_"$VERSION"_amd64.deb
             dist/helios-"$VERSION"-windows-x86_64.zip
             dist/helios-"$VERSION"-windows-x86_64-setup.exe
-            dist/io.github.quazardous.Helios-"$VERSION"-x86_64.flatpak
             dist/SHA256SUMS
           )
           dmg=dist/helios-"$VERSION"-macos-arm64.dmg
@@ -664,8 +663,61 @@ jobs:
             musl=dist/helios-node-"$VERSION"-linux-"$arch"-musl.tar.gz
             if [ -f "$musl" ]; then files+=("$musl"); fi
           done
+          # The Flatpak comes later (flatpak-attach), which removes this
+          # paragraph, between its markers, once the bundle is attached.
+          {
+            cat dist/release-notes.md
+            printf '\n<!-- flatpak-pending -->\n'
+            printf '_The Flatpak bundle (`io.github.quazardous.Helios-%s-x86_64.flatpak`) is built separately and attached here, with its checksum in `SHA256SUMS`, once its job passes._\n' "$VERSION"
+            printf '<!-- /flatpak-pending -->\n'
+          } > dist/release-notes-published.md
           gh release create "$TAG" --repo "$GITHUB_REPOSITORY" --verify-tag \
-            --title "Helios $VERSION" --notes-file dist/release-notes.md "${files[@]}"
+            --title "Helios $VERSION" --notes-file dist/release-notes-published.md "${files[@]}"
+
+  # The Flatpak bundle onto the published Release, once both the flatpak
+  # job and publish passed: the bundle uploaded, its line put in the
+  # Release's SHA256SUMS (replacing any from an earlier attempt), and the
+  # notes' "coming" paragraph removed. Rerunning the flatpak job alone
+  # reruns this one after it; it can also be rerun alone, any number of
+  # times: every step replaces what an earlier attempt left.
+  flatpak-attach:
+    needs: [flatpak, publish]
+    if: >-
+      ${{ !cancelled() && needs.flatpak.result == 'success' && needs.publish.result == 'success' }}
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    env:
+      VERSION: ${{ needs.flatpak.outputs.version }}
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          name: helios-${{ needs.flatpak.outputs.version }}-flatpak-x86_64
+          path: dist-flatpak
+      - name: bundle and checksum
+        run: |
+          bundle="io.github.quazardous.Helios-$VERSION-x86_64.flatpak"
+          (cd dist-flatpak && sha256sum -c SHA256SUMS-flatpak)
+          mkdir release
+          gh release download "$TAG" --repo "$GITHUB_REPOSITORY" -p SHA256SUMS -D release
+          awk -v b="$bundle" '$2 != b' release/SHA256SUMS > release/SHA256SUMS.new
+          awk -v b="$bundle" '$2 == b' dist-flatpak/SHA256SUMS-flatpak >> release/SHA256SUMS.new
+          grep -q "$bundle" release/SHA256SUMS.new
+          mv release/SHA256SUMS.new release/SHA256SUMS
+          cp "dist-flatpak/$bundle" release/
+          (cd release && sha256sum -c --ignore-missing SHA256SUMS)
+          gh release upload "$TAG" --repo "$GITHUB_REPOSITORY" --clobber "release/$bundle"
+          gh release upload "$TAG" --repo "$GITHUB_REPOSITORY" --clobber release/SHA256SUMS
+      - name: notes
+        run: |
+          gh release view "$TAG" --repo "$GITHUB_REPOSITORY" --json body -q .body > notes.md
+          if grep -q '^<!-- flatpak-pending -->' notes.md; then
+            awk '/^<!-- flatpak-pending -->\r?$/ { skip = 1; next }
+              /^<!-- \/flatpak-pending -->\r?$/ { skip = 0; next }
+              !skip { print }' notes.md > notes-attached.md
+            gh release edit "$TAG" --repo "$GITHUB_REPOSITORY" --notes-file notes-attached.md
+          fi
 
   # The new version on winget (docs/releases.md, "winget"): a pull request
   # on microsoft/winget-pkgs from the quazardous fork, opened by

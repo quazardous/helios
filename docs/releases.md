@@ -232,7 +232,11 @@ The release workflow checks the tag against the workspace version, then:
    Flathub's builder image (`ghcr.io/flathub-infra/flatpak-github-actions`,
    the tag of the manifest's runtime), which brings flatpak-builder and
    everything the script needs, so it installs nothing from Ubuntu's
-   archive;
+   archive. Its Flathub fetches (adding the remote, installing the
+   runtime, the SDK and its Rust extension, installing the bundle with its
+   runtime) are tried up to 3 times, 30 then 60 seconds apart. The
+   Release does not wait for this job (see "When the Flatpak job fails"
+   below);
 7. builds the headless node alone (`helios-node` and `helios`) static,
    for `x86_64-unknown-linux-musl` and `aarch64-unknown-linux-musl`
    (job `node-musl`), with [cargo-zigbuild](https://github.com/rust-cross/cargo-zigbuild)
@@ -247,7 +251,11 @@ The release workflow checks the tag against the workspace version, then:
    these tarballs;
 8. creates the GitHub Release, titled "Helios X.Y.Z", with that version's
    CHANGELOG.md section as its notes, and attaches the files, with one
-   `SHA256SUMS` for all of them;
+   `SHA256SUMS` for all of them, once the Linux and Windows builds and
+   their smoke tests passed. The Flatpak is not among them: the notes end
+   with a paragraph saying it is coming, and job `flatpak-attach`, once
+   both the Flatpak job and the publish passed, uploads the bundle, adds
+   its line to the Release's `SHA256SUMS` and removes that paragraph;
 9. builds the node's image for linux/amd64 and linux/arm64 from the
    static tarballs (`packaging/node/Dockerfile`, job `node-image`), and,
    once the Release is out, pushes it as
@@ -276,6 +284,30 @@ gh workflow run release.yml -R quazardous/helios --ref next -f tag=v0.0.0-dry
 Each package's files, the Flatpak bundle among them (artefact
 `helios-X.Y.Z-flatpak-x86_64`) and the .deb and .rpm packages (in
 artefact `helios-X.Y.Z-linux-x86_64`), are then the run's artefacts.
+
+## When the Flatpak job fails
+
+The Flatpak is built from source against Flathub's runtime, so an outage
+of Flathub's CDN (a redirect loop on the remote file, a 503 on a delta)
+can fail its job when everything else is green. It holds nothing back
+(2026-12-04, after 0.99's publish was skipped twice for it): `publish`
+needs only the Linux and Windows builds and their smoke tests, and the
+node image and winget follow `publish`. The Release then goes out
+without the bundle, its notes saying the Flatpak is coming.
+
+Once Flathub is healthy, rerun the Flatpak job alone; GitHub reruns
+`flatpak-attach` after it, which attaches the bundle to the Release
+already out:
+
+```bash
+gh run view RUN -R quazardous/helios --json jobs \
+  -q '.jobs[] | select(.name == "flatpak") | .databaseId'
+gh run rerun RUN -R quazardous/helios --job JOB
+```
+
+`flatpak-attach` can be rerun alone too (when the bundle was built but
+the upload failed): it replaces the bundle and its `SHA256SUMS` line, so
+any number of attempts leaves one of each.
 
 ## When GitHub's CI is down
 

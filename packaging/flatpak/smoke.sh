@@ -26,16 +26,34 @@ cleanup() {
 }
 trap cleanup EXIT
 
+# A command that fetches from Flathub, tried up to 3 times with a growing
+# wait between tries (HELIOS_FLATPAK_RETRY_DELAY seconds, 30 by default,
+# then twice that), as build.sh does.
+retry() {
+  local try delay="${HELIOS_FLATPAK_RETRY_DELAY:-30}"
+  for try in 1 2 3; do
+    "$@" && return 0
+    [ "$try" = 3 ] && break
+    echo "try $try of 3 failed: $*; again in ${delay}s" >&2
+    sleep "$delay"
+    delay=$((delay * 2))
+  done
+  echo "failed 3 times: $*" >&2
+  return 1
+}
+
 echo "== install"
 # The runtime comes from Flathub, unless it is installed already (the
 # bench box runs this offline, after `build.sh fetch`).
 flatpak remotes --user | grep -q '^flathub' ||
-  flatpak remote-add --user flathub https://dl.flathub.org/repo/flathub.flatpakrepo
+  retry flatpak remote-add --user --if-not-exists flathub https://dl.flathub.org/repo/flathub.flatpakrepo
 # Offline (the bench box), the runtime is installed already and Flathub
 # cannot be reached to read the bundle's runtime repository: no deps then.
 deps=()
 getent hosts dl.flathub.org >/dev/null 2>&1 || deps=(--no-deps)
-flatpak install --user -y --noninteractive "${deps[@]}" "$bundle"
+# --reinstall: a try that failed after installing the app does not make
+# the next one refuse it.
+retry flatpak install --user -y --noninteractive --reinstall "${deps[@]}" "$bundle"
 flatpak info --user "$id"
 flatpak info --user --show-permissions "$id"
 
