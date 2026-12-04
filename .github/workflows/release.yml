@@ -318,7 +318,25 @@ jobs:
           registry: ghcr.io
           username: ${{ github.actor }}
           password: ${{ github.token }}
+      # Tried twice, a minute apart: a push to ghcr.io fails now and then.
+      # Pushing the same tags again is harmless, so the job can be rerun.
       - uses: docker/build-push-action@v6
+        id: image
+        continue-on-error: true
+        with:
+          context: ctx
+          file: packaging/node/Dockerfile
+          platforms: linux/amd64,linux/arm64
+          build-args: VERSION=${{ env.VERSION }}
+          push: ${{ env.PUBLISH == 'true' }}
+          tags: |
+            ghcr.io/quazardous/helios-node:${{ env.VERSION }}
+            ghcr.io/quazardous/helios-node:latest
+      - name: wait before the second try
+        if: steps.image.outcome == 'failure'
+        run: sleep 60
+      - uses: docker/build-push-action@v6
+        if: steps.image.outcome == 'failure'
         with:
           context: ctx
           file: packaging/node/Dockerfile
@@ -337,6 +355,10 @@ jobs:
   # privileged so bubblewrap can sandbox each build step: no apt, so an
   # outage of Ubuntu's archive (UBUNTU_ARCHIVE_DOWN, docs/bench.md) does
   # not touch it, and no AppArmor user-namespace restriction to lift.
+  # The Release does not wait for it: attach-flatpak adds the bundle once
+  # this job passes. Flathub's fetches are retried (build.sh, smoke.sh);
+  # after an outage, this job is rerun alone (`gh run rerun RUN --job
+  # JOB`), which reruns attach-flatpak after it.
   flatpak:
     runs-on: ubuntu-24.04
     timeout-minutes: 150
@@ -578,94 +600,209 @@ jobs:
           security delete-keychain "$RUNNER_TEMP/signing.keychain-db" 2>/dev/null || true
           rm -f "$RUNNER_TEMP/notary.p8"
 
-  # Publishes when every Linux and Windows job passed; the macOS image and
-  # the static node's tarballs are attached when their jobs passed too.
+  # The main release: the tag's GitHub Release, titled "Helios X.Y.Z",
+  # with the version's CHANGELOG.md section as its notes and GitHub's
+  # source archives. The release is good once the Linux build and its
+  # smoke tests passed (docs/releases.md, "Publishing: the release, then
+  # its bundles"): the tag matches the workspace version, the release
+  # guard found published crates only, the CHANGELOG section exists, and
+  # the tarball, AppImage and packages work as users get them. It attaches
+  # no file: each bundle is its own attach-* job below, which needs this
+  # one, so a bundle that fails holds nothing back and is rerun alone. The
+  # notes end with the list of bundles still coming, each line removed
+  # when its bundle lands. Run again, it leaves a Release already out as
+  # it is.
   publish:
-    needs: [build-linux, smoke-linux, flatpak, build-windows, smoke-windows, macos, node-musl]
+    needs: [build-linux, smoke-linux]
     if: >-
       ${{ !cancelled()
       && needs.build-linux.result == 'success' && needs.smoke-linux.result == 'success'
-      && needs.flatpak.result == 'success'
-      && needs.build-windows.result == 'success' && needs.smoke-windows.result == 'success'
       && ((github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')) || inputs.publish == true) }}
-    runs-on: ubuntu-22.04
+    runs-on: ubuntu-24.04
     permissions:
       contents: write
+    outputs:
+      version: ${{ needs.build-linux.outputs.version }}
     env:
       VERSION: ${{ needs.build-linux.outputs.version }}
+      GH_TOKEN: ${{ github.token }}
     steps:
       - uses: actions/download-artifact@v8
         with:
           name: helios-${{ needs.build-linux.outputs.version }}-linux-x86_64
           path: dist
-      - uses: actions/download-artifact@v8
-        with:
-          name: helios-${{ needs.build-windows.outputs.version }}-windows-x86_64
-          path: dist-windows
-      - uses: actions/download-artifact@v8
-        with:
-          name: helios-${{ needs.flatpak.outputs.version }}-flatpak-x86_64
-          path: dist-flatpak
-      - uses: actions/download-artifact@v8
-        if: needs.macos.result == 'success'
-        with:
-          name: helios-${{ needs.build-linux.outputs.version }}-macos-arm64
-          path: dist-macos
-      - uses: actions/download-artifact@v8
-        if: needs.node-musl.result == 'success'
-        with:
-          name: helios-${{ needs.build-linux.outputs.version }}-node-musl
-          path: dist-musl
-      # One SHA256SUMS for every file attached.
-      - name: checksums
-        run: |
-          mv dist-windows/helios-"$VERSION"-windows-x86_64.zip dist/
-          mv dist-windows/helios-"$VERSION"-windows-x86_64-setup.exe dist/
-          cat dist/SHA256SUMS-cli >> dist/SHA256SUMS
-          cat dist/SHA256SUMS-packages >> dist/SHA256SUMS
-          cat dist/SHA256SUMS-node >> dist/SHA256SUMS
-          cat dist-windows/SHA256SUMS-windows >> dist/SHA256SUMS
-          mv dist-flatpak/io.github.quazardous.Helios-"$VERSION"-x86_64.flatpak dist/
-          cat dist-flatpak/SHA256SUMS-flatpak >> dist/SHA256SUMS
-          if [ -f dist-macos/SHA256SUMS-macos ]; then
-            mv dist-macos/helios-"$VERSION"-macos-arm64.dmg dist/
-            cat dist-macos/SHA256SUMS-macos >> dist/SHA256SUMS
-          else
-            echo "::warning::no macOS disk image: the macos job did not pass"
-          fi
-          if [ -f dist-musl/SHA256SUMS-musl ]; then
-            mv dist-musl/helios-node-"$VERSION"-linux-*-musl.tar.gz dist/
-            cat dist-musl/SHA256SUMS-musl >> dist/SHA256SUMS
-          else
-            echo "::warning::no static node tarballs: the node-musl job did not pass"
-          fi
-          (cd dist && sha256sum -c SHA256SUMS)
       - name: GitHub Release
-        env:
-          GH_TOKEN: ${{ github.token }}
         run: |
-          files=(
-            dist/helios-"$VERSION"-linux-x86_64.tar.gz
-            dist/Helios-"$VERSION"-x86_64.AppImage
-            dist/helios-cli_"$VERSION"_amd64.deb
-            dist/helios-cli-"$VERSION"-1.x86_64.rpm
-            dist/helios_"$VERSION"_amd64.deb
-            dist/helios-"$VERSION"-1.x86_64.rpm
-            dist/helios-node-"$VERSION"-1.x86_64.rpm
-            dist/helios-node_"$VERSION"_amd64.deb
-            dist/helios-"$VERSION"-windows-x86_64.zip
-            dist/helios-"$VERSION"-windows-x86_64-setup.exe
-            dist/io.github.quazardous.Helios-"$VERSION"-x86_64.flatpak
-            dist/SHA256SUMS
-          )
-          dmg=dist/helios-"$VERSION"-macos-arm64.dmg
-          if [ -f "$dmg" ]; then files+=("$dmg"); fi
-          for arch in x86_64 aarch64; do
-            musl=dist/helios-node-"$VERSION"-linux-"$arch"-musl.tar.gz
-            if [ -f "$musl" ]; then files+=("$musl"); fi
-          done
+          if gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            echo "::notice::the Release $TAG is out already: left as it is"
+            exit 0
+          fi
+          # The bundles still coming: one line each, marked with the id
+          # its attach job removes (packaging/release/attach.sh).
+          {
+            cat dist/release-notes.md
+            echo
+            echo '<!-- coming -->'
+            echo '**Still coming** (each is attached when its job passes):'
+            echo '- Linux tarball and AppImage <!-- bundle:linux -->'
+            echo '- Linux .deb and .rpm packages <!-- bundle:packages -->'
+            echo '- Windows zip and installer <!-- bundle:windows -->'
+            echo '- macOS disk image <!-- bundle:macos -->'
+            echo '- static node tarballs (musl) <!-- bundle:musl -->'
+            echo '- Flatpak bundle <!-- bundle:flatpak -->'
+            echo '<!-- /coming -->'
+          } > notes.md
           gh release create "$TAG" --repo "$GITHUB_REPOSITORY" --verify-tag \
-            --title "Helios $VERSION" --notes-file dist/release-notes.md "${files[@]}"
+            --title "Helios $VERSION" --notes-file notes.md
+
+  # The bundles, each attached by its own job once publish and the bundle's
+  # own build and smoke test passed (packaging/release/attach.sh): its
+  # files, its checksum part, its lines in SHA256SUMS, its line off the
+  # notes' "still coming" list. Each can be rerun alone, any number of
+  # times; rerunning a bundle's build job reruns its attach job after it.
+  attach-linux:
+    needs: [publish]
+    if: ${{ !cancelled() && needs.publish.result == 'success' }}
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    env:
+      VERSION: ${{ needs.publish.outputs.version }}
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ env.TAG }}
+          sparse-checkout: packaging/release
+      - uses: actions/download-artifact@v8
+        with:
+          name: helios-${{ needs.publish.outputs.version }}-linux-x86_64
+          path: dist
+      - name: attach
+        run: |
+          packaging/release/attach.sh "$TAG" linux dist/SHA256SUMS \
+            dist/helios-"$VERSION"-linux-x86_64.tar.gz dist/Helios-"$VERSION"-x86_64.AppImage
+
+  attach-packages:
+    needs: [publish]
+    if: ${{ !cancelled() && needs.publish.result == 'success' }}
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    env:
+      VERSION: ${{ needs.publish.outputs.version }}
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ env.TAG }}
+          sparse-checkout: packaging/release
+      - uses: actions/download-artifact@v8
+        with:
+          name: helios-${{ needs.publish.outputs.version }}-linux-x86_64
+          path: dist
+      - name: attach
+        run: |
+          cat dist/SHA256SUMS-cli dist/SHA256SUMS-packages dist/SHA256SUMS-node > dist/sums-packages
+          packaging/release/attach.sh "$TAG" packages dist/sums-packages \
+            dist/helios-cli_"$VERSION"_amd64.deb dist/helios-cli-"$VERSION"-1.x86_64.rpm \
+            dist/helios_"$VERSION"_amd64.deb dist/helios-"$VERSION"-1.x86_64.rpm \
+            dist/helios-node-"$VERSION"-1.x86_64.rpm dist/helios-node_"$VERSION"_amd64.deb
+
+  attach-windows:
+    needs: [publish, build-windows, smoke-windows]
+    if: >-
+      ${{ !cancelled() && needs.publish.result == 'success'
+      && needs.build-windows.result == 'success' && needs.smoke-windows.result == 'success' }}
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    env:
+      VERSION: ${{ needs.publish.outputs.version }}
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ env.TAG }}
+          sparse-checkout: packaging/release
+      - uses: actions/download-artifact@v8
+        with:
+          name: helios-${{ needs.publish.outputs.version }}-windows-x86_64
+          path: dist
+      - name: attach
+        run: |
+          packaging/release/attach.sh "$TAG" windows dist/SHA256SUMS-windows \
+            dist/helios-"$VERSION"-windows-x86_64.zip dist/helios-"$VERSION"-windows-x86_64-setup.exe
+
+  attach-macos:
+    needs: [publish, macos]
+    if: ${{ !cancelled() && needs.publish.result == 'success' && needs.macos.result == 'success' }}
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    env:
+      VERSION: ${{ needs.publish.outputs.version }}
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ env.TAG }}
+          sparse-checkout: packaging/release
+      - uses: actions/download-artifact@v8
+        with:
+          name: helios-${{ needs.publish.outputs.version }}-macos-arm64
+          path: dist
+      - name: attach
+        run: |
+          packaging/release/attach.sh "$TAG" macos dist/SHA256SUMS-macos \
+            dist/helios-"$VERSION"-macos-arm64.dmg
+
+  attach-musl:
+    needs: [publish, node-musl]
+    if: ${{ !cancelled() && needs.publish.result == 'success' && needs.node-musl.result == 'success' }}
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    env:
+      VERSION: ${{ needs.publish.outputs.version }}
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ env.TAG }}
+          sparse-checkout: packaging/release
+      - uses: actions/download-artifact@v8
+        with:
+          name: helios-${{ needs.publish.outputs.version }}-node-musl
+          path: dist
+      - name: attach
+        run: |
+          packaging/release/attach.sh "$TAG" musl dist/SHA256SUMS-musl \
+            dist/helios-node-"$VERSION"-linux-x86_64-musl.tar.gz \
+            dist/helios-node-"$VERSION"-linux-aarch64-musl.tar.gz
+
+  attach-flatpak:
+    needs: [publish, flatpak]
+    if: ${{ !cancelled() && needs.publish.result == 'success' && needs.flatpak.result == 'success' }}
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    env:
+      VERSION: ${{ needs.publish.outputs.version }}
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ env.TAG }}
+          sparse-checkout: packaging/release
+      - uses: actions/download-artifact@v8
+        with:
+          name: helios-${{ needs.publish.outputs.version }}-flatpak-x86_64
+          path: dist
+      - name: attach
+        run: |
+          packaging/release/attach.sh "$TAG" flatpak dist/SHA256SUMS-flatpak \
+            dist/io.github.quazardous.Helios-"$VERSION"-x86_64.flatpak
 
   # The new version on winget (docs/releases.md, "winget"): a pull request
   # on microsoft/winget-pkgs from the quazardous fork, opened by
@@ -673,9 +810,10 @@ jobs:
   # manifests of the version before it. Needs the WINGET_TOKEN secret (a
   # classic token with public_repo); without it the job says so and ends.
   # A failure here never fails the release: the Release is already out.
+  # It needs the installer attached (attach-windows).
   winget:
-    needs: publish
-    if: ${{ !cancelled() && needs.publish.result == 'success' }}
+    needs: attach-windows
+    if: ${{ !cancelled() && needs.attach-windows.result == 'success' }}
     runs-on: ubuntu-latest
     continue-on-error: true
     permissions:

@@ -232,7 +232,9 @@ The release workflow checks the tag against the workspace version, then:
    Flathub's builder image (`ghcr.io/flathub-infra/flatpak-github-actions`,
    the tag of the manifest's runtime), which brings flatpak-builder and
    everything the script needs, so it installs nothing from Ubuntu's
-   archive;
+   archive. Its Flathub fetches (adding the remote, installing the
+   runtime, the SDK and its Rust extension, installing the bundle with its
+   runtime) are tried up to 3 times, 30 then 60 seconds apart;
 7. builds the headless node alone (`helios-node` and `helios`) static,
    for `x86_64-unknown-linux-musl` and `aarch64-unknown-linux-musl`
    (job `node-musl`), with [cargo-zigbuild](https://github.com/rust-cross/cargo-zigbuild)
@@ -243,18 +245,16 @@ The release workflow checks the tag against the workspace version, then:
    (`packaging/node/smoke-musl.sh`) in an Alpine container (no glibc) and
    a Debian 10 one (glibc 2.28), the aarch64 build under QEMU: both
    programs say their version, `--print-config` runs, three pictures are
-   imported. A red job does not hold the Release back: it ships without
-   these tarballs;
-8. creates the GitHub Release, titled "Helios X.Y.Z", with that version's
-   CHANGELOG.md section as its notes, and attaches the files, with one
-   `SHA256SUMS` for all of them;
+   imported;
+8. publishes the release, then attaches each bundle by its own job (see
+   "Publishing: the release, then its bundles" below);
 9. builds the node's image for linux/amd64 and linux/arm64 from the
    static tarballs (`packaging/node/Dockerfile`, job `node-image`), and,
    once the Release is out, pushes it as
-   `ghcr.io/quazardous/helios-node:X.Y.Z` and `:latest`; a dry run builds
-   it without pushing;
-10. opens the winget-pkgs pull request for the new installer (see
-    "winget" below), when the `WINGET_TOKEN` secret is set.
+   `ghcr.io/quazardous/helios-node:X.Y.Z` and `:latest` (tried twice, a
+   minute apart); a dry run builds it without pushing;
+10. opens the winget-pkgs pull request for the new installer once it is
+    attached (see "winget" below), when the `WINGET_TOKEN` secret is set.
 
 Nothing else is needed at run time: the catalogues, templates, module
 declarations and the shipped plugins' manifests are compiled into the
@@ -276,6 +276,79 @@ gh workflow run release.yml -R quazardous/helios --ref next -f tag=v0.0.0-dry
 Each package's files, the Flatpak bundle among them (artefact
 `helios-X.Y.Z-flatpak-x86_64`) and the .deb and .rpm packages (in
 artefact `helios-X.Y.Z-linux-x86_64`), are then the run's artefacts.
+
+## Publishing: the release, then its bundles
+
+Decided 2026-12-04, after 0.99's publish was skipped twice because
+Flathub's CDN failed the Flatpak job while every other job was green:
+the release and its bundles are published apart, so one bundle that
+fails holds nothing else back.
+
+**The release** (job `publish`) is the tag's GitHub Release, titled
+"Helios X.Y.Z", with the version's CHANGELOG.md section as its notes and
+GitHub's source archives. It attaches no file. It goes out once **the
+release is good**, which is: the Linux build (`build-linux`: the tag
+matches the workspace version, the release guard found published crates
+only, the CHANGELOG section exists, everything builds and packages) and
+its smoke tests (`smoke-linux`: the tarball, the AppImage and the .deb
+and .rpm packages work as users get them). Linux is the reference
+platform; Windows, macOS, the static node and the Flatpak are bundles.
+Run again, `publish` leaves a Release already out as it is.
+
+**The bundles** are each attached by a job of their own, which needs
+`publish` and the bundle's own build and smoke test, and runs
+`packaging/release/attach.sh`:
+
+| Bundle | Attach job | Needs | Files |
+|---|---|---|---|
+| `linux` | `attach-linux` | `publish` | the tarball and the AppImage |
+| `packages` | `attach-packages` | `publish` | the .deb and .rpm of helios-cli, helios and helios-node |
+| `windows` | `attach-windows` | `build-windows`, `smoke-windows` | the zip and the installer |
+| `macos` | `attach-macos` | `macos` | the disk image |
+| `musl` | `attach-musl` | `node-musl` | the static node's tarballs |
+| `flatpak` | `attach-flatpak` | `flatpak` | the Flatpak bundle |
+
+Two more jobs follow without attaching files: `node-image` (needs
+`node-musl` and `publish`) pushes the node's image, and `winget` (needs
+`attach-windows`) opens the winget-pkgs pull request from the attached
+installer.
+
+Each attach job checks its files against its build's checksums, uploads
+them, then the bundle's checksum part `SHA256SUMS-BUNDLE`, replacing what
+an earlier attempt left; each call to GitHub is tried 3 times. It then
+rewrites the Release's `SHA256SUMS` as all the parts' lines, and removes
+its bundle from the notes' **Still coming** list, which `publish` writes
+with one line per bundle (the whole list goes once it is empty). Attach
+jobs run in parallel and may rewrite at the same moment, so each repeats
+the rewrite until two looks in a row find nothing to change (GitHub's
+`concurrency` cannot serialise them: it keeps one pending job per group
+and cancels the others). A bundle that never lands stays listed as
+coming.
+
+**Rerunning a bundle.** A bundle job that failed (a Flathub outage for
+the Flatpak, say) is rerun alone once the cause is gone; rerunning its
+build job reruns its attach job after it, and nothing else. An attach
+job can also be rerun alone, any number of times:
+
+```bash
+gh run view RUN -R quazardous/helios --json jobs \
+  -q '.jobs[] | "\(.databaseId) \(.name) \(.conclusion)"'
+gh run rerun RUN -R quazardous/helios --job JOB
+```
+
+| Bundle that failed | Rerun the job |
+|---|---|
+| Linux tarball, AppImage | `attach-linux` |
+| .deb and .rpm | `attach-packages` |
+| Windows | `build-windows` (or `smoke-windows`, or `attach-windows` when only the upload failed) |
+| macOS | `macos` (or `attach-macos`) |
+| static node | `node-musl` (or `attach-musl`); `node-image` follows |
+| Flatpak | `flatpak` (or `attach-flatpak`) |
+| node image | `node-image` |
+| winget | `winget` |
+
+A red `build-linux` or `smoke-linux` means no release: fix and rerun
+them, and `publish` and every attach job follow.
 
 ## When GitHub's CI is down
 
@@ -590,7 +663,8 @@ staying open with no window (docs/design/windows.md).
 
 ## Checking a download
 
-Download `SHA256SUMS` beside the files, then:
+Download `SHA256SUMS` beside the files (each bundle's lines are also in
+its own `SHA256SUMS-BUNDLE`), then:
 
 ```bash
 sha256sum --ignore-missing -c SHA256SUMS
