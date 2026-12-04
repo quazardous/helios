@@ -343,23 +343,23 @@ opt-level = 2
 opt-level = 2
 
 [patch.crates-io]
-egui-pop = { git = "https://github.com/quazardous/egui-pop", rev = "0e25d51a5a87b8f8ea3e070a9bda93807fcf54b8" }
-egui-pop-agent = { git = "https://github.com/quazardous/egui-pop", rev = "0e25d51a5a87b8f8ea3e070a9bda93807fcf54b8" }
-egui-pop-api = { git = "https://github.com/quazardous/egui-pop", rev = "0e25d51a5a87b8f8ea3e070a9bda93807fcf54b8" }
-egui-pop-core = { git = "https://github.com/quazardous/egui-pop", rev = "0e25d51a5a87b8f8ea3e070a9bda93807fcf54b8" }
-egui-pop-editors = { git = "https://github.com/quazardous/egui-pop", rev = "0e25d51a5a87b8f8ea3e070a9bda93807fcf54b8" }
-egui-pop-fit = { git = "https://github.com/quazardous/egui-pop", rev = "0e25d51a5a87b8f8ea3e070a9bda93807fcf54b8" }
-egui-pop-hooks = { git = "https://github.com/quazardous/egui-pop", rev = "0e25d51a5a87b8f8ea3e070a9bda93807fcf54b8" }
-egui-pop-i18n = { git = "https://github.com/quazardous/egui-pop", rev = "0e25d51a5a87b8f8ea3e070a9bda93807fcf54b8" }
-egui-pop-imaging = { git = "https://github.com/quazardous/egui-pop", rev = "0e25d51a5a87b8f8ea3e070a9bda93807fcf54b8" }
-egui-pop-model = { git = "https://github.com/quazardous/egui-pop", rev = "0e25d51a5a87b8f8ea3e070a9bda93807fcf54b8" }
-egui-pop-platform = { git = "https://github.com/quazardous/egui-pop", rev = "0e25d51a5a87b8f8ea3e070a9bda93807fcf54b8" }
-egui-pop-test = { git = "https://github.com/quazardous/egui-pop", rev = "0e25d51a5a87b8f8ea3e070a9bda93807fcf54b8" }
-egui-pop-test-macros = { git = "https://github.com/quazardous/egui-pop", rev = "0e25d51a5a87b8f8ea3e070a9bda93807fcf54b8" }
-egui-pop-tokens = { git = "https://github.com/quazardous/egui-pop", rev = "0e25d51a5a87b8f8ea3e070a9bda93807fcf54b8" }
-egui-pop-viewport = { git = "https://github.com/quazardous/egui-pop", rev = "0e25d51a5a87b8f8ea3e070a9bda93807fcf54b8" }
-egui-pop-views = { git = "https://github.com/quazardous/egui-pop", rev = "0e25d51a5a87b8f8ea3e070a9bda93807fcf54b8" }
-egui-pop-wayland = { git = "https://github.com/quazardous/egui-pop", rev = "0e25d51a5a87b8f8ea3e070a9bda93807fcf54b8" }
-egui-pop-win32 = { git = "https://github.com/quazardous/egui-pop", rev = "0e25d51a5a87b8f8ea3e070a9bda93807fcf54b8" }
-egui-pop-winit = { git = "https://github.com/quazardous/egui-pop", rev = "0e25d51a5a87b8f8ea3e070a9bda93807fcf54b8" }
+egui-pop = { git = "https://github.com/quazardous/egui-pop", rev = "95b28cab" }
+egui-pop-agent = { git = "https://github.com/quazardous/egui-pop", rev = "95b28cab" }
+egui-pop-api = { git = "https://github.com/quazardous/egui-pop", rev = "95b28cab" }
+egui-pop-core = { git = "https://github.com/quazardous/egui-pop", rev = "95b28cab" }
+egui-pop-editors = { git = "https://github.com/quazardous/egui-pop", rev = "95b28cab" }
+egui-pop-fit = { git = "https://github.com/quazardous/egui-pop", rev = "95b28cab" }
+egui-pop-hooks = { git = "https://github.com/quazardous/egui-pop", rev = "95b28cab" }
+egui-pop-i18n = { git = "https://github.com/quazardous/egui-pop", rev = "95b28cab" }
+egui-pop-imaging = { git = "https://github.com/quazardous/egui-pop", rev = "95b28cab" }
+egui-pop-model = { git = "https://github.com/quazardous/egui-pop", rev = "95b28cab" }
+egui-pop-platform = { git = "https://github.com/quazardous/egui-pop", rev = "95b28cab" }
+egui-pop-test = { git = "https://github.com/quazardous/egui-pop", rev = "95b28cab" }
+egui-pop-test-macros = { git = "https://github.com/quazardous/egui-pop", rev = "95b28cab" }
+egui-pop-tokens = { git = "https://github.com/quazardous/egui-pop", rev = "95b28cab" }
+egui-pop-viewport = { git = "https://github.com/quazardous/egui-pop", rev = "95b28cab" }
+egui-pop-views = { git = "https://github.com/quazardous/egui-pop", rev = "95b28cab" }
+egui-pop-wayland = { git = "https://github.com/quazardous/egui-pop", rev = "95b28cab" }
+egui-pop-win32 = { git = "https://github.com/quazardous/egui-pop", rev = "95b28cab" }
+egui-pop-winit = { git = "https://github.com/quazardous/egui-pop", rev = "95b28cab" }
 egui_hud = { git = "https://github.com/quazardous/egui_hud", rev = "8da5e6d4" }
