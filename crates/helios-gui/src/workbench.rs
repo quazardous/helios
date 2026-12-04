@@ -206,20 +206,12 @@ fn only(specs: &[PanelSpec], shown: &[(Area, &str)]) -> Layout {
 pub fn darkroom(specs: &[PanelSpec]) -> Layout {
     let image = "helios.viewport";
     let modules = "helios.modules";
-    // Explore and the Photo details open wherever the Filters do: the
-    // Filters only filter (the sources are Explore's, the marks the
-    // details'), so a layout showing them shows both.
-    let filters = specs
-        .iter()
-        .any(|s| s.open && s.id.as_str() == crate::library::FILTERS_PANEL);
-    let beside = [crate::library::EXPLORE_PANEL, crate::library::DETAILS_PANEL];
-    let open = |s: &PanelSpec| s.open || (filters && beside.contains(&s.id.as_str()));
     let areas = [Area::Center, Area::StartSide, Area::EndSide, Area::Bottom]
         .into_iter()
         .filter_map(|area| {
             let mut panels: Vec<PanelId> = specs
                 .iter()
-                .filter(|s| open(s) && s.area == area)
+                .filter(|s| s.open && s.area == area)
                 .map(|s| s.id.clone())
                 .collect();
             if let Some(at) = panels.iter().position(|p| p.as_str() == modules) {
@@ -232,13 +224,27 @@ pub fn darkroom(specs: &[PanelSpec]) -> Layout {
                 .position(|p| p.as_str() == crate::library::FILTERS_PANEL)
                 .filter(|_| panels.len() > 1)
                 .map(|at| panels.remove(at));
+            // Explore a tab beside the Filters, the Library's ways into
+            // the photos together, the tab bar under them left roomy.
+            let explore = filters
+                .as_ref()
+                .and_then(|_| {
+                    panels
+                        .iter()
+                        .position(|p| p.as_str() == crate::library::EXPLORE_PANEL)
+                })
+                .filter(|_| panels.len() > 1)
+                .map(|at| panels.remove(at));
             let active = panels.iter().position(|p| p.as_str() == image).unwrap_or(0);
             let tabs = Node::Tabs { panels, active };
             let node = match filters {
                 Some(filters) => Node::Split {
                     vertical: true,
                     ratio: FILTERS_SHARE,
-                    a: Box::new(Node::tab(filters)),
+                    a: Box::new(Node::Tabs {
+                        panels: std::iter::once(filters).chain(explore).collect(),
+                        active: 0,
+                    }),
                     b: Box::new(tabs),
                 },
                 None => tabs,
@@ -251,7 +257,7 @@ pub fn darkroom(specs: &[PanelSpec]) -> Layout {
         areas,
         hidden: specs
             .iter()
-            .filter(|s| !open(s))
+            .filter(|s| !s.open)
             .map(|s| s.id.clone())
             .collect(),
         ..Layout::default()
@@ -280,13 +286,19 @@ pub fn split_filters(layout: &mut Layout) -> bool {
         if panels.len() < 2 {
             continue;
         }
+        let shown_id = panels.get(*active).cloned();
         let filters = panels.remove(at);
-        // The tab shown stays shown (the first, if it was the Filters).
-        let shown = match (*active).cmp(&at) {
-            std::cmp::Ordering::Greater => *active - 1,
-            std::cmp::Ordering::Equal => 0,
-            std::cmp::Ordering::Less => *active,
-        };
+        // Explore a tab beside the Filters, the Library's ways into the
+        // photos together, the tab bar under them left roomy.
+        let explore = panels
+            .iter()
+            .position(|p| p.as_str() == crate::library::EXPLORE_PANEL)
+            .filter(|_| panels.len() > 1)
+            .map(|at| panels.remove(at));
+        // The tab shown stays shown (the first, if it moved up).
+        let shown = shown_id
+            .and_then(|id| panels.iter().position(|p| *p == id))
+            .unwrap_or(0);
         let rest = Node::Tabs {
             panels: std::mem::take(panels),
             active: shown,
@@ -294,7 +306,10 @@ pub fn split_filters(layout: &mut Layout) -> bool {
         *node = Node::Split {
             vertical: true,
             ratio: FILTERS_SHARE,
-            a: Box::new(Node::tab(filters)),
+            a: Box::new(Node::Tabs {
+                panels: std::iter::once(filters).chain(explore).collect(),
+                active: 0,
+            }),
             b: Box::new(rest),
         };
         return true;
@@ -618,11 +633,11 @@ mod tests {
         assert_ne!(PANES, COMPARISON, "the photos' Compare keeps its name");
     }
 
-    /// The two panels go on any side, never in the centre, closed in a
-    /// layout of their own; the darkroom's layout, made from the panels'
-    /// areas, has them beside the Filters, which only filter.
+    /// The two panels go on any side, never in the centre, open by
+    /// default: the darkroom's layout, made from the panels' areas, has
+    /// them beside the Filters, which only filter.
     #[test]
-    fn explore_and_details_are_side_panels_shown_beside_the_filters() {
+    fn explore_and_details_are_side_panels_open_by_default() {
         let specs = crate::helios_panels();
         for (panel, area) in [
             (crate::library::EXPLORE_PANEL, Area::StartSide),
@@ -630,7 +645,7 @@ mod tests {
         ] {
             let spec = specs.iter().find(|s| s.id.as_str() == panel).unwrap();
             assert_eq!(spec.area, area, "{panel}");
-            assert!(!spec.open, "{panel}");
+            assert!(spec.open, "{panel}");
             assert_eq!(darkroom(&specs).area_of(&spec.id), Some(area), "{panel}");
             assert!(!spec.allows(Area::Center), "{panel}");
             assert!(spec.allows(Area::StartSide) && spec.allows(Area::EndSide));

@@ -1173,14 +1173,14 @@ slice 3: the list mode, the Browse and Compare panes templates):
   `Library` for the frames and saved places that name it): Explore above
   the Filters on the start side, the grid alone in the centre, the
   Photo details with the Stacks as a tab beside them on the end side.
-- **Saved layouts: no migration, shown by the shipped layouts.** Both
-  panels are declared closed, and every shipped layout showing the
-  Filters shows them (2026-12-04): the Commander template places them,
-  and the layout made from the panels' areas (the darkroom's, a new
-  profile's) opens them in their areas beside the Filters. A layout the
-  user saved is the user's and stays as it is; a panel closed there
-  opens from Window > Panels (`helios.library.explore.focus`). The
-  user's moves are kept with the place, as any layout's.
+- **Saved layouts: no migration, open by default.** Both panels are
+  declared open (2026-12-04): the Commander template places them, a
+  layout made from the panels' areas (the darkroom's, a new profile's)
+  opens them in their areas beside the Filters, and a layout saved
+  before they existed gets them as any new panel. A layout where the
+  user closed them keeps them closed; Window > Panels opens them
+  (`helios.library.explore.focus`). The user's moves are kept with the
+  place, as any layout's.
 - The Library window and the Library views opened as panel instances
   draw their own gallery, its sources and marks in its column, as
   before.
