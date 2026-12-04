@@ -50,11 +50,25 @@ pub struct Found {
     pub title: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub description: Option<String>,
+    /// Where it was taken, as the source knows it; the library checks
+    /// the ranges and writes it only where the image has no position.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub gps: Option<Gps>,
     /// Interface version 2: the image's edits, each an object with its
     /// darktable duplicate `version`, `from` (`library` or `xmp`), `why`
     /// it was chosen, and either a `history` or the `xmp` path.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub edits: Vec<Json>,
+}
+
+/// A position an importer gives: latitude and longitude in decimal
+/// degrees (north and east positive), the altitude in metres.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize)]
+pub struct Gps {
+    pub lat: f64,
+    pub lon: f64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub alt: Option<f64>,
 }
 
 /// The size of a page a host asks an importer of interface version 2
@@ -167,8 +181,8 @@ fn base(decl: &ImporterDecl, source: &Path) -> PathBuf {
 
 /// Checks a scan's answer: `images` (each a `path`, absolute or relative
 /// to the source's folder, with optional `rating`, `rejected`, `labels`,
-/// `tags`, `title`, `description`; other keys ignored), `warnings` and
-/// `synonyms` (see [`Scan::synonyms`]).
+/// `tags`, `title`, `description`, `gps` (`{lat, lon, alt}`); other keys
+/// ignored), `warnings` and `synonyms` (see [`Scan::synonyms`]).
 /// An image is refused when its path is missing, not a plain file, not
 /// an image (`is_image`), outside the source (unless the importer reads a
 /// catalogue, `anywhere`) or listed twice; a value that does not fit its
@@ -342,6 +356,22 @@ fn fields(item: &Json, path: PathBuf, warnings: &mut Vec<String>) -> Found {
             Some(Json::String(s)) if !s.trim().is_empty() => *out = Some(s.clone()),
             None | Some(Json::Null | Json::String(_)) => {}
             Some(v) => dropped(key, v),
+        }
+    }
+    match item.get("gps") {
+        None | Some(Json::Null) => {}
+        Some(v) => {
+            let n = |k: &str| v.get(k).and_then(Json::as_f64).filter(|x| x.is_finite());
+            match (n("lat"), n("lon")) {
+                (Some(lat), Some(lon)) => {
+                    found.gps = Some(Gps {
+                        lat,
+                        lon,
+                        alt: n("alt"),
+                    });
+                }
+                _ => dropped("gps (`lat` and `lon` numbers)", v),
+            }
         }
     }
     let names = |key: &str| -> Vec<Json> {

@@ -147,6 +147,7 @@ Every 4.x and 5.x library is past that step, but the plugin reads
 | `tagged_images` → `data.tags.name` | `tags` | added |
 | `meta_data` key `Xmp.dc.title` | `title` | set if absent |
 | `meta_data` key `Xmp.dc.description` | `description` | set if absent |
+| `latitude`, `longitude`, `altitude` (the original's, else a duplicate's) | `gps_lat`, `gps_lon`, `gps_alt` (sent as `gps`) | set where the photo has no position, in range only |
 
 A rating of 0 is sent (it is darktable's explicit "no star"); Helios's
 `rating` accepts 0 to 5. darktable has no "picked" flag: `picked` is left
@@ -346,7 +347,7 @@ location, so a "by folder" view can also be derived without the plugin.
 | `history_hash` | skip untouched duplicates | v2 (`altered`) | |
 | groups (`group_id`) | stacks | not yet | a proposal, not an import |
 | film rolls | views | v2 (`collections`) | no views in the vault yet |
-| geotag (`longitude`, `latitude`, `altitude`) | none yet | later | set by darktable's map, may differ from the file's GPS; needs a vault field |
+| geotag (`longitude`, `latitude`, `altitude`) | `gps_lat`, `gps_lon`, `gps_alt` | v2 (`gps`) | only where the photo has no position: the file's own GPS, read first, wins over a place moved in darktable's map |
 | `datetime_taken` | none | dropped | Helios reads the capture time from the file; a date corrected in darktable is lost |
 | EXIF columns, makers, lenses | none | dropped | a cache of the file |
 | `images.position` (custom sort) | none | dropped | no manual order in Helios's grid yet |

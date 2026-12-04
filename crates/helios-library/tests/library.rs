@@ -681,9 +681,99 @@ fn darktable_edits_come_in_as_versions_with_the_import_when_asked() {
     assert_eq!(vault.versions(&id).unwrap().len(), 2);
 }
 
+/// [`darktable_sidecar`] with a position, as darktable writes it.
+fn darktable_sidecar_at(ev: f64, lat: &str, lon: &str, alt: &str) -> String {
+    darktable_sidecar(ev).replace(
+        r#"darktable:history_end="2">"#,
+        &format!(
+            r#"darktable:history_end="2" xmlns:exif="http://ns.adobe.com/exif/1.0/" exif:GPSVersionID="2.2.0.0" exif:GPSLatitude="{lat}" exif:GPSLongitude="{lon}" exif:GPSAltitudeRef="0" exif:GPSAltitude="{alt}">"#
+        ),
+    )
+}
+
+#[test]
+fn a_darktable_sidecar_s_position_fills_only_an_image_without_one() {
+    use helios_vault::capture::Position;
+    use helios_vault::fields::Command;
+    use serde_json::json;
+
+    let p = Place::new("darktable-gps");
+    let roll = p.join("roll");
+    let (placed, far, moved) = (
+        roll.join("placed.png"),
+        roll.join("far.png"),
+        roll.join("moved.png"),
+    );
+    picture(&placed, 0, 1.0, 0);
+    picture(&far, 1, 1.0, 0);
+    picture(&moved, 0, 0.5, 0);
+    let lyon = darktable_sidecar_at(1.0, "45,45.840000N", "4,50.142000E", "1700/10");
+    std::fs::write(roll.join("placed.png.xmp"), &lyon).unwrap();
+    std::fs::write(roll.join("moved.png.xmp"), &lyon).unwrap();
+    // A latitude out of range is refused.
+    std::fs::write(
+        roll.join("far.png.xmp"),
+        darktable_sidecar_at(1.0, "95,0.000000N", "4,50.142000E", "0/10"),
+    )
+    .unwrap();
+    let vault = vault();
+    // moved.png is in the library first, its position set by the user.
+    let (_, lines) = run(
+        &vault,
+        None,
+        std::slice::from_ref(&moved),
+        &Options::default(),
+    );
+    let id = |l: &Value| ImageId::from_hex(l["id"].as_str().unwrap()).unwrap();
+    let im = id(&lines[0]);
+    vault
+        .apply(
+            &[
+                Command::set(im, "gps_lat", json!(48.8566)),
+                Command::set(im, "gps_lon", json!(2.3522)),
+            ],
+            "user",
+            None,
+            1,
+        )
+        .unwrap();
+    let options = Options {
+        darktable: true,
+        signals: false,
+        ..Options::default()
+    };
+    let (_, lines) = run(&vault, None, std::slice::from_ref(&roll), &options);
+    let line = |path: &Path| {
+        lines
+            .iter()
+            .find(|l| l["path"] == json!(path))
+            .unwrap_or_else(|| panic!("{lines:?}"))
+    };
+    let (ip, ifar) = (id(line(&placed)), id(line(&far)));
+    assert_eq!(id(line(&moved)), im);
+    let positions = vault.positions_of(&[ip, ifar, im]).unwrap();
+    let close = |p: &Option<Position>, lat: f64, lon: f64| {
+        p.is_some_and(|p| (p.lat - lat).abs() < 1e-9 && (p.lon - lon).abs() < 1e-9)
+    };
+    assert!(close(&positions[0], 45.764, 4.8357), "{positions:?}");
+    assert_eq!(positions[0].and_then(|p| p.alt), Some(170.0));
+    assert_eq!(
+        line(&placed)["darktable"][0]["vault"]["gps_set"],
+        json!(true)
+    );
+    assert_eq!(positions[1], None, "out of range: {positions:?}");
+    // The user's position stays.
+    assert!(close(&positions[2], 48.8566, 2.3522), "{positions:?}");
+    assert_eq!(
+        line(&moved)["darktable"][0]["vault"]["gps_set"],
+        json!(false)
+    );
+}
+
 #[test]
 fn files_an_importer_listed_take_its_values_without_overwriting_the_library() {
     use helios_library::import::{Listed, Metadata};
+    use helios_vault::capture::Position;
     use helios_vault::fields::Command;
     use serde_json::json;
 
@@ -702,6 +792,11 @@ fn files_an_importer_listed_take_its_values_without_overwriting_the_library() {
                     labels: vec!["red".into()],
                     tags: vec!["trip".into()],
                     title: Some("Low tide".into()),
+                    gps: Some(Position {
+                        lat: 45.764,
+                        lon: 4.8357,
+                        alt: Some(170.0),
+                    }),
                     ..Metadata::default()
                 },
             ),
@@ -709,6 +804,12 @@ fn files_an_importer_listed_take_its_values_without_overwriting_the_library() {
                 b.clone(),
                 Metadata {
                     rejected: Some(true),
+                    // out of range: refused, never written
+                    gps: Some(Position {
+                        lat: 95.0,
+                        lon: 4.8,
+                        alt: None,
+                    }),
                     ..Metadata::default()
                 },
             ),
@@ -737,12 +838,41 @@ fn files_an_importer_listed_take_its_values_without_overwriting_the_library() {
     assert_eq!(fields[0]["title"], json!("Low tide"));
     assert_eq!(fields[1]["rejected"], json!(true));
     assert!(fields[1].get("rating").is_none_or(Value::is_null));
+    // The position, in range only.
+    let positions = vault.positions_of(&[ia, ib]).unwrap();
+    assert_eq!(
+        positions[0],
+        Some(Position {
+            lat: 45.764,
+            lon: 4.8357,
+            alt: Some(170.0)
+        })
+    );
+    assert_eq!(positions[1], None, "{lines:?}");
+    assert_eq!(lines[1]["gps"]["set"], json!(false), "{lines:?}");
     // Written under the importer's name.
     let audit = vault.audit(&ia).unwrap();
     assert!(audit.iter().all(|e| e.who == "importer:org.example/test"));
     // The user's own rating and labels stay: a second import only adds.
     vault
         .apply(&[Command::set(ia, "rating", json!(1))], "user", None, 1)
+        .unwrap();
+    let moved = Position {
+        lat: 48.8566,
+        lon: 2.3522,
+        alt: None,
+    };
+    vault
+        .apply(
+            &[
+                Command::set(ia, "gps_lat", json!(moved.lat)),
+                Command::set(ia, "gps_lon", json!(moved.lon)),
+                Command::clear(ia, "gps_alt"),
+            ],
+            "user",
+            None,
+            1,
+        )
         .unwrap();
     let mut again = listed(5);
     again.files.get_mut(&a).unwrap().labels = vec!["blue".into()];
@@ -769,6 +899,8 @@ fn files_an_importer_listed_take_its_values_without_overwriting_the_library() {
         "{:?}",
         report.changes.documents
     );
+    // The position the user moved stays too.
+    assert_eq!(vault.positions_of(&[ia]).unwrap()[0], Some(moved));
 }
 
 /// A batch export planned over library images: each image's copy as the

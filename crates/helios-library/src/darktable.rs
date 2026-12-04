@@ -123,7 +123,10 @@ fn label(version: u32, name: Option<&str>) -> String {
 /// `darktable`), darktable's duplicate number `version` (0 for the base
 /// sidecar), and, for the image's `base` sidecar only, its rating, only
 /// when the vault has none: a sidecar never overwrites a rating chosen
-/// here (darktable's `-1` is a reject). The version is a first edit, so
+/// here (darktable's `-1` is a reject), and its position (`exif:GPS…`),
+/// only where the image has none and only in range
+/// ([`helios_vault::capture::Position::checked`]): an edit is never
+/// overwritten. The version is a first edit, so
 /// importing the same sidecar again keeps one version; an image already
 /// edited gets another head, its edit untouched.
 pub fn keep_sidecar<S: helios_vault::Store>(
@@ -167,6 +170,14 @@ pub fn keep_sidecar_of<S: helios_vault::Store>(
         Some(command) => vault.apply(&[command], IMPORT_XMP, None, now)?.changed > 0,
         None => false,
     };
+    let position = sidecar
+        .gps
+        .filter(|_| base)
+        .and_then(|g| helios_vault::capture::Position::checked(g.lat, g.lon, g.alt));
+    let gps_set = match position {
+        Some(gps) => vault.set_positions(&[(id, gps)])? > 0,
+        None => false,
+    };
     Ok(json!({
         "image": id.hex(),
         "version": kept.id.hex(),
@@ -174,6 +185,7 @@ pub fn keep_sidecar_of<S: helios_vault::Store>(
         "added": added,
         "rating": sidecar.rating,
         "rating_set": rating_set,
+        "gps_set": gps_set,
     }))
 }
 

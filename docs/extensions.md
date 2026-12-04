@@ -594,6 +594,7 @@ without starting anything.
 | `labels` | `red`, `yellow`, `green`, `blue`, `purple` | each added |
 | `tags` | non-empty texts | each added |
 | `title`, `description` | text | set where the photo has none |
+| `gps` | `{lat, lon, alt}`: decimal degrees, north and east positive; metres, optional | set where the photo has no position, only in range (latitude -90 to 90, longitude -180 to 180) |
 
 The answer may also carry `synonyms`, the other names of the keywords
 its images carry, each keyword path to a list of texts:

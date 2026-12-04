@@ -20,6 +20,7 @@ use helios_library::import::{Duplicates, Listed, Metadata, Options, Placement, R
 use helios_plugin::manifest::SourceKind;
 use helios_plugin::{Broker, Cancel};
 use helios_vault::IMAGE_EXTENSIONS;
+use helios_vault::capture::Position;
 use serde_json::{Value, json};
 
 /// The File menu's submenu of importers, and the list that fills it.
@@ -220,6 +221,11 @@ pub fn run<E: FnMut(&Value)>(
                     tags: i.tags,
                     title: i.title,
                     description: i.description,
+                    gps: i.gps.map(|g| Position {
+                        lat: g.lat,
+                        lon: g.lon,
+                        alt: g.alt,
+                    }),
                     edits: i.edits,
                 };
                 (i.path, metadata)

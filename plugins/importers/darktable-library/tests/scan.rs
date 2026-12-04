@@ -157,6 +157,17 @@ fn a_scan_lists_each_file_with_darktable_s_marks_in_both_schemas() {
             .into(),
             "{schema:?}"
         );
+        // Its position, as darktable keeps it; b.jpg's out-of-range one
+        // goes through as given (the library refuses it), c.jpg has none.
+        let (lat, lon, alt) = fixture::A_POSITION;
+        let gps = a.gps.expect("a.jpg's position");
+        assert_eq!(
+            (gps.lat, gps.lon, gps.alt),
+            (lat, lon, Some(alt)),
+            "{schema:?}"
+        );
+        assert_eq!(scan.images[1].gps.map(|g| g.lat), Some(95.0), "{schema:?}");
+        assert_eq!(scan.images[2].gps, None, "{schema:?}");
         let b_jpg = &scan.images[1];
         assert_eq!(
             (b_jpg.rating, b_jpg.rejected, b_jpg.description.as_deref()),

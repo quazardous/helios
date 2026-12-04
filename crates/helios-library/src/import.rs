@@ -78,6 +78,7 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
 use helios_core::jobs::{Jobs, Progress, Start};
 use helios_storage::strategy::Scope;
+use helios_vault::capture::Position;
 use helios_vault::fields::{self as vault_fields, Command, Op};
 use helios_vault::{Change, Changes, ImageId, ImageRows, LibraryFlag, Location, Store, Vault};
 use helios_xmp::files::Matched;
@@ -195,7 +196,7 @@ impl Layout {
 
 /// What an importer knows of a file it lists, as the library's fields
 /// hold it (see [`Listed`]).
-#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Metadata {
     /// 0 to 5 stars.
@@ -212,6 +213,11 @@ pub struct Metadata {
     pub title: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub description: Option<String>,
+    /// Where it was taken, as the importer says: written only where the
+    /// image has no position (an edit is never overwritten) and only in
+    /// range ([`Position::checked`]).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub gps: Option<Position>,
     /// The file's darktable edits as the importer found them (importer
     /// interface 2), in place of the sidecars beside the file: each with
     /// its duplicate `version`, `from` (`library` or `xmp`), `why`, and a
@@ -257,7 +263,7 @@ impl Metadata {
 /// Files an importer listed, each with what it knows of it, and who
 /// writes those values (`importer:<plugin>/<importer>`, as the audit
 /// trail says it).
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct Listed {
     pub by: String,
     /// By absolute path, as the import reads the file.
@@ -1578,13 +1584,24 @@ impl<S: Store> Run<'_, S> {
         let Some(metadata) = listed.files.get(path) else {
             return Ok(());
         };
-        let commands = metadata.commands(id);
-        if commands.is_empty() {
-            return Ok(());
+        let mut changed = false;
+        if let Some(given) = metadata.gps {
+            match Position::checked(given.lat, given.lon, given.alt) {
+                Some(gps) => {
+                    let written = self.vault.set_positions(&[(id, gps)])? > 0;
+                    line["gps"] = json!({ "set": written });
+                    changed |= written;
+                }
+                None => line["gps"] = json!({ "set": false, "out_of_range": given }),
+            }
         }
-        let applied = self.vault.apply(&commands, &listed.by, None, self.now)?;
-        line["metadata"] = json!({ "changed": applied.changed, "kept": applied.unchanged });
-        if applied.changed > 0 {
+        let commands = metadata.commands(id);
+        if !commands.is_empty() {
+            let applied = self.vault.apply(&commands, &listed.by, None, self.now)?;
+            line["metadata"] = json!({ "changed": applied.changed, "kept": applied.unchanged });
+            changed |= applied.changed > 0;
+        }
+        if changed {
             self.report.metadata += 1;
         }
         Ok(())
