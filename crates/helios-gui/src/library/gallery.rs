@@ -257,22 +257,6 @@ impl GalleryOptions {
         marks: false,
     };
 
-    /// The main window's Filters panel as drawn beside the commander's
-    /// panels: the sources while Explore is closed, the current photo's
-    /// marks while the Photo details are (a layout saved before them, or
-    /// the user closed them), so nothing goes out of reach.
-    pub fn filters_panel(explore: bool, details: bool) -> GalleryOptions {
-        GalleryOptions {
-            sources: if explore {
-                SourcesPlace::None
-            } else {
-                SourcesPlace::Header
-            },
-            marks: !details,
-            ..GalleryOptions::FILTERS_PANEL
-        }
-    }
-
     /// The main window's Results panel.
     pub const RESULTS_PANEL: GalleryOptions = GalleryOptions {
         id: MAIN_GALLERY,

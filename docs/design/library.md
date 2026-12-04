@@ -1159,28 +1159,27 @@ slice 3: the list mode, the Browse and Compare panes templates):
   answer serves). The other modes (folders on disk, albums, keywords,
   imports) keep their counts as the vault reads them.
 - **Each panel works alone.** With Explore closed, the Filters filter
-  the whole library (nothing else sets a scope), and they still draw
-  the sources, so a scope set before stays in reach. With the Filters
+  the whole library (nothing else sets a scope); they only filter,
+  never drawing the sources or the marks. With the Filters
   closed, Explore scopes without filters; filters set before stay in
   force, said by a chip at Explore's top ("Filtered: rating>=3",
-  the removable restriction chip) that drops them. The Filters'
-  fallback (the sources while Explore is closed, the marks while the
-  Photo details are) stays: removing it would put a scope or the
-  marks out of reach in a layout saved before the commander.
+  the removable restriction chip) that drops them. The Filters had a
+  fallback (the sources while Explore was closed, the marks while the
+  Photo details were); it went on 2026-12-04, with Explore and the
+  Photo details open by default wherever the Filters are: a panel never
+  changes what it draws with what else is open (ergonomics, principle
+  2).
 - **The Commander template** (the place's arrangement, still named
   `Library` for the frames and saved places that name it): Explore above
   the Filters on the start side, the grid alone in the centre, the
   Photo details with the Stacks as a tab beside them on the end side.
-- **Saved layouts: no migration, the template and a fallback.** Both
-  panels are declared closed: the Commander template opens them, and a
+- **Saved layouts: no migration, open by default.** Both panels are
+  declared open (2026-12-04): the Commander template places them, and a
   layout made from the panels' areas (the darkroom's, a new profile's)
-  leaves them out, as before. A library layout the user saved before
-  them is the user's and stays as it is, the two panels closed (Window >
-  Panels opens them, `helios.library.explore.focus`); while Explore is
-  closed the Filters draw the sources, and while the Photo details are
-  closed they draw the marks, so nothing goes out of reach. Opened, each
-  takes its part out of the Filters. The user's moves are kept with the
-  place, as any layout's.
+  opens them in their areas beside the Filters. A layout the user saved
+  is the user's and stays as it is; a panel closed there opens from
+  Window > Panels (`helios.library.explore.focus`). The user's moves
+  are kept with the place, as any layout's.
 - The Library window and the Library views opened as panel instances
   draw their own gallery, its sources and marks in its column, as
   before.

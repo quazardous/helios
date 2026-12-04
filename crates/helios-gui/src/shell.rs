@@ -1933,10 +1933,10 @@ impl Shell {
                             views.borrow_mut().keep_main(app, drawn, &mut library);
                         }
                         3 => {
-                            let options = crate::library::GalleryOptions::filters_panel(
-                                crate::workbench::is_open(app, crate::library::EXPLORE_PANEL),
-                                crate::workbench::is_open(app, crate::library::DETAILS_PANEL),
-                            );
+                            // It only filters, whatever else is open: the
+                            // sources are Explore's, the marks the Photo
+                            // details' (principle 2).
+                            let options = crate::library::GalleryOptions::FILTERS_PANEL;
                             // The pane in use's: the main gallery's, or a
                             // commander pane's once the user works there.
                             let pane = library.pane().to_string();

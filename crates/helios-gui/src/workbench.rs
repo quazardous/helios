@@ -492,17 +492,6 @@ pub fn beside_the_end_side(layout: &mut Layout, lead: &PanelId, offset: f32) -> 
     }
 }
 
-/// Whether the panel `id` is open in the window's layout: docked,
-/// floating or in a window of its own, not closed.
-pub(crate) fn is_open(app: &AppHandle, id: &str) -> bool {
-    let layout = app.layout();
-    PanelId::new(id).is_ok_and(|p| {
-        layout.area_of(&p).is_some()
-            || layout.floating_of(&p).is_some()
-            || layout.auxiliary.iter().any(|a| a.panel == p)
-    })
-}
-
 /// An area by its name: egui-pop's (`center`, `start_side`, `end_side`,
 /// `bottom`), or the one Helios's layouts used before them (`editors`,
 /// `primary_side_bar`, `secondary_side_bar`, `bottom_panel`).
@@ -564,6 +553,25 @@ mod tests {
         }
     }
 
+    /// Wherever a fresh layout shows the Filters, it shows Explore and
+    /// the Photo details too: the Filters only filter, the sources are
+    /// Explore's and the marks the Details' (ergonomics, principle 2).
+    #[test]
+    fn a_fresh_layout_with_the_filters_shows_explore_and_the_details() {
+        let specs = crate::helios_panels();
+        let filters = id(crate::library::FILTERS_PANEL);
+        for (name, layout) in [
+            ("darkroom", darkroom(&specs)),
+            ("library", library(&specs)),
+            ("panes", panes(&specs)),
+        ] {
+            assert!(layout.area_of(&filters).is_some(), "{name}: the Filters");
+            for panel in [crate::library::EXPLORE_PANEL, crate::library::DETAILS_PANEL] {
+                assert!(layout.area_of(&id(panel)).is_some(), "{name}: {panel}");
+            }
+        }
+    }
+
     /// Browse: the grid and the Photo details alone; Compare panes: the
     /// Commander with two grids side by side, the second a pane of its
     /// own (its own scope).
@@ -602,11 +610,11 @@ mod tests {
         assert_ne!(PANES, COMPARISON, "the photos' Compare keeps its name");
     }
 
-    /// The two panels go on any side, never in the centre, closed until
-    /// a layout (the Commander) or the user opens them: the darkroom's
-    /// layout, made from the panels' areas, leaves them out.
+    /// The two panels go on any side, never in the centre, open by
+    /// default: the darkroom's layout, made from the panels' areas, has
+    /// them beside the Filters, which only filter.
     #[test]
-    fn explore_and_details_are_side_panels_closed_by_default() {
+    fn explore_and_details_are_side_panels_open_by_default() {
         let specs = crate::helios_panels();
         for (panel, area) in [
             (crate::library::EXPLORE_PANEL, Area::StartSide),
@@ -614,8 +622,8 @@ mod tests {
         ] {
             let spec = specs.iter().find(|s| s.id.as_str() == panel).unwrap();
             assert_eq!(spec.area, area, "{panel}");
-            assert!(!spec.open, "{panel}");
-            assert_eq!(darkroom(&specs).area_of(&spec.id), None, "{panel}");
+            assert!(spec.open, "{panel}");
+            assert_eq!(darkroom(&specs).area_of(&spec.id), Some(area), "{panel}");
             assert!(!spec.allows(Area::Center), "{panel}");
             assert!(spec.allows(Area::StartSide) && spec.allows(Area::EndSide));
         }

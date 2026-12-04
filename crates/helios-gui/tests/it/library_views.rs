@@ -525,11 +525,11 @@ fn drawn_in_filters(h: &Harness<'_, Shell>) -> Vec<String> {
         .collect()
 }
 
-/// What the Filters draw is theirs alone: the Results panel open or
-/// closed, they draw the same (principle 8: panels link through
-/// contracts, never by what else is open).
+/// What the Filters draw is theirs alone: the Results, Explore and the
+/// Photo details open or closed, they draw the same (principles 2 and 8:
+/// panels link through contracts, never by what else is open).
 #[test]
-fn the_filters_draw_the_same_with_or_without_the_results_open() {
+fn the_filters_draw_the_same_whatever_else_is_open() {
     let mut h = harness(None);
     h.run_steps(3);
     let with = drawn_in_filters(&h);
@@ -545,6 +545,26 @@ fn the_filters_draw_the_same_with_or_without_the_results_open() {
             .target_rect(helios_gui::library::RESULTS_PANEL)
             .is_err(),
         "the Results closed"
+    );
+    assert_eq!(drawn_in_filters(&h), with);
+    // Explore and the Photo details closed too: still the same.
+    let mut layout = h.state().layout().clone();
+    for panel in [
+        helios_gui::library::EXPLORE_PANEL,
+        helios_gui::library::DETAILS_PANEL,
+    ] {
+        let panel = PanelId::new(panel).unwrap();
+        if layout.remove(&panel) {
+            layout.hidden.push(panel);
+        }
+    }
+    h.state_mut().set_layout(layout);
+    h.run_steps(4);
+    assert!(
+        h.state()
+            .target_rect(helios_gui::library::EXPLORE_PANEL)
+            .is_err(),
+        "Explore closed"
     );
     assert_eq!(drawn_in_filters(&h), with);
 }

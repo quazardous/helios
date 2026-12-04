@@ -5672,7 +5672,7 @@ fn an_agent_s_filter_set_narrows_the_grid_as_a_click_and_is_said_on_the_bus() {
 }
 
 /// Each panel works alone. Explore closed: the Filters filter the whole
-/// library, its scope reached through the sources they draw then.
+/// library, and draw no sources (they only filter).
 /// The Filters closed: Explore scopes without filters; filters set
 /// before still narrow the grid, said by a chip at Explore's top whose
 /// removal drops them.
@@ -5693,9 +5693,9 @@ fn explore_and_the_filters_each_work_alone() {
     assert_eq!(h.state().library().scope(), "");
     let filters = h.state().target_rect("helios.filters").unwrap();
     assert!(
-        h.query_all_by_label("Dates")
+        !h.query_all_by_label("Dates")
             .any(|n| filters.contains(n.rect().center())),
-        "the sources in the Filters while Explore is closed"
+        "the Filters only filter: the sources are Explore's, open or closed"
     );
 
     // Explore back, the Filters closed: the filters still in force are
