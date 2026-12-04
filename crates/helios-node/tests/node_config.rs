@@ -995,3 +995,32 @@ fn a_read_only_root_is_refused() {
     assert!(e.contains("is not writable"), "{e}");
     std::fs::set_permissions(&root, std::fs::Permissions::from_mode(0o755)).unwrap();
 }
+
+/// `[lan] discovery` is on by default; `false` turns the LAN announce
+/// off, and `--print-config` says so.
+#[test]
+fn lan_discovery_is_on_by_default_and_the_file_turns_it_off() {
+    let p = Place::new("lan");
+    let resolve = |text: &str| {
+        let config = p.file("node.toml", text);
+        NodeConfig::resolve_with(
+            &Flags {
+                config: Some(config),
+                ..Flags::default()
+            },
+            |_| None,
+        )
+        .unwrap()
+    };
+    let n = resolve("library_root = \"lib\"\n");
+    assert!(n.lan_discovery.value);
+    assert_eq!(n.lan_discovery.origin, Origin::Default);
+    assert!(!n.print(&[]).contains("lan.discovery"));
+    let n = resolve("library_root = \"lib\"\n[lan]\ndiscovery = false\n");
+    assert!(!n.lan_discovery.value);
+    assert_eq!(n.lan_discovery.origin, Origin::File);
+    assert!(n.print(&[]).contains("lan.discovery = off  (file)"));
+    // With it off, nothing is announced nor browsed.
+    let plan = helios_node_core::lan::Plan::from(n.lan_discovery.value, Some(7879));
+    assert_eq!(plan, helios_node_core::lan::Plan::Off);
+}

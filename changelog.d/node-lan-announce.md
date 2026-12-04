@@ -1,0 +1,3 @@
+kind: added
+
+Nodes find each other on the home network by their key: a node that listens for other nodes announces itself on the LAN (mDNS, service `_helios._tcp`), its announce carrying only its id and its certificate fingerprint, never a secret. A node hearing the announce of a node it knows, matched by its pinned key, adds the address it answers at to that node's addresses, so a node whose IP changed is found again within seconds; an unknown node's announce is ignored and pairing is unchanged. On by default; `[lan] discovery = false` in the node's config turns it off. No Avahi or Bonjour is needed.

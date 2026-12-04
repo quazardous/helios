@@ -637,6 +637,9 @@ class = "unsafe"           # a USB disk
 [power]
 busy_flag = "/run/helios/busy"   # there only while the node works (off by default)
 
+[lan]
+discovery = true       # announce this node on the LAN, find known ones there (on by default)
+
 [settings]             # the global settings layer, as --global would load it
 "system.scheduler.workers" = 2
 ```
@@ -651,8 +654,16 @@ busy_flag = "/run/helios/busy"   # there only while the node works (off by defau
 | `[[supports]]` (deprecated) | `--support PATH,quota=2TB,class=protected,preferred` (deprecated), repeatable | none |
 | `listen` | `--listen ADDRESS`, once per kind (`--socket PATH` for the socket) | `node.sock` under the library root, no TLS port |
 | `[power] busy_flag` | `--busy-flag FILE` | none |
+| `[lan] discovery` | none | `true` |
 | `[settings]` | `--global FILE` (not both) | the defaults |
 
+- `[lan] discovery` announces a node that has a `tls://` port on the LAN
+  (mDNS/DNS-SD, service `_helios._tcp`, UDP port 5353), its announce
+  carrying only its id and certificate fingerprint, and browses for the
+  nodes it knows: one whose IP changed is found again by its key, its new
+  address added to its address hints. An unknown node's announce is
+  ignored; pairing is unchanged. `false` turns both off. A firewall must
+  let mDNS through (firewalld's `mdns` service).
 - `listen` takes one address or a list, read by its scheme: a bare path
   or `unix:///PATH` is the node's socket, `tcp://127.0.0.1:PORT` a
   loopback port (with `--token-file`), `tls://HOST:PORT` the node-to-node

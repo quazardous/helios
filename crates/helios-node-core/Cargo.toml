@@ -36,6 +36,9 @@ helios-xmp.workspace = true
 # MIT or Apache-2.0: the saved import sources' document is TOML.
 toml = "1"
 log = "0.4"
+# MIT OR Apache-2.0, pure Rust: the LAN announce (`lan`), mDNS/DNS-SD with
+# no Avahi or Bonjour needed, on Linux, Windows and macOS.
+mdns-sd = { version = "0.22", default-features = false, features = ["logging"] }
 rcgen.workspace = true
 rustls.workspace = true
 sha2.workspace = true

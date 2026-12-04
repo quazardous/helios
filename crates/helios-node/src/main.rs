@@ -3288,6 +3288,20 @@ fn serve(args: &Args, stopper: &Stopper) -> ExitCode {
         }
         _ => None,
     };
+    // The LAN announce (`[lan] discovery`, on by default): a listening
+    // node says where it is, and every node finds the known ones whose IP
+    // changed, by their key.
+    let _lan = node.importer.as_ref().and_then(|importer| {
+        let on = args.node.as_ref().is_none_or(|n| n.lan_discovery.value);
+        let plan = helios_node_core::lan::Plan::from(on, _tls.as_ref().map(|s| s.addr().port()));
+        match helios_node_core::lan::Lan::start(importer.vault().clone(), &plan) {
+            Ok(lan) => lan,
+            Err(e) => {
+                log::warn!(target: "helios::node", "no LAN announce: {e}");
+                None
+            }
+        }
+    });
     // A node that does not listen calls in at the listening nodes it
     // knows, so the nodes it knows reach it through them (a brokered
     // link, a relay).

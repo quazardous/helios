@@ -483,3 +483,58 @@ fn a_single_stored_address_migrates_into_the_list() {
         "{doc}"
     );
 }
+
+/// The LAN announce: the PC knows the NAS at an address it left (its IP
+/// changed). An announce whose key is no known node's changes nothing;
+/// the NAS's own, matched by its pinned key, gives its new address as a
+/// hint, written once, and the next ping finds it there.
+#[test]
+fn over_tls_a_lan_announce_heard_by_key_finds_a_node_whose_ip_changed() {
+    use helios_node_core::lan;
+    let nas = Nas::new();
+    let pc = Vault::new(MemoryStore::default());
+    let added = add(&pc, &nas.reach(Driver::Tls), &nas.token()).unwrap();
+    let id = added["id"].as_str().unwrap().to_string();
+    let port = nas.tls.addr().port();
+    let stale = format!("tls://127.0.0.2:{port}");
+    let now = format!("tls://127.0.0.1:{port}");
+    let mut doc = pc.known_node(&id).unwrap().unwrap();
+    doc["reach"] = json!(stale);
+    doc[nodes::ADDRESSES] = json!([stale]);
+    pc.set_known_node(&id, Some(&doc)).unwrap();
+    let here: Vec<std::net::IpAddr> = vec!["127.0.0.1".parse().unwrap()];
+
+    // A stranger's announce: ignored.
+    let stranger = lan::Heard {
+        fingerprint: "0".repeat(64),
+        port,
+        addresses: here.clone(),
+    };
+    assert!(!lan::heard(&pc, &stranger));
+    let doc = pc.known_node(&id).unwrap().unwrap();
+    assert_eq!(doc[nodes::ADDRESSES], json!([stale]), "{doc}");
+
+    // The NAS's announce, as a browse resolves it: its TXT carries its
+    // key, which the PC pinned.
+    let own = lan::Announce::of(&nas.vault, port).unwrap();
+    assert_eq!(own.fingerprint, nas.tls.fingerprint());
+    let token = nas.token();
+    assert!(
+        own.txt().iter().all(|(_, v)| *v != token),
+        "no secret in TXT"
+    );
+    let announce = lan::Heard {
+        fingerprint: own.fingerprint.clone(),
+        port,
+        addresses: here,
+    };
+    assert!(lan::heard(&pc, &announce));
+    let doc = pc.known_node(&id).unwrap().unwrap();
+    assert_eq!(doc[nodes::ADDRESSES], json!([stale, now]), "{doc}");
+    // Heard again: nothing changes, nothing is written.
+    assert!(!lan::heard(&pc, &announce));
+
+    let ping = nodes::run(&pc, nodes::PING, &json!({ "id": id })).unwrap();
+    assert_eq!(ping["state"], "online", "{ping}");
+    assert_eq!(ping["address"], now, "{ping}");
+}
