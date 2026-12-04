@@ -43,6 +43,10 @@ path = "crates/helios-library/src/photo_trash.rs"
 reason = "a purge deletes each copy of a photo, and checks one is still present"
 
 [[allow]]
+path = "crates/helios-library/src/files.rs"
+reason = "rename, move and Find Missing Folder rename or move each copy (across disks, a copy then a delete) and record its new place: every copy is the purpose, not a choice of copy"
+
+[[allow]]
 path = "crates/helios-library/src/pairs.rs"
 reason = "pairing a raw with its JPEG reads the copies' names and extensions"
 

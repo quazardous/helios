@@ -241,6 +241,7 @@ command-library-filter-pin.title 62e6f0bcdff6f1ec
 command-library-filter-recent.title 5ea26540ae874ceb
 command-library-filter-set.title 600247e5983efc04
 command-library-filter-switch.title 1609e681d277603d
+command-library-findMissingFolder.title 130ec6d997f074c6
 command-library-fitCameraLook.title d44b8305bbedeaeb
 command-library-folder.title 10c8be71d9dd90a9
 command-library-importAutomatic-pause.title 28b2808bc7f059d3
@@ -265,6 +266,7 @@ command-library-metadata-template-apply.title 2287f79338f283eb
 command-library-metadata-template-delete.title fc2d4a679eb25c9e
 command-library-metadata-template-list.title 2149b7bd7111254e
 command-library-metadata-template-save.title 3677f07a65b3ea92
+command-library-moveToFolder.title 773ecfd757c8c062
 command-library-openFolder.title 79525ab3a42262e5
 command-library-pane-copy.title 6884fbf1f39525b2
 command-library-pane-move.title bfc6fdea0f56ae6b
@@ -284,6 +286,7 @@ command-library-quick-target.title 0bfe0bc70a4ea1f6
 command-library-quick-toggle.title c7747fa96e8dd2e9
 command-library-remove.title cf5cd12b2502cc36
 command-library-removeVersion.title f43c144a3b82ca2b
+command-library-renameFiles.title 01a7fcaa2c267369
 command-library-resetRotation.title fb146b4741145076
 command-library-restore.title ddee0949a9daa0a2
 command-library-rotateLeft.title c67b09b3051e86a1
@@ -778,6 +781,27 @@ gui-export-scope 407d68a505749e56
 gui-export-scope-help 23b5a8281fe77c29
 gui-export-space 5ce187c659045433
 gui-export-verb f8b90c9ddacf7313
+gui-files-collisions ee51d56635f218fc
+gui-files-failed 948740e8c94573b6
+gui-files-folder c1be81aa1156c7cd
+gui-files-move-form 7fcb5c9691a0e56b
+gui-files-move-title 0c275fde8145e0fe
+gui-files-move-verb 565078705cc58d52
+gui-files-moved 7bab276adea93f14
+gui-files-not-moved 6c5f73f4948f1cdb
+gui-files-nothing 525f6583d60ffad6
+gui-files-pattern 87927f9c75924e7b
+gui-files-preview-verb 48c847eda5526dbf
+gui-files-refused 747b236580292908
+gui-files-rename-form 36227fc949865132
+gui-files-rename-title da5344fe9f672150
+gui-files-rename-verb 81224e15032bac73
+gui-files-renamed a0900aa9ca57e36b
+gui-folder-find-form f90d0deed0bde00c
+gui-folder-find-verb c78606652a186fb6
+gui-folder-new-place ce5fec4b9cfb68b6
+gui-folder-relinked f88749579771898b
+gui-folder-still-missing e64ad6be2eaa5a9a
 gui-forget-cancel ecf31ca86372317b
 gui-forget-cancel-verb 68010cc9002a2716
 gui-forget-open 39982410243ef482
@@ -1266,6 +1290,7 @@ gui-library-file f5342066f92b83c2
 gui-library-fit-camera-look dc1c1088d6351d60
 gui-library-flag-pick-tip 7e8ed9ecb7939f38
 gui-library-flag-reject-tip 062b691eb88cd9cc
+gui-library-folder-find-missing ccfd9d8188f23dbc
 gui-library-folder-import 10145b3d149f7903
 gui-library-folder-scan b7864987ea2b1016
 gui-library-folder-show 979529b4e076ad3a
@@ -1349,6 +1374,7 @@ gui-library-meta-title d85fbd9cbea192e1
 gui-library-meta-title-tip a0e758dce2ab07d0
 gui-library-metadata 230b8e9c18c42446
 gui-library-missing-note 02e4f67d1be418c9
+gui-library-move-to-folder 784dd0a023d5e3b5
 gui-library-no-cursor 581a49943aeb231e
 gui-library-node-offline-badge c170cda1263fdbee
 gui-library-node-online 8cd6493c0d4be18b
@@ -1395,6 +1421,7 @@ gui-library-read f8261f7d1dc7fc43
 gui-library-reading 86a6bd85ffd7fbf5
 gui-library-remove 7408ac1339c30e8a
 gui-library-remove-version 05f6c6d90bd65e27
+gui-library-rename-files d18d5eae53db6fcd
 gui-library-rotate-left 8b862d06602996bb
 gui-library-rotate-reset 3ec2f5c2dd0b5c1c
 gui-library-rotate-right 077a60d3d82ca7a2

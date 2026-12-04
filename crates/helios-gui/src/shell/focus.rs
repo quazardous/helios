@@ -85,6 +85,8 @@ pub(super) struct Focus {
     /// The quick collection a new name was asked for, for the form's
     /// answer.
     pub(super) quick_renamed: Option<String>,
+    /// The missing folder whose Find Missing Folder… form is open.
+    pub(super) missing_folder: Option<String>,
     /// The quick collection an album name was asked for (saved as an
     /// album), for the form's answer.
     pub(super) quick_saved: Option<String>,
@@ -220,6 +222,7 @@ impl Focus {
             compare_panel_shown: false,
             album_renamed: None,
             quick_renamed: None,
+            missing_folder: None,
             quick_saved: None,
             album_ruled: None,
             rule_editor: None,

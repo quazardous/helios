@@ -45,11 +45,15 @@ pub const PRIVATE: &[&str] = &[
     "library.chooseFolder",
     "library.copyFiles",
     "library.export",
+    // The folders a missing folder moved from and to.
+    "library.findMissingFolder",
     "library.folder",
     "library.importFiles",
     "library.importSource",
     "library.importWindow",
     "library.importWith",
+    // The folder the photos' files move to.
+    "library.moveToFolder",
     "library.openFolder",
     "library.pasteFiles",
     "library.scanFolder",

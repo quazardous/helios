@@ -496,6 +496,9 @@ command-library-filter-set =
 command-library-filter-switch =
     .title = Show the recent and pinned filters and the smart albums, to apply one to the library
 
+command-library-findMissingFolder =
+    .title = Find Missing Folder…: the photos of a folder gone missing (`from`) pointed at its new place (`to`, else asked) in one step, those not found by their path looked for there by content
+
 command-library-fitCameraLook =
     .title = Fit a camera look from the selection: one look from photos of one camera, fitted to their embedded JPEGs and written into each (`images`: ids, else the selection; `default`: keep it as the camera's default too)
 
@@ -568,6 +571,9 @@ command-library-metadata-template-list =
 command-library-metadata-template-save =
     .title = Save a metadata template (`name`), from `fields` and `keywords` when given, else from what the selected photos share
 
+command-library-moveToFolder =
+    .title = Move to Folder…: the photos' files put in a folder of this computer (`folder`: its full path, else asked), their sidecars along (`images`: ids, else the selection); previewed and asked first unless `confirmed`, a name collision refused before anything moves; a journaled job
+
 command-library-openFolder =
     .title = Open a folder in the file manager (`path`)
 
@@ -624,6 +630,9 @@ command-library-remove =
 
 command-library-removeVersion =
     .title = Remove Version…: remove a copy of a photo with the edits only it holds (`image`: an id, else the photo under the cursor; `version`: a head's id, else its current one), asked first unless `confirmed`; a photo keeps one version; Ctrl+Z brings it back
+
+command-library-renameFiles =
+    .title = Rename…: the photos' files named by a pattern (`pattern`, else asked: the fields date, time, year, month, day, camera, maker, frame, stem, seq and seq:N in braces; the extension kept), their sidecars along (`images`: ids, else the selection); previewed and asked first unless `confirmed`, a name collision refused before anything moves; a journaled job, a node's copies left to that node
 
 command-library-resetRotation =
     .title = Reset Rotation: turn the photos back to their file's orientation (`images`: ids, else the selection)

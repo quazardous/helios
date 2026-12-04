@@ -340,6 +340,12 @@ pub const SCOPES: &[Entry] = &[
         "this node's own identity and role",
     ),
     ns(
+        "library/files",
+        Library,
+        LIBRARY,
+        "the rename and move jobs, with each file's old and new place",
+    ),
+    ns(
         "library/sidecar_hashes",
         Library,
         LIBRARY,
