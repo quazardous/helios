@@ -222,22 +222,54 @@ fn until(h: &mut egui_kittest::Harness<'_, Shell>, done: impl Fn(&helios_values:
 /// A client of a node owning `vault`, as the desktop's.
 fn client_of<S: helios_vault::Store + 'static>(
     vault: &Arc<helios_vault::Vault<S>>,
-) -> helios_inspect::client::Client {
+) -> helios_inspect::client::Client
+where
+    helios_vault::Vault<S>: Send + Sync,
+{
     client_on(vault, &Arc::new(helios_core::Bus::new()))
 }
 
-/// A client of a node owning `vault`, its runs heard on `bus`.
+/// A client of a node owning `vault`, its runs heard on `bus`. As the
+/// desktop's node, it reads each photo's original through its
+/// photo-access layer: one layer per vault, shared by its clients.
 fn client_on<S: helios_vault::Store + 'static>(
     vault: &Arc<helios_vault::Vault<S>>,
     bus: &Arc<helios_core::Bus>,
-) -> helios_inspect::client::Client {
+) -> helios_inspect::client::Client
+where
+    helios_vault::Vault<S>: Send + Sync,
+{
+    use helios_node_core::photo_access;
+
     let bus = bus.clone();
     let service = helios_node_core::endpoint::VaultService::new(
         vault.clone(),
         bus.clone(),
-        helios_core::jobs::Jobs::new(bus),
+        helios_core::jobs::Jobs::new(bus.clone()),
         "test",
     );
+    let layer = photo_access::of_vault(vault).or_else(|| {
+        // Its caches beside a catalogue of its own, in the temp folder.
+        let file = std::env::temp_dir()
+            .join(format!(
+                "helios-calibrate-layer-{}-{:x}",
+                std::process::id(),
+                Arc::as_ptr(vault).addr()
+            ))
+            .join("library.helios");
+        photo_access::start(
+            vault.clone(),
+            &file,
+            Arc::new(egui_pop::api::bus::egui_pop_hooks::Kernel::new()),
+            bus.clone(),
+            helios_core::jobs::Jobs::new(bus),
+        )
+        .ok()
+    });
+    let service = match layer {
+        Some(layer) => service.with_photos(layer),
+        None => service,
+    };
     helios_inspect::client::Client::in_process(Arc::new(service)).with_origin("user")
 }
 
