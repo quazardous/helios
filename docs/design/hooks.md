@@ -433,6 +433,17 @@ the reads through the node): they mark their place, and `Persist` (for
 `library.changed`) or the shell (for `library.filled`) does their part
 right after, in the order they ran.
 
+Since 2026-12-04 a Library view's own query (a folder, a collection, a
+filter chosen) is a fill with an id of its own. Asked, it passes
+`library.fill`, whose `library.grid` empties the view's grid at once when
+the selection is new (a re-read of the same one keeps it) and makes the
+view wait for that id. Answered, it passes `library.filled` naming the
+query it answers; `library.grid` shows it, or drops it when the view
+waits for a newer query, so a slow source (a node, a busy disk) never
+brings the previous selection's photos back. `library.select-imported`
+runs only on the whole Library read again. Both are said on the journal,
+the answer with `dropped`.
+
 Since 2026-11-17 the node's `helios.library.imported` (an import through it
 ended, its record in the import history; any client's) is a fifth kind,
 `imports`, and `library.imports` (the shell's) reads the Library's

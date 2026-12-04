@@ -733,13 +733,14 @@ impl Shell {
             move |_| {
                 let mut imports = imports.borrow_mut();
                 if imports.select_imported.is_empty() {
-                    return;
+                    return false;
                 }
                 let mut library = library.borrow_mut();
                 if imports.select_imported.iter().any(|id| library.holds(id)) {
                     library.select_ids(&imports.select_imported);
                     imports.select_imported.clear();
                 }
+                false
             },
         );
         if let Err(e) = listened {
@@ -756,7 +757,14 @@ impl Shell {
         use crate::library_changed as lc;
         let handle = self.core.app.handle().clone();
         let photos = self.focus.library.borrow().entries.len();
-        let ran = lc::pass_filled(&*handle.bus(), lc::Filled { photos });
+        let ran = lc::pass_filled(
+            &*handle.bus(),
+            lc::Filled {
+                photos,
+                answer: None,
+            },
+        )
+        .ran;
         handle.publish(
             "helios",
             None,

@@ -337,6 +337,135 @@ fn the_folders_tree_counts_as_the_vault_and_a_click_scopes_the_grid() {
     let _ = std::fs::remove_dir_all(&root);
 }
 
+/// A slow source, as the host sees it: the grid's queries taken and
+/// said on the bus (`library.fill`), not answered yet. The ids each was
+/// given, for the gallery in force.
+fn ask_slowly(h: &mut Harness<'static, Shell>) -> Vec<(u64, bool)> {
+    let asked = h.state_mut().library_mut().take_queries();
+    let main = h.state().library().focused_gallery().to_string();
+    let mut out = Vec::new();
+    for a in asked.into_iter().filter(|a| a.gallery == main) {
+        h.state_mut().library_fill(&a.gallery, a.id, a.fresh);
+        out.push((a.id, a.fresh));
+    }
+    out
+}
+
+/// The answer to the query `id`, come when the source got to it: the
+/// photos named, through `library.filled`. Whether it was shown.
+fn answer_late(h: &mut Harness<'static, Shell>, id: u64, names: &[&str]) -> bool {
+    let library = h.state().library();
+    let ids: Vec<String> = library
+        .entries
+        .iter()
+        .filter(|e| names.contains(&e.name.as_str()))
+        .map(|e| e.id.clone())
+        .collect();
+    let main = library.focused_gallery().to_string();
+    drop(library);
+    h.state_mut()
+        .library_query_filled(&main, id, helios_vault::Facets::default(), ids)
+}
+
+/// A folder chosen empties the grid at once, whatever the source's
+/// latency: this computer's folders and another node's alike. The
+/// selection is a query on the bus with an id of its own
+/// (`library.fill`); its answer names it (`library.filled`), and an
+/// older selection's answer come late is dropped, never shown under the
+/// new one.
+#[test]
+fn a_folder_chosen_empties_the_grid_at_once_and_a_late_answer_is_dropped() {
+    let root = temp("late-answer");
+    let path = vault_file(&root);
+    let (mut h, mut persist) = window(&root, &path);
+    assert_eq!(grid(&h), ["a.jpg", "b.jpg", "c.nef"]);
+    let top = root.to_string_lossy().into_owned();
+    let raw = root.join("raw").to_string_lossy().into_owned();
+    let node = |path: &str| format!("helios-node:0123456789abcdef/photos/{path}");
+    for (source, a, b) in [
+        ("this computer", top.clone(), raw.clone()),
+        ("a node", node("2024"), node("2024/raw")),
+    ] {
+        // Folder A: its query asked, the grid empty until it answers.
+        h.state_mut().library_mut().set_folder(Some(&a));
+        let since = h.state().app().handle().last_event();
+        let [(query_a, true)] = ask_slowly(&mut h)[..] else {
+            panic!("{source}: one fresh query for A");
+        };
+        h.settle();
+        assert!(grid(&h).is_empty(), "{source}: A asked, nothing shown yet");
+        // Folder B before A answered: the grid stays empty.
+        h.state_mut().library_mut().set_folder(Some(&b));
+        let [(query_b, true)] = ask_slowly(&mut h)[..] else {
+            panic!("{source}: one fresh query for B");
+        };
+        assert_ne!(query_a, query_b, "each query has its own id");
+        h.settle();
+        assert!(grid(&h).is_empty(), "{source}: B chosen, the grid empty");
+        // A's answer comes late: dropped, the grid still empty.
+        assert!(!answer_late(&mut h, query_a, &["a.jpg", "b.jpg", "c.nef"]));
+        h.settle();
+        assert!(grid(&h).is_empty(), "{source}: A's late answer not shown");
+        // B's answer: shown.
+        assert!(answer_late(&mut h, query_b, &["c.nef"]));
+        h.settle();
+        assert_eq!(grid(&h), ["c.nef"], "{source}");
+        // The bus said each: the fills with their ids, A's answer
+        // dropped, B's shown.
+        let events = h.state().app().handle().events_since(since);
+        let said = |name: &str| -> Vec<Value> {
+            events
+                .iter()
+                .filter(|e| e.name == name)
+                .map(|e| e.data.clone())
+                .collect()
+        };
+        let grid_ran = json!([helios_gui::library_changed::GRID]);
+        let fills = said(helios_gui::library_changed::FILL);
+        assert_eq!(fills.len(), 2, "{source}: {fills:?}");
+        assert_eq!(
+            (&fills[1]["query"], &fills[1]["ran"]),
+            (&json!(query_b), &grid_ran)
+        );
+        let filled = said(helios_gui::library_changed::FILLED);
+        assert_eq!(filled.len(), 2, "{source}: {filled:?}");
+        assert_eq!(
+            (&filled[0]["query"], &filled[0]["dropped"]),
+            (&json!(query_a), &json!(true))
+        );
+        assert_eq!(
+            (&filled[1]["query"], &filled[1]["dropped"]),
+            (&json!(query_b), &json!(false))
+        );
+        // Back to every photo: shown at once, no query.
+        h.state_mut().library_mut().set_folder(None);
+        assert!(ask_slowly(&mut h).is_empty());
+        h.settle();
+        assert_eq!(grid(&h), ["a.jpg", "b.jpg", "c.nef"]);
+    }
+
+    // Through the host: a folder chosen, its fill and answer on the bus.
+    let since = h.state().app().handle().last_event();
+    h.state_mut().library_mut().set_folder(Some(&raw));
+    settle(&mut h, &mut persist, 1.0);
+    assert_eq!(grid(&h), ["c.nef"]);
+    let events = h.state().app().handle().events_since(since);
+    let fill = events
+        .iter()
+        .find(|e| e.name == helios_gui::library_changed::FILL)
+        .expect("the fill said");
+    assert_eq!(fill.data["fresh"], json!(true));
+    let filled = events
+        .iter()
+        .find(|e| {
+            e.name == helios_gui::library_changed::FILLED && e.data["query"] == fill.data["query"]
+        })
+        .expect("its answer said");
+    assert_eq!(filled.data["dropped"], json!(false));
+    drop((h, persist));
+    let _ = std::fs::remove_dir_all(&root);
+}
+
 /// The Library's Filters docked above its Results across the window: a
 /// bar's shape, the search and the scope's chip on one line inside it.
 /// The sources are the Explore panel's (the commander): a folder chosen

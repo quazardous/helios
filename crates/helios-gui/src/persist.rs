@@ -179,9 +179,9 @@ pub struct Persist<S: Store> {
     /// The photos whose thumbnails came from other nodes since the host
     /// last asked ([`Persist::take_thumbs_arrived`]).
     thumbs_arrived: Vec<String>,
-    /// The search filters' queries being run, by gallery: the photos
+    /// The search filters' queries being run, by gallery, each with its id: the photos
     /// each takes and the facet counts.
-    searching: Vec<(String, Receiver<Result<Searched, String>>)>,
+    searching: Vec<Searching>,
     /// The library's other reads through the node (the Library's filter
     /// history, the folders' counts), answered at a coming frame; shared
     /// with `library.write`'s listener (a trash asked first).
@@ -1114,6 +1114,15 @@ pub fn search_ids(reader: Reader) -> crate::agent_state::Search {
     std::rc::Rc::new(move |query: &Query| ids_of(&reader, &query_json(query)))
 }
 
+/// A Library view's query being run, on a thread of its own.
+struct Searching {
+    /// The view it is for.
+    gallery: String,
+    /// Its id, as `library.fill` said it: its answer names it.
+    query: u64,
+    answer: Receiver<Result<Searched, String>>,
+}
+
 /// A read of the library going on, on a thread of its own.
 struct Filling {
     answer: Receiver<Result<Fetched, String>>,
@@ -1993,7 +2002,7 @@ impl<S: Store + 'static> Persist<S> {
         }
         let mut i = 0;
         while i < self.searching.len() {
-            let read = match self.searching[i].1.try_recv() {
+            let read = match self.searching[i].answer.try_recv() {
                 Ok(read) => Some(read),
                 Err(TryRecvError::Empty) => None,
                 Err(TryRecvError::Disconnected) => {
@@ -2004,9 +2013,13 @@ impl<S: Store + 'static> Persist<S> {
                 i += 1;
                 continue;
             };
-            let (gallery, _) = self.searching.swap_remove(i);
+            let Searching { gallery, query, .. } = self.searching.swap_remove(i);
             match read {
-                Ok((ids, facets)) => shell.library_mut().set_answer(&gallery, facets, ids),
+                // Through `library.filled`, naming its query: shown, or
+                // dropped when the gallery waits for a newer one.
+                Ok((ids, facets)) => {
+                    shell.library_query_filled(&gallery, query, facets, ids);
+                }
                 Err(e) => unreadable(shell, e),
             }
         }
@@ -3459,7 +3472,14 @@ impl<S: Store + 'static> Persist<S> {
         // bus, its listeners' queries asked with the grid's.
         shell.library_scope_news();
         let queries = shell.library_mut().take_queries();
-        for (gallery, query) in queries {
+        for asked in queries {
+            // Said on the bus with its id first (`library.fill`): a new
+            // selection empties its grid there, whatever the source's
+            // latency, and only this query's answer is shown.
+            shell.library_fill(&asked.gallery, asked.id, asked.fresh);
+            let crate::library::AskedQuery {
+                gallery, id, query, ..
+            } = asked;
             // How many photos carry each value of each facet, then the
             // photos it takes, read through the node on a thread of its
             // own: a coming frame shows them in the gallery that asked. A
@@ -3470,8 +3490,12 @@ impl<S: Store + 'static> Persist<S> {
             let running = spawn("helios-library-search", move || {
                 search(&reader, &query, rule.as_ref())
             });
-            self.searching.retain(|(g, _)| *g != gallery);
-            self.searching.push((gallery, running));
+            self.searching.retain(|s| s.gallery != gallery);
+            self.searching.push(Searching {
+                gallery,
+                query: id,
+                answer: running,
+            });
         }
         self.hear(shell);
         // What a quit asks about: an edit whose save failed.

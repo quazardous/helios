@@ -382,11 +382,20 @@ pub struct Gallery {
     pub(super) only: Option<HashSet<String>>,
     /// A query for the host to run.
     pub(super) query: Option<Query>,
+    /// Whether `query` asks for a new selection (the filter or scope
+    /// changed), not the same one read again: its fill empties the grid
+    /// until the answer lands (`helios.library.fill`).
+    pub(super) query_fresh: bool,
+    /// The query whose answer the grid waits for, by id, as its fill
+    /// said it (`helios.library.fill`): an answer to another is dropped.
+    pub(super) awaiting: Option<u64>,
     /// The photos passing the filters alone, whatever the scope, as the
     /// vault last answered them (Explore's counts after the filters).
     pub(super) passing: Option<HashSet<String>>,
     /// The filters' own query for the host to run, apart from `query`.
     pub(super) passing_query: Option<Query>,
+    /// The filters' own query whose answer the counts wait for, by id.
+    pub(super) passing_awaiting: Option<u64>,
     /// How many photos of the filter carry each value of each facet, as
     /// the vault last counted them.
     pub(super) facets: Option<helios_vault::Facets>,
@@ -448,8 +457,11 @@ impl Gallery {
             matches: None,
             only: None,
             query: None,
+            query_fresh: false,
+            awaiting: None,
             passing: None,
             passing_query: None,
+            passing_awaiting: None,
             facets: None,
             typed: None,
             own_sort: None,

@@ -138,6 +138,24 @@ pub use metadata::{
 pub use pairing::{PAIR_COMMAND, PairAsk, UNPAIR_COMMAND};
 pub use search_keys::{SearchKey, SearchKeys, Term as KeyTerm, ValueText, Values as KeyValues};
 pub use trash_view::{EMPTY_TRASH_COMMAND, RESTORE_COMMAND};
+
+/// A gallery's vault query for the host to run
+/// ([`Library::take_queries`]), with its own id: said on the bus when
+/// asked (`helios.library.fill`), named by its answer
+/// (`helios.library.filled`).
+#[derive(Clone, Debug)]
+pub struct AskedQuery {
+    /// The gallery it is for (`main`, a Library view's id); with
+    /// [`scope::FILTERS_QUERY`] after it, the gallery's filters alone
+    /// (Explore's counts).
+    pub gallery: String,
+    /// Its id, new for each query asked.
+    pub id: u64,
+    pub query: Query,
+    /// A new selection (the filter or scope changed), not the same one
+    /// read again: the grid empties until it is answered.
+    pub fresh: bool,
+}
 pub use versions::{REMOVE_VERSION_COMMAND, VersionAsk, VersionHead, VersionSink};
 
 /// The library's name in egui-pop's steps and commands (`library` in
@@ -2292,6 +2310,9 @@ pub struct Library {
     /// The scope and filters each gallery said last on the bus
     /// ([`Library::take_scope_news`]).
     said_scope: scope::SaidScope,
+    /// The last id given to a gallery's query ([`Library::take_queries`]):
+    /// each query asked carries its own, its answer names it.
+    query_seq: u64,
     /// Whether the history changed, for the host to write.
     filter_history_write: Wanted,
     tags: TagInputState,
@@ -2541,6 +2562,7 @@ impl Default for Library {
             filter_history_wanted: Wanted::Yes,
             used_early: Vec::new(),
             said_scope: scope::SaidScope::default(),
+            query_seq: 0,
             filter_history_write: Wanted::No,
             tags: TagInputState::default(),
             known_tags: Vec::new(),
@@ -3915,9 +3937,16 @@ impl Library {
     fn filtered(&mut self, filter: Filter) {
         self.view.only = None;
         self.view.query = (!filter.is_empty()).then(|| self.query_for(&filter));
+        // A new selection: its fill empties the grid until it is answered
+        // (`helios.library.fill`). The same filter again is a re-read.
+        self.view.query_fresh =
+            !filter.is_empty() && (self.view.query_fresh || filter != self.view.filter);
         if filter.is_empty() {
             self.view.matches = None;
             self.view.facets = None;
+            // No query for every photo: a late answer to the last one is
+            // dropped.
+            self.view.awaiting = None;
         }
         self.view.filter = filter;
         self.reorder_view();
@@ -4040,49 +4069,127 @@ impl Library {
             .flatten()
     }
 
-    /// The vault queries the galleries need run, once each, with the
-    /// gallery each is for ([`Library::set_answer`]).
-    pub fn take_queries(&mut self) -> Vec<(String, Query)> {
-        let mut out = Vec::new();
+    /// The vault queries the galleries need run, once each, each with
+    /// the gallery it is for and an id of its own: the host says it on
+    /// the bus (`helios.library.fill`, [`Library::fill_asked`]), and its
+    /// answer names it ([`Library::set_answer`]).
+    pub fn take_queries(&mut self) -> Vec<AskedQuery> {
+        let mut taken = Vec::new();
         if let Some(q) = self.view.query.take() {
-            out.push((self.view_id.clone(), q));
+            taken.push((
+                self.view_id.clone(),
+                q,
+                std::mem::take(&mut self.view.query_fresh),
+            ));
         }
         if let Some(q) = self.view.passing_query.take() {
-            out.push((format!("{}{}", self.view_id, scope::FILTERS_QUERY), q));
+            taken.push((
+                format!("{}{}", self.view_id, scope::FILTERS_QUERY),
+                q,
+                false,
+            ));
         }
         for (id, g) in &mut self.parked {
             if let Some(q) = g.query.take() {
-                out.push((id.clone(), q));
+                taken.push((id.clone(), q, std::mem::take(&mut g.query_fresh)));
             }
             if let Some(q) = g.passing_query.take() {
-                out.push((format!("{id}{}", scope::FILTERS_QUERY), q));
+                taken.push((format!("{id}{}", scope::FILTERS_QUERY), q, false));
             }
         }
-        out
+        taken
+            .into_iter()
+            .map(|(gallery, query, fresh)| {
+                self.query_seq += 1;
+                AskedQuery {
+                    gallery,
+                    id: self.query_seq,
+                    query,
+                    fresh,
+                }
+            })
+            .collect()
     }
 
-    /// The vault's answer to the query of the gallery `id`: the facet
-    /// counts and the images it matched.
-    pub fn set_answer(
-        &mut self,
-        id: &str,
-        facets: helios_vault::Facets,
-        ids: impl IntoIterator<Item = String>,
-    ) {
-        // The filters' own query (Explore's counts): the photos passing
-        // them, whatever the scope.
-        if let Some(gallery) = id.strip_suffix(scope::FILTERS_QUERY) {
+    /// The query `id` of the gallery `gallery` was asked (its fill, said
+    /// on the bus): the gallery waits for its answer, any other dropped.
+    /// A new selection (`fresh`) empties the grid at once: the photos of
+    /// the selection before are never shown under the new one.
+    pub fn fill_asked(&mut self, gallery: &str, id: u64, fresh: bool) {
+        if let Some(gallery) = gallery.strip_suffix(scope::FILTERS_QUERY) {
             if self.has_gallery(gallery) {
-                let ids: HashSet<String> = ids.into_iter().collect();
-                self.with_gallery(gallery, |lib| lib.view.passing = Some(ids));
-                self.shown_changed();
+                self.with_gallery(gallery, |lib| lib.view.passing_awaiting = Some(id));
             }
             return;
         }
+        if !self.has_gallery(gallery) {
+            return;
+        }
+        self.with_gallery(gallery, |lib| {
+            lib.view.awaiting = Some(id);
+            if fresh {
+                lib.view.matches = Some(HashSet::new());
+                lib.view.facets = None;
+                lib.reorder_view();
+                lib.shown_changed();
+            }
+        });
+    }
+
+    /// The query of `gallery` whose answer it waits for, by id.
+    pub fn awaiting(&self, gallery: &str) -> Option<u64> {
+        if self.view_id == gallery {
+            return self.view.awaiting;
+        }
+        self.parked
+            .iter()
+            .find(|(g, _)| g == gallery)
+            .and_then(|(_, g)| g.awaiting)
+    }
+
+    /// The vault's answer to the query `query` of the gallery `id`: the
+    /// facet counts and the images it matched. An answer to a query the
+    /// gallery no longer waits for (an older selection's, come late) is
+    /// dropped: false.
+    pub fn set_answer(
+        &mut self,
+        id: &str,
+        query: u64,
+        facets: helios_vault::Facets,
+        ids: impl IntoIterator<Item = String>,
+    ) -> bool {
+        // The filters' own query (Explore's counts): the photos passing
+        // them, whatever the scope.
+        if let Some(gallery) = id.strip_suffix(scope::FILTERS_QUERY) {
+            if !self.has_gallery(gallery) {
+                return false;
+            }
+            let ids: HashSet<String> = ids.into_iter().collect();
+            let taken = self.with_gallery(gallery, |lib| {
+                let taken = lib.view.passing_awaiting == Some(query);
+                if taken {
+                    lib.view.passing_awaiting = None;
+                    lib.view.passing = Some(ids);
+                }
+                taken
+            });
+            if taken {
+                self.shown_changed();
+            }
+            return taken;
+        }
+        if !self.has_gallery(id) {
+            return false;
+        }
         self.with_gallery(id, |lib| {
+            if lib.view.awaiting != Some(query) {
+                return false;
+            }
+            lib.view.awaiting = None;
             lib.set_facets(facets);
             lib.set_matches(ids);
-        });
+            true
+        })
     }
 
     /// The images the vault matched for the query last taken.
