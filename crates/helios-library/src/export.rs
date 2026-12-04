@@ -1,6 +1,12 @@
 //! A batch export asked for over library images: each image's file, its
 //! head version, and its output name decided now (see `docs/export.md`).
 //!
+//! Which copy each image is read from is not picked here: the caller's
+//! [`Locate`] asks the node's photo-access layer, which names the copy it
+//! would serve (a file here, a card's, or one on another node, which the
+//! run then fetches) or says why the image cannot be read now. The run
+//! asks the layer for the file itself, as it renders each image.
+//!
 //! [`plan`] turns images and settings into a
 //! [`helios_export::batch::BatchRequest`]: plain data, which the desktop
 //! runs on its scheduler and a node could take as a workflow run. Names
@@ -50,34 +56,51 @@ fn place(
     (path, None)
 }
 
+/// Where an image is read from, as the photo-access layer would serve
+/// its original ([`Locate`]).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Source {
+    /// The copy it would read: its file's name names the export.
+    pub copy: PathBuf,
+    /// The node it is fetched from, when it is not at hand here.
+    pub from: Option<String>,
+}
+
+/// Where the layer would read an image from, or why it cannot now (its
+/// words: "On Ann's card, unplugged").
+pub type Locate<'a> = dyn Fn(&ImageId) -> Result<Source, String> + 'a;
+
 /// The batch request exporting `images` (in this order) with `settings`,
-/// rendered at `node` (named for the queue). An image without a copy
-/// present is refused in the request, not here.
+/// rendered at `node` (named for the queue), each image's copy named by
+/// `locate`. An image that cannot be read now is refused in the request,
+/// with the layer's reason, not here: the others go on.
 pub fn plan<S: Store>(
     vault: &Vault<S>,
     images: &[ImageId],
     settings: Settings,
     node: Option<String>,
+    locate: &Locate<'_>,
 ) -> Result<BatchRequest, String> {
     let pattern = Pattern::parse(&settings.pattern)?;
     let ext = extension(&settings.output.format);
     let mut taken = HashSet::new();
     let mut items = Vec::with_capacity(images.len());
-    let order = vault.read_order()?;
     for (i, image) in images.iter().enumerate() {
-        // The library's copy, a card's file only without one.
-        let source = order.file(&vault.locations(image)?).map(|l| l.path.clone());
-        let Some(source) = source else {
-            items.push(Item {
-                image: image.hex(),
-                version: None,
-                source: PathBuf::new(),
-                turns: 0,
-                output: PathBuf::new(),
-                skip: None,
-                error: Some("no copy of the image is present".into()),
-            });
-            continue;
+        let source = match locate(image) {
+            Ok(source) => source,
+            Err(why) => {
+                items.push(Item {
+                    image: image.hex(),
+                    version: None,
+                    source: PathBuf::new(),
+                    from: None,
+                    turns: 0,
+                    output: PathBuf::new(),
+                    skip: None,
+                    error: Some(why),
+                });
+                continue;
+            }
         };
         let (_, head) = EditSession::open(vault, *image)?;
         let signals: Signals = vault
@@ -85,6 +108,7 @@ pub fn plan<S: Store>(
             .and_then(|s| serde_json::from_value(s).ok())
             .unwrap_or_default();
         let stem = source
+            .copy
             .file_stem()
             .map(|s| s.to_string_lossy().into_owned())
             .unwrap_or_default();
@@ -102,7 +126,8 @@ pub fn plan<S: Store>(
         items.push(Item {
             image: image.hex(),
             version: head.map(|v| v.id.hex()),
-            source,
+            source: source.copy,
+            from: source.from,
             turns,
             output,
             skip,

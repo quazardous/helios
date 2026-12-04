@@ -11,8 +11,11 @@
 //!    (`helios_export::batch::run`), reporting to the shell's jobs: a
 //!    parent job and an export per image, which name the workspace's
 //!    view node, so its Queue panel lists them;
-//! 3. renders each image as the darkroom shows it: the file through the
-//!    workspace's network, the version's edit applied, on the engine the
+//! 3. renders each image as the darkroom shows it: its original asked of
+//!    the node's photo-access layer ([`crate::export_originals`]: a file
+//!    at hand, or fetched from another node, a bounded number at a time;
+//!    an image the layer cannot read fails with its reason, the others
+//!    go on), through the workspace's network, the version's edit applied, on the engine the
 //!    desktop renders with ([`Exporter::with_engine`]): one cache and one
 //!    budget for the process, so what the darkroom computed is not
 //!    computed again and an export cannot grow memory without bound.
@@ -45,8 +48,9 @@ pub fn parallelism() -> usize {
     std::thread::available_parallelism().map_or(2, |n| (n.get() / 4).clamp(1, 4))
 }
 
-/// Renders an item as the darkroom shows it: its file through `bundle`'s
-/// network, its version's edit applied. A raw goes through its sensor
+/// Renders an item as the darkroom shows it: `file`, its original as the
+/// photo-access layer handed it, through `bundle`'s network, its
+/// version's edit applied. A raw goes through its sensor
 /// data, never its embedded preview: a network that cannot develop it
 /// fails the item, saying why. Its version is read through the node
 /// (`library.version.get`), on the render's thread.
@@ -55,8 +59,9 @@ pub fn render_item(
     engine: &Engine,
     bundle: &Bundle,
     item: &Item,
+    file: &std::path::Path,
 ) -> Result<Image, String> {
-    let (mut graph, node) = crate::templates::develop_file(&item.source, bundle)?;
+    let (mut graph, node) = crate::templates::develop_file(file, bundle)?;
     // Turned in the library: exported turned, as the darkroom shows it.
     crate::templates::turn(&mut graph, item.turns)?;
     if let Some(version) = &item.version {
@@ -84,6 +89,8 @@ pub fn render_item(
 /// Runs the desktop's exports over a library, read through its node.
 pub struct Exporter {
     node: Arc<Client>,
+    /// The items' originals, asked of the node's layer.
+    originals: Arc<crate::export_originals::Originals>,
     /// Taken when the exporter drops (see its `Drop`).
     scheduler: Option<Scheduler>,
     engine: Arc<Engine>,
@@ -138,6 +145,7 @@ impl Exporter {
         // desktop; the jobs' go to the shell's.
         let own = crate::bus();
         Exporter {
+            originals: Arc::new(crate::export_originals::Originals::of_node(node.clone())),
             node,
             scheduler: Some(Scheduler::new(own, workers.max(1))),
             engine,
@@ -221,7 +229,11 @@ impl Exporter {
         batch::make_folder(&request.settings.folder).map_err(|m| m.english)?;
         let render: batch::Render = {
             let (node, engine, bundle) = (self.node.clone(), self.engine.clone(), bundle.clone());
-            Arc::new(move |item: &Item| render_item(&node, &engine, &bundle, item))
+            let originals = self.originals.clone();
+            Arc::new(move |item: &Item, stopped: &batch::Stopped<'_>| {
+                let file = originals.file(item, stopped)?;
+                render_item(&node, &engine, &bundle, item, &file)
+            })
         };
         let (lines, wake) = (self.lines.clone(), self.wake.clone());
         let said = move |line: Line| {

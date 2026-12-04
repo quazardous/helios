@@ -738,8 +738,13 @@ thumbnail of a head version, an import window's scan):
   an export renders each photo's version so.
 - `export.plan` (`images`, `settings`: the export's format, folder,
   pattern and clash rule; `node`, the graph node rendered) plans an
-  export over the library and answers its `request`: each image's file,
-  its head version and its output name, decided now.
+  export over the library and answers its `request`: each image's copy
+  as the node's photo-access layer would serve it (and the node it is
+  fetched from when it is not at hand; an image the layer cannot read
+  now is refused in the request with the layer's reason), its head
+  version and its output name, decided now. The run asks the layer
+  (`photo.get`, `original`) for each item's file; a node without the
+  layer refuses the plan.
 - `import.known` reads what an import's prefilter compares a card with:
   the library's images as `partials` (`[size, partial hash]`) and their
   present copies as `present` (`[image, path, size, modified]`).

@@ -81,7 +81,9 @@ fn desktop(name: &str) -> (Desktop, egui_kittest::Harness<'static, Shell>) {
         std::time::Duration::from_hours(1),
     );
     let client = Some(node.connect());
-    let persist = Persist::on(node.vault().clone(), bus);
+    // Its layer answers the exports' asks for originals.
+    let persist =
+        Persist::with_photo_access(node.vault().clone(), bus, &dir.join("library.helios"));
     let image = persist
         .vault()
         .import_file(&dir.join("photo.png"), 1)

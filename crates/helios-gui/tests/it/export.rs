@@ -77,6 +77,18 @@ fn field_keys(form: &Value) -> Vec<String> {
         .collect()
 }
 
+/// A library on `store`, its node running the photo-access layer (its
+/// caches beside the catalogue `file`), as the desktop's does: an export
+/// asks it for each photo's original.
+fn layered<S: helios_vault::Store + 'static>(store: S, file: &Path) -> Persist<S>
+where
+    helios_vault::Vault<S>: Send + Sync,
+{
+    let bus = Arc::new(Bus::new());
+    let vault = Arc::new(helios_vault::Vault::new(store).with_bus(bus.clone()));
+    Persist::with_photo_access(vault, bus, file)
+}
+
 /// A library of the pictures named (`broken` ones are not pictures), the
 /// shell showing it, and an exporter over it.
 struct Desk {
@@ -92,7 +104,7 @@ struct Desk {
 fn desk(dir: &Path, names: &[&str], workers: usize) -> Desk {
     let photos = dir.join("photos");
     std::fs::create_dir_all(&photos).unwrap();
-    let persist = Persist::new(MemoryStore::default(), Arc::new(Bus::new()));
+    let persist = layered(MemoryStore::default(), &dir.join("library.helios"));
     for (i, name) in names.iter().enumerate() {
         let path = photos.join(name);
         if name.starts_with("broken") {
@@ -641,7 +653,10 @@ fn a_vault_held_locked_does_not_delay_the_frame_that_starts_an_export() {
     std::fs::create_dir_all(&photos).unwrap();
     picture(&photos.join("a.png"), 0.2);
     let path = dir.join("vault.db");
-    let persist = Persist::new(SqliteStore::open(&path).unwrap(), Arc::new(Bus::new()));
+    let persist = layered(
+        SqliteStore::open(&path).unwrap(),
+        &dir.join("library.helios"),
+    );
     let image = persist
         .vault()
         .import_file(&photos.join("a.png"), 1)

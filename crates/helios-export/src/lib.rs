@@ -387,7 +387,7 @@ impl Drop for Unstarted {
 /// write, nothing is written.
 fn run(
     stopped: &dyn Fn() -> bool,
-    render: impl FnOnce() -> Result<Image, String>,
+    render: impl FnOnce(&dyn Fn() -> bool) -> Result<Image, String>,
     output: &Output,
     path: &Path,
     step: &dyn Fn(&str),
@@ -397,7 +397,7 @@ fn run(
         return Err(cancelled());
     }
     step("render");
-    let mut image = render().map_err(Message::plain)?;
+    let mut image = render(stopped).map_err(Message::plain)?;
     if let Some(long_edge) = output.long_edge {
         image = fit(&image, long_edge);
     }
@@ -498,7 +498,7 @@ pub fn submit_reported(
         node,
         path,
         format.into(),
-        render,
+        move |_: &dyn Fn() -> bool| render(),
     ))
 }
 
@@ -523,7 +523,7 @@ pub fn submit_child(
         node,
         path,
         format.into(),
-        render,
+        move |_: &dyn Fn() -> bool| render(),
     ))
 }
 
@@ -536,7 +536,9 @@ pub struct InBatch<'a> {
 }
 
 /// [`submit_child`] writing `output` (its space, its size), the batch
-/// told of its end: what a batch counts its images by.
+/// told of its end: what a batch counts its images by. Its `render` is
+/// handed whether the export was asked to stop, for a render that waits
+/// (an original fetched from another node) to give up early.
 pub fn submit_counted(
     scheduler: &Scheduler,
     jobs: &Jobs,
@@ -544,7 +546,7 @@ pub fn submit_counted(
     node: Option<&str>,
     path: &Path,
     output: Output,
-    render: impl FnOnce() -> Result<Image, String> + Send + 'static,
+    render: impl FnOnce(&dyn Fn() -> bool) -> Result<Image, String> + Send + 'static,
 ) -> JobId {
     submit_job(
         scheduler,
@@ -574,7 +576,7 @@ fn submit_job(
     node: Option<&str>,
     path: &Path,
     output: Output,
-    render: impl FnOnce() -> Result<Image, String> + Send + 'static,
+    render: impl FnOnce(&dyn Fn() -> bool) -> Result<Image, String> + Send + 'static,
 ) -> JobId {
     let dest = destination(path);
     scheduler.ensure_resource(&dest, 1);
