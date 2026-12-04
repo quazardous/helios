@@ -468,7 +468,7 @@ fn a_view_pinned_to_another_follows_it_then_falls_back_to_the_focus_when_it_clos
     );
 
     h.state().library_mut().with_gallery(&source, |l| {
-        l.select_kept(&["b".into(), "d".into()], Some("d"))
+        l.select_kept(&["b".into(), "d".into()], Some("d"));
     });
     // The main view moves too: the pinned view stays on its provider.
     h.state()
