@@ -101,21 +101,42 @@ branch's head, it says so and how to queue a fresh one (`cargo xtask
 bench-remote flatpak-devel branch=<B>`, about 40 minutes); `--list` says
 what is installed, `--uninstall` removes the Flatpak (its data stays).
 
-The home folder install it replaces stays behind `--home` until the
-Flatpak has proved itself on the desktop: `--home [--branch B]` installs
-the box's latest `build-gui`, `--local` this checkout's own build, and
-`--from DIR` a folder of `build-gui` outputs (the one `cargo xtask gate`
-brings back after a green round), in
-`${XDG_DATA_HOME:-~/.local/share}/helios-dev/<version>/` (`<version>` is
-the program's own, commit included: `0.79.1-dev.4+1a2b3c4d`), with the
-programs of the bundled plugins beside `helios-gui`. A `current` link
-points at it, and the "Helios Dev (home)" launcher
-(`io.github.quazardous.Helios.DevelHome.desktop`; an older one under the
-Flatpak's file name is moved there as it is, so it does not hide the
-Flatpak's), named with the version, starts `current/helios-gui`. The
-three latest installs stay; `--list` shows them (`*` marks the current
-one), `--uninstall --home` removes them and the launcher. It never starts
-Helios.
+The home folder install, behind `--home`, needs no extra build:
+`--home [--branch B]` installs the box's latest `build-gui`, `--local`
+this checkout's own build, and `--from DIR` a folder of `build-gui`
+outputs (the one `cargo xtask gate` brings back after a green round; the
+tester installs it after every round that merged into `next`, see
+docs/tester.md), in `${XDG_DATA_HOME:-~/.local/share}/helios-dev/<version>/`
+(`<version>` is the program's own, commit included:
+`0.79.1-dev.4+1a2b3c4d`), with the programs of the bundled plugins beside
+`helios-gui`. A `current` link points at it, and the "Helios Dev (home)"
+launcher (`io.github.quazardous.Helios.DevelHome.desktop`; an older one
+under the Flatpak's file name is moved there as it is, so it does not
+hide the Flatpak's), named with the version, starts `current/helios-gui`.
+It never starts Helios itself.
+
+- **Its own data.** The launcher starts the program through `env`, with
+  `XDG_DATA_HOME`, `XDG_CONFIG_HOME`, `XDG_CACHE_HOME`, `XDG_STATE_HOME`
+  and `XDG_PICTURES_DIR` pointing under `helios-dev/home/` (`data`,
+  `config`, `cache`, `state`, `Pictures`): its library, settings, caches,
+  logs and the place it offers for a new library are its own, and the real
+  ones are never opened. It starts with `--new-instance`, so it does not
+  hand over to a released Helios already running. On first start it has an
+  empty library: open photos or pair a node in it once. The rest of the
+  session's environment passes through as it is, the `HELIOS_*` variables
+  of `~/.config/environment.d/helios.conf` (the Google OAuth client)
+  included; the launcher holds none of their values.
+- **The last N.** The five latest installs stay (`--keep N` on an install,
+  or `HELIOS_DEV_KEEP=N` in the environment, sets another count); the
+  current one always stays. `--list` shows them, `*` marking the current
+  one.
+- **Going back.** `--home --use VERSION` points `current` and the launcher
+  at a kept install, named in full or by a part only it has (its commit).
+  The next install points them at the new one again. An older build may not
+  read data a newer one has migrated: it is dev data, so deleting
+  `helios-dev/home/` starts afresh.
+- `--uninstall --home` removes the installs and the launcher; the data in
+  `helios-dev/home/` stays (delete the folder to start afresh).
 
 ## Linters and formatters
 

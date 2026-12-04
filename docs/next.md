@@ -183,8 +183,9 @@ in, first out):
    the tester posts the result on each ticket. Beside the tests the box
    builds the tested commit for the desktop (`build-gui`, red if it fails),
    and the gate brings its programs back: it prints the
-   `cargo xtask install-dev --from <dir>` that installs them on a
-   workstation at once.
+   `cargo xtask install-dev --home --from <dir>` that installs them on a
+   workstation at once, and the tester runs it on the owner's desktop
+   ("Helios Dev (home)", with its own data).
 4. **Mechanical red** (clippy, fmt, an i18n stamp or extract, a missing
    command icon, an empty filter): fixes it on the pull request's own
    branch and gates the batch again.

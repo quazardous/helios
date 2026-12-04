@@ -21,9 +21,16 @@
 //!   (`0.79.1-dev.4+1a2b3c4d`): `helios-gui`, the `helios` command line when
 //!   there is one, and the programs of the plugins Helios ships beside it,
 //!   where Helios looks for them. A `current` link points at it, the
-//!   "Helios Dev (home)" launcher starts `current/helios-gui`, and the three
-//!   latest installs are kept. Kept until the Flatpak replaces it on the
-//!   owner's desktop.
+//!   "Helios Dev (home)" launcher starts `current/helios-gui`, and the five
+//!   latest installs are kept (`--keep N`, or `HELIOS_DEV_KEEP`); `--use
+//!   VERSION` points `current` and the launcher back at a kept one.
+//!   The launcher gives the program **its own data**: `XDG_DATA_HOME`,
+//!   `XDG_CONFIG_HOME`, `XDG_CACHE_HOME`, `XDG_STATE_HOME` and
+//!   `XDG_PICTURES_DIR` point under `helios-dev/home/`, so it never opens
+//!   the real library, settings, caches or logs, and `--new-instance`
+//!   keeps it from handing over to a released Helios already running. The
+//!   rest of the session's environment (the Google OAuth `HELIOS_*`
+//!   variables of `environment.d`) passes through as it is.
 //!
 //! The program is never started: its version is read from its bytes, or,
 //! for a release build that carries no commit, from `helios-gui --version`,
@@ -35,7 +42,7 @@ use std::time::SystemTime;
 
 use crate::remote::Bench;
 
-pub const USAGE: &str = "install-dev [--branch BRANCH | --bundle FILE] | install-dev --home [--branch BRANCH] | install-dev [--home] --local | install-dev [--home] --from DIR | install-dev --list | install-dev --uninstall [--home]";
+pub const USAGE: &str = "install-dev [--branch BRANCH | --bundle FILE] | install-dev --home [--branch BRANCH] [--keep N] | install-dev [--home] --local [--keep N] | install-dev [--home] --from DIR [--keep N] | install-dev --home --use VERSION | install-dev [--home] --list | install-dev --uninstall [--home]";
 
 /// The desktop's application id, shared with `packaging/linux/install.sh`.
 const APP_ID: &str = "io.github.quazardous.Helios";
@@ -45,8 +52,13 @@ const DEVEL_ID: &str = "io.github.quazardous.Helios.Devel";
 const DEVEL_JOB: &str = "flatpak-devel";
 const BUNDLE: &str = "helios-devel.flatpak";
 const FLATHUB: &str = "https://dl.flathub.org/repo/flathub.flatpakrepo";
-/// How many installs stay.
-const KEEP: usize = 3;
+/// How many home installs stay, unless `--keep N` or `HELIOS_DEV_KEEP`
+/// says otherwise.
+const KEEP: usize = 5;
+/// The variable that sets it for every install.
+const KEEP_VAR: &str = "HELIOS_DEV_KEEP";
+/// The home install's own data, beside its versions in `helios-dev/`.
+const HOME_DATA: &str = "home";
 const ICON_SIZES: [u32; 8] = [16, 24, 32, 48, 64, 128, 256, 512];
 
 enum Source {
@@ -66,6 +78,14 @@ pub fn run(root: &Path, args: &[&str]) -> Option<ExitCode> {
         ["--home", rest @ ..] => (true, rest.to_vec()),
         _ => (false, args.to_vec()),
     };
+    let (keep, rest) = match split_keep(&rest) {
+        Ok(Some((n, rest))) => (n, rest),
+        Ok(None) => (env_keep(), rest),
+        Err(e) => {
+            eprintln!("install-dev: {e}");
+            return Some(ExitCode::FAILURE);
+        }
+    };
     let action = match (home, rest.as_slice()) {
         (false, []) => Action::Flatpak(Flatpak::Box("next".into())),
         (false, ["--branch", b]) => Action::Flatpak(Flatpak::Box((*b).to_string())),
@@ -74,7 +94,8 @@ pub fn run(root: &Path, args: &[&str]) -> Option<ExitCode> {
         (true, ["--branch", b]) => Action::Install(Source::Box((*b).to_string())),
         (_, ["--local"]) => Action::Install(Source::Local),
         (_, ["--from", dir]) => Action::Install(Source::From(PathBuf::from(dir))),
-        (false, ["--list"]) => Action::List,
+        (_, ["--list"]) => Action::List,
+        (true, ["--use", version]) => Action::Use((*version).to_string()),
         (false, ["--uninstall"]) => Action::UninstallFlatpak,
         (false, ["--uninstall", "--home"]) | (true, ["--uninstall"]) => Action::Uninstall,
         _ => return None,
@@ -85,7 +106,8 @@ pub fn run(root: &Path, args: &[&str]) -> Option<ExitCode> {
     };
     let result = match action {
         Action::Flatpak(source) => install_flatpak(root, &data, &source),
-        Action::Install(source) => install(root, &data, &source),
+        Action::Install(source) => install(root, &data, &source, keep),
+        Action::Use(version) => use_version(root, &data, &version),
         Action::List => {
             print!("{}", list(&data.join("helios-dev")));
             if let Some(v) = flatpak_version() {
@@ -108,9 +130,40 @@ pub fn run(root: &Path, args: &[&str]) -> Option<ExitCode> {
 enum Action {
     Flatpak(Flatpak),
     Install(Source),
+    Use(String),
     List,
     Uninstall,
     UninstallFlatpak,
+}
+
+/// Takes `--keep N` out of `args`: `None` when it is not there, an error
+/// when N is not a count of one or more.
+fn split_keep<'a>(args: &[&'a str]) -> Result<Option<(usize, Vec<&'a str>)>, String> {
+    let Some(at) = args.iter().position(|a| *a == "--keep") else {
+        return Ok(None);
+    };
+    let n = args
+        .get(at + 1)
+        .and_then(|n| parse_keep(n))
+        .ok_or("--keep wants a count of one or more")?;
+    let mut rest = args.to_vec();
+    rest.drain(at..at + 2);
+    Ok(Some((n, rest)))
+}
+
+fn parse_keep(n: &str) -> Option<usize> {
+    n.trim().parse().ok().filter(|n| *n > 0)
+}
+
+/// `HELIOS_DEV_KEEP`, else [`KEEP`]; a wrong value is said and ignored.
+fn env_keep() -> usize {
+    match std::env::var(KEEP_VAR) {
+        Ok(v) => parse_keep(&v).unwrap_or_else(|| {
+            eprintln!("note: {KEEP_VAR}={v} is not a count of one or more: keeping {KEEP}");
+            KEEP
+        }),
+        Err(_) => KEEP,
+    }
 }
 
 fn data_dir() -> Option<PathBuf> {
@@ -169,7 +222,7 @@ fn plugin_programs(root: &Path) -> Vec<String> {
         .collect()
 }
 
-fn install(root: &Path, data: &Path, source: &Source) -> Result<(), String> {
+fn install(root: &Path, data: &Path, source: &Source, keep: usize) -> Result<(), String> {
     let base = data.join("helios-dev");
     std::fs::create_dir_all(&base).map_err(|e| format!("{}: {e}", base.display()))?;
     let staging = base.join(".incoming");
@@ -194,13 +247,51 @@ fn install(root: &Path, data: &Path, source: &Source) -> Result<(), String> {
     let _ = std::fs::remove_dir_all(&dest);
     std::fs::rename(&staging, &dest).map_err(|e| format!("{}: {e}", dest.display()))?;
     point_current(&base, &name)?;
-    write_launcher(root, data, &version)?;
-    let removed = prune(&base)?;
+    write_launcher(root, data, &name)?;
+    let removed = prune(&base, keep)?;
     println!("installed Helios Dev {version} in {}", dest.display());
+    println!(
+        "its own data: {} (never the real library)",
+        base.join(HOME_DATA).display()
+    );
     for r in removed {
         println!("removed the older {r}");
     }
     Ok(())
+}
+
+/// Points `current` and the launcher at a kept install: its folder's name,
+/// or a part of it only one install has (its commit).
+fn use_version(root: &Path, data: &Path, wanted: &str) -> Result<(), String> {
+    let base = data.join("helios-dev");
+    let names: Vec<String> = installed(&base).into_iter().map(|(n, _)| n).collect();
+    let name = pick(&names, wanted)?;
+    point_current(&base, &name)?;
+    write_launcher(root, data, &name)?;
+    println!("Helios Dev (home) now starts {name}");
+    Ok(())
+}
+
+/// The install `wanted` names: the one so named, else the only one whose
+/// name holds it.
+fn pick(names: &[String], wanted: &str) -> Result<String, String> {
+    if let Some(n) = names.iter().find(|n| *n == wanted) {
+        return Ok(n.clone());
+    }
+    let found: Vec<&String> = names.iter().filter(|n| n.contains(wanted)).collect();
+    match found.as_slice() {
+        [one] => Ok((*one).clone()),
+        [] => Err(format!(
+            "no kept install matches {wanted} (`cargo xtask install-dev --list`)"
+        )),
+        many => Err(format!(
+            "{wanted} matches {}: say more",
+            many.iter()
+                .map(|n| n.as_str())
+                .collect::<Vec<_>>()
+                .join(", ")
+        )),
+    }
 }
 
 /// The folder of a version: the version itself when it names its commit
@@ -431,7 +522,10 @@ fn installed(base: &Path) -> Vec<(String, SystemTime)> {
         .flatten()
         .filter(|e| e.file_type().is_ok_and(|t| t.is_dir()))
         .map(|e| e.file_name().to_string_lossy().into_owned())
-        .filter(|n| !n.starts_with('.'))
+        // a version holds its program; `home/` (the data) and the
+        // staging folder do not count
+        .filter(|n| !n.starts_with('.') && n != HOME_DATA)
+        .filter(|n| base.join(n).join("helios-gui").is_file())
         .map(|n| {
             let at = std::fs::metadata(base.join(&n))
                 .and_then(|m| m.modified())
@@ -443,22 +537,30 @@ fn installed(base: &Path) -> Vec<(String, SystemTime)> {
     all
 }
 
-/// What goes beyond the `keep` latest installs (oldest first), never the
-/// current one.
+/// What goes beyond the `keep` installs that stay (oldest first): the
+/// current one, whatever its age, and the latest others.
 fn to_prune(installed: &[(String, SystemTime)], current: Option<&str>, keep: usize) -> Vec<String> {
-    let extra = installed.len().saturating_sub(keep);
-    let mut out: Vec<String> = installed
+    let others: Vec<&String> = installed
         .iter()
-        .take(extra)
-        .map(|(n, _)| n.clone())
+        .map(|(n, _)| n)
         .filter(|n| Some(n.as_str()) != current)
+        .collect();
+    let room = if others.len() < installed.len() {
+        keep.saturating_sub(1)
+    } else {
+        keep
+    };
+    let mut out: Vec<String> = others
+        .iter()
+        .take(others.len().saturating_sub(room))
+        .map(|n| (*n).clone())
         .collect();
     out.sort();
     out
 }
 
-fn prune(base: &Path) -> Result<Vec<String>, String> {
-    let gone = to_prune(&installed(base), current(base).as_deref(), KEEP);
+fn prune(base: &Path, keep: usize) -> Result<Vec<String>, String> {
+    let gone = to_prune(&installed(base), current(base).as_deref(), keep);
     for name in &gone {
         let dir = base.join(name);
         std::fs::remove_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
@@ -486,9 +588,37 @@ fn list(base: &Path) -> String {
     out
 }
 
+/// The variables that give the home install its own data, all under
+/// `home` (`helios-dev/home`): every folder Helios reads them for (its
+/// library, settings, caches, logs, and where a new library is offered).
+fn home_environment(home: &Path) -> [(&'static str, PathBuf); 5] {
+    [
+        ("XDG_DATA_HOME", home.join("data")),
+        ("XDG_CONFIG_HOME", home.join("config")),
+        ("XDG_CACHE_HOME", home.join("cache")),
+        ("XDG_STATE_HOME", home.join("state")),
+        ("XDG_PICTURES_DIR", home.join("Pictures")),
+    ]
+}
+
+/// One argument of a launcher's `Exec=` line, quoted as the desktop entry
+/// specification says (`"`, `` ` ``, `$` and `\` escaped).
+fn exec_arg(arg: &str) -> String {
+    let mut out = String::from("\"");
+    for c in arg.chars() {
+        if matches!(c, '"' | '`' | '$' | '\\') {
+            out.push('\\');
+        }
+        out.push(c);
+    }
+    out.push('"');
+    out
+}
+
 /// The "Helios Dev" launcher, from the released one: its name with the
-/// version, starting `exec`, and opening no files by type.
-fn desktop_file(template: &str, version: &str, exec: &Path) -> String {
+/// version, starting `exec` through `env` with the home install's own
+/// folders and `--new-instance`, and opening no files by type.
+fn desktop_file(template: &str, version: &str, exec: &Path, home: &Path) -> String {
     let mut out = String::new();
     for line in template.lines() {
         if line.starts_with("MimeType=") {
@@ -499,7 +629,16 @@ fn desktop_file(template: &str, version: &str, exec: &Path) -> String {
         } else if line.starts_with("Comment=") {
             "Comment=A development build of Helios".to_string()
         } else if let Some(rest) = line.strip_prefix("Exec=helios-gui") {
-            format!("Exec=\"{}\"{rest}", exec.display())
+            let mut exec_line = String::from("Exec=env");
+            for (k, v) in home_environment(home) {
+                exec_line.push(' ');
+                exec_line.push_str(&exec_arg(&format!("{k}={}", v.display())));
+            }
+            exec_line.push(' ');
+            exec_line.push_str(&exec_arg(&exec.display().to_string()));
+            exec_line.push_str(" --new-instance");
+            exec_line.push_str(rest);
+            exec_line
         } else {
             line.to_string()
         };
@@ -514,11 +653,15 @@ fn write_launcher(root: &Path, data: &Path, version: &str) -> Result<(), String>
     let template = std::fs::read_to_string(linux.join(format!("{APP_ID}.desktop")))
         .map_err(|e| format!("the desktop file template: {e}"))?;
     let exec = data.join("helios-dev/current/helios-gui");
+    let home = data.join("helios-dev").join(HOME_DATA);
+    for (_, dir) in home_environment(&home) {
+        std::fs::create_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+    }
     move_old_launcher(data);
     let launcher = launcher_path(data);
     let apps = launcher.parent().expect("in applications/");
     std::fs::create_dir_all(apps).map_err(|e| format!("{}: {e}", apps.display()))?;
-    std::fs::write(&launcher, desktop_file(&template, version, &exec))
+    std::fs::write(&launcher, desktop_file(&template, version, &exec, &home))
         .map_err(|e| format!("{}: {e}", launcher.display()))?;
     // the icons, shared with the released launcher
     let icons = data.join("icons/hicolor");
@@ -565,11 +708,18 @@ fn uninstall(data: &Path) -> Result<(), String> {
     let launcher = launcher_path(data);
     let _ = std::fs::remove_file(&launcher);
     let base = data.join("helios-dev");
-    if base.exists() {
-        std::fs::remove_dir_all(&base).map_err(|e| format!("{}: {e}", base.display()))?;
+    let _ = std::fs::remove_file(base.join("current"));
+    let _ = std::fs::remove_dir_all(base.join(".incoming"));
+    for (name, _) in installed(&base) {
+        let dir = base.join(&name);
+        std::fs::remove_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
     }
     refresh_caches(data);
-    println!("removed the Helios Dev launcher and {}", base.display());
+    println!(
+        "removed the Helios Dev (home) launcher and its installs in {} (its data in {} stays)",
+        base.display(),
+        base.join(HOME_DATA).display()
+    );
     Ok(())
 }
 
@@ -846,7 +996,7 @@ mod tests {
     }
 
     #[test]
-    fn install_dev_keeps_the_three_latest() {
+    fn install_dev_keeps_the_latest_n() {
         let at = |s| SystemTime::UNIX_EPOCH + Duration::from_secs(s);
         let all: Vec<(String, SystemTime)> = ["a", "b", "c", "d", "e"]
             .iter()
@@ -854,18 +1004,34 @@ mod tests {
             .map(|(i, n)| ((*n).to_string(), at(i as u64)))
             .collect();
         assert_eq!(to_prune(&all, Some("e"), 3), ["a", "b"]);
-        // the current one stays even when old
-        assert_eq!(to_prune(&all, Some("a"), 3), ["b"]);
+        // the current one stays even when old, and counts
+        assert_eq!(to_prune(&all, Some("a"), 3), ["b", "c"]);
+        assert_eq!(to_prune(&all, None, 3), ["a", "b"]);
         assert!(to_prune(&all[..3], Some("c"), 3).is_empty());
+        // five by default, any count asked
+        assert_eq!(KEEP, 5);
+        assert!(to_prune(&all, Some("e"), KEEP).is_empty());
+        assert_eq!(to_prune(&all, Some("e"), 1), ["a", "b", "c", "d"]);
+        assert_eq!(
+            split_keep(&["--from", "d", "--keep", "7"]).unwrap(),
+            Some((7, vec!["--from", "d"]))
+        );
+        assert_eq!(split_keep(&["--from", "d"]).unwrap(), None);
+        assert!(split_keep(&["--keep", "0"]).is_err());
+        assert!(split_keep(&["--keep"]).is_err());
+        assert!(split_keep(&["--keep", "x"]).is_err());
 
         // on disk: folders, a current link, the listing
         let base = std::env::temp_dir().join(format!("xtask-install-dev-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&base);
         for n in ["0.1.1-dev.1+aaaaaaaa", "0.1.1-dev.2+bbbbbbbb"] {
             std::fs::create_dir_all(base.join(n)).unwrap();
+            std::fs::write(base.join(n).join("helios-gui"), "").unwrap();
             std::thread::sleep(Duration::from_millis(20));
         }
+        // neither the staging folder nor the data is an install
         std::fs::create_dir_all(base.join(".incoming")).unwrap();
+        std::fs::create_dir_all(base.join(HOME_DATA).join("data")).unwrap();
         point_current(&base, "0.1.1-dev.2+bbbbbbbb").unwrap();
         point_current(&base, "0.1.1-dev.1+aaaaaaaa").unwrap();
         assert_eq!(current(&base).as_deref(), Some("0.1.1-dev.1+aaaaaaaa"));
@@ -873,7 +1039,11 @@ mod tests {
             list(&base),
             "  0.1.1-dev.2+bbbbbbbb\n* 0.1.1-dev.1+aaaaaaaa\n"
         );
-        assert!(prune(&base).unwrap().is_empty());
+        assert!(prune(&base, KEEP).unwrap().is_empty());
+        // keeping one leaves the current one, even when older
+        assert_eq!(prune(&base, 1).unwrap(), ["0.1.1-dev.2+bbbbbbbb"]);
+        assert_eq!(list(&base), "* 0.1.1-dev.1+aaaaaaaa\n");
+        assert!(base.join(HOME_DATA).join("data").is_dir());
         std::fs::remove_dir_all(&base).unwrap();
     }
 
@@ -884,15 +1054,36 @@ mod tests {
             template,
             "0.79.1-dev.4+1a2b3c4d",
             Path::new("/d/helios-dev/current/helios-gui"),
+            Path::new("/d/helios-dev/home"),
         );
         assert_eq!(
             file,
-            "[Desktop Entry]\nName=Helios Dev (home) 0.79.1-dev.4+1a2b3c4d\nComment=A development build of Helios\nExec=\"/d/helios-dev/current/helios-gui\" %U\nIcon=io.github.quazardous.Helios\nStartupWMClass=helios-gui\n"
+            "[Desktop Entry]\nName=Helios Dev (home) 0.79.1-dev.4+1a2b3c4d\nComment=A development build of Helios\nExec=env \"XDG_DATA_HOME=/d/helios-dev/home/data\" \"XDG_CONFIG_HOME=/d/helios-dev/home/config\" \"XDG_CACHE_HOME=/d/helios-dev/home/cache\" \"XDG_STATE_HOME=/d/helios-dev/home/state\" \"XDG_PICTURES_DIR=/d/helios-dev/home/Pictures\" \"/d/helios-dev/current/helios-gui\" --new-instance %U\nIcon=io.github.quazardous.Helios\nStartupWMClass=helios-gui\n"
         );
+        // no HELIOS_* value is written: the session's pass through
+        assert!(!file.contains("HELIOS_"));
+        assert_eq!(exec_arg("/a b/$x\"q"), "\"/a b/\\$x\\\"q\"");
         assert_eq!(
             launcher_path(Path::new("/d")),
             Path::new("/d/applications/io.github.quazardous.Helios.DevelHome.desktop")
         );
+    }
+
+    #[test]
+    fn install_dev_picks_a_kept_version() {
+        let names: Vec<String> = [
+            "0.1.1-dev.1+aaaaaaaa",
+            "0.1.1-dev.2+bbbbbbbb",
+            "0.1.1-dev.12+cccccccc",
+        ]
+        .iter()
+        .map(|n| (*n).to_string())
+        .collect();
+        assert_eq!(pick(&names, "0.1.1-dev.1+aaaaaaaa").unwrap(), names[0]);
+        assert_eq!(pick(&names, "bbbbbbbb").unwrap(), names[1]);
+        // a part of two names is not enough
+        assert!(pick(&names, "dev.1").is_err());
+        assert!(pick(&names, "dddd").is_err());
     }
 
     #[test]

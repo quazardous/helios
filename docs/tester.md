@@ -30,8 +30,11 @@ open pull requests into `next`; it works through them and reports.
 4. **Green:** post the result on each pull request's ticket (the jobs that
    ran, `next`'s new head) with `then:"resolved"` when the ticket's plan is
    complete, else `then:"continue"`. The gate prints the
-   `cargo xtask install-dev --from <dir>` that installs the tested build on
-   a workstation. With each green round, also give the release advice: no
+   `cargo xtask install-dev --home --from <dir>` that installs the tested
+   build on a workstation: when the round merged into `next`, run it, so
+   the owner's "Helios Dev (home)" is always `next`'s latest green head. It
+   runs on its own data (never the real library), the five latest installs
+   stay, and it starts nothing. With each green round, also give the release advice: no
    release, patch or minor, from the fragments now on `next`.
 5. **Red, mechanical** (clippy, fmt, an i18n extract or stamp, a missing
    command icon, an empty filter): fix it on the pull request's own branch
