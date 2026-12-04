@@ -1,3 +1,3 @@
 kind: internal
 
-The release workflow publishes without waiting for the Flatpak: an outage of Flathub no longer holds back the AppImage, the packages, the node image and winget. The Flatpak bundle is attached to the Release, with its checksum, by its own job once it passes, and that job can be rerun alone; its Flathub fetches are retried 3 times.
+The release workflow publishes the release first, once the Linux build and its smoke tests pass, then attaches each bundle (Linux tarball and AppImage, .deb and .rpm, Windows, macOS, static node, Flatpak) by its own job: one bundle that fails, such as the Flatpak during a Flathub outage, holds nothing else back and is rerun alone. Each bundle adds its lines to SHA256SUMS and removes itself from the notes' list of bundles still coming; Flathub fetches, uploads and the node image push are retried.
