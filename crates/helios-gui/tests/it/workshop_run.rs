@@ -738,7 +738,7 @@ fn a_vault_held_locked_does_not_delay_the_frame_that_asks_a_review() {
     let dir = temp("held-review");
     let path = dir.join("vault.db");
     let bus = Arc::new(Bus::new());
-    let persist = helios_gui::persist::Persist::new(SqliteStore::open(&path).unwrap(), bus.clone());
+    let persist = crate::node_layer::persist(SqliteStore::open(&path).unwrap(), &bus);
     let mut images = Vec::new();
     for i in 0..2 {
         let file = dir.join(format!("p{i}.bin"));
@@ -814,7 +814,7 @@ fn a_vault_held_locked_does_not_delay_the_frame_that_starts_a_run() {
     let dir = temp("held");
     let path = dir.join("vault.db");
     let bus = Arc::new(Bus::new());
-    let persist = helios_gui::persist::Persist::new(SqliteStore::open(&path).unwrap(), bus.clone());
+    let persist = crate::node_layer::persist(SqliteStore::open(&path).unwrap(), &bus);
     let mut images = Vec::new();
     for i in 0..3 {
         let file = dir.join(format!("p{i}.bin"));

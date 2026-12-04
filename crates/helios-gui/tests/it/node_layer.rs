@@ -47,3 +47,26 @@ where
         None => service,
     }
 }
+
+/// A [`helios_gui::persist::Persist`] on `store` whose node runs its
+/// photo-access layer, as the desktop's: its caches beside a catalogue of
+/// its own in the temp folder.
+pub fn persist<S: Store + 'static>(store: S, bus: &Arc<Bus>) -> helios_gui::persist::Persist<S>
+where
+    Vault<S>: Send + Sync,
+{
+    let vault = Arc::new(Vault::new(store).with_bus(bus.clone()));
+    let file = std::env::temp_dir()
+        .join(format!(
+            "helios-it-layer-{}-{:x}",
+            std::process::id(),
+            Arc::as_ptr(&vault).addr()
+        ))
+        .join("library.helios");
+    helios_gui::persist::Persist::with_photo_access(
+        vault,
+        bus.clone(),
+        Arc::new(egui_pop::api::bus::egui_pop_hooks::Kernel::new()),
+        &file,
+    )
+}
