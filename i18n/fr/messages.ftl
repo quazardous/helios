@@ -841,6 +841,7 @@ gui-view-culling-strip = Bandeau de tri
 gui-library-not-removed = Les photos n’ont pas été retirées de la bibliothèque : { $error }
 gui-library-not-duplicated = Les photos n’ont pas été dupliquées : { $error }
 gui-library-not-rotated = Les photos n’ont pas été tournées : { $error }
+gui-library-not-saved = Non enregistré, la bibliothèque montre ce qui a été enregistré en dernier : { $error }
 
 gui-look-fit-selection-done = Rendu boîtier de { $camera } ajusté sur { $fitted } photos sur { $photos } : Delta E { $held } (par défaut { $baseline })
 

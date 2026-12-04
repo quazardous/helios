@@ -1921,6 +1921,8 @@ gui-library-not-removed = The photos were not removed from the Library: { $error
 
 gui-library-not-rotated = The photos were not rotated: { $error }
 
+gui-library-not-saved = Not saved, the library shows what was saved last: { $error }
+
 gui-library-offline-on = On { $volume }, last seen { $date } on { $node }
 
 gui-library-offline-unknown = On a disk that is not plugged in

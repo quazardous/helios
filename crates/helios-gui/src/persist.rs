@@ -1963,6 +1963,19 @@ impl<S: Store + 'static> Persist<S> {
                     ),
                 }
             }
+            // A mark or a paste of marks shows at once in the grid: when it
+            // fails, the read back below puts the stored value back, and the
+            // notice says so. No history step is recorded for it.
+            (Write::Meta(edit, ..), Err(e)) if edit.what != crate::library::MetaWhat::Edit => {
+                shell.notify(
+                    Level::Warning,
+                    Message::new(
+                        "gui-library-not-saved",
+                        "Not saved, the library shows what was saved last: { $error }",
+                    )
+                    .with("error", e.message),
+                );
+            }
             (Write::Meta(..), Err(e)) => shell.notify(
                 Level::Warning,
                 Message::new(
