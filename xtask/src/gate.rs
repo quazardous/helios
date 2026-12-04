@@ -37,7 +37,7 @@
 //!    gates again.
 //! 5. Beside the jobs, the box builds the tested commit for the desktop
 //!    (`build-gui`); a failed build is red. After a green round its programs
-//!    are here, and `cargo xtask install-dev --from <dir>` installs them.
+//!    are here, and `cargo xtask install-dev --home --from <dir>` installs them.
 //!
 //! Several pull requests make a merge train (`train.rs`): the same steps,
 //! but a red round is bisected until the failing pull requests are
@@ -1419,7 +1419,7 @@ fn gate(root: &Path, numbers: &[u64]) -> Result<String, String> {
     if let Some(dir) = &desktop {
         let _ = writeln!(
             report,
-            "desktop build of next {}: cargo xtask install-dev --from {}",
+            "desktop build of next {}: cargo xtask install-dev --home --from {}",
             &tested[..8],
             dir.display()
         );
@@ -1745,7 +1745,7 @@ fn train(root: &Path, numbers: &[u64], reruns: u32) -> Result<String, String> {
     if let (Some(dir), Some(tested)) = (&rig.desktop, &out.last_green) {
         let _ = writeln!(
             report,
-            "desktop build of next {}: cargo xtask install-dev --from {}",
+            "desktop build of next {}: cargo xtask install-dev --home --from {}",
             &tested[..tested.len().min(8)],
             dir.display()
         );
