@@ -3,13 +3,11 @@
   "title": "darktable classic",
   "keymap": [
     { "keys": "F1", "command": null },
-    { "keys": "F1", "command": "vault.label.red", "when": "${library}", "scope": "window:main" },
+    { "keys": "F1", "command": "vault.label.red", "when": "${library_network}" },
     { "keys": "F1", "command": "vault.label.red", "when": "${culling}", "scope": "window:main" },
-    { "keys": "F1", "command": "vault.label.red", "when": "${library_window}", "scope": "window:library" },
     { "keys": "F5", "command": null },
-    { "keys": "F5", "command": "vault.label.purple", "when": "${library} && !filePickerEditPath", "scope": "window:main" },
+    { "keys": "F5", "command": "vault.label.purple", "when": "${library_network} && !filePickerEditPath" },
     { "keys": "F5", "command": "vault.label.purple", "when": "${culling} && !filePickerEditPath", "scope": "window:main" },
-    { "keys": "F5", "command": "vault.label.purple", "when": "${library_window} && !filePickerEditPath", "scope": "window:library" },
     { "keys": "F6", "command": null },
     { "keys": "F7", "command": "library.pane.copy", "when": "${commander} && !filePickerEditPath", "scope": "window:main" },
     { "keys": "F8", "command": "library.pane.move", "when": "${commander} && !filePickerEditPath", "scope": "window:main" },
@@ -18,11 +16,9 @@
     { "keys": "Ctrl+Shift+R", "command": "workbench.toggle.secondarySideBar" },
     { "keys": "Ctrl+Shift+B", "command": "workbench.toggle.panel" },
     { "keys": "Ctrl+E", "command": "library.export" },
-    { "keys": "Ctrl+D", "command": "library.duplicate", "when": "${library}", "scope": "window:main" },
-    { "keys": "Ctrl+D", "command": "library.duplicate", "when": "${library_window}", "scope": "window:library" },
+    { "keys": "Ctrl+D", "command": "library.duplicate", "when": "${library_network}" },
     { "keys": "Ctrl+Shift+D", "command": null },
-    { "keys": "Ctrl+Shift+D", "command": "library.duplicateOriginal", "when": "${library}", "scope": "window:main" },
-    { "keys": "Ctrl+Shift+D", "command": "library.duplicateOriginal", "when": "${library_window}", "scope": "window:library" }
+    { "keys": "Ctrl+Shift+D", "command": "library.duplicateOriginal", "when": "${library_network}" }
   ],
   "left_out": [
     { "keys": "x", "what": "culling mode", "reason": "X rejects, as in Lightroom; culling is view.culling in the palette" },

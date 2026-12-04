@@ -640,3 +640,49 @@ fn the_two_libraries_are_two_networks_on_the_bus_and_their_panels_show_their_chi
     h.run_steps(1);
     assert!(indicator::find(&h.ctx, &chip_id("helios.vault")).is_none());
 }
+
+/// A Library key acts on the network that has the keys: pressed in the
+/// Library window's own OS window, 4 rates the photo selected in that
+/// window's gallery, not the main window's; the key is bound once for
+/// every Library network, not once per window.
+#[test]
+fn a_library_key_pressed_in_the_library_window_acts_on_its_network() {
+    let mut shell = Shell::new(helios_panels(), None);
+    shell.set_library(entries());
+    shell.library_mut().select(0);
+    shell
+        .library_mut()
+        .with_gallery(WINDOW_GALLERY, |lib| lib.select(1));
+    let mut h = headless::harness(shell, vec2(1600.0, 1000.0));
+    h.ctx.set_embed_viewports(false);
+    h.state_mut().draw_frame(true);
+    h.run();
+    run(&mut h, LIBRARY_WINDOW_COMMAND, Value::Null);
+    let windows = declared(&h);
+    assert_eq!(windows.len(), 1, "the focus's own window: {windows:?}");
+    let window = windows[0];
+    window_pass(&mut h, window);
+    h.step();
+    let press = |pressed| egui::Event::Key {
+        key: egui::Key::Num4,
+        physical_key: None,
+        pressed,
+        repeat: false,
+        modifiers: egui::Modifiers::NONE,
+    };
+    window_pass_with(&mut h, window, vec![press(true), press(false)]);
+    h.run_steps(3);
+    let library = h.state().library();
+    assert_eq!(library.entries[1].rating, 4, "the window's selection");
+    assert_eq!(library.entries[0].rating, 0, "not the main window's");
+    // One binding of 4 on its rating for the Library networks.
+    let bound = helios_gui::keys::defaults()
+        .into_iter()
+        .filter(|(k, command, when, _)| {
+            k == "4"
+                && command == "vault.rate.4"
+                && *when == helios_gui::keys::behind_no_picker(&helios_gui::keys::library_network())
+        })
+        .count();
+    assert_eq!(bound, 1);
+}

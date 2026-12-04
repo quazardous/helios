@@ -6,22 +6,46 @@
 
 use crate::contexts::{COMPARISON, CULLING, DARKROOM, ORIENTATION, SUBWORKSPACE};
 
-/// The main window's scope: the library's grid, Compare, culling and the
-/// darkroom live there, and their keys never fire from another window
-/// (the Import window's Delete must not remove library photos).
+/// The main window's scope: Compare, culling and the darkroom live
+/// there, and their keys never fire from another window (the Import
+/// window's Delete must not remove library photos).
 pub const MAIN: &str = "window:main";
 
-/// The Library window's scope: its gallery keeps the library's keys.
+/// The Library window's scope, for keymap files written before the
+/// Library's keys were bound once for every Library network
+/// ([`library_network`]); the default map no longer uses it.
 pub const LIBRARY_WINDOW: &str = "window:library";
 
 /// No declared scope: egui-pop infers it from the clause (a panel's when
 /// it requires `focusedPanel`, else every window).
 pub const INFERRED: &str = "";
 
-/// In the Library window ([`LIBRARY_WINDOW`]): the library's keys, its
-/// gallery being the window's whole content.
+/// In the Library window: its gallery is the window's content, not a
+/// panel yet, so the window stands for its network's display.
 pub fn library_window() -> String {
     "appWindow == 'library'".into()
+}
+
+/// Where a Library network has the keys, in whichever window holds it:
+/// one of its displays focused (the grid, the filmstrip or Compare,
+/// [`library`]; each window keeps its own focused panel, so the Import
+/// window's keys never reach it), or the Library window, whose content is
+/// its network's display. A Library key is bound once with this clause,
+/// and its command acts on the gallery of the window the key was pressed
+/// in (`docs/design/ergonomics.md`, principle 13).
+pub fn library_network() -> String {
+    library_network_but(None)
+}
+
+/// [`library_network`], the main window's Library left out while
+/// `except` holds there (Compare's arrows, the commander's F5).
+pub fn library_network_but(except: Option<&str>) -> String {
+    let library = library();
+    let window = library_window();
+    match except {
+        Some(except) => format!("(({library}) && !({except})) || ({window})"),
+        None => format!("({library}) || ({window})"),
+    }
 }
 
 /// While the library has the focus (its grid, the filmstrip or Compare),
@@ -102,15 +126,15 @@ pub fn viewport() -> String {
 }
 
 /// One binding of the default map: keys, command, `when`, scope (as in
-/// keymap files: [`MAIN`], [`LIBRARY_WINDOW`], [`INFERRED`]).
+/// keymap files: [`MAIN`], [`INFERRED`]).
 pub type Binding = (String, String, String, String);
 
 /// The default map. darktable's keys where they fit the credo,
-/// Lightroom's culling keys beside them. The library's, Compare's,
-/// culling's and the darkroom's keys listen in the main window
-/// ([`MAIN`]), the library's also in the Library window
-/// ([`LIBRARY_WINDOW`]); the image's and the graph's are their panels'
-/// (inferred from `focusedPanel`); the rest are global.
+/// Lightroom's culling keys beside them. The Library's keys are bound
+/// once, for every Library network, wherever it has the keys
+/// ([`library_network`]); Compare's, culling's and the darkroom's listen
+/// in the main window ([`MAIN`]); the image's and the graph's are their
+/// panels' (inferred from `focusedPanel`); the rest are global.
 pub fn defaults() -> Vec<Binding> {
     let mut keys: Vec<Binding> = Vec::new();
     let mut bind_in = |scope: &str, k: &str, command: &str, when: &str| {
@@ -152,29 +176,31 @@ pub fn defaults() -> Vec<Binding> {
     // In Compare, the arrows move the active photo instead (below).
     let comparison = comparison();
     let arrows = compare_arrows();
-    // The Library window shows the library alone: its keys there, with
-    // no focus test (its gallery is the window).
-    let in_library_window = library_window();
+    // Each Library network's keys, bound once: in whichever window it
+    // has the keys ([`library_network`]). Culling, a mode of the main
+    // window, keeps its own binding there.
+    let in_library = library_network();
     let commander = commander();
     for (k, command) in &culling_keys {
-        for when in [&library, &culling] {
-            let when = if matches!(k.as_str(), "Left" | "Right") {
-                format!("({when}) && !({arrows})")
-            } else if k == "F5" {
-                // Between two grid panes F5 copies (below), as in a file
-                // commander; 9's neighbours keep the labels at hand.
-                format!("({when}) && !({commander})")
-            } else {
-                when.clone()
-            };
-            bind_in(MAIN, k, command, &behind_no_picker(&when));
-        }
+        // Not in Compare's arrows; between two grid panes F5 copies
+        // (below), as in a file commander, 9's neighbours keeping the
+        // labels at hand.
+        let except = match k.as_str() {
+            "Left" | "Right" => Some(arrows.as_str()),
+            "F5" => Some(commander.as_str()),
+            _ => None,
+        };
         bind_in(
-            LIBRARY_WINDOW,
+            INFERRED,
             k,
             command,
-            &behind_no_picker(&in_library_window),
+            &behind_no_picker(&library_network_but(except)),
         );
+        let when = match except {
+            Some(except) => format!("({culling}) && !({except})"),
+            None => culling.clone(),
+        };
+        bind_in(MAIN, k, command, &behind_no_picker(&when));
     }
     // Compare, as Lightroom's C in the library; in it, the arrows move
     // the active photo, as in Lightroom's Survey view.
@@ -195,28 +221,24 @@ pub fn defaults() -> Vec<Binding> {
     );
     // The search's Advanced rows (`docs/design/library-search.md`,
     // section 5): also from the search field, where the keys mean nothing.
-    for (scope, when) in [(MAIN, &library), (LIBRARY_WINDOW, &in_library_window)] {
-        bind_in(
-            scope,
-            "Ctrl+Shift+F",
-            crate::library::ADVANCED_COMMAND,
-            &behind_no_picker(when),
-        );
-    }
+    bind_in(
+        INFERRED,
+        "Ctrl+Shift+F",
+        crate::library::ADVANCED_COMMAND,
+        &behind_no_picker(&in_library),
+    );
     // Select none and invert, as darktable's lighttable (Ctrl+A is the
     // grid's own). Not while a text field is typed in.
     for (k, command) in [
         ("Ctrl+Shift+A", crate::library::SELECT_NONE_COMMAND),
         ("Ctrl+I", crate::library::SELECT_INVERT_COMMAND),
     ] {
-        for (scope, when) in [(MAIN, &library), (LIBRARY_WINDOW, &in_library_window)] {
-            bind_in(
-                scope,
-                k,
-                command,
-                &format!("{} && !textInputFocus", behind_no_picker(when)),
-            );
-        }
+        bind_in(
+            INFERRED,
+            k,
+            command,
+            &format!("{} && !textInputFocus", behind_no_picker(&in_library)),
+        );
     }
     // Remove from Library, as Lightroom's and darktable's Delete in the
     // grid: the flag only, undoable, so nothing is asked first. Delete
@@ -225,21 +247,12 @@ pub fn defaults() -> Vec<Binding> {
     // active photo out of the comparison (below), never out of the
     // Library.
     bind_in(
-        MAIN,
+        INFERRED,
         "Delete",
         crate::library::REMOVE_COMMAND,
         &format!(
             "{} && focusedPanelKind != 'helios.compare' && !textInputFocus",
-            behind_no_picker(&library)
-        ),
-    );
-    bind_in(
-        LIBRARY_WINDOW,
-        "Delete",
-        crate::library::REMOVE_COMMAND,
-        &format!(
-            "{} && !textInputFocus",
-            behind_no_picker(&in_library_window)
+            behind_no_picker(&in_library)
         ),
     );
     // The file commander's keys between the Compare panes template's
@@ -259,48 +272,40 @@ pub fn defaults() -> Vec<Binding> {
         ("Ctrl+OpenBracket", crate::library::ROTATE_LEFT_COMMAND),
         ("Ctrl+CloseBracket", crate::library::ROTATE_RIGHT_COMMAND),
     ] {
-        for (scope, when) in [(MAIN, &library), (LIBRARY_WINDOW, &in_library_window)] {
-            bind_in(
-                scope,
-                k,
-                command,
-                &format!("{} && !textInputFocus", behind_no_picker(when)),
-            );
-        }
+        bind_in(
+            INFERRED,
+            k,
+            command,
+            &format!("{} && !textInputFocus", behind_no_picker(&in_library)),
+        );
     }
     // Save Metadata to Files, as Lightroom's Ctrl+S in the library.
-    for (scope, when) in [(MAIN, &library), (LIBRARY_WINDOW, &in_library_window)] {
-        bind_in(
-            scope,
-            "Ctrl+S",
-            crate::library::SAVE_METADATA_COMMAND,
-            &format!("{} && !textInputFocus", behind_no_picker(when)),
-        );
-    }
+    bind_in(
+        INFERRED,
+        "Ctrl+S",
+        crate::library::SAVE_METADATA_COMMAND,
+        &format!("{} && !textInputFocus", behind_no_picker(&in_library)),
+    );
     // Duplicate, as Lightroom's "Create Virtual Copy" (Ctrl+'); the
     // darktable package adds its Ctrl+D and Ctrl+Shift+D.
-    for (scope, when) in [(MAIN, &library), (LIBRARY_WINDOW, &in_library_window)] {
-        bind_in(
-            scope,
-            "Ctrl+Quote",
-            crate::library::DUPLICATE_COMMAND,
-            &format!("{} && !textInputFocus", behind_no_picker(when)),
-        );
-    }
+    bind_in(
+        INFERRED,
+        "Ctrl+Quote",
+        crate::library::DUPLICATE_COMMAND,
+        &format!("{} && !textInputFocus", behind_no_picker(&in_library)),
+    );
     // Group into Stack and Unstack, as Lightroom's Ctrl+G and
     // Ctrl+Shift+G (Ctrl+G is the graph's macro there: another context).
     for (k, command) in [
         ("Ctrl+G", crate::library::GROUP_COMMAND),
         ("Ctrl+Shift+G", crate::library::UNGROUP_COMMAND),
     ] {
-        for (scope, when) in [(MAIN, &library), (LIBRARY_WINDOW, &in_library_window)] {
-            bind_in(
-                scope,
-                k,
-                command,
-                &format!("{} && !textInputFocus", behind_no_picker(when)),
-            );
-        }
+        bind_in(
+            INFERRED,
+            k,
+            command,
+            &format!("{} && !textInputFocus", behind_no_picker(&in_library)),
+        );
     }
     // Move to Trash… and Delete Rejected…, as Lightroom's "Remove and
     // Delete from Disk" (Ctrl+Alt+Shift+Delete) and "Delete Rejected
@@ -309,14 +314,12 @@ pub fn defaults() -> Vec<Binding> {
         ("Ctrl+Alt+Shift+Delete", crate::library::TRASH_COMMAND),
         ("Ctrl+Backspace", crate::library::DELETE_REJECTED_COMMAND),
     ] {
-        for (scope, when) in [(MAIN, &library), (LIBRARY_WINDOW, &in_library_window)] {
-            bind_in(
-                scope,
-                k,
-                command,
-                &format!("{} && !textInputFocus", behind_no_picker(when)),
-            );
-        }
+        bind_in(
+            INFERRED,
+            k,
+            command,
+            &format!("{} && !textInputFocus", behind_no_picker(&in_library)),
+        );
     }
     // Escape leaves Compare, as Lightroom's Survey and Compare views:
     // not while a pushed mode, an overlay, a field, zen mode or a tip's
@@ -456,4 +459,33 @@ pub fn defaults() -> Vec<Binding> {
     // bar and the bottom panel: egui-pop's layout toggles bind them
     // (workbench.toggle.*), as in VS Code.
     keys
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The Library's keys are bound once for every Library network:
+    /// none listens in a window named for it.
+    #[test]
+    fn no_library_key_is_bound_per_window() {
+        let keys = defaults();
+        assert!(keys.iter().all(|(_, _, _, scope)| scope != LIBRARY_WINDOW));
+        let in_library = behind_no_picker(&library_network());
+        let rate: Vec<_> = keys
+            .iter()
+            .filter(|(k, command, _, _)| k == "3" && command == "vault.rate.3")
+            .collect();
+        // Once for the Library networks, once for culling (the main
+        // window's mode).
+        assert_eq!(rate.len(), 2, "{rate:?}");
+        assert!(
+            rate.iter()
+                .any(|(_, _, when, scope)| *when == in_library && scope == INFERRED)
+        );
+        assert!(
+            rate.iter()
+                .any(|(_, _, when, scope)| *when == behind_no_picker(&culling()) && scope == MAIN)
+        );
+    }
 }

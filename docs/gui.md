@@ -1067,6 +1067,9 @@ darktable and Lightroom columns behind each key):
    egui-pop's key scope (2026-11-18: a window, `window:main`, or a panel,
    each window keeping its own focused panel), and has a `when` over
    named keys (`focusedPanel`, `place`, `mode.orientation`) for the rest;
+   since 2026-12-04 the Library's keys are bound once for every Library
+   network, wherever it has the keys (one of its displays focused, or the
+   Library window), not once per window;
    a key pressed in one window never acts on another's, a plain key never
    fires while typing, and no single global letter switches the view.
 4. **Conflicts are visible**: the shortcuts editor shows where a key

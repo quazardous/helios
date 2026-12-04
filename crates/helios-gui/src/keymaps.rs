@@ -8,13 +8,16 @@
 //! the main window's keys), loaded into the user's layer before the
 //! user's own keys, which keep winning. Its clauses may name the default
 //! map's clauses (`${library}`, `${culling}`, `${image}`, `${darkroom}`,
-//! `${viewport}`, `${library_window}`, `${commander}`), so a package follows them. What a package leaves out
+//! `${viewport}`, `${library_network}`, `${library_window}`, `${commander}`),
+//! so a package follows them. What a package leaves out
 //! of the keymap it imitates is listed with the reason (`left_out`).
 
 use egui_pop::model::keymap::{DocBinding, Keys};
 use serde::Deserialize;
 
-use crate::keys::{commander, culling, darkroom, image, library, library_window, viewport};
+use crate::keys::{
+    commander, culling, darkroom, image, library, library_network, library_window, viewport,
+};
 
 /// A key of the imitated keymap a package leaves out, and why.
 #[derive(Clone, Debug, Deserialize)]
@@ -46,6 +49,7 @@ impl Package {
             ("${image}", image()),
             ("${darkroom}", darkroom()),
             ("${viewport}", viewport()),
+            ("${library_network}", library_network()),
             ("${library_window}", library_window()),
             ("${commander}", commander()),
         ];
