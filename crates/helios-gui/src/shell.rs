@@ -4266,7 +4266,7 @@ impl Shell {
         add(
             CommandSpec::new(
                 crate::display_surfaces::SHOW_COMMAND,
-                "Show a photo on a display surface (`photo`: its id; `surface`: helios.viewport, helios.compare or another Compare helios.compare#<n>, new for a new Compare, new_window for one in a window of its own, else the double-click strategy chooses; `from`: the panel asking)",
+                "Show a photo on a display surface (`photo`: its id; `photos`: several ids, all compared on a Compare, the Image showing `photo` or the first; `surface`: helios.viewport, helios.compare or another Compare helios.compare#<n>, new for a new Compare, new_window for one in a window of its own, else the double-click strategy chooses; `from`: the panel asking)",
                 "Library",
             ),
             Box::new(|a, _| Ok(Action::ShowPhoto(a.clone()))),
@@ -7895,23 +7895,47 @@ impl Shell {
     /// `photo.show`: the photo shown on the surface asked, else on the
     /// one the double-click strategy chooses (`ask`: a menu of the open
     /// surfaces, whose choice runs `photo.show` again with the surface).
+    /// With `photos` (the selection "Show in ▸" was opened on, as a drag
+    /// of it carries), a Compare compares them all; the Image shows
+    /// `photo`, else the first of them.
     fn show_photo(&mut self, args: &Value) -> Result<Value, String> {
         use crate::display_surfaces as ds;
-        let photo = match args.get("photo").and_then(Value::as_str) {
-            Some(p) => p.to_string(),
-            None => self
+        let photos: Option<Vec<String>> = match args.get("photos") {
+            None | Some(Value::Null) => None,
+            Some(Value::Array(list)) => Some(
+                list.iter()
+                    .map(|v| v.as_str().map(String::from).ok_or("`photos`: photo ids"))
+                    .collect::<Result<_, _>>()?,
+            ),
+            Some(_) => return Err("`photos`: a list of photo ids".into()),
+        };
+        let named = args.get("photo").and_then(Value::as_str).map(String::from);
+        let (photo, photos) = match (named, photos) {
+            (Some(p), Some(set)) if !set.is_empty() => (p, set),
+            (None, Some(set)) if !set.is_empty() => (set[0].clone(), set),
+            (Some(p), _) => (p.clone(), vec![p]),
+            (None, Some(_)) => return Err("`photos`: one photo at least".into()),
+            (None, None) => self
                 .focus
                 .show_asked
                 .take()
                 .ok_or("`photo`: the id of the photo to show")?,
         };
-        if !self.focus.library.borrow().holds(&photo) {
-            return Err(format!("the library has no photo `{photo}`"));
+        {
+            let library = self.focus.library.borrow();
+            if let Some(unknown) = std::iter::once(&photo)
+                .chain(&photos)
+                .find(|p| !library.holds(p))
+            {
+                return Err(format!("the library has no photo `{unknown}`"));
+            }
         }
         let layout = self.core.app.handle().layout();
         let surface = if let Some(s) = args.get("surface").and_then(Value::as_str) {
             match s {
-                ds::NEW | ds::NEW_WINDOW => return self.show_in_new(&photo, s == ds::NEW_WINDOW),
+                ds::NEW | ds::NEW_WINDOW => {
+                    return self.show_in_new(&photo, &photos, s == ds::NEW_WINDOW);
+                }
                 _ => ds::surface(s).ok_or_else(|| {
                     format!(
                         "`surface`: {}, {} (or one of its instances `{}#<n>`), {} or {}, not `{s}`",
@@ -7932,9 +7956,9 @@ impl Shell {
                     .route(self.double_click_strategy(), &layout, from)
                 {
                     ds::Route::Surface(s) => s,
-                    ds::Route::New => return self.show_in_new(&photo, false),
+                    ds::Route::New => return self.show_in_new(&photo, &photos, false),
                     ds::Route::Ask => {
-                        self.focus.show_asked = Some(photo.clone());
+                        self.focus.show_asked = Some((photo.clone(), photos.clone()));
                         let t = |m: Message| self.text(m);
                         let mut surfaces = ds::open(&layout);
                         for s in ds::SURFACES {
@@ -7970,37 +7994,75 @@ impl Shell {
                             arg: "surface".to_string(),
                         };
                         self.pick(picker);
-                        return Ok(json!({ "photo": photo, "asked": true }));
+                        return Ok(json!({ "photo": photo, "photos": photos, "asked": true }));
                     }
                 }
             }
         };
         if surface == ds::COMPARE {
-            // The loupe: a comparison of this one photo.
+            // The loupe for one photo, the survey for several.
             self.compare_list(
                 crate::comparison::SET_COMMAND,
-                &json!({ "images": [photo.clone()], "surface": ds::COMPARE }),
+                &json!({ "images": photos, "surface": ds::COMPARE }),
             )?;
         } else if ds::is_compare(&surface) {
-            // Another Compare: its comparison of this one photo, shown.
+            // Another Compare: its comparison of these photos, shown.
             self.compare_list(
                 crate::comparison::SET_COMMAND,
-                &json!({ "images": [photo.clone()], "surface": surface }),
+                &json!({ "images": photos, "surface": surface }),
             )?;
             let app = self.core.app.handle();
             if let Ok(panel) = PanelId::new(&surface) {
                 app.focus_panel(&panel);
             }
         } else {
+            self.reach_image()?;
             self.focus.show_in_image = Some(photo.clone());
         }
-        Ok(json!({ "photo": photo, "surface": surface }))
+        Ok(json!({ "photo": photo, "photos": photos, "surface": surface }))
+    }
+
+    /// The Image made reachable before a photo is shown on it: shown in a
+    /// window on screen, else opened again where the panel networks put
+    /// it (`pop.panel.home`, asked from the active window: the Library
+    /// window's network when the main window that held it was closed).
+    fn reach_image(&mut self) -> Result<(), String> {
+        use crate::display_surfaces as ds;
+        use egui_pop::api::bus::{OpenPlace, PanelOpenAsk};
+        let app = self.core.app.handle().clone();
+        let windows = app.windows();
+        let shown = |w: &str| windows.iter().any(|i| i.id.as_str() == w);
+        let image = PanelId::from_static(ds::IMAGE);
+        let layout = app.layout();
+        let window = layout.window_place(&image).map_or_else(
+            || crate::panel_networks::MAIN_WINDOW.to_string(),
+            |(w, _)| w.to_string(),
+        );
+        if app.panel_visible(&image) && shown(&window) {
+            return Ok(());
+        }
+        if app.panel_visible(&image) {
+            // Shown in a window no longer on screen: closed there first,
+            // its place kept, then opened where it can be seen.
+            app.set_panel_visible(&image, false);
+        }
+        let mut ask = PanelOpenAsk::new(ds::IMAGE, OpenPlace::Last, ds::SHOW_COMMAND);
+        if let Some(active) = windows.iter().find(|w| w.active) {
+            ask = ask.origin(active.id.as_str());
+        }
+        app.open_panel(ask)?;
+        Ok(())
     }
 
     /// `photo.show` on a new Compare (`pop.panel.open`, `instance:
-    /// "new"`), in a window of its own when `window`: the photo its
-    /// comparison of one. Opening a Compare is layout, not an undo step.
-    fn show_in_new(&mut self, photo: &str, window: bool) -> Result<Value, String> {
+    /// "new"`), in a window of its own when `window`: `photos` its
+    /// comparison. Opening a Compare is layout, not an undo step.
+    fn show_in_new(
+        &mut self,
+        photo: &str,
+        photos: &[String],
+        window: bool,
+    ) -> Result<Value, String> {
         use crate::display_surfaces as ds;
         use egui_pop::api::bus::{OpenPlace, PanelOpenAsk};
         let app = self.core.app.handle().clone();
@@ -8023,13 +8085,13 @@ impl Shell {
             .insert(surface.clone(), crate::comparison::Comparison::default());
         self.compare_list(
             crate::comparison::SET_COMMAND,
-            &json!({ "images": [photo], "surface": surface }),
+            &json!({ "images": photos, "surface": surface }),
         )?;
         if window {
             app.detach_panel(&panel);
         }
         app.focus_panel(&panel);
-        Ok(json!({ "photo": photo, "surface": surface, "window": window }))
+        Ok(json!({ "photo": photo, "photos": photos, "surface": surface, "window": window }))
     }
 
     /// The `compare.*` list commands on another Compare (`surface`:

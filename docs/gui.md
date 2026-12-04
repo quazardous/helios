@@ -434,10 +434,15 @@ renders a node was asked for.
 
 A photo is shown on a display surface: the **Image** (the darkroom's
 viewport) or **Compare** (the loupe, a comparison of one, and the survey).
-One bus request shows it, `photo.show {photo, surface?, from?}`
+One bus request shows it, `photo.show {photo, photos?, surface?, from?}`
 (`crates/helios-gui/src/display_surfaces.rs`). A double click or Enter in
 a gallery, the photo menu's **Show in ▸** and an agent all send it, so
-they do the same.
+they do the same. `photos` is a set: Compare compares them all, the Image
+shows `photo` (else the first). **Show in ▸** opened on a selected photo
+sends the whole selection, as a drag of it does; on another photo, that
+photo alone. When no window on screen holds the Image (the main window
+holding it was closed), it opens again where the panel networks put it:
+the network of the window the request came from.
 
 Without a `surface`, the setting **Double click shows the photo in**
 (`library.double_click`) chooses: the primary surface (the Image, as

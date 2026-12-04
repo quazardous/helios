@@ -4549,10 +4549,26 @@ impl Library {
     /// Image always, being the primary one, each Compare by its name),
     /// "New surface" and "New window" (a new Compare), then "Add to
     /// comparison"; each a `photo.show` (or `compare.add`) of `photo`, as
-    /// an agent runs it.
+    /// an agent runs it. Opened on a photo of a selection of several, the
+    /// items carry the whole selection (`photos`), as a drag of it does
+    /// (the gallery's `PanelDecl::offers`): Compare shows them all, the
+    /// Image `photo`.
     pub fn show_in_items(&self, ctx: &egui::Context, photo: &str) -> Vec<crate::dialogs::MenuItem> {
         use crate::dialogs::MenuItem;
         use crate::display_surfaces as ds;
+        let selection = self.selection();
+        let photos: Vec<String> = if selection.len() > 1 && selection.iter().any(|p| p == photo) {
+            selection
+        } else {
+            vec![photo.to_string()]
+        };
+        let show = |surface: &str| {
+            if photos.len() > 1 {
+                json!({ "photo": photo, "photos": photos, "surface": surface })
+            } else {
+                json!({ "photo": photo, "surface": surface })
+            }
+        };
         let mut open: Vec<(String, bool)> = self.surfaces.open.clone();
         if !open.iter().any(|(s, _)| s == ds::IMAGE) {
             open.insert(0, (ds::IMAGE.to_string(), false));
@@ -4573,8 +4589,7 @@ impl Library {
                 } else {
                     name
                 };
-                MenuItem::run(ds::SHOW_COMMAND, json!({ "photo": photo, "surface": s }))
-                    .labeled(label)
+                MenuItem::run(ds::SHOW_COMMAND, show(&s)).labeled(label)
             })
             .collect();
         for (surface, label) in [
@@ -4585,16 +4600,13 @@ impl Library {
             ),
         ] {
             items.push(
-                MenuItem::run(
-                    ds::SHOW_COMMAND,
-                    json!({ "photo": photo, "surface": surface }),
-                )
-                .labeled(crate::i18n::text(ctx, label)),
+                MenuItem::run(ds::SHOW_COMMAND, show(surface))
+                    .labeled(crate::i18n::text(ctx, label)),
             );
         }
         items.push(MenuItem::Separator);
         items.push(
-            MenuItem::run(crate::comparison::ADD_COMMAND, json!({ "images": [photo] }))
+            MenuItem::run(crate::comparison::ADD_COMMAND, json!({ "images": photos }))
                 .labeled(crate::i18n::text(
                     ctx,
                     Message::new("gui-library-compare-add", "Add to comparison"),

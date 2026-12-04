@@ -7,9 +7,12 @@
 //! as many times as wanted: each instance (`helios.compare#<n>`, "Compare
 //! 2") holds a comparison of its own, kept with the layout. Showing a
 //! photo is one bus request, [`SHOW_COMMAND`] (`photo.show {photo,
-//! surface?, origin?, from?}`): a double click or Enter in a gallery, the
-//! photo menu's "Show in ▸" and an agent all go through it, so they do
-//! the same.
+//! photos?, surface?, origin?, from?}`): a double click or Enter in a
+//! gallery, the photo menu's "Show in ▸" and an agent all go through it,
+//! so they do the same. `photos` carries a selection ("Show in ▸" opened
+//! on one of its photos, as a drag of it does): a Compare compares them
+//! all, the Image shows `photo`. The Image is shown first when no window
+//! on screen holds it, opened again where the panel networks put it.
 //!
 //! Without a `surface`, the request follows the double-click strategy the
 //! user picked ([`STRATEGY_SETTING`]): the Studio's primary surface (the
@@ -34,7 +37,8 @@ use egui_pop::api::bus::bus_contract::{Bus, ListenOpts, Point as _};
 use egui_pop::model::ids::PanelId;
 use egui_pop::model::layout::Layout;
 
-/// Shows a photo on a display surface (`photo`: its id; `surface`: the
+/// Shows a photo on a display surface (`photo`: its id; `photos`: a set,
+/// compared whole on a Compare; `surface`: the
 /// surface's panel, [`NEW`] or [`NEW_WINDOW`], else the double-click
 /// strategy chooses).
 pub const SHOW_COMMAND: &str = "photo.show";
