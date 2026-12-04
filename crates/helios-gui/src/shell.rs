@@ -948,6 +948,9 @@ pub struct Shell {
     library_focus: library_focus::LibraryFocus,
     /// The live panel networks, said on the bus as they change.
     networks: Rc<RefCell<crate::panel_networks::Networks>>,
+    /// The main window's Library network's contracts: what its displays
+    /// publish and whom each consumer follows.
+    contracts: Rc<RefCell<crate::panel_contracts::Board>>,
     /// The focus windows' list as last kept (`focus_window::OPEN_DOC`).
     focus_windows_kept: Option<String>,
     /// Where the agents' collectors and commands find the library, and
@@ -1444,6 +1447,7 @@ impl Shell {
             activity_focus: activity_focus::ActivityFocus::default(),
             library_focus: library_focus::LibraryFocus::default(),
             networks: Rc::default(),
+            contracts: Rc::default(),
             focus_windows_kept: None,
             lifetime: lifetime::Lifetime::new(quit),
             window_asks: None,
@@ -1848,8 +1852,17 @@ impl Shell {
             let (review, library) = (shell.core.stack_review.clone(), shell.focus.library.clone());
             shell.set_content(crate::stack_review::PANEL, move |ui| {
                 let show = review.borrow_mut().ui(ui, &library.borrow());
+                // Selected through the bus, as any panel selects in
+                // the Library.
                 if let Some(ids) = show {
-                    library.borrow_mut().select_ids(&ids);
+                    crate::dialogs::request(
+                        ui.ctx(),
+                        crate::dialogs::Request::Run(
+                            crate::library::SELECT_COMMAND.into(),
+                            json!({ "images": ids }),
+                            Origin::User,
+                        ),
+                    );
                 }
             });
         }
@@ -1874,6 +1887,7 @@ impl Shell {
                 let compares = shell.focus.compares.clone();
                 let window = shell.library_focus.state.clone();
                 let networks = shell.networks.clone();
+                let contracts = shell.contracts.clone();
                 let views = std::rc::Rc::new(RefCell::new(crate::library_views::Views::default()));
                 shell.set_instance_content(panel, move |ui, app, drawn| {
                     // The panel's content, its network's chip painted
@@ -1884,9 +1898,14 @@ impl Shell {
                     if view == 0 && crate::library_views::is_view(drawn.as_str()) {
                         let mut library = library.borrow_mut();
                         let compared = comparison.borrow().photos().to_vec();
-                        return views
-                            .borrow_mut()
-                            .draw(ui, app, drawn, &mut library, &compared);
+                        return views.borrow_mut().draw(
+                            ui,
+                            app,
+                            drawn,
+                            &mut library,
+                            &compared,
+                            &mut contracts.borrow_mut(),
+                        );
                     }
                     if matches!(view, 0 | 3 | 4 | 5)
                         && library_focus::in_main_window(&window, ui.ctx())
@@ -1914,19 +1933,16 @@ impl Shell {
                             views.borrow_mut().keep_main(app, drawn, &mut library);
                         }
                         3 => {
-                            let options = crate::library::GalleryOptions::filters_panel(
-                                crate::workbench::is_open(app, crate::library::EXPLORE_PANEL),
-                                crate::workbench::is_open(app, crate::library::DETAILS_PANEL),
-                            );
+                            // It only filters, whatever else is open: the
+                            // sources are Explore's, the marks the Photo
+                            // details' (principle 2).
+                            let options = crate::library::GalleryOptions::FILTERS_PANEL;
                             // The pane in use's: the main gallery's, or a
                             // commander pane's once the user works there.
                             let pane = library.pane().to_string();
                             library.show_as(ui, &options, &pane);
                         }
-                        4 => library.explore(
-                            ui,
-                            crate::workbench::is_open(app, crate::library::FILTERS_PANEL),
-                        ),
+                        4 => library.explore(ui),
                         5 => library.details(ui),
                         1 => library.filmstrip(ui),
                         _ if drawn.is_instance() => {
@@ -3946,7 +3962,7 @@ impl Shell {
         add(
             CommandSpec::new(
                 crate::library_views::LINK_COMMAND,
-                "Link a Library view to the main one, or unlink it (`view`; `linked`: true or false, none: the other way round): linked, it follows the main view's selection",
+                "Link a Library view to another display, or unlink it (`view`; `provider`: main, another view's id, focus to follow the last focused display, or null for its own selection; without it, `linked`: true or false, none: the other way round, links it to the main view): linked, it follows that display's selection",
                 "Library",
             ),
             Box::new(|a, _| {
@@ -4292,6 +4308,10 @@ impl Shell {
             Box::new(|_, _| Ok(Action::ToggleStack)),
         );
         for (id, title) in [
+            (
+                crate::library::SELECT_COMMAND,
+                "Select photos (`images`: ids, the cursor on the last; `view`: a Library view's gallery, main or a pane's id; none: the one in use). Answers how many were selected",
+            ),
             (
                 crate::library::SELECT_NONE_COMMAND,
                 "Select no photo, the cursor gone too (`view`: a Library view's gallery, main or a pane's id; none: the one in use)",
@@ -6932,6 +6952,19 @@ impl Shell {
                 }
                 Ok(json!({ "selected": 0 }))
             }
+            crate::library::SELECT_COMMAND => {
+                let ids = images()?.ok_or("`images`: the ids to select")?;
+                let selected = |lib: &mut crate::library::Library| {
+                    lib.select_ids(&ids);
+                    lib.selection().len()
+                };
+                let selected = match text("view") {
+                    None => selected(&mut lib),
+                    Some(view) if lib.has_gallery(view) => lib.with_gallery(view, selected),
+                    Some(view) => return Err(format!("`view`: no Library view `{view}`")),
+                };
+                Ok(json!({ "selected": selected }))
+            }
             SELECT_INVERT_COMMAND => Ok(json!({ "selected": lib.invert_selection() })),
             SELECT_SIMILAR_COMMAND => {
                 let by = Similar::parse(text("by").unwrap_or("day"))?;
@@ -9321,6 +9354,9 @@ impl Shell {
         // The panel networks as this frame's commands left them: said on
         // the bus when they changed, their chips drawn from them.
         self.panel_networks_frame();
+        // The Library's contracts: what each display shows, published,
+        // and the panel focused, for the consumers following the focus.
+        self.panel_contracts_frame();
         // The theme asked for is installed here, before anything is drawn.
         self.core.app.logic(&ctx);
         let spec = self.core.app.handle().theme().spec();

@@ -2043,7 +2043,17 @@ xmp-reason-unsupported-part = pas encore pris en charge : { $part }
 
 xmp-reason-unsupported-version = version non prise en charge (lit { $known })
 
-gui-library-view-link = Suivre la sélection de la vue principale
+gui-library-view-link = Sélection suivie
+
+gui-library-view-link-own = Sa propre sélection
+
+gui-library-view-link-focus = Suivre le focus
+
+gui-library-view-link-main = Suivre la vue principale
+
+gui-library-view-link-view = Suivre la vue { $n }
+
+gui-library-view-link-fell-back = Suivre le focus (la vue suivie a été fermée)
 gui-library-auto-advance-tip = Avance automatique : après une note, un drapeau ou un rejet au clavier, passer à la photo suivante
 
 gui-library-chip = { $field } { $op } { $value }

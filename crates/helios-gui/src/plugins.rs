@@ -104,6 +104,7 @@ pub const COMMAND_ICONS: &[(&str, &str)] = &[
     ("helios.app.reimport.folders", "folder"),
     ("helios.library.choose", "phosphor:folder-open"),
     ("helios.library.retry", "phosphor:arrow-clockwise"),
+    ("helios.library.select", "phosphor:selection"),
     ("helios.library.switch", "phosphor:folders"),
     ("helios.library.unreachable.state", "phosphor:plugs"),
     ("helios.quit.confirmed", "phosphor:sign-out"),

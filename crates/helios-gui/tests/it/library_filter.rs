@@ -5414,11 +5414,10 @@ fn the_folders_hang_under_the_root_and_their_path_starts_with_a_slash() {
 /// The commander's panels are workbench panels: the details moved to the
 /// start side stay there when the user leaves the Library and comes back,
 /// and once saved and opened again. A library layout saved before them
-/// keeps its own arrangement, the two panels closed (Window > Panels
-/// opens them): its Filters then draw the sources and the marks, so
-/// nothing is out of reach.
+/// keeps its own arrangement, Explore and the Photo details joining it as
+/// panels declared since: its Filters only filter.
 #[test]
-fn the_commander_layout_is_kept_and_an_older_one_keeps_the_sources_in_its_filters() {
+fn the_commander_layout_is_kept_and_an_older_one_gains_explore_and_the_details() {
     use egui_pop::model::ids::PanelId;
     use egui_pop::model::layout::Node;
     use egui_pop::model::panels::Area;
@@ -5472,22 +5471,23 @@ fn the_commander_layout_is_kept_and_an_older_one_keeps_the_sources_in_its_filter
     };
     h.state_mut().set_layout(old);
     settle(&mut h, &mut persist, 4.0);
-    assert_eq!(area(&h, "helios.library.explore"), None);
-    assert_eq!(area(&h, "helios.library.details"), None);
+    // Declared since and open by default, Explore and the Photo details
+    // join it in their areas; the Filters only filter.
+    assert_eq!(area(&h, "helios.library.explore"), Some(Area::StartSide));
+    assert_eq!(area(&h, "helios.library.details"), Some(Area::EndSide));
     let filters = h.state().target_rect("helios.filters").unwrap();
     let in_filters = |h: &Harness<'_, Shell>, label: &str| {
         h.query_all_by_label(label)
             .any(|n| filters.contains(n.rect().center()))
     };
-    assert!(in_filters(&h, "Physical"), "the sources in the Filters");
+    assert!(!in_filters(&h, "Physical"), "no sources in the Filters");
     assert!(
-        in_filters(&h, "No image under the cursor"),
-        "the marks in the Filters"
+        !in_filters(&h, "No image under the cursor"),
+        "no marks in the Filters"
     );
-    // Explore opened: the sources are its own, drawn once.
+    // The sources are Explore's, drawn once.
     run(&mut h, "helios.library.explore.focus", Value::Null);
     settle(&mut h, &mut persist, 5.0);
-    assert_eq!(area(&h, "helios.library.explore"), Some(Area::StartSide));
     let explore = h.state().target_rect("helios.library.explore").unwrap();
     let modes: Vec<egui::Rect> = h.query_all_by_label("Physical").map(|n| n.rect()).collect();
     assert_eq!(modes.len(), 1, "{modes:?}");
@@ -5672,7 +5672,7 @@ fn an_agent_s_filter_set_narrows_the_grid_as_a_click_and_is_said_on_the_bus() {
 }
 
 /// Each panel works alone. Explore closed: the Filters filter the whole
-/// library, its scope reached through the sources they draw then.
+/// library, and draw no sources (they only filter).
 /// The Filters closed: Explore scopes without filters; filters set
 /// before still narrow the grid, said by a chip at Explore's top whose
 /// removal drops them.
@@ -5693,9 +5693,9 @@ fn explore_and_the_filters_each_work_alone() {
     assert_eq!(h.state().library().scope(), "");
     let filters = h.state().target_rect("helios.filters").unwrap();
     assert!(
-        h.query_all_by_label("Dates")
+        !h.query_all_by_label("Dates")
             .any(|n| filters.contains(n.rect().center())),
-        "the sources in the Filters while Explore is closed"
+        "the Filters only filter: the sources are Explore's, open or closed"
     );
 
     // Explore back, the Filters closed: the filters still in force are

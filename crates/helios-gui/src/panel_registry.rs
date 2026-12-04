@@ -19,10 +19,11 @@
 //! The name `PanelRole` keeps clear of egui-pop's `PanelKind`, which says
 //! whether a panel edits the photo, not where it stands in a network.
 //!
-//! The contracts and drop declarations are declarations only for now:
-//! the panels still link and take drops as they did (the contracts
-//! become bus points, and the drops one declared mechanism, in later
-//! steps of the design).
+//! The contracts are live for the Library's displays: each publishes
+//! its `photo-in-view`, and a Library view's link follows one through
+//! [`crate::panel_contracts`]. The other consumers, and the drop
+//! declarations, still link and take drops as they did (later steps of
+//! the design).
 
 use egui_pop::model::panels::{Area, PanelKind};
 
@@ -192,8 +193,7 @@ const SIDES: &[Area] = &[Area::StartSide, Area::EndSide, Area::Bottom];
 const ANYWHERE: &[Area] = &[Area::Center, Area::StartSide, Area::EndSide, Area::Bottom];
 const CENTRE: &[Area] = &[Area::Center];
 
-/// The rows of the Library's sources (in Explore, or in the Filters
-/// while Explore is closed) that take photos.
+/// The rows of the Library's sources (in Explore) that take photos.
 const SOURCE_DROPS: &[DropDecl] = &[
     DropDecl {
         payload: Payload::Photos,
@@ -258,12 +258,11 @@ pub const PANELS: &[PanelDecl] = &[
         ..PanelDecl::new(library::RESULTS_PANEL, "Library", "phosphor:images-square")
     },
     // Anywhere, as its Results: docked above them in the middle, it
-    // draws itself as a bar.
+    // draws itself as a bar. It only filters: no source rows to drop on.
     PanelDecl {
         role: PanelRole::Navigator,
         template: Some(LIBRARY),
         provides: &[PHOTO_SET],
-        accepts: SOURCE_DROPS,
         side: HomeSide::Left,
         area: Area::StartSide,
         areas: ANYWHERE,
@@ -358,9 +357,10 @@ pub const PANELS: &[PanelDecl] = &[
     },
     // The Library as a file commander: its ways into the photos (Explore)
     // on the start side, the current photo's details on the end side; any
-    // side, never the centre (the grid's). Closed until a layout opens
-    // them (the Library's Commander) or the user does: while closed, the
-    // Filters draw the sources and the marks.
+    // side, never the centre (the grid's). Open by default, so every
+    // fresh layout showing the Filters shows them too: the Filters only
+    // filter, the sources are Explore's and the marks the Photo details'
+    // (principle 2).
     PanelDecl {
         role: PanelRole::Navigator,
         template: Some(LIBRARY),
@@ -368,11 +368,13 @@ pub const PANELS: &[PanelDecl] = &[
         accepts: SOURCE_DROPS,
         side: HomeSide::Left,
         area: Area::StartSide,
+        open: true,
         ..PanelDecl::new(library::EXPLORE_PANEL, "Explore", "phosphor:tree-structure")
     },
     PanelDecl {
         template: Some(LIBRARY),
         consumes: &[PHOTO_IN_VIEW],
+        open: true,
         ..PanelDecl::new(library::DETAILS_PANEL, "Photo details", "phosphor:info")
     },
     PanelDecl {

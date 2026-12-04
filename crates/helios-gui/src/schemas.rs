@@ -341,10 +341,21 @@ pub fn schema(command: &str) -> Option<Json> {
         "library.select.similar" => object(&[], &[("by", any())]),
         "library.view.open" => object(&[], &[("place", string_or_null()), ("strip", boolean())]),
         "library.view.close" => object(&["view"], &[("view", string())]),
+        "helios.library.select" => object(
+            &["images"],
+            &[("images", images()), ("view", string_or_null())],
+        ),
         "library.view.selection" | "library.select.none" => {
             object(&[], &[("view", string_or_null())])
         }
-        "library.view.link" => object(&["view"], &[("view", string()), ("linked", boolean())]),
+        "library.view.link" => object(
+            &["view"],
+            &[
+                ("view", string()),
+                ("linked", boolean()),
+                ("provider", string_or_null()),
+            ],
+        ),
         "library.view.set" => object(
             &[],
             &[

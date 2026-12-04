@@ -220,6 +220,9 @@ command-helios-library-explore-moveTo =
 command-helios-library-retry =
     .title = Try the library that cannot be reached again: back, Helios starts again on it
 
+command-helios-library-select =
+    .title = Select photos (`images`: ids, the cursor on the last; `view`: a Library view's gallery, main or a pane's id; none: the one in use). Answers how many were selected
+
 command-helios-library-switch =
     .title = Switch library…
 
@@ -671,7 +674,7 @@ command-library-view-close =
     .title = Close a Library view (`view`: its id); the other views keep their filter and cursor
 
 command-library-view-link =
-    .title = Link a Library view to the main one, or unlink it (`view`; `linked`: true or false, none: the other way round): linked, it follows the main view's selection
+    .title = Link a Library view to another display, or unlink it (`view`; `provider`: main, another view's id, focus to follow the last focused display, or null for its own selection; without it, `linked`: true or false, none: the other way round, links it to the main view): linked, it follows that display's selection
 
 command-library-view-open =
     .title = Open another Library view (`place`: last, here or an area): its own filter and cursor, kept with the layout. Answers its id (`view`). With `strip`: true, the culling strip: one row under Compare, linked to the main view, Space adding or removing its photo from the comparison

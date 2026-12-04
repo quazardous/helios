@@ -2147,7 +2147,17 @@ gui-library-view = View as
 
 gui-library-view-details = Details
 
-gui-library-view-link = Follow the main view's selection
+gui-library-view-link = Selection followed
+
+gui-library-view-link-fell-back = Follow the focus (the view it followed closed)
+
+gui-library-view-link-focus = Follow the focus
+
+gui-library-view-link-main = Follow the main view
+
+gui-library-view-link-own = Its own selection
+
+gui-library-view-link-view = Follow view { $n }
 
 gui-library-view-list = List
 

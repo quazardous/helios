@@ -73,19 +73,31 @@ fn a_layout_saved_before_egui_pop_s_workbench_migrates() {
     let open = shell.layout();
     for (a, node) in &layout.areas {
         let now = open.areas.iter().find(|(x, _)| x == a).unwrap();
+        // A panel declared since and open by default docks in its area
+        // beside what was saved, which stays as it was: the Library's
+        // Filters and Explore on the start side, the Photo details a tab
+        // on the end side.
+        let beside = |node: Node, panel: &str| Node::Split {
+            vertical: false,
+            ratio: 0.7,
+            a: Box::new(node),
+            b: Box::new(tabs(&[panel], 0)),
+        };
         if *a == Area::StartSide {
-            // A panel declared since (the Library's Filters) docks in its
-            // area beside what was saved, which stays as it was.
-            assert_eq!(
-                now.1,
-                Node::Split {
-                    vertical: false,
-                    ratio: 0.7,
-                    a: Box::new(node.clone()),
-                    b: Box::new(tabs(&["helios.filters"], 0)),
-                },
-                "{a:?}"
+            let want = beside(
+                beside(node.clone(), "helios.filters"),
+                "helios.library.explore",
             );
+            assert_eq!(now.1, want, "{a:?}");
+            continue;
+        }
+        if *a == Area::EndSide {
+            // A tab of the group saved there.
+            let want = tabs(
+                &["helios.params", "helios.scopes", "helios.library.details"],
+                0,
+            );
+            assert_eq!(now.1, want, "{a:?}");
             continue;
         }
         assert_eq!(&now.1, node, "{a:?}");
@@ -102,7 +114,9 @@ fn a_layout_saved_before_egui_pop_s_workbench_migrates() {
             .collect::<Vec<_>>(),
         [
             "new panel `helios.filters` placed in its default area",
-            "new palette `helios.masks` floats"
+            "new palette `helios.masks` floats",
+            "new panel `helios.library.explore` placed in its default area",
+            "new panel `helios.library.details` placed in its default area"
         ],
         "only the panels declared since are placed"
     );

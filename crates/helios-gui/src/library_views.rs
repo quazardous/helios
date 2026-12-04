@@ -3,10 +3,12 @@
 //! `helios.vault#3`…). Each new one is a Library view of its own, as a
 //! catalogue app's contact sheets are: its own gallery (the gallery id is
 //! the instance's id), its Filters inside it, its own filter and cursor.
-//! Moving in one never moves another, unless it is linked: a view
-//! linked to the main one ([`LINK_COMMAND`], the link toggle in its bar)
-//! takes the main view's selection and cursor each time they change;
-//! unlinked, it keeps its own.
+//! Moving in one never moves another, unless it is linked: a linked
+//! view ([`LINK_COMMAND`], the link drop-down in its bar) takes the
+//! selection and cursor of the display it follows each time they change,
+//! through the `photo-in-view` contract ([`crate::panel_contracts`]):
+//! pinned to the main view or another view, or following the last
+//! focused display; unlinked, it keeps its own.
 //!
 //! The main explorer (`helios.filters` + `helios.vault`, the gallery
 //! `main`) stays as it was.
@@ -61,6 +63,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use crate::library::{GalleryOptions, Library, RESULTS_PANEL};
+use crate::panel_contracts::{Board, Followed, Link, PHOTO_IN_VIEW};
 
 /// Opens a new Library view (`place`: `last`, the default, `here` or an
 /// area's name); answers its id (`view`). With `strip: true`, the view
@@ -83,10 +86,15 @@ pub const QUICK_OPEN_COMMAND: &str = "library.quick.open";
 /// What is kept with the layout reads back the same after a restart.
 pub const SELECTION_COMMAND: &str = "library.view.selection";
 
-/// Links a Library view to the main one, or unlinks it (`view`: its id;
-/// `linked`: true or false, none: the other way round): a linked view
-/// follows the main view's selection and cursor, an unlinked one keeps
-/// its own. Kept with the view. Answers `{ "view", "linked" }`.
+/// Links a Library view to another display's photo in view, or unlinks
+/// it (`view`: its id). `provider` says whom it follows: `main` (the main
+/// view), another view's id (pinned to it), `focus` (the last focused
+/// display, principle 8's default link) or null (its own selection);
+/// without `provider`, `linked` (true or false, none: the other way
+/// round) links it to the main view or unlinks it. A linked view takes
+/// its provider's selection and cursor each time they change; an
+/// unlinked one keeps its own. Kept with the view. Answers
+/// `{ "view", "linked", "provider" }`.
 pub const LINK_COMMAND: &str = "library.view.link";
 
 /// Sets how a pane of the Library shows its photos (`pane`, or its
@@ -102,8 +110,37 @@ pub const LINK_COMMAND: &str = "library.view.link";
 /// { "by", "descending" }, "versions" }`.
 pub const SET_COMMAND: &str = "library.view.set";
 
-/// What a linked view follows: the main view.
+/// What a view linked by `linked: true` follows: the main view.
 const LINKED_TO: &str = "main";
+/// What a view following the last focused display keeps as its link.
+const FOLLOW_FOCUS: &str = "focus";
+
+/// The contract link a view's kept `link` says: `main` and a view's id
+/// pin it, `focus` follows the focus; none: it keeps its own.
+fn link_of(link: Option<&str>) -> Option<Link> {
+    match link? {
+        FOLLOW_FOCUS => Some(Link::Focus),
+        LINKED_TO => Some(Link::Pinned(RESULTS_PANEL.to_string())),
+        view => Some(Link::Pinned(view.to_string())),
+    }
+}
+
+/// The gallery a display of the Library draws: the main Results the
+/// main gallery, a Library view its own (its id).
+pub fn gallery_of(provider: &str) -> &str {
+    if provider == RESULTS_PANEL {
+        crate::library::MAIN_GALLERY
+    } else {
+        provider
+    }
+}
+
+/// What a display publishes for the `photo-in-view` contract: the photo
+/// under the cursor of `gallery` and its selection.
+pub fn photo_in_view(library: &mut Library, gallery: &str) -> Value {
+    let kept = library.with_gallery(gallery, |lib| Kept::of(lib));
+    json!({ "photo": kept.cursor, "selection": kept.selection })
+}
 
 /// What a Library view keeps: its instance's payload.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -126,7 +163,8 @@ pub struct ViewState {
     /// source, the filter scoped to it.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub quick: Option<String>,
-    /// The view it follows (`main`), when linked.
+    /// Whom it follows, when linked: `main`, another view's id (pinned)
+    /// or `focus` (the last focused display).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub link: Option<String>,
     /// Laid out in one row: the culling strip.
@@ -490,6 +528,7 @@ impl Views {
         id: &PanelId,
         library: &mut Library,
         compared: &[String],
+        board: &mut Board,
     ) {
         let key = id.as_str();
         // The views closed since: their galleries go.
@@ -508,6 +547,7 @@ impl Views {
             self.panes.remove(&k);
             self.titled.remove(&k);
             self.followed.remove(&k);
+            board.drop_consumer(&k);
             library.forget_gallery(&k);
         }
         let mut payload = app.instance_payload(id);
@@ -527,13 +567,28 @@ impl Views {
         if self.seen.get(key).map(unlinked) != Some(unlinked(&payload)) {
             self.restore(key, &payload, library);
         }
-        let linked = payload.get("link").and_then(Value::as_str) == Some(LINKED_TO);
-        if linked {
-            let main = library.with_gallery(crate::library::MAIN_GALLERY, |lib| Kept::of(lib));
-            if self.followed.get(key) != Some(&main) {
-                library.with_gallery(key, |lib| main.apply(lib));
+        // Its link: the provider of the photo in view it follows, read
+        // from what that provider published (principle 8).
+        let link = payload
+            .get("link")
+            .and_then(Value::as_str)
+            .map(String::from);
+        let followed = if let Some(l) = link_of(link.as_deref()) {
+            Some(board.follow(key, PHOTO_IN_VIEW, &l))
+        } else {
+            board.drop_consumer(key);
+            None
+        };
+        let given = followed
+            .as_ref()
+            .and_then(|f| f.provider.as_deref())
+            .and_then(|p| board.read(p, PHOTO_IN_VIEW))
+            .map(Kept::from_contract);
+        if let Some(given) = given {
+            if self.followed.get(key) != Some(&given) {
+                library.with_gallery(key, |lib| given.apply(lib));
                 self.pending.remove(key);
-                self.followed.insert(key.to_string(), main);
+                self.followed.insert(key.to_string(), given);
             }
         } else {
             self.followed.remove(key);
@@ -545,7 +600,13 @@ impl Views {
             self.pending.remove(key);
         }
         if !self.quick.contains_key(key) {
-            link_toggle(ui, id, linked);
+            let others: Vec<String> = board
+                .open()
+                .iter()
+                .filter(|p| p.as_str() != key)
+                .cloned()
+                .collect();
+            link_choice(ui, id, link.as_deref(), followed.as_ref(), &others);
         }
         match self.quick.get(key).cloned() {
             Some(quick) => {
@@ -575,7 +636,7 @@ impl Views {
             None => library.show_as(ui, &GalleryOptions::VIEW, key),
         }
         let mut now = self.state_of(key, library);
-        now.link = linked.then(|| LINKED_TO.to_string());
+        now.link = link;
         let now = serde_json::to_value(&now).unwrap_or(Value::Null);
         if now != payload
             && let Err(e) = app.set_instance_payload(id, now.clone())
@@ -748,6 +809,25 @@ impl Kept {
             .is_some_and(|id| library.holds(id))
     }
 
+    /// What a provider published for the `photo-in-view` contract
+    /// ([`photo_in_view`]).
+    fn from_contract(value: &Value) -> Kept {
+        let ids = |v: &Value| -> Vec<String> {
+            v.as_array()
+                .map(|a| {
+                    a.iter()
+                        .filter_map(Value::as_str)
+                        .map(String::from)
+                        .collect()
+                })
+                .unwrap_or_default()
+        };
+        Kept {
+            selection: ids(&value["selection"]),
+            cursor: value["photo"].as_str().map(String::from),
+        }
+    }
+
     /// Gives it back to the gallery in force; a lone cursor selects
     /// itself.
     fn apply(&self, lib: &mut Library) {
@@ -793,33 +873,73 @@ pub fn selection_command(
     Ok(selection_of(view, &read(library, view)))
 }
 
-/// The link toggle at the top of a Library view: the link icon, muted
-/// unlinked and in the accent linked; named, and said pressed or not,
-/// for screen readers. It runs [`LINK_COMMAND`].
-fn link_toggle(ui: &mut Ui, id: &PanelId, linked: bool) {
-    use egui_pop::core::icon::{IconWidget, Source as IconSource, Tone as IconTone};
+/// The link at the top of a Library view: whom it follows, shown and
+/// changed in one drop-down (egui-pop's combo box, named for screen
+/// readers): its own selection, the focus, the main view or another
+/// view, pinned (principle 8). A pinned view that closed leaves it
+/// following the focus, and the drop-down says so. A choice runs
+/// [`LINK_COMMAND`].
+fn link_choice(
+    ui: &mut Ui,
+    id: &PanelId,
+    link: Option<&str>,
+    followed: Option<&Followed>,
+    others: &[String],
+) {
     use helios_core::Message;
-    let name = crate::i18n::text(
-        ui.ctx(),
-        Message::new("gui-library-view-link", "Follow the main view's selection"),
-    );
-    let (icon, tone) = if linked {
-        ("phosphor:link", IconTone::Accent)
-    } else {
-        ("phosphor:link-break", IconTone::Muted)
-    };
-    let response = ui.add(
-        IconWidget::new(IconSource::named(icon, "library bar"))
-            .tone(tone)
-            .label(&name)
-            .selected(linked),
-    );
-    if response.clicked() {
+    let text = |m: Message| crate::i18n::text(ui.ctx(), m);
+    let fell_back = followed.is_some_and(|f| f.fell_back);
+    let mut options: Vec<(Option<String>, String)> = vec![
+        (
+            None,
+            text(Message::new(
+                "gui-library-view-link-own",
+                "Its own selection",
+            )),
+        ),
+        (
+            Some(FOLLOW_FOCUS.to_string()),
+            text(Message::new(
+                "gui-library-view-link-focus",
+                "Follow the focus",
+            )),
+        ),
+    ];
+    for other in others {
+        let label = if other == RESULTS_PANEL {
+            text(Message::new(
+                "gui-library-view-link-main",
+                "Follow the main view",
+            ))
+        } else {
+            let n = other.rsplit_once('#').map_or(other.as_str(), |(_, n)| n);
+            text(Message::new("gui-library-view-link-view", "Follow view { $n }").with("n", n))
+        };
+        let value = if other == RESULTS_PANEL {
+            LINKED_TO.to_string()
+        } else {
+            other.clone()
+        };
+        options.push((Some(value), label));
+    }
+    if fell_back && let Some(gone) = link {
+        options.push((
+            Some(gone.to_string()),
+            text(Message::new(
+                "gui-library-view-link-fell-back",
+                "Follow the focus (the view it followed closed)",
+            )),
+        ));
+    }
+    let mut current = link.map(String::from);
+    let name = text(Message::new("gui-library-view-link", "Selection followed"));
+    let picker = format!("library-view-link:{}", id.as_str());
+    if helios_ui::choice(ui, &picker, &name, &mut current, &options).changed() {
         crate::dialogs::request(
             ui.ctx(),
             crate::dialogs::Request::Run(
                 LINK_COMMAND.into(),
-                json!({ "view": id.as_str(), "linked": !linked }),
+                json!({ "view": id.as_str(), "provider": current }),
                 helios_shell::commands::Origin::User,
             ),
         );
@@ -867,24 +987,50 @@ pub fn link_command(app: &AppHandle, args: &Value) -> Result<Value, String> {
             "`view`: `{view}` shows a quick collection, which follows no other view"
         ));
     }
-    let now = payload.get("link").and_then(Value::as_str) == Some(LINKED_TO);
-    let linked = match args.get("linked") {
-        None | Some(Value::Null) => !now,
-        Some(Value::Bool(b)) => *b,
-        Some(v) => return Err(format!("`linked`: {v} is not true or false")),
+    let now = payload
+        .get("link")
+        .and_then(Value::as_str)
+        .map(String::from);
+    let provider = match args.get("provider") {
+        Some(Value::Null) => None,
+        Some(Value::String(p)) if p == LINKED_TO || p == RESULTS_PANEL => {
+            Some(LINKED_TO.to_string())
+        }
+        Some(Value::String(p)) if p == FOLLOW_FOCUS => Some(FOLLOW_FOCUS.to_string()),
+        Some(Value::String(p)) if p == view => {
+            return Err(format!("`provider`: `{view}` cannot follow itself"));
+        }
+        Some(Value::String(p)) if open_views(app).contains(p) => Some(p.clone()),
+        Some(Value::String(p)) => {
+            return Err(format!(
+                "`provider`: `{p}` is no display open (`main`, `focus` or `{RESULTS_PANEL}#<n>`)"
+            ));
+        }
+        Some(v) => return Err(format!("`provider`: {v} is not a view's id")),
+        None => {
+            let linked = match args.get("linked") {
+                None | Some(Value::Null) => now.is_none(),
+                Some(Value::Bool(b)) => *b,
+                Some(v) => return Err(format!("`linked`: {v} is not true or false")),
+            };
+            linked.then(|| LINKED_TO.to_string())
+        }
     };
     if !payload.is_object() {
         payload = json!({});
     }
     if let Some(o) = payload.as_object_mut() {
-        if linked {
-            o.insert("link".into(), json!(LINKED_TO));
-        } else {
-            o.remove("link");
+        match &provider {
+            Some(p) => {
+                o.insert("link".into(), json!(p));
+            }
+            None => {
+                o.remove("link");
+            }
         }
     }
     app.set_instance_payload(&id, payload)?;
-    Ok(json!({ "view": view, "linked": linked }))
+    Ok(json!({ "view": view, "linked": provider.is_some(), "provider": provider }))
 }
 
 /// A quick-collection panel's head: the collection's name and how many

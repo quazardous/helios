@@ -82,6 +82,7 @@ pub use helios_node_core::volumes as node_volumes;
 pub mod forget;
 pub mod no_picture;
 pub mod node_events;
+pub mod panel_contracts;
 pub mod panel_networks;
 pub mod panel_registry;
 pub mod params;
@@ -159,6 +160,7 @@ pub const FACTS: &[&[helios_core::FactDecl]] = &[
     helios_vault::FACTS,
     helios_vault_sqlite::FACTS,
     host::FACTS,
+    panel_contracts::FACTS,
     panel_networks::FACTS,
     relay::FACTS,
 ];
