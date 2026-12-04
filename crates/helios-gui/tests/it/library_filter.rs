@@ -5414,11 +5414,10 @@ fn the_folders_hang_under_the_root_and_their_path_starts_with_a_slash() {
 /// The commander's panels are workbench panels: the details moved to the
 /// start side stay there when the user leaves the Library and comes back,
 /// and once saved and opened again. A library layout saved before them
-/// keeps its own arrangement, the two panels closed (Window > Panels
-/// opens them): its Filters then draw the sources and the marks, so
-/// nothing is out of reach.
+/// keeps its own arrangement, the two panels closed: its Filters still
+/// only filter, and Explore opens from Window > Panels with the sources.
 #[test]
-fn the_commander_layout_is_kept_and_an_older_one_keeps_the_sources_in_its_filters() {
+fn the_commander_layout_is_kept_and_an_older_one_opens_explore_for_the_sources() {
     use egui_pop::model::ids::PanelId;
     use egui_pop::model::layout::Node;
     use egui_pop::model::panels::Area;
@@ -5479,10 +5478,12 @@ fn the_commander_layout_is_kept_and_an_older_one_keeps_the_sources_in_its_filter
         h.query_all_by_label(label)
             .any(|n| filters.contains(n.rect().center()))
     };
-    assert!(in_filters(&h, "Physical"), "the sources in the Filters");
+    // The Filters only filter: no sources, no marks, Explore and the
+    // Photo details closed or not.
+    assert!(!in_filters(&h, "Physical"), "no sources in the Filters");
     assert!(
-        in_filters(&h, "No image under the cursor"),
-        "the marks in the Filters"
+        !in_filters(&h, "No image under the cursor"),
+        "no marks in the Filters"
     );
     // Explore opened: the sources are its own, drawn once.
     run(&mut h, "helios.library.explore.focus", Value::Null);

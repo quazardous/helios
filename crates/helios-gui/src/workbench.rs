@@ -206,12 +206,20 @@ fn only(specs: &[PanelSpec], shown: &[(Area, &str)]) -> Layout {
 pub fn darkroom(specs: &[PanelSpec]) -> Layout {
     let image = "helios.viewport";
     let modules = "helios.modules";
+    // Explore and the Photo details open wherever the Filters do: the
+    // Filters only filter (the sources are Explore's, the marks the
+    // details'), so a layout showing them shows both.
+    let filters = specs
+        .iter()
+        .any(|s| s.open && s.id.as_str() == crate::library::FILTERS_PANEL);
+    let beside = [crate::library::EXPLORE_PANEL, crate::library::DETAILS_PANEL];
+    let open = |s: &PanelSpec| s.open || (filters && beside.contains(&s.id.as_str()));
     let areas = [Area::Center, Area::StartSide, Area::EndSide, Area::Bottom]
         .into_iter()
         .filter_map(|area| {
             let mut panels: Vec<PanelId> = specs
                 .iter()
-                .filter(|s| s.open && s.area == area)
+                .filter(|s| open(s) && s.area == area)
                 .map(|s| s.id.clone())
                 .collect();
             if let Some(at) = panels.iter().position(|p| p.as_str() == modules) {
@@ -243,7 +251,7 @@ pub fn darkroom(specs: &[PanelSpec]) -> Layout {
         areas,
         hidden: specs
             .iter()
-            .filter(|s| !s.open)
+            .filter(|s| !open(s))
             .map(|s| s.id.clone())
             .collect(),
         ..Layout::default()
@@ -610,11 +618,11 @@ mod tests {
         assert_ne!(PANES, COMPARISON, "the photos' Compare keeps its name");
     }
 
-    /// The two panels go on any side, never in the centre, open by
-    /// default: the darkroom's layout, made from the panels' areas, has
-    /// them beside the Filters, which only filter.
+    /// The two panels go on any side, never in the centre, closed in a
+    /// layout of their own; the darkroom's layout, made from the panels'
+    /// areas, has them beside the Filters, which only filter.
     #[test]
-    fn explore_and_details_are_side_panels_open_by_default() {
+    fn explore_and_details_are_side_panels_shown_beside_the_filters() {
         let specs = crate::helios_panels();
         for (panel, area) in [
             (crate::library::EXPLORE_PANEL, Area::StartSide),
@@ -622,7 +630,7 @@ mod tests {
         ] {
             let spec = specs.iter().find(|s| s.id.as_str() == panel).unwrap();
             assert_eq!(spec.area, area, "{panel}");
-            assert!(spec.open, "{panel}");
+            assert!(!spec.open, "{panel}");
             assert_eq!(darkroom(&specs).area_of(&spec.id), Some(area), "{panel}");
             assert!(!spec.allows(Area::Center), "{panel}");
             assert!(spec.allows(Area::StartSide) && spec.allows(Area::EndSide));

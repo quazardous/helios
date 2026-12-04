@@ -357,9 +357,10 @@ pub const PANELS: &[PanelDecl] = &[
     },
     // The Library as a file commander: its ways into the photos (Explore)
     // on the start side, the current photo's details on the end side; any
-    // side, never the centre (the grid's). Open by default wherever the
-    // Filters are: the Filters only filter, the sources are Explore's and
-    // the marks the Photo details' (principle 2).
+    // side, never the centre (the grid's). Closed in a layout of their
+    // own, but every shipped layout showing the Filters shows them (the
+    // Commander, the darkroom's): the Filters only filter, the sources are
+    // Explore's and the marks the Photo details' (principle 2).
     PanelDecl {
         role: PanelRole::Navigator,
         template: Some(LIBRARY),
@@ -367,13 +368,11 @@ pub const PANELS: &[PanelDecl] = &[
         accepts: SOURCE_DROPS,
         side: HomeSide::Left,
         area: Area::StartSide,
-        open: true,
         ..PanelDecl::new(library::EXPLORE_PANEL, "Explore", "phosphor:tree-structure")
     },
     PanelDecl {
         template: Some(LIBRARY),
         consumes: &[PHOTO_IN_VIEW],
-        open: true,
         ..PanelDecl::new(library::DETAILS_PANEL, "Photo details", "phosphor:info")
     },
     PanelDecl {

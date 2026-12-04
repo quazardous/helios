@@ -208,6 +208,9 @@ fn each_view_s_metadata_shows_the_photo_under_its_own_cursor() {
         .with_gallery(WINDOW_GALLERY, |lib| lib.select(1));
     let mut h = headless::harness(shell, vec2(1600.0, 1000.0));
     h.run_steps(4);
+    // The marks are the Photo details' (the Filters only filter).
+    run(&mut h, "helios.library.details.focus", Value::Null);
+    h.run_steps(2);
     feed_exif(&mut h);
     // The main panel: a, though b was selected last, in the window.
     assert_eq!(
@@ -306,27 +309,30 @@ fn library_metadata_snapshots() {
     results.add(h.try_window_shot("library-metadata-mixed", "Library"));
 }
 
-/// The Metadata section in the main window's narrow Library panel: every
-/// control (stars, each colour label, pick and reject, the text fields)
-/// lies inside the panel, none under the viewport beside it.
+/// The Metadata section in the main window's narrow Photo details panel:
+/// every control (stars, each colour label, pick and reject, the text
+/// fields) lies inside the panel, none under the viewport beside it.
 #[test]
-fn the_metadata_section_fits_the_narrow_library_panel() {
+fn the_metadata_section_fits_the_narrow_details_panel() {
     use egui::accesskit::Role;
     let mut shell = Shell::new(helios_panels(), None);
     shell.set_library(entries());
     shell.library_mut().select(0);
     let mut h = headless::harness(shell, vec2(1600.0, 1000.0));
     h.run_steps(4);
-    let panel = h.state().target_rect("helios.filters").unwrap();
-    assert!(panel.width() < 400.0, "the narrow Filters panel: {panel:?}");
+    run(&mut h, "helios.library.details.focus", Value::Null);
+    h.run_steps(4);
+    let panel = h.state().target_rect("helios.library.details").unwrap();
+    assert!(panel.width() < 400.0, "the narrow Details panel: {panel:?}");
     let inside = |what: &str, r: egui::Rect| {
         assert!(
             r.min.x >= panel.min.x - 0.5 && r.max.x <= panel.max.x + 0.5,
-            "{what} at {r:?} runs past the Filters panel {panel:?}"
+            "{what} at {r:?} runs past the Details panel {panel:?}"
         );
     };
-    // Only the Filters panel's marks: the floating panels (the Scopes'
-    // Stops toggle is a CheckBox too) draw theirs elsewhere in the window.
+    // Only the Details panel's marks: the floating panels (the Scopes'
+    // Stops toggle is a CheckBox too) and the Results' own toggles draw
+    // theirs elsewhere in the window.
     let others: Vec<egui::Rect> = helios_gui::floatable()
         .filter_map(|id| h.state().target_rect(id).ok())
         .collect();
@@ -334,6 +340,7 @@ fn the_metadata_section_fits_the_narrow_library_panel() {
         .query_all_by_role(Role::CheckBox)
         .map(|n| (format!("{n:?}"), n.rect()))
         .filter(|(_, r)| !others.iter().any(|o| o.contains_rect(*r)))
+        .filter(|(_, r)| panel.intersects(*r))
         .collect();
     assert!(marks.len() >= 7, "5 labels and 2 flags: {marks:?}");
     for (name, r) in &marks {
