@@ -61,6 +61,44 @@ pub enum WriteAsk {
     Templates(Vec<Template>),
 }
 
+impl WriteAsk {
+    /// What the write does to photos, and the photos it targets: for the
+    /// log, which names every photo a write acts on.
+    pub fn targets(&self) -> Option<(&'static str, &[String])> {
+        match self {
+            WriteAsk::Remove(ids, _) => Some(("remove", ids)),
+            WriteAsk::Rotate(ids, turn, _) => Some((
+                match turn {
+                    Turn::Left => "rotate left",
+                    Turn::Right => "rotate right",
+                    Turn::Reset => "reset rotation",
+                },
+                ids,
+            )),
+            WriteAsk::Duplicate(ids, _) => Some(("duplicate", ids)),
+            WriteAsk::Trash(t) => Some(("trash", &t.images)),
+            WriteAsk::Restore(ids) => Some(("restore", ids)),
+            WriteAsk::Meta(edit, _) => Some(("marks", &edit.images)),
+            _ => None,
+        }
+    }
+}
+
+/// The ids a log line names: the first ten, then how many more.
+fn named(ids: &[String]) -> String {
+    const SHOWN: usize = 10;
+    let shown = ids
+        .iter()
+        .take(SHOWN)
+        .map(String::as_str)
+        .collect::<Vec<_>>()
+        .join(", ");
+    match ids.len().checked_sub(SHOWN) {
+        Some(more) if more > 0 => format!("{shown} and {more} more"),
+        _ => shown,
+    }
+}
+
 /// The request a Library write is asked on: heard after the drawing.
 pub struct LibraryWrite;
 
@@ -92,6 +130,9 @@ pub fn declare(bus: &dyn Bus) {
 /// that fails refuses the write, and egui-pop's drain logs it.
 pub fn ask(bus: &dyn Bus, write: WriteAsk) {
     declare(bus);
+    if let Some((what, ids)) = write.targets() {
+        log::info!(target: "helios::library", "write {what}: {}", named(ids));
+    }
     if let Some(defer) = bus.defer() {
         defer.ask::<LibraryWrite>(write, ());
     } else if let Some(r) = bus.alter::<LibraryWrite>(write, ()).refused {
