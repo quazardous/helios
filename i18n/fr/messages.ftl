@@ -3669,6 +3669,9 @@ gui-settings-library = Bibliothèque
 
 gui-library-window = Bibliothèque
 gui-library-window-elsewhere = La bibliothèque est ouverte dans sa propre fenêtre
+gui-network-library = Bibliothèque { $index }
+gui-network-chip = Réseau { $name }
+gui-network-chip-tip = Réseau { $name } ({ $id }) : ses panneaux travaillent ensemble, où qu’ils soient
 gui-history-keyword-merge = Fusionner le mot-clé { $from } dans { $to }
 gui-history-keyword-rename = Renommer le mot-clé { $from } en { $to }
 gui-history-keyword-synonyms = Définir les synonymes du mot-clé { $from }

@@ -193,7 +193,7 @@ First icons proposed (all in egui-phosphor 0.14):
 ## 4. Open to modules
 
 - **Declared, like commands.** An in-repo crate registers `BadgeDecl`s
-  in the desktop's badge registry (as panels declare `PANEL_ICONS` and
+  in the desktop's badge registry (as panels declare their icons in the panel registry and
   commands their ids), so `helios-i18n-extract` extracts their names
   for translation. An out-of-process plugin declares `[[badges]]` in
   `helios-plugin.toml`, beside `[[commands]]`, with its names in its

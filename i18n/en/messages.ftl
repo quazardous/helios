@@ -2501,6 +2501,12 @@ gui-modules-save-workshop = Save as workshop…
 
 gui-modules-save-workshop-hint = Give { $node } an intent and targets aimed per image, saved as a new version (experimental)
 
+gui-network-chip = Network { $name }
+
+gui-network-chip-tip = Network { $name } ({ $id }): its panels work together, wherever they are
+
+gui-network-library = Library { $index }
+
 gui-new-workspace-created = workspace { $path } created from { $template }
 
 gui-new-workspace-dialog = Choose a folder for the new workspace

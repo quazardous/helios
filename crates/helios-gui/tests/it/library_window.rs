@@ -327,8 +327,7 @@ fn the_metadata_section_fits_the_narrow_library_panel() {
     };
     // Only the Filters panel's marks: the floating panels (the Scopes'
     // Stops toggle is a CheckBox too) draw theirs elsewhere in the window.
-    let others: Vec<egui::Rect> = helios_gui::FLOATABLE
-        .iter()
+    let others: Vec<egui::Rect> = helios_gui::floatable()
         .filter_map(|id| h.state().target_rect(id).ok())
         .collect();
     let marks: Vec<(String, egui::Rect)> = h
@@ -555,4 +554,82 @@ fn a_right_click_in_the_library_window_opens_the_menu_there_at_the_pointer() {
         window,
         "the menu's window, as agents read it"
     );
+}
+
+/// What the journal said on `helios.panels.networks`, in order: each
+/// time the live networks changed.
+fn networks_said(h: &Harness<'_, Shell>) -> Vec<Value> {
+    h.state()
+        .app()
+        .handle()
+        .events_since(0)
+        .into_iter()
+        .filter(|e| e.name == helios_gui::panel_networks::NETWORKS)
+        .map(|e| e.data.clone())
+        .collect()
+}
+
+fn ids(networks: &Value) -> Vec<String> {
+    networks["networks"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|n| n["id"].as_str().unwrap().to_string())
+        .collect()
+}
+
+/// The main window's Library and the Library window are two networks of
+/// the Library template, `library#1` and `library#2`, said on the bus as
+/// they come and go; while both live, each Library panel shows its
+/// network's chip (a swatch of its colour, its name in its tooltip).
+#[test]
+fn the_two_libraries_are_two_networks_on_the_bus_and_their_panels_show_their_chip() {
+    use egui_pop::core::indicator;
+    use helios_gui::panel_networks::{NETWORKS, chip_id, schema};
+    let mut shell = Shell::new(helios_panels(), None);
+    shell.set_library(entries());
+    let mut h = headless::harness(shell, vec2(1280.0, 800.0));
+    h.ctx.set_embed_viewports(false);
+    h.run();
+    // The main window's Library alone: one network, no chip.
+    let networks = h.state().panel_networks();
+    assert_eq!(ids(&networks), ["library#1"]);
+    assert_eq!(networks["networks"][0]["core"], "helios.vault");
+    assert_eq!(networks["networks"][0]["home"], "main");
+    assert!(indicator::find(&h.ctx, &chip_id("helios.vault")).is_none());
+    // The Library window opens: a second network.
+    run(&mut h, LIBRARY_WINDOW_COMMAND, Value::Null);
+    h.run_steps(2);
+    let networks = h.state().panel_networks();
+    assert_eq!(ids(&networks), ["library#1", "library#2"]);
+    assert_eq!(networks["networks"][1]["home"], LIBRARY_WINDOW);
+    assert_ne!(
+        networks["networks"][0]["colour"],
+        networks["networks"][1]["colour"]
+    );
+    // Said on the bus, each change once, in the fact's schema.
+    let said = networks_said(&h);
+    assert_eq!(
+        said.iter().map(ids).collect::<Vec<_>>(),
+        [vec!["library#1"], vec!["library#1", "library#2"]],
+        "{NETWORKS}: {said:?}"
+    );
+    for s in &said {
+        assert_eq!(helios_core::schema::validate(&schema(), s), Ok(()));
+    }
+    // The main window's Library panel shows library#1's chip.
+    let chip = indicator::find(&h.ctx, &chip_id("helios.vault")).expect("the network chip");
+    assert!(chip.shown);
+    assert_eq!(chip.kind, "swatch");
+    assert_eq!(chip.name.as_deref(), Some("Network Library 1"));
+    let [x, y, w, hh] = chip.rect;
+    let around = egui::Rect::from_min_size(egui::pos2(x, y), egui::vec2(w, hh)).expand(6.0);
+    h.try_shot_of("network-chip-pop-dark-1x", around).unwrap();
+    // The window closes: one network again, the chip gone.
+    let app = h.state().app().handle().clone();
+    app.close_window(&WindowId::new(LIBRARY_WINDOW));
+    h.run_steps(3);
+    assert_eq!(ids(&h.state().panel_networks()), ["library#1"]);
+    h.run_steps(1);
+    assert!(indicator::find(&h.ctx, &chip_id("helios.vault")).is_none());
 }

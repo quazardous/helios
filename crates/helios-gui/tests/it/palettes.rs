@@ -19,7 +19,7 @@ fn the_masks_panel_and_the_scopes_float_and_dock_back() {
     let mut h = headless::harness(Shell::new(helios_panels(), None), vec2(1280.0, 800.0));
     h.run();
     let agent = Origin::Agent("a1".into());
-    for panel in helios_gui::FLOATABLE {
+    for panel in helios_gui::floatable() {
         let spec = h
             .state()
             .panels()

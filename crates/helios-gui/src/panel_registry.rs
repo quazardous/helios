@@ -1,0 +1,513 @@
+//! The panel registry: every panel Helios declares, once, with what it is
+//! (`docs/design/ergonomics.md`).
+//!
+//! One [`PanelDecl`] per panel kind says:
+//! - its **role** in a network ([`PanelRole`]: a navigator, a display or
+//!   an inspector);
+//! - its **multiplicity** ([`Multiplicity`]: one per app, or as many as
+//!   asked);
+//! - the **network template** it joins, if any (the Library's panels),
+//!   and the **contracts** it provides and consumes, by name;
+//! - what it **accepts by drag and drop** ([`DropDecl`]), nested: on its
+//!   background or on one of its elements, the most specific winning;
+//! - its **side** in a network's home window ([`HomeSide`]);
+//! - what egui-pop's workbench needs today: its title, its area and the
+//!   areas it may move to, whether it starts open, its kind
+//!   ([`PanelKind`]: view, control or mixed), its icon, whether it is a
+//!   palette and whether it follows the photo shown.
+//!
+//! The name `PanelRole` keeps clear of egui-pop's `PanelKind`, which says
+//! whether a panel edits the photo, not where it stands in a network.
+//!
+//! The contracts and drop declarations are declarations only for now:
+//! the panels still link and take drops as they did (the contracts
+//! become bus points, and the drops one declared mechanism, in later
+//! steps of the design).
+
+use egui_pop::model::panels::{Area, PanelKind};
+
+use crate::{display_surfaces, library, workshops};
+
+/// A panel's role in a network (the Library's table in
+/// `docs/design/ergonomics.md`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum PanelRole {
+    /// A way into the photos: it says which (Explore, the Filters, the
+    /// filmstrip). It provides a `photo-set`.
+    Navigator,
+    /// It shows the photos (the grid, Compare, the image). It provides
+    /// the `photo-in-view`; the network's core is one of them.
+    Display,
+    /// It shows or edits what a display shows (the details, the modules,
+    /// the scopes), or serves the whole app (the Log, the Queue).
+    Inspector,
+}
+
+impl PanelRole {
+    /// Its name on the bus and for agents.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            PanelRole::Navigator => "navigator",
+            PanelRole::Display => "display",
+            PanelRole::Inspector => "inspector",
+        }
+    }
+}
+
+/// How many of a panel the app holds.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Multiplicity {
+    /// One per app: the menu shows it, or brings it forward.
+    Single,
+    /// As many as asked (egui-pop's instances, `<panel>#<n>`), each with
+    /// its own state.
+    Multiple,
+}
+
+/// Where a panel goes in its network's home window, beside the core.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum HomeSide {
+    /// The centre: a display.
+    Centre,
+    Left,
+    Right,
+    Bottom,
+}
+
+/// What can be dropped on a panel.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Payload {
+    /// Photos of the Library (dragged out of a gallery).
+    Photos,
+    /// Files from the operating system.
+    OsFiles,
+}
+
+/// Where in a panel a drop lands.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum DropOn {
+    /// The panel's background: what no element of it took.
+    Background,
+    /// One of its elements, by kind (`album-row`): more specific than the
+    /// background, so it wins when both accept.
+    Element(&'static str),
+}
+
+/// One drop a panel accepts: what, where, and the command it runs.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct DropDecl {
+    pub payload: Payload,
+    pub on: DropOn,
+    /// The bus command the drop runs.
+    pub command: &'static str,
+}
+
+/// What may hold a panel. Every panel today lives in a network's
+/// windows (docked, tabbed, floating or detached); other hosts, such as a
+/// wizard window's fixed regions, join this list when they come.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum PanelHost {
+    /// A network's windows, where the user places it.
+    Network,
+}
+
+/// The Library's network template.
+pub const LIBRARY: &str = "library";
+
+/// The contract of a set of photos to show: a place and filters.
+pub const PHOTO_SET: &str = "photo-set";
+/// The contract of the photo in view and the selection.
+pub const PHOTO_IN_VIEW: &str = "photo-in-view";
+
+/// One panel kind, as Helios declares it.
+#[derive(Clone, Copy, Debug)]
+pub struct PanelDecl {
+    /// Its panel id (`helios.filters`).
+    pub id: &'static str,
+    /// Its title, in English (egui-pop translates it).
+    pub title: &'static str,
+    pub role: PanelRole,
+    pub multiplicity: Multiplicity,
+    /// The network template it joins ([`LIBRARY`]); `None`: it belongs to
+    /// no network yet.
+    pub template: Option<&'static str>,
+    /// The contracts it provides, by name.
+    pub provides: &'static [&'static str],
+    /// The contracts it consumes, by name.
+    pub consumes: &'static [&'static str],
+    /// What it accepts by drag and drop.
+    pub accepts: &'static [DropDecl],
+    /// Its side in a network's home window.
+    pub side: HomeSide,
+    /// The workbench area it starts in.
+    pub area: Area,
+    /// The areas it may be moved to (empty: any).
+    pub areas: &'static [Area],
+    /// Whether it starts open.
+    pub open: bool,
+    /// What it does to the photo's edit (`docs/design/panel-kinds.md`):
+    /// egui-pop's chrome marks the panels that edit.
+    pub kind: PanelKind,
+    /// Its icon, by name in egui-pop's icon registry (a Phosphor glyph,
+    /// `phosphor:<name>`, where egui-pop's built-in set has none).
+    pub icon: &'static str,
+    /// It floats over the image as a palette (egui-pop's
+    /// `PanelSpec::palette`).
+    pub palette: bool,
+    /// It follows the photo shown: from the moment another photo is
+    /// selected until its new data lands, the workbench shows it as not
+    /// current ([`crate::photo_panels`]).
+    pub follows_photo: bool,
+    /// What may hold it ([`PanelHost`]).
+    pub hosts: &'static [PanelHost],
+}
+
+impl PanelDecl {
+    /// A single, closed inspector of no network, on the end side, a view
+    /// panel: the fields each entry then changes.
+    const fn new(id: &'static str, title: &'static str, icon: &'static str) -> Self {
+        PanelDecl {
+            id,
+            title,
+            role: PanelRole::Inspector,
+            multiplicity: Multiplicity::Single,
+            template: None,
+            provides: &[],
+            consumes: &[],
+            accepts: &[],
+            side: HomeSide::Right,
+            area: Area::EndSide,
+            areas: SIDES,
+            open: false,
+            kind: PanelKind::View,
+            icon,
+            palette: false,
+            follows_photo: false,
+            hosts: &[PanelHost::Network],
+        }
+    }
+}
+
+const SIDES: &[Area] = &[Area::StartSide, Area::EndSide, Area::Bottom];
+const ANYWHERE: &[Area] = &[Area::Center, Area::StartSide, Area::EndSide, Area::Bottom];
+const CENTRE: &[Area] = &[Area::Center];
+
+/// The rows of the Library's sources (in Explore, or in the Filters
+/// while Explore is closed) that take photos.
+const SOURCE_DROPS: &[DropDecl] = &[
+    DropDecl {
+        payload: Payload::Photos,
+        on: DropOn::Element("album-row"),
+        command: library::COLLECTION_ADD_COMMAND,
+    },
+    DropDecl {
+        payload: Payload::Photos,
+        on: DropOn::Element("quick-collection-row"),
+        command: library::QUICK_ADD_COMMAND,
+    },
+    DropDecl {
+        payload: Payload::Photos,
+        on: DropOn::Element("keyword-row"),
+        command: library::KEYWORD_ADD_COMMAND,
+    },
+    DropDecl {
+        payload: Payload::Photos,
+        on: DropOn::Element("virtual-folder-row"),
+        command: helios_library::vfolders::ADD,
+    },
+];
+
+/// Every panel Helios declares, in the order the workbench gets them.
+pub const PANELS: &[PanelDecl] = &[
+    PanelDecl {
+        role: PanelRole::Display,
+        provides: &[PHOTO_IN_VIEW],
+        side: HomeSide::Centre,
+        area: Area::Center,
+        areas: CENTRE,
+        open: true,
+        kind: PanelKind::Mixed,
+        ..PanelDecl::new("helios.viewport", "Image", "phosphor:image")
+    },
+    PanelDecl {
+        role: PanelRole::Display,
+        consumes: &[PHOTO_IN_VIEW],
+        side: HomeSide::Centre,
+        area: Area::Center,
+        areas: CENTRE,
+        open: true,
+        kind: PanelKind::Control,
+        ..PanelDecl::new("helios.graph", "Graph", "phosphor:graph")
+    },
+    // The Library's Results: the grid, the network's core.
+    PanelDecl {
+        role: PanelRole::Display,
+        multiplicity: Multiplicity::Multiple,
+        template: Some(LIBRARY),
+        provides: &[PHOTO_IN_VIEW],
+        consumes: &[PHOTO_SET],
+        accepts: &[DropDecl {
+            payload: Payload::Photos,
+            on: DropOn::Background,
+            command: library::QUICK_ADD_COMMAND,
+        }],
+        side: HomeSide::Centre,
+        area: Area::StartSide,
+        areas: ANYWHERE,
+        open: true,
+        ..PanelDecl::new(library::RESULTS_PANEL, "Library", "phosphor:images-square")
+    },
+    // Anywhere, as its Results: docked above them in the middle, it
+    // draws itself as a bar.
+    PanelDecl {
+        role: PanelRole::Navigator,
+        template: Some(LIBRARY),
+        provides: &[PHOTO_SET],
+        accepts: SOURCE_DROPS,
+        side: HomeSide::Left,
+        area: Area::StartSide,
+        areas: ANYWHERE,
+        open: true,
+        ..PanelDecl::new(library::FILTERS_PANEL, "Filters", "phosphor:funnel")
+    },
+    PanelDecl {
+        consumes: &[PHOTO_IN_VIEW],
+        side: HomeSide::Left,
+        area: Area::StartSide,
+        open: true,
+        kind: PanelKind::Control,
+        ..PanelDecl::new("helios.modules", "Modules", "phosphor:puzzle-piece")
+    },
+    PanelDecl {
+        consumes: &[PHOTO_IN_VIEW],
+        side: HomeSide::Left,
+        area: Area::StartSide,
+        open: true,
+        kind: PanelKind::Control,
+        palette: true,
+        ..PanelDecl::new("helios.masks", "Masks", "phosphor:selection")
+    },
+    PanelDecl {
+        consumes: &[PHOTO_IN_VIEW],
+        side: HomeSide::Left,
+        area: Area::StartSide,
+        palette: true,
+        follows_photo: true,
+        ..PanelDecl::new("helios.navigator", "Navigator", "phosphor:compass")
+    },
+    PanelDecl {
+        consumes: &[PHOTO_IN_VIEW],
+        open: true,
+        kind: PanelKind::Control,
+        ..PanelDecl::new("helios.params", "Parameters", "phosphor:sliders-horizontal")
+    },
+    PanelDecl {
+        consumes: &[PHOTO_IN_VIEW],
+        open: true,
+        kind: PanelKind::Mixed,
+        palette: true,
+        follows_photo: true,
+        ..PanelDecl::new("helios.scopes", "Scopes", "phosphor:chart-bar")
+    },
+    PanelDecl {
+        role: PanelRole::Navigator,
+        provides: &[PHOTO_SET],
+        side: HomeSide::Bottom,
+        area: Area::Bottom,
+        open: true,
+        ..PanelDecl::new("helios.filmstrip", "Filmstrip", "phosphor:film-strip")
+    },
+    PanelDecl {
+        side: HomeSide::Bottom,
+        area: Area::Bottom,
+        areas: &[],
+        open: true,
+        ..PanelDecl::new("helios.queue", "Queue", "phosphor:queue")
+    },
+    PanelDecl {
+        side: HomeSide::Bottom,
+        area: Area::Bottom,
+        areas: &[],
+        open: true,
+        ..PanelDecl::new("helios.log", "Log", "phosphor:scroll")
+    },
+    PanelDecl {
+        role: PanelRole::Display,
+        multiplicity: Multiplicity::Multiple,
+        provides: &[PHOTO_IN_VIEW],
+        consumes: &[PHOTO_SET],
+        side: HomeSide::Centre,
+        area: Area::Center,
+        areas: ANYWHERE,
+        ..PanelDecl::new(
+            display_surfaces::COMPARE,
+            "Compare",
+            "phosphor:square-split-horizontal",
+        )
+    },
+    PanelDecl {
+        consumes: &[PHOTO_SET],
+        ..PanelDecl::new("helios.stacks", "Stacks", "phosphor:stack")
+    },
+    PanelDecl {
+        ..PanelDecl::new("helios.duplicates", "Duplicates", "copy")
+    },
+    PanelDecl {
+        kind: PanelKind::Control,
+        ..PanelDecl::new("helios.decisions", "Decisions", "phosphor:seal-question")
+    },
+    // The Library as a file commander: its ways into the photos (Explore)
+    // on the start side, the current photo's details on the end side; any
+    // side, never the centre (the grid's). Closed until a layout opens
+    // them (the Library's Commander) or the user does: while closed, the
+    // Filters draw the sources and the marks.
+    PanelDecl {
+        role: PanelRole::Navigator,
+        template: Some(LIBRARY),
+        provides: &[PHOTO_SET],
+        accepts: SOURCE_DROPS,
+        side: HomeSide::Left,
+        area: Area::StartSide,
+        ..PanelDecl::new(library::EXPLORE_PANEL, "Explore", "phosphor:tree-structure")
+    },
+    PanelDecl {
+        template: Some(LIBRARY),
+        consumes: &[PHOTO_IN_VIEW],
+        ..PanelDecl::new(library::DETAILS_PANEL, "Photo details", "phosphor:info")
+    },
+    PanelDecl {
+        consumes: &[PHOTO_IN_VIEW],
+        kind: PanelKind::Control,
+        ..PanelDecl::new(workshops::PANEL, "Workshops", "phosphor:flask")
+    },
+];
+
+/// The declaration of the panel `id` (an instance, `<panel>#<n>`, is its
+/// panel's).
+pub fn decl(id: &str) -> Option<&'static PanelDecl> {
+    let base = id.split_once('#').map_or(id, |(base, _)| base);
+    PANELS.iter().find(|p| p.id == base)
+}
+
+/// The panels that float over the image as palettes (egui-pop's
+/// `PanelSpec::palette`): floating in a new layout, docked from their
+/// header or `<panel>.dock`, floated again from their tab's menu or
+/// `<panel>.float`, hidden and shown again with Tab.
+pub fn floatable() -> impl Iterator<Item = &'static str> {
+    PANELS.iter().filter(|p| p.palette).map(|p| p.id)
+}
+
+/// The panels that follow the photo shown: from the moment another photo
+/// is selected until their new data lands, the workbench shows them as
+/// not current ([`crate::photo_panels`]).
+pub fn follows_photo() -> impl Iterator<Item = &'static str> {
+    PANELS.iter().filter(|p| p.follows_photo).map(|p| p.id)
+}
+
+/// The panels that open as many times as asked (egui-pop's panel
+/// instances, `<panel>#<n>`): the Library's Results, each new one a
+/// Library view of its own ([`crate::library_views`]), and Compare, each
+/// new one a comparison of its own ([`crate::display_surfaces`]).
+pub fn multiple() -> impl Iterator<Item = &'static str> {
+    PANELS
+        .iter()
+        .filter(|p| p.multiplicity == Multiplicity::Multiple)
+        .map(|p| p.id)
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::BTreeSet;
+
+    use super::*;
+
+    #[test]
+    fn every_panel_is_declared_once() {
+        let mut seen = BTreeSet::new();
+        for p in PANELS {
+            assert!(seen.insert(p.id), "{} is declared twice", p.id);
+            assert!(p.id.starts_with("helios."), "{} has Helios's prefix", p.id);
+            assert!(decl(p.id).is_some_and(|d| d.id == p.id));
+            assert!(!p.hosts.is_empty(), "{} has a host", p.id);
+        }
+        assert_eq!(decl("helios.vault#2").map(|d| d.id), Some("helios.vault"));
+        assert!(decl("helios.unknown").is_none());
+    }
+
+    #[test]
+    fn roles_and_sides_agree() {
+        for p in PANELS {
+            let fits = match p.role {
+                PanelRole::Display => p.side == HomeSide::Centre,
+                PanelRole::Navigator => matches!(p.side, HomeSide::Left | HomeSide::Bottom),
+                PanelRole::Inspector => {
+                    matches!(p.side, HomeSide::Left | HomeSide::Right | HomeSide::Bottom)
+                }
+            };
+            assert!(fits, "{}: a {:?} on the {:?}", p.id, p.role, p.side);
+            if p.role == PanelRole::Navigator {
+                assert!(p.provides.contains(&PHOTO_SET), "{} provides a set", p.id);
+            }
+            if p.palette {
+                assert!(
+                    p.role != PanelRole::Display,
+                    "{} floats, it is no display",
+                    p.id
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn the_library_template_has_its_navigator_display_and_inspector() {
+        let library: Vec<_> = PANELS
+            .iter()
+            .filter(|p| p.template == Some(LIBRARY))
+            .collect();
+        for role in [
+            PanelRole::Navigator,
+            PanelRole::Display,
+            PanelRole::Inspector,
+        ] {
+            assert!(library.iter().any(|p| p.role == role), "a {role:?}");
+        }
+        // What one provides, another of the network consumes.
+        for p in &library {
+            for c in p.consumes {
+                assert!(
+                    library.iter().any(|o| o.provides.contains(c)),
+                    "{} consumes {c}, which the Library provides",
+                    p.id
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn drops_name_a_command_and_elements_a_kind() {
+        for p in PANELS {
+            for d in p.accepts {
+                assert!(d.command.contains('.'), "{}: {}", p.id, d.command);
+                if let DropOn::Element(kind) = d.on {
+                    assert!(!kind.is_empty() && !kind.contains(' '), "{}: {kind}", p.id);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn the_tables_it_replaced_read_the_same() {
+        assert_eq!(
+            floatable().collect::<Vec<_>>(),
+            ["helios.masks", "helios.navigator", "helios.scopes"]
+        );
+        assert_eq!(
+            follows_photo().collect::<Vec<_>>(),
+            ["helios.navigator", "helios.scopes"]
+        );
+        assert_eq!(
+            multiple().collect::<Vec<_>>(),
+            [library::RESULTS_PANEL, display_surfaces::COMPARE]
+        );
+    }
+}

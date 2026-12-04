@@ -82,6 +82,8 @@ pub use helios_node_core::volumes as node_volumes;
 pub mod forget;
 pub mod no_picture;
 pub mod node_events;
+pub mod panel_networks;
+pub mod panel_registry;
 pub mod params;
 pub mod persist;
 pub mod photo_panels;
@@ -140,7 +142,7 @@ pub use workbench::{
 };
 
 use egui_pop::model::ids::PanelId;
-use egui_pop::model::panels::{Area, Instances, PanelKind, PanelSpec};
+use egui_pop::model::panels::{Area, Instances, PanelSpec};
 
 /// Every fact kind the desktop's buses carry, by the table of the crate
 /// that publishes it: what `main` declares on them ([`helios_core::Bus::declare`]).
@@ -157,6 +159,7 @@ pub const FACTS: &[&[helios_core::FactDecl]] = &[
     helios_vault::FACTS,
     helios_vault_sqlite::FACTS,
     host::FACTS,
+    panel_networks::FACTS,
     relay::FACTS,
 ];
 
@@ -168,82 +171,13 @@ pub fn bus() -> std::sync::Arc<helios_core::Bus> {
     std::sync::Arc::new(bus)
 }
 
-/// The panels that float over the image as palettes (egui-pop's
-/// `PanelSpec::palette`): floating in a new layout, docked from their
-/// header or `<panel>.dock`, floated again from their tab's menu or
-/// `<panel>.float`, hidden and shown again with Tab.
-pub const FLOATABLE: [&str; 3] = ["helios.masks", "helios.scopes", "helios.navigator"];
-
-/// The panels that follow the photo shown: from the moment another photo
-/// is selected until their new data lands, the workbench shows them as
-/// not current ([`photo_panels`]).
-pub const FOLLOWS_PHOTO: [&str; 2] = ["helios.scopes", "helios.navigator"];
-
-/// The icon of each of Helios's panels, by name in egui-pop's icon
-/// registry: what the activity bar and the folded side bars show
-/// (`PanelSpec::icon`). A Phosphor glyph (`phosphor:<name>`) where
-/// egui-pop's built-in set has none.
-pub const PANEL_ICONS: &[(&str, &str)] = &[
-    ("helios.viewport", "phosphor:image"),
-    ("helios.graph", "phosphor:graph"),
-    ("helios.vault", "phosphor:images-square"),
-    ("helios.filters", "phosphor:funnel"),
-    (library::EXPLORE_PANEL, "phosphor:tree-structure"),
-    (library::DETAILS_PANEL, "phosphor:info"),
-    ("helios.modules", "phosphor:puzzle-piece"),
-    ("helios.masks", "phosphor:selection"),
-    ("helios.navigator", "phosphor:compass"),
-    ("helios.params", "phosphor:sliders-horizontal"),
-    ("helios.scopes", "phosphor:chart-bar"),
-    ("helios.filmstrip", "phosphor:film-strip"),
-    ("helios.queue", "phosphor:queue"),
-    ("helios.log", "phosphor:scroll"),
-    ("helios.compare", "phosphor:square-split-horizontal"),
-    ("helios.stacks", "phosphor:stack"),
-    ("helios.duplicates", "copy"),
-    ("helios.decisions", "phosphor:seal-question"),
-    (workshops::PANEL, "phosphor:flask"),
-];
-
-/// What each panel does to the photo's edit (`PanelSpec::kind`,
-/// `docs/design/panel-kinds.md`): a **control** panel is there to edit
-/// it, a **mixed** one shows and holds an edit area or two (the Image's
-/// mask handles, the Scopes' histogram drag), a **view** one only shows
-/// and navigates (the Library's marks are catalogue data, not the
-/// render). egui-pop's chrome marks the panels that edit.
-pub const PANEL_KINDS: &[(&str, PanelKind)] = &[
-    ("helios.viewport", PanelKind::Mixed),
-    ("helios.graph", PanelKind::Control),
-    ("helios.vault", PanelKind::View),
-    ("helios.filters", PanelKind::View),
-    (library::EXPLORE_PANEL, PanelKind::View),
-    (library::DETAILS_PANEL, PanelKind::View),
-    ("helios.modules", PanelKind::Control),
-    ("helios.masks", PanelKind::Control),
-    ("helios.navigator", PanelKind::View),
-    ("helios.params", PanelKind::Control),
-    ("helios.scopes", PanelKind::Mixed),
-    ("helios.filmstrip", PanelKind::View),
-    ("helios.queue", PanelKind::View),
-    ("helios.log", PanelKind::View),
-    ("helios.compare", PanelKind::View),
-    ("helios.stacks", PanelKind::View),
-    ("helios.duplicates", PanelKind::View),
-    ("helios.decisions", PanelKind::Control),
-    (workshops::PANEL, PanelKind::Control),
-];
-
-/// The panels that open as many times as asked (egui-pop's panel
-/// instances, `<panel>#<n>`): the Library's Results, each new one a
-/// Library view of its own ([`library_views`]), and Compare, each new
-/// one a comparison of its own ([`display_surfaces`]). The others are
-/// single.
-pub const MULTIPLE: &[&str] = &[library::RESULTS_PANEL, display_surfaces::COMPARE];
+pub use panel_registry::{floatable, follows_photo, multiple};
 
 /// The panels Helios declares today, with the areas each may be moved to
 /// (egui-pop's placement rules); each shows a placeholder until its
 /// widget lands. Every panel may be detached into a window of its own;
-/// the [`FLOATABLE`] ones are palettes.
+/// the [`floatable`] ones are palettes. They come from the panel registry
+/// ([`panel_registry::PANELS`]).
 /// The culling panels (Compare, Stacks, Duplicates) and the Navigator
 /// start closed: a template's layout, or the user, opens them.
 pub fn helios_panels() -> Vec<PanelSpec> {
@@ -262,91 +196,30 @@ pub struct Experimental {
 /// [`helios_panels`], with the panels of the experimental features
 /// switched on: the Workshops panel (end side, closed until opened).
 pub fn helios_panels_with(experimental: Experimental) -> Vec<PanelSpec> {
-    use Area::{Bottom, Center, EndSide, StartSide};
-    let sides = [StartSide, EndSide, Bottom];
-    let anywhere = [Center, StartSide, EndSide, Bottom];
-    [
-        ("helios.viewport", "Image", Center, &[Center][..], true),
-        ("helios.graph", "Graph", Center, &[Center][..], true),
-        ("helios.vault", "Library", StartSide, &anywhere[..], true),
-        // Anywhere, as its Results: docked above them in the middle,
-        // it draws itself as a bar (#5078 A2).
-        ("helios.filters", "Filters", StartSide, &anywhere[..], true),
-        ("helios.modules", "Modules", StartSide, &sides[..], true),
-        ("helios.masks", "Masks", StartSide, &sides[..], true),
-        (
-            "helios.navigator",
-            "Navigator",
-            StartSide,
-            &sides[..],
-            false,
-        ),
-        ("helios.params", "Parameters", EndSide, &sides[..], true),
-        ("helios.scopes", "Scopes", EndSide, &sides[..], true),
-        ("helios.filmstrip", "Filmstrip", Bottom, &sides[..], true),
-        ("helios.queue", "Queue", Bottom, &[][..], true),
-        ("helios.log", "Log", Bottom, &[][..], true),
-        ("helios.compare", "Compare", Center, &anywhere[..], false),
-        ("helios.stacks", "Stacks", EndSide, &sides[..], false),
-        (
-            "helios.duplicates",
-            "Duplicates",
-            EndSide,
-            &sides[..],
-            false,
-        ),
-        ("helios.decisions", "Decisions", EndSide, &sides[..], false),
-        // The Library as a file commander: its ways into the photos
-        // (Explore) on the start side, the current photo's details on the
-        // end side; any side, never the centre (the grid's). Closed until
-        // a layout opens them (the Library's Commander) or the user does:
-        // while closed, the Filters draw the sources and the marks.
-        (
-            library::EXPLORE_PANEL,
-            "Explore",
-            StartSide,
-            &sides[..],
-            false,
-        ),
-        (
-            library::DETAILS_PANEL,
-            "Photo details",
-            EndSide,
-            &sides[..],
-            false,
-        ),
-        (workshops::PANEL, "Workshops", EndSide, &sides[..], false),
-    ]
-    .into_iter()
-    .filter(|(id, ..)| *id != workshops::PANEL || experimental.workshops)
-    .map(|(id, title, area, areas, open)| {
-        let id = PanelId::new(id).expect("Helios's panel ids are valid");
-        let floats = FLOATABLE.contains(&id.as_str());
-        let multiple = MULTIPLE.contains(&id.as_str());
-        let icon = PANEL_ICONS.iter().find(|(p, _)| *p == id.as_str());
-        let kind = PANEL_KINDS
-            .iter()
-            .find(|(p, _)| *p == id.as_str())
-            .map_or(PanelKind::View, |(_, k)| *k);
-        let mut spec = PanelSpec::new(id, title, area).only_in(areas).kind(kind);
-        if floats {
-            spec = spec.palette();
-        }
-        if let Some((_, icon)) = icon {
-            spec = spec.icon(icon);
-        }
-        if !open {
-            spec = spec.closed();
-        }
-        if multiple {
-            spec = spec.instances(Instances::Multiple);
-        }
-        // The sizes Helios's areas open at.
-        match area {
-            Center => spec,
-            Bottom => spec.default_size(200.0),
-            _ => spec.default_size(260.0),
-        }
-    })
-    .collect()
+    panel_registry::PANELS
+        .iter()
+        .filter(|p| p.id != workshops::PANEL || experimental.workshops)
+        .map(|p| {
+            let id = PanelId::new(p.id).expect("Helios's panel ids are valid");
+            let mut spec = PanelSpec::new(id, p.title, p.area)
+                .only_in(p.areas)
+                .kind(p.kind)
+                .icon(p.icon);
+            if p.palette {
+                spec = spec.palette();
+            }
+            if !p.open {
+                spec = spec.closed();
+            }
+            if p.multiplicity == panel_registry::Multiplicity::Multiple {
+                spec = spec.instances(Instances::Multiple);
+            }
+            // The sizes Helios's areas open at.
+            match p.area {
+                Area::Center => spec,
+                Area::Bottom => spec.default_size(200.0),
+                _ => spec.default_size(260.0),
+            }
+        })
+        .collect()
 }

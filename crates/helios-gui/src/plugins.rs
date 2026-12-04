@@ -1097,7 +1097,7 @@ mod tests {
             .iter()
             .map(|p| p.id.as_str().to_string())
             .collect();
-        for (id, _) in crate::PANEL_ICONS {
+        for id in crate::panel_registry::PANELS.iter().map(|p| p.id) {
             assert!(ids.iter().any(|p| p == id), "{id} is not a Helios panel");
         }
     }

@@ -946,6 +946,8 @@ pub struct Shell {
     activity_focus: activity_focus::ActivityFocus,
     /// The Library focus, in an OS window of its own.
     library_focus: library_focus::LibraryFocus,
+    /// The live panel networks, said on the bus as they change.
+    networks: Rc<RefCell<crate::panel_networks::Networks>>,
     /// The focus windows' list as last kept (`focus_window::OPEN_DOC`).
     focus_windows_kept: Option<String>,
     /// Where the agents' collectors and commands find the library, and
@@ -1441,6 +1443,7 @@ impl Shell {
             calibration: calibrate_focus::CalibrationFocus::default(),
             activity_focus: activity_focus::ActivityFocus::default(),
             library_focus: library_focus::LibraryFocus::default(),
+            networks: Rc::default(),
             focus_windows_kept: None,
             lifetime: lifetime::Lifetime::new(quit),
             window_asks: None,
@@ -1870,8 +1873,12 @@ impl Shell {
                 let comparison = shell.focus.comparison.clone();
                 let compares = shell.focus.compares.clone();
                 let window = shell.library_focus.state.clone();
+                let networks = shell.networks.clone();
                 let views = std::rc::Rc::new(RefCell::new(crate::library_views::Views::default()));
                 shell.set_instance_content(panel, move |ui, app, drawn| {
+                    // The panel's content, its network's chip painted
+                    // over its top end corner once drawn.
+                    let content = ui.max_rect();
                     // Another Library view (a Results instance): its own
                     // gallery, its Filters inside it.
                     if view == 0 && crate::library_views::is_view(drawn.as_str()) {
@@ -1887,6 +1894,16 @@ impl Shell {
                         return library_focus::elsewhere_ui(ui);
                     }
                     let mut library = library.borrow_mut();
+                    // The network chip, on the main window's Library
+                    // panels (their base instances).
+                    let chip = (matches!(view, 0 | 3 | 4 | 5) && !drawn.is_instance())
+                        .then(|| {
+                            networks
+                                .borrow()
+                                .chip_for(panel, crate::panel_networks::MAIN_WINDOW)
+                                .cloned()
+                        })
+                        .flatten();
                     match view {
                         // The main explorer: its Filters feed its Results,
                         // both drawing the main gallery.
@@ -1920,6 +1937,9 @@ impl Shell {
                             library.compare_ui(ui, cmp, Some(drawn.as_str()));
                         }
                         _ => library.compare_ui(ui, &mut comparison.borrow_mut(), None),
+                    }
+                    if let Some(network) = chip {
+                        crate::panel_networks::chip(ui, content, panel, &network);
                     }
                 });
             }
@@ -2664,7 +2684,7 @@ impl Shell {
     }
 
     /// Gives a panel its content, told the application and the panel it
-    /// draws: for a panel declared with several ([`crate::MULTIPLE`]),
+    /// draws: for a panel declared with several ([`crate::multiple`]),
     /// each instance's id (`<panel>#<n>`), the panel's own for the first.
     pub fn set_instance_content(
         &mut self,
@@ -9298,6 +9318,9 @@ impl Shell {
         // A Library view's scope or filters changed by the commands
         // above: said on the bus before anything is drawn.
         self.library_scope_news();
+        // The panel networks as this frame's commands left them: said on
+        // the bus when they changed, their chips drawn from them.
+        self.panel_networks_frame();
         // The theme asked for is installed here, before anything is drawn.
         self.core.app.logic(&ctx);
         let spec = self.core.app.handle().theme().spec();

@@ -14,7 +14,7 @@ use egui_pop::api::bus::{PanelState, mark_id};
 use egui_pop::core::{indicator, motion};
 use egui_pop::theme::Tokens;
 use helios_core::{Graph, Image, ModuleRef, NodeId, Params, Region};
-use helios_gui::{FOLLOWS_PHOTO, Shell, headless, helios_panels};
+use helios_gui::{Shell, follows_photo, headless, helios_panels};
 use helios_shell::commands::Origin;
 
 const SCOPES: &str = "helios.scopes";
@@ -80,7 +80,7 @@ fn the_scopes_are_marked_stale_until_the_new_photo_s_data_lands() {
         .run("helios.scopes.focus", serde_json::Value::Null, Origin::User)
         .expect("the scopes shown");
     settle(&mut h);
-    for panel in FOLLOWS_PHOTO {
+    for panel in follows_photo() {
         assert_eq!(state(&h, panel), PanelState::Ready, "{panel}");
     }
     let (first, _) = h.state().preview().latest().expect("the first preview");
@@ -88,7 +88,7 @@ fn the_scopes_are_marked_stale_until_the_new_photo_s_data_lands() {
 
     // Another photo selected: stale at once, before any frame.
     h.state_mut().open_from_library(Some("b"));
-    for panel in FOLLOWS_PHOTO {
+    for panel in follows_photo() {
         assert_eq!(state(&h, panel), PanelState::Stale, "{panel}");
     }
     h.step();
@@ -113,7 +113,7 @@ fn the_scopes_are_marked_stale_until_the_new_photo_s_data_lands() {
     settle(&mut h);
     let (now, _) = h.state().preview().latest().expect("the new preview");
     assert!(now > first, "the new data landed");
-    for panel in FOLLOWS_PHOTO {
+    for panel in follows_photo() {
         assert_eq!(state(&h, panel), PanelState::Ready, "{panel}");
     }
     clock.set(delay + 0.05 + min + 0.05);

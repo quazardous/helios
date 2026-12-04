@@ -283,7 +283,7 @@ fn every_panel_declares_its_kind() {
     // default by omission.
     for (id, _) in &kinds {
         assert!(
-            helios_gui::PANEL_KINDS.iter().any(|(p, _)| p == id),
+            helios_gui::panel_registry::decl(id).is_some(),
             "{id} has no declared kind"
         );
     }
