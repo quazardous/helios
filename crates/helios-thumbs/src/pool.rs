@@ -49,6 +49,9 @@ struct Queue {
     /// Every image loaded, and where its file is: what
     /// [`Loader::prefer`] queues again once its thumbnail was dropped.
     known: HashMap<String, Option<PathBuf>>,
+    /// The images whose next [`LARGE`] entry shown is read from their
+    /// file, not the cache ([`Loader::large_from`]).
+    fresh: std::collections::HashSet<String>,
 }
 
 struct Shared {
@@ -84,6 +87,7 @@ impl Loader {
                 show_large: VecDeque::new(),
                 small: VecDeque::new(),
                 known: HashMap::new(),
+                fresh: std::collections::HashSet::new(),
                 large: VecDeque::new(),
                 closed: false,
             }),
@@ -136,6 +140,19 @@ impl Loader {
     /// cannot be read, [`Outcome::Failed`]; nothing for a file with no
     /// preview.
     pub fn large(&self, id: &str) {
+        large(&self.shared, id);
+    }
+
+    /// Shows `id`'s [`LARGE`] thumbnail read from `path`, a picture made
+    /// elsewhere (the 1024 px thumbnail the node holding the photo
+    /// rendered at the source), in place of the entry cached: stored, then
+    /// sent as [`Loader::large`] sends it. `path` is the image's file
+    /// from then on.
+    pub fn large_from(&self, id: &str, path: PathBuf) {
+        let mut queue = self.shared.queue.lock().expect("the pool's queue");
+        queue.known.insert(id.to_string(), Some(path));
+        queue.fresh.insert(id.to_string());
+        drop(queue);
         large(&self.shared, id);
     }
 
@@ -354,7 +371,14 @@ fn fill_large(shared: &Shared, job: &Job) {
 /// thumbnail already said so).
 fn show_large(shared: &Shared, job: &Job) -> Option<Outcome> {
     let key = key_of(&job.id);
-    if let Some(cache) = &shared.cache
+    let fresh = shared
+        .queue
+        .lock()
+        .expect("the pool's queue")
+        .fresh
+        .remove(&job.id);
+    if !fresh
+        && let Some(cache) = &shared.cache
         && let Some(rgb) = cached(cache, job, &key, LARGE)
     {
         return Some(Outcome::Large(rgb));

@@ -7,7 +7,12 @@
 //! - a cancel stops the transfer and leaves no part file;
 //! - the bytes served match the photo's id, which is their BLAKE3;
 //! - the asking thread is never held by a serve: [`Driver::offers`]
-//!   answers while a serve of the same driver runs, within a deadline.
+//!   answers while a serve of the same driver runs, within a deadline;
+//! - each thumbnail the fixture names ([`Fixture::renditions`], such as
+//!   `thumb.1024`) is offered at the source for the copy it can reach,
+//!   served as a JPEG no larger than its size without the original, never
+//!   for the copy it cannot reach, and a cancelled serve of it leaves no
+//!   file.
 
 use std::path::PathBuf;
 use std::sync::mpsc;
@@ -43,6 +48,19 @@ pub struct Fixture {
     /// Reads a handle's bytes ([`read_path`] for drivers that answer
     /// paths).
     pub read: Reader,
+    /// The thumbnails the driver serves at the source for the available
+    /// copy (`thumb.256`, `thumb.1024`), each checked as above: empty
+    /// when the fixture's file is no picture.
+    pub renditions: Vec<Rendition>,
+}
+
+/// A thumbnail's long side, in pixels.
+fn long_side(want: Rendition) -> Option<u32> {
+    match want {
+        Rendition::Thumb256 => Some(helios_thumbs::SMALL),
+        Rendition::Thumb1024 => Some(helios_thumbs::LARGE),
+        _ => None,
+    }
 }
 
 /// Reads a [`Handle::Path`]; any other handle is refused.
@@ -169,10 +187,77 @@ pub fn check(driver: Arc<dyn Driver>, fixture: &Fixture) -> Result<(), Vec<Strin
     drop(release);
     let _ = serving.join();
 
+    for &want in &fixture.renditions {
+        check_rendition(&driver, fixture, good, bad, want, &mut broken);
+    }
+
     if broken.is_empty() {
         Ok(())
     } else {
         Err(broken)
+    }
+}
+
+/// The rules for a thumbnail `want` served at the source.
+fn check_rendition(
+    driver: &Arc<dyn Driver>,
+    fixture: &Fixture,
+    good: &super::Offer,
+    bad: Option<&super::Offer>,
+    want: Rendition,
+    broken: &mut Vec<String>,
+) {
+    let name = want.as_str();
+    let Some(long) = long_side(want) else {
+        broken.push(format!("{name} is no thumbnail"));
+        return;
+    };
+    if !good.serves_at_source(want) {
+        broken.push(format!("{name} is not offered at the source"));
+        return;
+    }
+    if let Some(bad) = bad {
+        match serve_as(driver, bad, want, &Serving::default()) {
+            Some(Err(ServeError::Failed(_))) => {}
+            Some(Ok(_)) => broken.push(format!("the unavailable copy's {name} was served")),
+            other => broken.push(format!("the unavailable copy's {name}: {other:?}")),
+        }
+    }
+    // A cancel, after the first progress, leaves no file.
+    let before = files(&fixture.scratch);
+    let itself: Arc<OnceLock<Serving>> = Arc::default();
+    let cancels = Arc::clone(&itself);
+    let job = Serving::new(Arc::new(move |_, _| {
+        if let Some(job) = cancels.get() {
+            job.cancel();
+        }
+    }));
+    let _ = itself.set(job.clone());
+    match serve_as(driver, good, want, &job) {
+        Some(Err(ServeError::Cancelled)) => {}
+        other => broken.push(format!("a cancelled serve of {name} ended {other:?}")),
+    }
+    let left: Vec<_> = files(&fixture.scratch)
+        .into_iter()
+        .filter(|f| !before.contains(f))
+        .collect();
+    if !left.is_empty() {
+        broken.push(format!("a cancelled serve of {name} left {left:?}"));
+    }
+    // Served: a JPEG no larger than its size.
+    match serve_as(driver, good, want, &Serving::default()) {
+        Some(Ok(handle)) => match (fixture.read)(&handle) {
+            Ok(bytes) => match helios_thumbs::read::decode_jpeg(&bytes, u32::MAX) {
+                Ok(rgb) if rgb.width.max(rgb.height) <= long && rgb.width > 0 => {}
+                Ok(rgb) => broken.push(format!(
+                    "{name} served {}×{}, larger than {long} px",
+                    rgb.width, rgb.height
+                )),
+                Err(e) => broken.push(format!("{name} served no JPEG: {e}")),
+            },
+            Err(e) => broken.push(format!("the {name} served cannot be read: {e}")),
+        },
+        other => broken.push(format!("{name} was not served: {other:?}")),
     }
 }
 
@@ -183,10 +268,21 @@ fn serve(
     offer: &super::Offer,
     job: &Serving,
 ) -> Option<Result<Handle, ServeError>> {
+    serve_as(driver, offer, Rendition::Original, job)
+}
+
+/// Serves `want` of `offer` on its own thread: `None` when it gives no
+/// answer within [`SERVE_DEADLINE`].
+fn serve_as(
+    driver: &Arc<dyn Driver>,
+    offer: &super::Offer,
+    want: Rendition,
+    job: &Serving,
+) -> Option<Result<Handle, ServeError>> {
     let (tx, rx) = mpsc::channel();
     let (driver, offer, job) = (Arc::clone(driver), offer.clone(), job.clone());
     std::thread::spawn(move || {
-        let _ = tx.send(driver.serve(&offer, Rendition::Original, &job));
+        let _ = tx.send(driver.serve(&offer, want, &job));
     });
     rx.recv_timeout(SERVE_DEADLINE).ok()
 }
@@ -355,6 +451,7 @@ mod tests {
             unavailable: location(&away, bytes.len() as u64),
             scratch: vec![into],
             read: Box::new(read_path),
+            renditions: Vec::new(),
         };
         (Arc::new(driver), fixture)
     }

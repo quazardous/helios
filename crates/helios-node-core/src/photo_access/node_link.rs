@@ -10,7 +10,14 @@
 //!   fails, so the layer moves on to the next node holding the photo.
 //! - **The small thumbnail is served at the holder** when it has
 //!   published one (the photo record's `thumb`), without moving the
-//!   original. The large one is not served at the source yet.
+//!   original.
+//! - **The large one (`thumb.1024`) is rendered at the holder** when it
+//!   is asked (`objects.rendition`): the node holding the original
+//!   renders it into its own thumbnail cache, and only its bytes come
+//!   here, into the thumbnails fetched from other nodes
+//!   ([`Caches::node_thumb_large`]). Never ahead of an ask: a node at rest
+//!   renders nothing. A holder that does not serve it fails the serve,
+//!   and the layer moves on to the next offer.
 //! - **An original** is fetched into the library's caches
 //!   (`.cache/helios/originals`, [`Caches`]) as a node job
 //!   ([`shared::original_job`]), so Activity shows it, then read from
@@ -269,6 +276,64 @@ where
         file.is_file().then_some(file)
     }
 
+    /// The large thumbnail rendered by the holder, when it is here.
+    fn large_here(&self, photo: &str) -> Option<PathBuf> {
+        self.thumbs.as_ref()?;
+        let file = self.caches.node_thumb_large(photo);
+        file.is_file().then_some(file)
+    }
+
+    /// Asks the holder for the large thumbnail, rendered there from the
+    /// original it holds: only the rendition's bytes come.
+    fn serve_large(
+        &self,
+        offer: &Offer,
+        remote: &Remote,
+        job: &Serving,
+    ) -> Result<Handle, ServeError> {
+        if let Some(path) = self.large_here(&offer.photo) {
+            return Ok(Handle::Path { path });
+        }
+        let photo = ImageId::from_hex(&offer.photo)
+            .map_err(|e| failed(format!("`{}`: {e}", offer.photo)))?;
+        let file = self.caches.node_thumb_large(&offer.photo);
+        self.caches
+            .make(&self.caches.node_thumbs())
+            .map_err(failed)?;
+        job.progress(0, 0);
+        if job.is_cancelled() {
+            return Err(ServeError::Cancelled);
+        }
+        let got = crate::nodes::rendition(
+            &self.vault,
+            &remote.node,
+            &photo,
+            Rendition::Thumb1024.as_str(),
+            &file,
+        );
+        if job.is_cancelled() {
+            let _ = std::fs::remove_file(part_of(&file));
+            if got.is_ok() {
+                let _ = std::fs::remove_file(&file);
+            }
+            return Err(ServeError::Cancelled);
+        }
+        match got {
+            Ok(size) => {
+                job.progress(size, size);
+                Ok(Handle::Path { path: file })
+            }
+            Err(e) if e.contains("(offline)") => {
+                crate::nodes::link_down(&self.vault, &remote.node).map_err(failed)?;
+                Err(ServeError::Failed(Reason::NodeOffline {
+                    node: remote.name.clone(),
+                    since: None,
+                }))
+            }
+            Err(e) => Err(failed(e)),
+        }
+    }
+
     fn serve_original(
         &self,
         offer: &Offer,
@@ -410,14 +475,18 @@ where
             .map(|remote| {
                 let holder = shared::node_of(&remote.copy.path);
                 let at_source = self.thumbs.is_some() && holder.as_deref() == published;
+                let mut renditions = Vec::new();
+                if at_source {
+                    renditions.push(Rendition::Thumb256);
+                }
+                // Every holder renders the large one from its original.
+                if self.thumbs.is_some() {
+                    renditions.push(Rendition::Thumb1024);
+                }
                 Offer {
                     driver: NODE.into(),
                     photo: hex.clone(),
-                    renditions: if at_source {
-                        vec![Rendition::Thumb256]
-                    } else {
-                        Vec::new()
-                    },
+                    renditions,
                     cost: Cost {
                         tier: Tier::LanNode,
                         first_byte_ms: FIRST_BYTE_MS,
@@ -458,6 +527,9 @@ where
             Rendition::Thumb256 if offer.renditions.contains(&want) => {
                 self.serve_thumb(offer, &remote, job)
             }
+            Rendition::Thumb1024 if offer.renditions.contains(&want) => {
+                self.serve_large(offer, &remote, job)
+            }
             _ => Err(failed(format!(
                 "its node does not serve the {} yet",
                 want.as_str()
@@ -469,6 +541,9 @@ where
         match want {
             Rendition::Thumb256 => self
                 .thumb_here(&offer.photo)
+                .map(|path| Handle::Path { path }),
+            Rendition::Thumb1024 => self
+                .large_here(&offer.photo)
                 .map(|path| Handle::Path { path }),
             _ => None,
         }

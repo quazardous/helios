@@ -30,6 +30,13 @@
 //! - `objects.catalogue` `{library_id}` → `{snapshots}`: the catalogue
 //!   snapshots of that library on this node's supports plugged in
 //!   (`crate::catalogue`), for a paired node of the same library.
+//! - `objects.rendition` `{photo, rendition}` → `{size, offset, length,
+//!   hash}` + bytes: a rendition of a photo whose original this node
+//!   holds, made here at the source so the original does not move
+//!   ([`RENDITIONS`]: the 1024 px thumbnail). It is rendered only when
+//!   asked, from the file's embedded preview on the CPU, into this node's
+//!   thumbnail cache ([`Options::thumbs`]), and read from there the next
+//!   time: a node at rest renders nothing.
 //! - `library.exchange` `{library_id, from, seen, changes}` →
 //!   `{library_id, vault_id, seen, changes, more}`: the shared library's
 //!   documents ([`crate::shared`]), both ways, in one line each.
@@ -70,7 +77,7 @@ use std::io::{self, BufRead, BufReader, Read, Seek, SeekFrom, Write};
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Component, Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use helios_storage::{Identity, VolumeId, Volumes, registry, strategy};
@@ -87,8 +94,15 @@ pub const GET: &str = "objects.get";
 /// Lists the catalogue snapshots a node holds for a library.
 pub const CATALOGUE: &str = "objects.catalogue";
 
+/// Renders a rendition of a photo this node holds, at the source, and
+/// reads its bytes (the design note on photo access, section 4.2).
+pub const RENDITION: &str = "objects.rendition";
+
+/// The renditions [`RENDITION`] serves: the 1024 px thumbnail.
+pub const RENDITIONS: &[&str] = &["thumb.1024"];
+
 /// The node-to-node verbs of the object socket.
-pub const IDS: &[&str] = &[HAVE, PUT, GET, CATALOGUE];
+pub const IDS: &[&str] = &[HAVE, PUT, GET, CATALOGUE, RENDITION];
 
 /// The longest header line taken.
 pub const MAX_HEADER: u64 = 64 * 1024;
@@ -160,6 +174,10 @@ pub struct Options {
     /// (`catalogue.snapshotsKeptPerSupport`): a snapshot received beyond
     /// them removes the oldest.
     pub catalogue_kept: usize,
+    /// This node's thumbnail cache folder (the cache owner's,
+    /// `crate::photo_access::cache::Caches::thumbs`), where
+    /// [`RENDITION`] renders: none, and no rendition is served.
+    pub thumbs: Option<PathBuf>,
 }
 
 /// The object socket being served; stopped and removed when dropped.
@@ -223,6 +241,8 @@ pub fn service<S: Store>(vault: Arc<Vault<S>>, options: Options) -> Service<S> {
         vault,
         options,
         busy: Mutex::new(HashSet::new()),
+        thumbs: OnceLock::new(),
+        rendering: Mutex::new(()),
     }))
 }
 
@@ -347,6 +367,13 @@ struct Shared<S: Store> {
     options: Options,
     /// The hashes a put is receiving now: one put per hash at a time.
     busy: Mutex<HashSet<ImageId>>,
+    /// The thumbnail cache renditions are rendered into, opened (and its
+    /// folder listed) at the first one asked: a node at rest reads
+    /// nothing of it.
+    thumbs: OnceLock<Option<Arc<helios_thumbs::ThumbCache>>>,
+    /// One rendition rendered at a time: a quiet node's CPU, and two asks
+    /// of the same photo render it once.
+    rendering: Mutex<()>,
 }
 
 /// Reads one header line, at most [`MAX_HEADER`] bytes.
@@ -450,6 +477,7 @@ impl<S: Store> Shared<S> {
             GET if header.get("path").is_some() => self.get_catalogue(header, io.get_mut()),
             GET => self.get(header, io.get_mut()),
             CATALOGUE => self.catalogue(header).map(Some),
+            RENDITION => self.rendition(header, io.get_mut()),
             crate::shared::EXCHANGE => crate::shared::answer(&self.vault, header).map(Some),
             other => Err(Refused::new("op", format!("no object verb `{other}`"))),
         }
@@ -803,6 +831,91 @@ impl<S: Store> Shared<S> {
         Ok(None)
     }
 
+    /// The thumbnail cache renditions go to, opened once.
+    fn rendition_cache(&self) -> Option<Arc<helios_thumbs::ThumbCache>> {
+        self.thumbs
+            .get_or_init(|| {
+                let dir = self.options.thumbs.as_ref()?;
+                helios_thumbs::ThumbCache::open(dir, helios_thumbs::DEFAULT_LIMIT)
+                    .map_err(|e| log::warn!(target: "helios::node", "renditions: {e}"))
+                    .ok()
+                    .map(Arc::new)
+            })
+            .clone()
+    }
+
+    /// The 1024 px thumbnail of the photo `id`, from its original held
+    /// here: the cache's entry, rendered into it first when missing.
+    fn render_large(&self, id: &ImageId) -> Result<PathBuf, Refused> {
+        let cache = self
+            .rendition_cache()
+            .ok_or_else(|| Refused::new("rendition", "this node keeps no thumbnail cache"))?;
+        let hex = id.hex();
+        let key = helios_thumbs::key_of(&hex);
+        let file = cache.dir().join(cache.file_of(&key, helios_thumbs::LARGE));
+        let _one = self
+            .rendering
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        if file.is_file() {
+            return Ok(file);
+        }
+        let locations = self
+            .vault
+            .locations(id)
+            .map_err(|e| Refused::new("vault", e))?;
+        let original = locations
+            .into_iter()
+            .find(|l| !l.is_remote() && l.present() && l.path.is_file())
+            .ok_or_else(|| {
+                Refused::new(
+                    "unknown",
+                    format!("this node holds no original of {hex} at hand"),
+                )
+            })?;
+        let thumb = match helios_thumbs::read::read(&original.path, helios_thumbs::LARGE) {
+            Ok(Some(thumb)) => thumb,
+            Ok(None) => {
+                return Err(Refused::new(
+                    "no-preview",
+                    format!("{hex}: nothing readable as a picture"),
+                ));
+            }
+            Err(e) => return Err(Refused::new("unreadable", format!("{hex}: {e}"))),
+        };
+        cache
+            .put(&key, helios_thumbs::LARGE, &thumb)
+            .map_err(|e| Refused::new("io", e))?;
+        log::info!(target: "helios::node", "rendition thumb.1024 of {hex} rendered for a node");
+        Ok(file)
+    }
+
+    /// `objects.rendition`: a rendition of a photo held here, made at the
+    /// source, its bytes and their hash.
+    fn rendition(&self, header: &Value, writer: &mut impl Write) -> Result<Option<Value>, Refused> {
+        let id = ImageId::from_hex(header["photo"].as_str().unwrap_or_default())
+            .map_err(|e| Refused::new("photo", format!("not a photo id: {e}")))?;
+        let want = header["rendition"].as_str().unwrap_or_default();
+        if !RENDITIONS.contains(&want) {
+            return Err(Refused::new(
+                "rendition",
+                format!("`{want}` is not served at the source (only {RENDITIONS:?})"),
+            ));
+        }
+        let path = self.render_large(&id)?;
+        let bytes = std::fs::read(&path)?;
+        let hash = ImageId(helios_core::ContentHash::of(&bytes));
+        let size = bytes.len() as u64;
+        write_line(
+            writer,
+            &json!({ "ok": true, "size": size, "offset": 0, "length": size,
+                     "hash": hash.hex() }),
+        )?;
+        writer.write_all(&bytes)?;
+        writer.flush()?;
+        Ok(None)
+    }
+
     fn get(&self, header: &Value, writer: &mut impl Write) -> Result<Option<Value>, Refused> {
         let id = hash_of(header)?;
         let offset = header["offset"].as_u64().unwrap_or(0);
@@ -1025,6 +1138,51 @@ pub fn get(
         ));
     }
     Ok(head["size"].as_u64().unwrap_or(0))
+}
+
+/// `objects.rendition` over `link`: rendition `rendition` of photo
+/// `photo`, made by the node holding its original, its bytes written to
+/// `to` and checked against the hash the node announced: their size.
+///
+/// # Errors
+/// The node cannot be reached, refused (code `unknown` when it holds no
+/// original of the photo, `op` when it serves no rendition), the link was
+/// cut, or the bytes do not match their hash (code `mismatch`).
+pub fn rendition(
+    link: &dyn Link,
+    token: &str,
+    photo: &ImageId,
+    rendition: &str,
+    to: &mut impl Write,
+) -> Result<u64, Refused> {
+    let mut io = connect(link)?;
+    send(
+        &mut io,
+        &json!({ "op": RENDITION, "token": token, "photo": photo.hex(),
+                 "rendition": rendition }),
+    )?;
+    let head = answer(&mut io)?;
+    let length = head["length"].as_u64().unwrap_or(0);
+    let mut bytes = Vec::new();
+    let copied = io::copy(&mut (&mut io).take(length), &mut bytes)?;
+    if copied != length {
+        return Err(Refused::new(
+            "cut",
+            format!("the link was cut after {copied} of {length} bytes"),
+        ));
+    }
+    let hash = ImageId(helios_core::ContentHash::of(&bytes));
+    if head["hash"].as_str() != Some(hash.hex().as_str()) {
+        return Err(Refused::new(
+            "mismatch",
+            format!(
+                "the rendition's bytes hash to {}, not as announced",
+                hash.hex()
+            ),
+        ));
+    }
+    to.write_all(&bytes)?;
+    Ok(length)
 }
 
 /// `objects.catalogue` over `link`: the snapshots of `library` the node

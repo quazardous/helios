@@ -190,6 +190,8 @@ impl Pair {
             objects::serve(
                 self.nas.clone(),
                 objects::Options {
+                    // Its thumbnail cache, where it renders renditions.
+                    thumbs: Some(self.nas_thumbs()),
                     volumes,
                     map_dirs: Vec::new(),
                     catalogue_kept: helios_node_core::catalogue::KEPT_PER_SUPPORT,
@@ -224,6 +226,28 @@ impl Pair {
     /// Stops the NAS.
     fn stop(&mut self) {
         self.server = None;
+    }
+
+    /// The NAS's thumbnail cache folder.
+    fn nas_thumbs(&self) -> PathBuf {
+        self.dir.join("nas-cache")
+    }
+
+    /// The 1024 px thumbnails the NAS rendered.
+    fn nas_large(&self) -> Vec<PathBuf> {
+        let mut out = Vec::new();
+        let mut todo = vec![self.nas_thumbs()];
+        while let Some(dir) = todo.pop() {
+            for entry in std::fs::read_dir(&dir).into_iter().flatten().flatten() {
+                let path = entry.path();
+                if path.is_dir() {
+                    todo.push(path);
+                } else if path.to_string_lossy().ends_with(".1024.jpg") {
+                    out.push(path);
+                }
+            }
+        }
+        out
     }
 
     /// The PC's caches, by their owner.
@@ -1060,11 +1084,23 @@ fn pc_of(pair: &mut Pair) -> Arc<Vault<MemoryStore>> {
     ))
 }
 
+/// A JPEG of `width` × `height`, a real picture for the renditions (a
+/// JPEG: its decoder is built optimized, so a debug test renders fast).
+fn jpeg(width: u32, height: u32) -> Vec<u8> {
+    let pixels: Vec<u8> = (0..width * height * 3).map(|i| (i % 251) as u8).collect();
+    let mut bytes = Vec::new();
+    image::codecs::jpeg::JpegEncoder::new_with_quality(&mut bytes, 95)
+        .write_image(&pixels, width, height, image::ExtendedColorType::Rgb8)
+        .unwrap();
+    bytes
+}
+
 #[test]
 fn the_node_link_driver_passes_the_contract() {
-    use helios_node_core::photo_access::{contract, node_link::NodeLink};
+    use helios_node_core::photo_access::{Rendition, contract, node_link::NodeLink};
     let mut pair = Pair::new(true);
-    let ids = pair.nas_imports(&[("a.cr3", b"the original of photo a")]);
+    let picture = jpeg(1500, 1000);
+    let ids = pair.nas_imports(&[("a.jpg", &picture)]);
     pair.sync().unwrap();
     let pc = pc_of(&mut pair);
     attic(&pc, "offline", &pair.dir);
@@ -1072,10 +1108,12 @@ fn the_node_link_driver_passes_the_contract() {
     let available = pc.locations(&ids[0]).unwrap().remove(0);
     let fixture = contract::Fixture {
         photo: ids[0],
-        unavailable: on_attic("a.cr3", available.size),
+        unavailable: on_attic("a.jpg", available.size),
         available,
         scratch: vec![originals.clone(), pair.thumbs()],
         read: Box::new(contract::read_path),
+        // Rendered at the holder from its original.
+        renditions: vec![Rendition::Thumb1024],
     };
     let caches = pair.caches();
     caches.set_originals_limit(1 << 20);
@@ -1248,4 +1286,120 @@ fn thumbnails_come_between_the_rounds_of_a_long_exchange() {
         told.len() >= 2,
         "the thumbnails came in one batch, after the exchange: {told:?}"
     );
+}
+
+/// A photo only on the NAS: the large view's 1024 px thumbnail is rendered
+/// there, at the source, and only its bytes come; the original never
+/// moves. Asked again, it is here at once, and the NAS renders it once.
+#[test]
+fn a_node_only_photo_gets_its_1024_thumbnail_without_its_original() {
+    use helios_node_core::photo_access::{Answer, Rendition};
+    let mut pair = Pair::new(true);
+    let picture = jpeg(2400, 1600);
+    let ids = pair.nas_imports(&[("big.jpg", &picture)]);
+    pair.sync().unwrap();
+    let pc = pc_of(&mut pair);
+    let copies = pc.locations(&ids[0]).unwrap();
+    assert!(
+        copies.iter().all(Location::is_remote),
+        "node-only: {copies:?}"
+    );
+    let service = layer(pc, &pair.dir, copies, None);
+
+    let large = file_of(&original_of(&service, &ids[0], Rendition::Thumb1024));
+    assert_eq!(large, pair.caches().node_thumb_large(&ids[0].hex()));
+    let bytes = std::fs::read(&large).unwrap();
+    let rgb = helios_thumbs::read::decode_jpeg(&bytes, u32::MAX).unwrap();
+    assert_eq!(
+        (rgb.width, rgb.height),
+        (1024, 683),
+        "fitted to 1024 px at the holder"
+    );
+    assert!(
+        bytes.len() < picture.len() / 3,
+        "{} bytes came for a {}-byte original",
+        bytes.len(),
+        picture.len()
+    );
+    assert!(!pair.caches().originals().exists(), "no original moved");
+    assert_eq!(pair.nas_large().len(), 1, "rendered into the NAS's cache");
+
+    // Here now: ready at once, nothing rendered again.
+    let before = std::fs::metadata(&pair.nas_large()[0])
+        .unwrap()
+        .modified()
+        .unwrap();
+    assert!(matches!(
+        original_of(&service, &ids[0], Rendition::Thumb1024),
+        Answer::Ready { .. }
+    ));
+    std::fs::remove_file(&large).unwrap();
+    let _ = file_of(&original_of(&service, &ids[0], Rendition::Thumb1024));
+    assert_eq!(
+        std::fs::metadata(&pair.nas_large()[0])
+            .unwrap()
+            .modified()
+            .unwrap(),
+        before,
+        "asked again, the NAS read it from its cache"
+    );
+}
+
+/// A node at rest renders no rendition: not at its import, not while it
+/// is linked and exchanging, only when one is asked.
+#[test]
+fn a_node_at_rest_renders_no_rendition() {
+    let pair = Pair::new(true);
+    let picture = jpeg(1500, 1000);
+    let ids = pair.nas_imports(&[("a.jpg", &picture)]);
+    pair.sync().unwrap();
+    pair.sync().unwrap();
+    std::thread::sleep(Duration::from_millis(200));
+    assert!(pair.nas_large().is_empty(), "{:?}", pair.nas_large());
+
+    // Asked: rendered once.
+    let file = pair.dir.join("asked.jpg");
+    nodes::rendition(&pair.pc, &pair.remote, &ids[0], "thumb.1024", &file).unwrap();
+    assert_eq!(pair.nas_large().len(), 1);
+    // Another rendition, or a photo it does not hold, is refused.
+    let refused = nodes::rendition(&pair.pc, &pair.remote, &ids[0], "preview", &file);
+    assert!(refused.unwrap_err().contains("rendition"));
+    let unknown = ImageId(helios_core::ContentHash::of(b"held nowhere"));
+    let refused = nodes::rendition(&pair.pc, &pair.remote, &unknown, "thumb.1024", &file);
+    assert!(refused.unwrap_err().contains("unknown"));
+    assert!(!file.with_extension("part").exists(), "no part file left");
+}
+
+/// A photo held here and on the NAS: its 1024 px thumbnail is rendered
+/// from the copy at hand, the NAS is not asked.
+#[test]
+fn a_copy_at_hand_still_beats_the_node_for_the_1024_thumbnail() {
+    use helios_node_core::photo_access::drivers::{FileDriver, VaultPlaces};
+    use helios_node_core::photo_access::{Rendition, Tier};
+    let mut pair = Pair::new(true);
+    let picture = jpeg(1500, 1000);
+    let ids = pair.nas_imports(&[("a.jpg", &picture)]);
+    pair.sync().unwrap();
+    let pc = pc_of(&mut pair);
+    let here = pair.dir.join("here.jpg");
+    std::fs::write(&here, &picture).unwrap();
+    let mut copies = pc.locations(&ids[0]).unwrap();
+    copies.push(Location::seen(here.clone(), picture.len() as u64, 0, 0));
+    let service = layer(pc.clone(), &pair.dir, copies.clone(), None);
+    let thumbs = Arc::new(
+        helios_thumbs::ThumbCache::open(&pair.caches().thumbs(), helios_thumbs::DEFAULT_LIMIT)
+            .unwrap(),
+    );
+    let local = FileDriver::local(Arc::new(VaultPlaces::new(pc)), Some(thumbs.clone()));
+    let offers = helios_node_core::photo_access::Driver::offers(&local, &ids[0], &copies);
+    assert_eq!(offers[0].cost.tier, Tier::LocalDisk);
+    service.add_driver(Arc::new(local)).unwrap();
+
+    let large = file_of(&original_of(&service, &ids[0], Rendition::Thumb1024));
+    assert!(
+        large.starts_with(thumbs.dir()),
+        "from the copy here: {large:?}"
+    );
+    assert!(pair.nas_large().is_empty(), "the NAS was not asked");
+    assert!(!pair.caches().node_thumb_large(&ids[0].hex()).exists());
 }

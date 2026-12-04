@@ -153,6 +153,12 @@ impl Caches {
         crate::shared::remote_thumb(&self.node_thumbs(), photo)
     }
 
+    /// The large thumbnail (1024 px) rendered by another node for photo
+    /// `photo` (hex), beside the small ones fetched: `<photo>.1024.jpg`.
+    pub fn node_thumb_large(&self, photo: &str) -> PathBuf {
+        self.node_thumbs().join(format!("{photo}.1024.jpg"))
+    }
+
     /// The cached original of photo `id` (hex), named as its original
     /// `name` (its extension kept, for the readers that go by it).
     pub fn original(&self, id: &str, name: &Path) -> PathBuf {

@@ -3208,6 +3208,12 @@ fn serve(args: &Args, stopper: &Stopper) -> ExitCode {
                     .map_or(helios_node_core::catalogue::KEPT_PER_SUPPORT, |s| {
                         s.terms().kept_per_support
                     }),
+                // The 1024 px thumbnails it renders for the other nodes,
+                // when asked: into the library's thumbnail cache.
+                thumbs: args
+                    .vault
+                    .as_deref()
+                    .map(|vault| helios_node_core::photo_access::cache::Caches::of(vault).thumbs()),
             },
         )
     });

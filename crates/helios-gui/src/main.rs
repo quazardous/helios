@@ -1279,6 +1279,16 @@ impl App {
             return false;
         }
         let step = fetch.follow(ctx, &mut self.shell.viewport_mut());
+        // The 1024 px thumbnail its node rendered, ahead of the original:
+        // drawn while the original comes.
+        if let Some(large) = fetch.take_large()
+            && let Some(loader) = THUMB_LOADER
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .as_ref()
+        {
+            loader.large_from(&fetch.id, large);
+        }
         match step {
             Step::Waiting => true,
             // Said over the greyed thumbnail; kept until another opening.

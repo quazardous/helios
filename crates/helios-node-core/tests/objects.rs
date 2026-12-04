@@ -169,6 +169,7 @@ impl Pair {
         let server = objects::serve(
             nas.clone(),
             objects::Options {
+                thumbs: None,
                 volumes,
                 map_dirs: vec![dir.join("disk").join("mapped")],
                 catalogue_kept: kept,

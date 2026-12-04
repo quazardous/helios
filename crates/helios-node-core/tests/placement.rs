@@ -252,6 +252,7 @@ impl Pair {
             objects::serve(
                 self.nas.clone(),
                 objects::Options {
+                    thumbs: None,
                     volumes,
                     map_dirs: Vec::new(),
                     catalogue_kept: helios_node_core::catalogue::KEPT_PER_SUPPORT,
