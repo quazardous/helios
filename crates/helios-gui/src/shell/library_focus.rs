@@ -63,8 +63,8 @@ pub(crate) struct LibraryWindow {
     /// The window's last pass had input: the main window's pass takes
     /// what it asked of the Library.
     touched: bool,
-    /// The window's last pass asked a read of the host (the folders'
-    /// counts as their tree shows): the main window's pass takes it.
+    /// The window's last pass asked a read of the host (the virtual
+    /// folders as their tree shows): the main window's pass takes it.
     reads_asked: bool,
     /// The Library's stamp ([`Library::stamp`]) when the window last drew
     /// it: the main window's pass wakes the window only when it moved.
@@ -142,8 +142,8 @@ impl WindowFocus for LibraryWindow {
     fn asks_main_pass(&self) -> bool {
         // The Library's asks (reads, writes, imports) are taken by the
         // main window's pass. A pass without input asks it only for a
-        // read its drawing asked (the folders recounted after photos came
-        // or went): the main pass takes the ask, so the two windows never
+        // read its drawing asked (the virtual folders read again after
+        // photos came or went): the main pass takes the ask, so the two windows never
         // wake each other in a loop.
         self.touched || self.reads_asked
     }

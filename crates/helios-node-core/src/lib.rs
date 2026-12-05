@@ -55,6 +55,7 @@ pub mod shared;
 pub mod signed;
 pub mod status;
 pub mod tls;
+pub mod trees;
 pub mod volumes;
 pub mod warm;
 pub mod workshops;
@@ -97,6 +98,10 @@ pub const FACTS: &[helios_core::FactDecl] = {
             "A known node went offline (not reached, refused or asleep), and why",
         )
         .relayable(),
+        // A read model's change (view tier): this process's panels only.
+        FactDecl::of::<trees::Changed>(
+            "A tree of the tree service was built anew, or its source's state changed",
+        ),
         // Their typed points are this crate's own (`volumes::POINTS`).
         FactDecl::of::<volumes::Mounted>(
             "A volume mounted: plugged in, or there at the first look",

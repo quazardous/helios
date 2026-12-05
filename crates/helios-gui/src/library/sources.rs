@@ -32,10 +32,9 @@ use super::explorer::{DateNode, DraggedVFolder, Explorer, VFolderRow, move_refus
 use super::keywords::{DraggedKeyword, KEYWORD_COMMAND, KEYWORD_MERGE_COMMAND, keyword_menu};
 use super::path_tree;
 use super::{
-    AlbumTree, COLLECTION_COMMAND, COLLECTION_CREATE_COMMAND, DropOn, FOLDER_COMMAND, FolderCounts,
-    FolderNode, IMPORT_SESSION_COMMAND, ImportSession, Library, NodeTree, QUICK_CREATE_COMMAND,
-    VolumeNode, album_menu, day_text, drop_refusal, drop_target, folder_menu, quick_label,
-    quick_menu,
+    AlbumTree, COLLECTION_COMMAND, COLLECTION_CREATE_COMMAND, DropOn, FOLDER_COMMAND, FolderNode,
+    IMPORT_SESSION_COMMAND, ImportSession, Library, NodeTree, QUICK_CREATE_COMMAND, VolumeNode,
+    album_menu, day_text, drop_refusal, drop_target, folder_menu, quick_label, quick_menu,
 };
 
 /// The sections' ids.
@@ -195,6 +194,7 @@ impl Library {
             return;
         }
         let ctx = ui.ctx().clone();
+        self.trees_context(&ctx);
         let word = |m: Message| crate::i18n::text(&ctx, m);
         let mode = self.explorer();
         let mut sources = Sources::default();
@@ -239,10 +239,8 @@ impl Library {
         let selected: Vec<&str> = chosen_ids.iter().map(String::as_str).collect();
 
         let selection = self.targets().is_ok();
-        let wanted = Cell::new(false);
         let creates: RefCell<Vec<(&'static str, serde_json::Value)>> = RefCell::default();
         let runs: RefCell<Vec<(&'static str, serde_json::Value)>> = RefCell::default();
-        let counted = matches!(self.folders, FolderCounts::Read(_));
         let no_album = self.albums.as_ref().is_some_and(Vec::is_empty);
         let trash_chosen = !self.trash.chosen.is_empty();
         let trash_filled = self.trash.rows.as_ref().is_some_and(|r| !r.is_empty());
@@ -259,10 +257,6 @@ impl Library {
                 row_hook(row, r, selection, hover, &runs);
             })
             .under_section(|ui, section| match section.id.as_str() {
-                // Counted once by the host, when the section is open: one
-                // frame more for the host's turn (no spinner: it would
-                // repaint on and on).
-                FOLDERS if !counted => wanted.set(true),
                 ALBUMS => {
                     if no_album {
                         ui.muted(word(Message::new(
@@ -288,10 +282,6 @@ impl Library {
             })
             .show(ui);
 
-        if wanted.get() && matches!(self.folders, FolderCounts::Unread) {
-            self.folders = FolderCounts::Wanted;
-            ui.ctx().request_repaint();
-        }
         let mut runs = runs.into_inner();
         runs.extend(creates.into_inner());
         // A virtual folder, the root or a date: its term in the filter (a
@@ -454,23 +444,24 @@ impl Library {
         out.sections.push(section);
     }
 
-    /// The Folders section: the volumes, each with its folders, counted by
-    /// the vault once the section opens; a click scopes the grid to a
-    /// folder (its `folder:` term).
+    /// The Folders section: the volumes, each with its folders, as the
+    /// node's tree service built them (mapped by the host's turn, never
+    /// read here); a click scopes the grid to a folder (its `folder:`
+    /// term).
     fn folder_section(&self, ctx: &egui::Context, out: &mut Sources) {
         // Untitled: the mode switch names it.
         let mut section = PlaceSection::new(FOLDERS, String::new()).keep();
         let nodes = self.node_tree().unwrap_or_default();
         // This computer alone: its volumes at the top, as before any
         // other node joined; with others, one row per node above them.
-        if let [only] = &nodes[..]
+        if let [only] = nodes
             && only.node.is_none()
         {
             for volume in &only.volumes {
                 section = section.item(volume_item(ctx, None, volume, &mut out.rows));
             }
         } else {
-            for node in &nodes {
+            for node in nodes {
                 section = section.item(node_item(ctx, node, &mut out.rows));
             }
         }

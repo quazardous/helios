@@ -78,6 +78,7 @@ pub use fixtures::Held;
 mod lanes;
 use crate::dialogs::Level;
 use crate::library::{Entry, NodeNote};
+use egui_pop::api::reads::ReadKernel;
 use lanes::{Lane, Touches};
 
 /// A search filter's answer: the photos it takes and the facet counts.
@@ -190,8 +191,12 @@ pub struct Persist<S: Store> {
     /// The search filters' queries being run, by gallery, each with its id: the photos
     /// each takes and the facet counts.
     searching: Vec<Searching>,
+    /// The node's trees (`trees.sources`, `trees.get`), read away from
+    /// the frame and kept by the read kernel, out of date when the tree
+    /// service says one changed (`helios.trees.changed`).
+    trees: Arc<ReadKernel>,
     /// The library's other reads through the node (the Library's filter
-    /// history, the folders' counts), answered at a coming frame; shared
+    /// history, the virtual folders), answered at a coming frame; shared
     /// with `library.write`'s listener (a trash asked first).
     asked: Arc<Mutex<Vec<(Asked, Pending)>>>,
 }
@@ -200,10 +205,6 @@ pub struct Persist<S: Store> {
 enum Asked {
     /// The Library's pinned and recent filters (`library.documents.get`).
     FilterHistory,
-    /// The photos counted by folder (`library.folders`).
-    Folders,
-    /// The other nodes, for the folders tree's names (`nodes.list`).
-    Nodes,
     /// Every virtual folder with its counts (`library.vfolder.list`).
     VFolders,
     /// The albums and the quick collection (`library.albums.list`).
@@ -1464,9 +1465,8 @@ fn show_asked(shell: &mut Shell, asked: &Asked, answer: Result<Value, helios_ins
                 // No list of nodes (a node with no vault): none named.
                 // A history is answered by `Persist::resume_history`,
                 // never here.
-                Asked::Nodes | Asked::History { .. } => {}
-                Asked::Folders
-                | Asked::VFolders
+                Asked::History { .. } => {}
+                Asked::VFolders
                 | Asked::Albums
                 | Asked::Versions(_)
                 | Asked::Templates
@@ -1489,11 +1489,6 @@ fn show_asked(shell: &mut Shell, asked: &Asked, answer: Result<Value, helios_ins
                 .library_mut()
                 .set_filter_history(FilterHistory::of(doc));
         }
-        Asked::Folders => match folders_of(&answer) {
-            Ok(folders) => shell.library_mut().set_folders(folders),
-            Err(e) => unreadable(shell, e),
-        },
-        Asked::Nodes => shell.library_mut().set_nodes(nodes_of(&answer)),
         Asked::VFolders => shell
             .library_mut()
             .set_vfolders(crate::library::explorer::vfolders_of(&answer)),
@@ -1995,18 +1990,36 @@ fn ask_trash(shell: &mut Shell, ask: &crate::library::TrashAsk, plan: &Value) {
     shell.confirm(confirm);
 }
 
-/// The photos counted by folder, from `library.folders`'s answer.
-fn folders_of(answer: &Value) -> Result<helios_vault::VolumeFolders, String> {
-    let mut folders = helios_vault::VolumeFolders::new();
-    for volume in answer["folders"].as_array().into_iter().flatten() {
-        let id = volume["volume"]
-            .as_str()
-            .map(|v| helios_vault::storage::VolumeId(v.to_string()));
-        let counts = serde_json::from_value(volume["folders"].clone())
-            .map_err(|e| format!("the folders' counts: {e}"))?;
-        folders.insert(id, counts);
+/// Reads the node's trees (`trees.sources`, `trees.get`) through its
+/// client, for the read kernel.
+struct NodeTrees(Arc<Client>);
+
+impl egui_pop::api::reads::ReadTransport for NodeTrees {
+    fn serves(&self, command: &str) -> bool {
+        helios_node_core::trees::handles(command)
     }
-    Ok(folders)
+
+    fn read(&self, command: &str, args: &Value) -> Result<Value, String> {
+        self.0
+            .call(command, args.clone())
+            .wait()
+            .map_err(|e| e.message)
+    }
+}
+
+/// The read kernel over the node's trees: a tree stays fresh until the
+/// tree service says it changed.
+fn trees_kernel(node: Arc<Client>) -> Arc<ReadKernel> {
+    use egui_pop::api::reads::ReadPolicy;
+    use helios_node_core::trees::{Changed, IDS};
+    let kernel = ReadKernel::new(Arc::new(NodeTrees(node)));
+    for command in IDS {
+        kernel.policy(
+            command,
+            ReadPolicy::new().invalidated_by(&[<Changed as helios_core::Event>::KIND]),
+        );
+    }
+    Arc::new(kernel)
 }
 
 /// Says the library could not be read.
@@ -2024,11 +2037,14 @@ fn unreadable(shell: &mut Shell, error: String) {
 impl<S: Store + 'static> Persist<S> {
     /// The link to the node's `library`: the node's service in this
     /// process, reached through an in-process client.
+    /// The explorer's trees are read from its tree service, when it runs
+    /// one ([`helios_node_core::desktop::Library::with_trees`]).
     pub fn on_library(library: helios_node_core::desktop::Library<S>) -> Self {
         let bus = library.bus().clone();
         let events = bus.subscribe();
         let service = library.service(&format!("desktop-{}", std::process::id()));
         let node = Arc::new(Client::in_process(Arc::new(service)).with_origin(WHO));
+        let trees = trees_kernel(node.clone());
         let cache = Arc::new(ReadCache::new());
         // The cache hears the vault's events on a thread of its own, so a
         // read on any thread never shows a value older than a change
@@ -2081,6 +2097,7 @@ impl<S: Store + 'static> Persist<S> {
             filled: None,
             thumbs_arrived: Vec::new(),
             searching: Vec::new(),
+            trees,
             asked: Arc::default(),
         }
     }
@@ -2106,6 +2123,7 @@ impl<S: Store + 'static> Persist<S> {
             || !self.searching.is_empty()
             || held(&self.reads.stacking).is_some()
             || !held(&self.asked).is_empty()
+            || self.trees.in_flight() > 0
     }
 
     /// Waits until the node has answered every call made, and shows what
@@ -2119,9 +2137,10 @@ impl<S: Store + 'static> Persist<S> {
                 self.pump(shell);
                 std::thread::sleep(std::time::Duration::from_millis(1));
             }
-            // What the events heard ask read again (the stacks) is waited
-            // for too.
+            // What the events heard ask read again (the stacks, a tree)
+            // is waited for too.
             self.hear(shell);
+            shell.library_mut().follow_trees();
             if !self.busy() || std::time::Instant::now() >= deadline {
                 break;
             }
@@ -3845,15 +3864,15 @@ impl<S: Store + 'static> Persist<S> {
         if shell.library_mut().take_resort() {
             self.ask_fill(shell, false);
         }
-        // The Folders section open: its counts, one store query, read
-        // through the node and shown at a coming frame.
-        if shell.library_mut().take_folders_wanted() {
-            // The nodes first: the tree names the other nodes' folders by
-            // their node, never by its id.
-            let nodes = self.node.call("nodes.list", json!({}));
-            held(&self.asked).push((Asked::Nodes, nodes));
-            let pending = self.node.call("library.folders", json!({}));
-            held(&self.asked).push((Asked::Folders, pending));
+        // The folders tree: the node's tree service's snapshots, as the
+        // read kernel holds them now (read in the background when out of
+        // date), mapped once each is new. Never counted here, and never
+        // asked while the gallery is read: its first ask starts the
+        // service's first scan, which waits for the grid's idle time.
+        if held(&self.reads.filling).is_none() && self.searching.is_empty() {
+            let mut library = shell.library_mut();
+            library.attach_trees(self.trees.clone());
+            library.follow_trees();
         }
         // The Folders mode shows: every virtual folder, counted.
         if shell.library_mut().take_vfolders_wanted() {
@@ -3913,7 +3932,10 @@ impl<S: Store + 'static> Persist<S> {
             change.add(kind, by);
         }
         while let Ok(event) = self.events.try_recv() {
-            if let Some(kind) = Kind::of_event(event.kind) {
+            if event.kind == <helios_node_core::trees::Changed as helios_core::Event>::KIND {
+                // A tree read through the kernel is read again.
+                self.trees.event(event.kind);
+            } else if let Some(kind) = Kind::of_event(event.kind) {
                 change.add(kind, BY_VAULT);
             } else if event.kind
                 == <helios_node_core::nodes::ThumbsArrived as helios_core::Event>::KIND
