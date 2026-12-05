@@ -104,6 +104,7 @@ pub mod rebuilt_history;
 pub mod recent_filters;
 pub mod relay;
 pub mod remote_original;
+pub mod renditions;
 pub mod report;
 pub mod reset;
 pub mod rule_editor;

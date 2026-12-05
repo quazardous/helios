@@ -15,6 +15,9 @@
 //!   from cloudy… 42%" (accessible name and tooltip). The fetch is the node's job
 //!   ([`JOB_KIND`], `helios_core::jobs`): the status bar's Activity
 //!   shows it. Nothing pops up.
+//! - **While a sharper picture is asked** (the large thumbnail, then the
+//!   original), the ask is recorded as pending ([`crate::renditions`]):
+//!   the viewport draws its loader in the corner of the picture it shows.
 //! - **Its node offline**, the thumbnail is greyed under the
 //!   [`Reason::NodeOffline`] symbol (a struck cloud: a node, not a disk
 //!   unplugged), named "On cloudy, offline".
@@ -280,6 +283,7 @@ impl OriginalSource for NodeSource {
     }
 
     fn large(&self, photo: &ImageId) -> Result<PathBuf, String> {
+        let _asking = crate::renditions::pending().ask(&[photo.hex()], Rendition::Thumb1024);
         let answer = self.request(self.ask_for(photo, Rendition::Thumb1024, LARGE_WAIT_MS))?;
         match answered(&answer, &photo.hex()) {
             Answered::File(file) => Ok(file),
@@ -307,6 +311,9 @@ impl OriginalSource for NodeSource {
         photo: &ImageId,
         progress: &mut dyn FnMut(u64, u64),
     ) -> Result<PathBuf, String> {
+        // Pending until it comes or fails: the large thumbnail drawn
+        // meanwhile shows its loader.
+        let _asking = crate::renditions::pending().ask(&[photo.hex()], Rendition::Original);
         let node = match &self.node {
             Asker::Node(node) => node,
             // In the same process: no call to follow, no progress said.

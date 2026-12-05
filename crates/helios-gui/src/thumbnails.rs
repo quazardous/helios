@@ -142,12 +142,16 @@ impl Source for LayerSource {
             Purpose::Show => "show",
             Purpose::Fill => "fill",
         };
+        // Pending until answered: a display drawing a smaller rendition
+        // of one of them shows its loader meanwhile.
+        let asking = crate::renditions::pending().ask(ids, rendition);
         let asked = (self.ask)(json!({
             "photos": ids,
             "rendition": rendition.as_str(),
             "purpose": purpose,
             "wait": WAIT_MS,
         }));
+        drop(asking);
         ids.iter()
             .map(|id| {
                 let got = match &asked {
