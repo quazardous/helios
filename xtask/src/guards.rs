@@ -112,6 +112,11 @@ pub const GUARDS: &[Guard] = &[
         job: "test-crate crate=helios-gui test=it filter=bus_names::",
         fires: |path, line| rust_source(path) && declares_a_point(line),
     },
+    Guard {
+        what: "a change to the shell's per-pass followers",
+        job: "test-crate crate=helios-gui test=it filter=shell_followers::",
+        fires: touches_the_shell_followers,
+    },
 ];
 
 /// A Rust file, by its extension.
@@ -222,6 +227,17 @@ fn names_a_desktop_thread(path: &str, line: &str) -> bool {
             .any(|c| path.starts_with(&format!("crates/{c}/src/")))
         && !t.starts_with("//")
         && (t.contains("thread::Builder::new()") || t.starts_with(".name("))
+}
+
+/// A line added to the shell's source, or to the followers' own list.
+/// `it shell_followers` scans `Shell::ui` by name, so any follower renamed,
+/// added or moved, wherever it is declared, changes a call in `shell.rs`.
+/// On 2026-12-05 #971 renamed `focus.preview.follow`, its manifest skipped
+/// that guard, and `next` went red (fixed by #976).
+fn touches_the_shell_followers(path: &str, line: &str) -> bool {
+    (path == "crates/helios-gui/src/shell.rs"
+        || path == "crates/helios-gui/tests/it/shell_followers.rs")
+        && !line.trim().is_empty()
 }
 
 /// A bus point or fact declared.
@@ -510,6 +526,42 @@ mod tests {
         );
         let got: Vec<&str> = triggered(&d).iter().map(|(g, _)| g.what).collect();
         assert_eq!(got, ["a bus fact of the desktop", "a bus point"]);
+    }
+
+    #[test]
+    fn a_shell_change_triggers_the_followers_guard() {
+        // #971's line: a follower renamed in `Shell::ui`
+        let d = diff(
+            "crates/helios-gui/src/shell.rs",
+            &["        self.focus.darkroom.preview.follow(ui.ctx());", ""],
+        );
+        let got: Vec<&str> = triggered(&d).iter().map(|(g, _)| g.job).collect();
+        assert_eq!(
+            got,
+            ["test-crate crate=helios-gui test=it filter=shell_followers::"]
+        );
+        let d = diff(
+            "crates/helios-gui/tests/it/shell_followers.rs",
+            &["    (\"follow_x\", \"stays: pixels\"),"],
+        );
+        assert_eq!(triggered(&d).len(), 1);
+        // the whole `it` suite covers it; a blank line or another shell file
+        // triggers nothing
+        assert!(
+            missing_lines(
+                &["test-crate crate=helios-gui test=it"],
+                &diff("crates/helios-gui/src/shell.rs", &["let x = 1;"])
+            )
+            .is_empty()
+        );
+        assert!(triggered(&diff("crates/helios-gui/src/shell.rs", &["   "])).is_empty());
+        assert!(
+            triggered(&diff(
+                "crates/helios-gui/src/shell/import.rs",
+                &["let x = 1;"]
+            ))
+            .is_empty()
+        );
     }
 
     #[test]
