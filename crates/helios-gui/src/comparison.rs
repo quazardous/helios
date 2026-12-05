@@ -13,7 +13,8 @@
 //! (outlined), the arrow keys moving the active photo, the culling keys
 //! marking it, zoom and pan synchronised by default.
 
-use egui_pop::views::library::compare::{CompareState, PANE_LIMIT, PaneView};
+use egui_pop::viewport::View;
+use egui_pop::views::library::compare::{CompareState, PANE_LIMIT};
 
 /// How many photos a comparison holds at most: as many as egui-pop's
 /// Compare surface lays out (a 4 by 4 survey).
@@ -241,7 +242,7 @@ impl Comparison {
     }
 
     /// Photo `i`'s zoom and pan (the shared one when synced).
-    pub fn view(&self, i: usize) -> PaneView {
+    pub fn view(&self, i: usize) -> View {
         self.view.view(i, self.synced)
     }
 }
