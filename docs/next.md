@@ -46,7 +46,10 @@ A pull request is merged only when its tests passed on the box and its
    - One job per line, as `cargo xtask bench-remote <job> …` takes it,
      without `branch=` (add it when you run them).
    - `filter=` names one test, or several joined with `+`
-     (`filter=a+b`); a comma or a space between names is refused.
+     (`filter=a+b`); a comma or a space between names is refused, and
+     so is a filter that matches no test of the job's targets (read from
+     the crate's sources): cargo would run nothing, and nextest exits 4.
+     `cargo test -p <crate> -- --list` lists the test paths.
    - A `test=` target that builds only with a feature (a `[[test]]` with
      `required-features`, such as helios-node's `stability`) is refused
      unless the job turns the feature on: `test-crate` takes no
@@ -250,6 +253,11 @@ is the single gate above, unchanged.
    test (a build error, the desktop build, a lint), a file two pull
    requests change, or one none changes is bisected as above.
    `--rerun` turns this off and always bisects and reruns.
+   **A filter that matches no test.** A `test-crate` run whose log says
+   "no tests to run" (nextest exits 4) ran nothing: every pull request that
+   asked something of it is the culprit at once, with the job named, and
+   the rest of the round is gated again. It is never rerun whole and called
+   flaky, as the gate did before 2026-12-05.
    **Each half runs the failing test.** A half's own manifests may skip
    it: a narrow filter, or no job on that crate (on 2026-12-02 a pull
    request filtered to its own tests broke one only another's whole run

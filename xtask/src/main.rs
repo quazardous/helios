@@ -124,6 +124,7 @@ mod promote;
 mod raw_egui;
 mod remote;
 mod snapshots;
+mod test_scan;
 mod test_times;
 mod train;
 mod ui_index;
