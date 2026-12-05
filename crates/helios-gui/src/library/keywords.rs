@@ -397,9 +397,15 @@ impl Library {
             if !rect.is_positive() {
                 continue;
             }
-            match drag::target::<DraggedKeyword>(ctx, &format!("library.cell:{key}"), rect, |_| {
-                None
-            }) {
+            match crate::panel_registry::drop_target::<DraggedKeyword>(
+                ctx,
+                super::RESULTS_PANEL,
+                crate::panel_registry::DropOn::Element("gallery-cell"),
+                crate::panel_registry::Payload::Keyword,
+                &format!("library.cell:{key}"),
+                rect,
+                |_| None,
+            ) {
                 Seen::Over { payload, .. } => {
                     let text = crate::i18n::text(
                         ctx,

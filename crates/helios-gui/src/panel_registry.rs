@@ -23,13 +23,21 @@
 //!
 //! The contracts are live for the Library's displays: each publishes
 //! its `photo-in-view`, and a Library view's link follows one through
-//! [`crate::panel_contracts`]. The other consumers, and the drop
-//! declarations, still link and take drops as they did (later steps of
-//! the design).
+//! [`crate::panel_contracts`]. The other consumers still link as they
+//! did (later steps of the design).
+//!
+//! The drop declarations are live: a panel's drop target registers
+//! through [`drop_target`], which takes it only when the panel declares
+//! it. While a drag lasts, egui-pop's drag session highlights every
+//! target that takes its payload, and under the pointer the most
+//! specific one (an element over its panel's background) takes the drop.
 
+use std::any::Any;
+
+use egui_pop::api::bus::drag::{self, Seen};
 use egui_pop::model::panels::{Area, PanelKind};
 
-use crate::{display_surfaces, library, workshops};
+use crate::{comparison, display_surfaces, library, queue, workflow_queue, workshops};
 
 /// A panel's role in a topology (the Library's table in
 /// `docs/design/ergonomics.md`).
@@ -176,6 +184,57 @@ pub struct DropDecl {
     pub command: &'static str,
 }
 
+impl PanelDecl {
+    /// The drop it declares for `payload` on `on`, if any.
+    pub fn accepts(&self, on: DropOn, payload: Payload) -> Option<&'static DropDecl> {
+        self.accepts
+            .iter()
+            .find(|d| d.on == on && d.payload == payload)
+    }
+}
+
+/// The drop the panel `panel` (an instance, `<panel>#<n>`, is its
+/// panel's) declares for `payload` on `on`, if any.
+pub fn accepts(panel: &str, on: DropOn, payload: Payload) -> Option<&'static DropDecl> {
+    decl(panel).and_then(|d| d.accepts(on, payload))
+}
+
+/// A drop target of the panel `panel`, on its background or one of its
+/// elements (`on`), for a `payload` of type `T`: egui-pop's drag session
+/// sees it ([`drag::target`], `id` unique in its window) only when the
+/// panel declares that drop. Undeclared, it is no target: never
+/// highlighted, never given a drop (and a debug build says so), so what
+/// a panel's declaration lists is what it takes.
+///
+/// While a drag of `T` lasts, the session highlights every declared
+/// target that takes it (`refusal` returns `None`); under the pointer,
+/// the most specific one sees [`Seen::Over`] and takes the drop, which
+/// the caller runs as the declared bus command ([`DropDecl::command`]),
+/// queued with its window so that it carries its origin
+/// ([`crate::command_origin`]).
+#[allow(
+    clippy::too_many_arguments,
+    reason = "the declaration's three keys and the session's four inputs, read once"
+)]
+pub fn drop_target<T: Any + Send + Sync>(
+    ctx: &egui::Context,
+    panel: &str,
+    on: DropOn,
+    payload: Payload,
+    id: &str,
+    rect: egui::Rect,
+    refusal: impl FnOnce(&T) -> Option<String>,
+) -> Seen<T> {
+    if accepts(panel, on, payload).is_none() {
+        debug_assert!(
+            false,
+            "{panel} declares no drop of {payload:?} on {on:?} (panel_registry::PANELS)"
+        );
+        return Seen::Nothing;
+    }
+    drag::target::<T>(ctx, id, rect, refusal)
+}
+
 /// What may hold a panel. Every panel today lives in a topology's
 /// windows (docked, tabbed, floating or detached); other hosts, such as a
 /// wizard window's fixed regions, join this list when they come.
@@ -293,6 +352,33 @@ const SOURCE_DROPS: &[DropDecl] = &[
     },
 ];
 
+/// The rows of Explore that take a dragged keyword or folder: another
+/// keyword branch merges into a keyword row, a folder moves into a
+/// folder row.
+const SOURCE_MOVES: &[DropDecl] = &[
+    DropDecl {
+        payload: Payload::Keyword,
+        on: DropOn::Element("keyword-row"),
+        command: library::KEYWORD_MERGE_COMMAND,
+    },
+    DropDecl {
+        payload: Payload::Folder,
+        on: DropOn::Element("virtual-folder-row"),
+        command: helios_library::vfolders::MOVE,
+    },
+];
+
+/// Everything Explore takes: photos on its rows, keywords and folders
+/// moved onto them.
+const EXPLORE_DROPS: &[DropDecl] = &[
+    SOURCE_DROPS[0],
+    SOURCE_DROPS[1],
+    SOURCE_DROPS[2],
+    SOURCE_DROPS[3],
+    SOURCE_MOVES[0],
+    SOURCE_MOVES[1],
+];
+
 /// Every panel Helios declares, in the order the workbench gets them.
 pub const PANELS: &[PanelDecl] = &[
     PanelDecl {
@@ -329,11 +415,20 @@ pub const PANELS: &[PanelDecl] = &[
         template: Some(LIBRARY),
         provides: &[PHOTO_IN_VIEW],
         consumes: &[PHOTO_SET],
-        accepts: &[DropDecl {
-            payload: Payload::Photos,
-            on: DropOn::Background,
-            command: library::QUICK_ADD_COMMAND,
-        }],
+        accepts: &[
+            DropDecl {
+                payload: Payload::Photos,
+                on: DropOn::Background,
+                command: library::QUICK_ADD_COMMAND,
+            },
+            // A keyword dragged out of Explore onto a cell tags its
+            // photos.
+            DropDecl {
+                payload: Payload::Keyword,
+                on: DropOn::Element("gallery-cell"),
+                command: library::KEYWORD_ADD_COMMAND,
+            },
+        ],
         offers: PHOTO_DRAGS,
         side: HomeSide::Centre,
         area: Area::StartSide,
@@ -404,12 +499,19 @@ pub const PANELS: &[PanelDecl] = &[
         open: true,
         ..PanelDecl::new("helios.filmstrip", "Filmstrip", "phosphor:film-strip")
     },
+    // Photos dropped on the Queue join the run queued, or are exported
+    // with the last settings ([`queue`]).
     PanelDecl {
+        accepts: &[DropDecl {
+            payload: Payload::Photos,
+            on: DropOn::Background,
+            command: workflow_queue::SUBMIT,
+        }],
         side: HomeSide::Bottom,
         area: Area::Bottom,
         areas: &[],
         open: true,
-        ..PanelDecl::new("helios.queue", "Queue", "phosphor:queue")
+        ..PanelDecl::new(queue::PANEL, "Queue", "phosphor:queue")
     },
     PanelDecl {
         side: HomeSide::Bottom,
@@ -423,6 +525,13 @@ pub const PANELS: &[PanelDecl] = &[
         multiplicity: Multiplicity::Multiple,
         provides: &[PHOTO_IN_VIEW],
         consumes: &[PHOTO_SET],
+        // Photos dropped on it join the comparison where they are let go
+        // (egui-pop's compare view, its insertion bar).
+        accepts: &[DropDecl {
+            payload: Payload::Photos,
+            on: DropOn::Background,
+            command: comparison::ADD_COMMAND,
+        }],
         side: HomeSide::Centre,
         area: Area::Center,
         areas: ANYWHERE,
@@ -453,7 +562,7 @@ pub const PANELS: &[PanelDecl] = &[
         role: PanelRole::Navigator,
         template: Some(LIBRARY),
         provides: &[PHOTO_SET],
-        accepts: SOURCE_DROPS,
+        accepts: EXPLORE_DROPS,
         offers: &[
             DragDecl {
                 payload: Payload::Keyword,
@@ -588,6 +697,84 @@ mod tests {
                 );
             }
         }
+    }
+
+    /// Each drop the desktop takes is declared: by its panel, on its
+    /// background or one of its elements, with its command.
+    #[test]
+    fn every_drop_taken_is_declared() {
+        use Payload::*;
+        let el = DropOn::Element;
+        let taken = [
+            (
+                display_surfaces::IMAGE,
+                DropOn::Background,
+                Photos,
+                display_surfaces::SHOW_COMMAND,
+            ),
+            (
+                display_surfaces::COMPARE,
+                DropOn::Background,
+                Photos,
+                comparison::ADD_COMMAND,
+            ),
+            (
+                queue::PANEL,
+                DropOn::Background,
+                Photos,
+                workflow_queue::SUBMIT,
+            ),
+            (
+                library::EXPLORE_PANEL,
+                el("album-row"),
+                Photos,
+                library::COLLECTION_ADD_COMMAND,
+            ),
+            (
+                library::EXPLORE_PANEL,
+                el("quick-collection-row"),
+                Photos,
+                library::QUICK_ADD_COMMAND,
+            ),
+            (
+                library::EXPLORE_PANEL,
+                el("keyword-row"),
+                Photos,
+                library::KEYWORD_ADD_COMMAND,
+            ),
+            (
+                library::EXPLORE_PANEL,
+                el("virtual-folder-row"),
+                Photos,
+                helios_library::vfolders::ADD,
+            ),
+            (
+                library::EXPLORE_PANEL,
+                el("keyword-row"),
+                Keyword,
+                library::KEYWORD_MERGE_COMMAND,
+            ),
+            (
+                library::EXPLORE_PANEL,
+                el("virtual-folder-row"),
+                Folder,
+                helios_library::vfolders::MOVE,
+            ),
+            (
+                library::RESULTS_PANEL,
+                el("gallery-cell"),
+                Keyword,
+                library::KEYWORD_ADD_COMMAND,
+            ),
+        ];
+        for (panel, on, payload, command) in taken {
+            let d = accepts(panel, on, payload)
+                .unwrap_or_else(|| panic!("{panel}: {payload:?} on {on:?} undeclared"));
+            assert_eq!(d.command, command, "{panel}: {payload:?} on {on:?}");
+            // An instance answers as its panel.
+            assert!(accepts(&format!("{panel}#2"), on, payload).is_some());
+        }
+        assert!(accepts(library::FILTERS_PANEL, DropOn::Background, Photos).is_none());
     }
 
     #[test]

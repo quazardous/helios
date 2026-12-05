@@ -386,14 +386,22 @@ impl QueuePanel {
     /// what a drop does ([`crate::library::drop_hint`]). Never an undo
     /// step: a run is work, not the library's state.
     fn take_drop(&mut self, ui: &Ui, area: egui::Rect) {
-        use egui_pop::api::bus::drag::{self, Seen};
+        use egui_pop::api::bus::drag::Seen;
         self.drop_hovered = false;
         let Some(node) = self.node.clone() else {
             return;
         };
         let ctx = ui.ctx();
         let args = self.source.submit_args(&node);
-        match drag::target::<crate::library::DraggedPhotos>(ctx, PANEL, area, |_| None) {
+        match crate::panel_registry::drop_target::<crate::library::DraggedPhotos>(
+            ctx,
+            PANEL,
+            crate::panel_registry::DropOn::Background,
+            crate::panel_registry::Payload::Photos,
+            PANEL,
+            area,
+            |_| None,
+        ) {
             Seen::Over { payload, .. } => {
                 self.drop_hovered = true;
                 let count = payload.0.len();

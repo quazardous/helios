@@ -1432,8 +1432,11 @@ fn vfolder_row(
     }
     drop_target(r, DropOn::VFolder(path.to_string()), None, hover);
     let refusal = |d: &DraggedVFolder| move_refusal(&d.0, path);
-    match drag::target::<DraggedVFolder>(
+    match crate::panel_registry::drop_target::<DraggedVFolder>(
         ctx,
+        super::EXPLORE_PANEL,
+        crate::panel_registry::DropOn::Element("virtual-folder-row"),
+        crate::panel_registry::Payload::Folder,
         &format!("library.vfolder-move:{path}"),
         r.rect,
         |d| refusal(d).map(|m| crate::i18n::text(ctx, m)),
@@ -1498,8 +1501,11 @@ fn keyword_row(
     // target of its own (a drop on itself is neither taken nor refused).
     let own = drag::payload::<DraggedKeyword>(ctx).is_some_and(|d| d.0 == path);
     if !own
-        && let Seen::Dropped(dragged) = drag::target::<DraggedKeyword>(
+        && let Seen::Dropped(dragged) = crate::panel_registry::drop_target::<DraggedKeyword>(
             ctx,
+            super::EXPLORE_PANEL,
+            crate::panel_registry::DropOn::Element("keyword-row"),
+            crate::panel_registry::Payload::Keyword,
             &format!("library.keyword-merge:{path}"),
             r.rect,
             |_| None,
