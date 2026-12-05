@@ -134,6 +134,9 @@ impl StudioTopology {
     pub fn name(&self, ctx: &egui::Context) -> String {
         let m = match self.template {
             panel_registry::LIBRARY => Message::new("gui-topology-library", "Library { $index }"),
+            panel_registry::ACTIVITY => {
+                Message::new("gui-topology-activity", "Activity { $index }")
+            }
             _ => Message::plain(self.template),
         };
         crate::i18n::text(ctx, m.with("index", self.index as u64))
@@ -241,25 +244,34 @@ impl StudioTopologies {
     }
 
     /// The topology whose chip `panel`, in `window`, shows: its own, while
-    /// more than one topology lives. With one alone the chip would tell
-    /// nothing apart, so none shows.
+    /// more than one topology of its template lives. With one alone the
+    /// chip would tell nothing apart, so none shows.
     pub fn chip_for(&self, panel: &str, window: &str) -> Option<&StudioTopology> {
-        if self.live.len() < 2 {
-            return None;
-        }
-        self.live.iter().find(|n| n.holds(panel, window))
+        self.told_apart(self.live.iter().find(|n| n.holds(panel, window)))
+    }
+
+    /// `topology`, while another of its template lives: a chip tells
+    /// apart topologies of one kind (two Libraries), not the Library from
+    /// the Activity.
+    fn told_apart<'a>(&self, topology: Option<&'a StudioTopology>) -> Option<&'a StudioTopology> {
+        let n = topology?;
+        let kin = self
+            .live
+            .iter()
+            .filter(|o| o.template == n.template)
+            .count();
+        (kin >= 2).then_some(n)
     }
 
     /// The topology holding the panel instance `panel` (a Filters
     /// instance paired with a view), wherever it is docked, while more
-    /// than one lives.
+    /// than one of its template lives.
     pub fn chip_for_instance(&self, panel: &str) -> Option<&StudioTopology> {
-        if self.live.len() < 2 {
-            return None;
-        }
-        self.live
-            .iter()
-            .find(|n| n.members.iter().any(|m| m.panel == panel))
+        self.told_apart(
+            self.live
+                .iter()
+                .find(|n| n.members.iter().any(|m| m.panel == panel)),
+        )
     }
 
     /// The topology of the panel `panel` as a source of the user's work:
@@ -274,12 +286,10 @@ impl StudioTopologies {
     }
 
     /// The topology whose core is `panel` (the Library window's home
-    /// view, wherever it is docked), while more than one lives.
+    /// view, wherever it is docked), while more than one of its template
+    /// lives.
     pub fn chip_for_core(&self, panel: &str) -> Option<&StudioTopology> {
-        if self.live.len() < 2 {
-            return None;
-        }
-        self.live.iter().find(|n| n.core == panel)
+        self.told_apart(self.live.iter().find(|n| n.core == panel))
     }
 }
 
@@ -318,10 +328,44 @@ impl StudioTopology {
     }
 }
 
+/// The topology a template's home window holds this frame, while it is
+/// open: the template's main panels docked there (or moved anywhere
+/// else since, its own Helios panels wherever they are), its core the
+/// first of them still open; `None` once none is.
+pub fn templated(
+    template: &'static panel_registry::TopologyTemplate,
+    window_of: &dyn Fn(&str) -> Option<String>,
+) -> Option<Seen> {
+    let members: Vec<Member> = template
+        .panels
+        .iter()
+        .filter_map(|p| {
+            window_of(p.panel).map(|window| Member {
+                panel: p.panel.to_string(),
+                window,
+                role: p.role,
+            })
+        })
+        .collect();
+    let core = members.first()?.panel.clone();
+    Some(Seen {
+        template: template.id,
+        home: template.window.to_string(),
+        core,
+        members,
+    })
+}
+
 /// The topologies the main window's workbench and the Library window hold
 /// this frame: the main window's Library while its display or its
-/// Filters are open, the Library window while it is open.
-pub fn seen(app: &AppHandle, library_window: Option<&str>) -> Vec<Seen> {
+/// Filters are open, the Library window while it is open; then the
+/// topology of each template whose home window is open (`templates`,
+/// the Activity's).
+pub fn seen(
+    app: &AppHandle,
+    library_window: Option<&str>,
+    templates: &[&'static panel_registry::TopologyTemplate],
+) -> Vec<Seen> {
     let mut seen = Vec::new();
     let layout = app.layout();
     let window_of = |id: &str| window_of(&layout, id);
@@ -432,6 +476,7 @@ pub fn seen(app: &AppHandle, library_window: Option<&str>) -> Vec<Seen> {
             members,
         });
     }
+    seen.extend(templates.iter().filter_map(|t| templated(t, &window_of)));
     seen
 }
 
@@ -682,6 +727,43 @@ mod tests {
         assert!(topologies.working_in("helios.scopes").is_none());
     }
 
+    /// A template's topology holds its main panels where they are, its
+    /// core the first still open; with none open, there is none.
+    #[test]
+    fn a_templated_topology_takes_its_panels_its_core_first() {
+        let t = &panel_registry::ACTIVITY_TEMPLATE;
+        let both = |p: &str| {
+            Some(
+                if p == "egui_pop.jobs" {
+                    "activity"
+                } else {
+                    "main"
+                }
+                .to_string(),
+            )
+        };
+        let seen = templated(t, &both).expect("open");
+        assert_eq!(seen.template, panel_registry::ACTIVITY);
+        assert_eq!(seen.home, "activity");
+        assert_eq!(seen.core, panel_registry::JOB_PANEL);
+        assert_eq!(seen.members.len(), 2);
+        assert_eq!(seen.members[0].window, "main");
+        assert_eq!(seen.members[1].window, "activity");
+        assert_eq!(seen.members[1].role, PanelRole::Navigator);
+        // The core closed: the role moves to the next main panel.
+        let list = |p: &str| (p == "egui_pop.jobs").then(|| "activity".to_string());
+        assert_eq!(
+            templated(t, &list).map(|s| s.core).as_deref(),
+            Some("egui_pop.jobs")
+        );
+        assert!(templated(t, &|_| None).is_none());
+        let mut topologies = StudioTopologies::default();
+        topologies.update(vec![library(MAIN_WINDOW), templated(t, &both).unwrap()]);
+        let ids: Vec<String> = topologies.live().iter().map(StudioTopology::id).collect();
+        assert_eq!(ids, ["activity#1", "library#1"]);
+        assert_eq!(validate(&schema(), &topologies.to_json()), Ok(()));
+    }
+
     #[test]
     fn the_chip_shows_only_while_topologies_are_to_tell_apart() {
         let mut topologies = StudioTopologies::default();
@@ -702,5 +784,16 @@ mod tests {
             Some("library#1")
         );
         assert!(topologies.chip_for("helios.scopes", MAIN_WINDOW).is_none());
+        // One Library beside the Activity: nothing to tell apart.
+        let activity = templated(&panel_registry::ACTIVITY_TEMPLATE, &|_| {
+            Some("activity".to_string())
+        });
+        topologies.update(vec![library("main"), activity.unwrap()]);
+        assert!(
+            topologies
+                .chip_for(crate::library::RESULTS_PANEL, MAIN_WINDOW)
+                .is_none()
+        );
+        assert!(topologies.chip_for("egui_pop.jobs", "activity").is_none());
     }
 }

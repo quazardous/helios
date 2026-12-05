@@ -187,6 +187,82 @@ pub enum PanelHost {
 
 /// The Library's topology template.
 pub const LIBRARY: &str = "library";
+/// The Activity's topology template ([`ACTIVITY_TEMPLATE`]).
+pub const ACTIVITY: &str = "activity";
+
+/// The Job detail panel: the selected job's detail and its log, the
+/// Activity's inspector.
+pub const JOB_PANEL: &str = "helios.job";
+
+/// One panel a topology template lays out in its home window.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct TemplatePanel {
+    /// Its panel id: a Helios panel, or one an egui-pop plugin declares
+    /// (the Jobs list, `egui_pop.jobs`).
+    pub panel: &'static str,
+    pub role: PanelRole,
+    /// The area of the home window it opens in.
+    pub area: Area,
+}
+
+/// A topology template as data: its main panels and where each opens in
+/// the topology's home window, the first one its core (principle 12:
+/// closing the core moves the role to the next one listed). Opening the
+/// topology opens each one not shown there yet, once per opening; the
+/// user then moves, closes and docks them as anywhere else.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct TopologyTemplate {
+    /// Its id ([`ACTIVITY`]).
+    pub id: &'static str,
+    /// Its home window's id.
+    pub window: &'static str,
+    /// Its main panels, the core first.
+    pub panels: &'static [TemplatePanel],
+}
+
+impl TopologyTemplate {
+    /// Its core: the first of its main panels.
+    pub fn core(&self) -> &'static str {
+        self.panels[0].panel
+    }
+
+    /// The role `panel` (an instance is its panel's) has in it, if it is
+    /// one of its main panels.
+    pub fn role_of(&self, panel: &str) -> Option<PanelRole> {
+        let base = panel.split_once('#').map_or(panel, |(base, _)| base);
+        self.panels.iter().find(|p| p.panel == base).map(|p| p.role)
+    }
+}
+
+/// The Activity: every background job in one place. Its navigator, on
+/// the start side, is the one jobs list, egui-pop's Jobs panel, fed by
+/// Helios's row sources (the node's promises, the connected nodes'
+/// jobs); its core, in the centre, the Job detail: the job opened, its
+/// detail and log.
+pub const ACTIVITY_TEMPLATE: TopologyTemplate = TopologyTemplate {
+    id: ACTIVITY,
+    window: "activity",
+    panels: &[
+        TemplatePanel {
+            panel: JOB_PANEL,
+            role: PanelRole::Inspector,
+            area: Area::Center,
+        },
+        TemplatePanel {
+            panel: "egui_pop.jobs",
+            role: PanelRole::Navigator,
+            area: Area::StartSide,
+        },
+    ],
+};
+
+/// The topology templates laid out as data.
+pub const TEMPLATES: &[TopologyTemplate] = &[ACTIVITY_TEMPLATE];
+
+/// The template `id`.
+pub fn template(id: &str) -> Option<&'static TopologyTemplate> {
+    TEMPLATES.iter().find(|t| t.id == id)
+}
 
 /// The contract of a set of photos to show: a place and filters.
 pub const PHOTO_SET: &str = "photo-set";
@@ -486,6 +562,14 @@ pub const PANELS: &[PanelDecl] = &[
         kind: PanelKind::Control,
         ..PanelDecl::new(workshops::PANEL, "Workshops", "phosphor:flask")
     },
+    // The Activity's inspector: the job the Jobs list opened, its detail
+    // and log. One per app, as the Activity.
+    // Anywhere: the Activity's template docks it in its window's centre.
+    PanelDecl {
+        template: Some(ACTIVITY),
+        areas: ANYWHERE,
+        ..PanelDecl::new(JOB_PANEL, "Job detail", "phosphor:pulse")
+    },
 ];
 
 /// The declaration of the panel `id` (an instance, `<panel>#<n>`, is its
@@ -588,6 +672,35 @@ mod tests {
                 );
             }
         }
+    }
+
+    /// Each template lays out its main panels once, its core first, each
+    /// Helios panel of it declared with that template and the same role.
+    #[test]
+    fn templates_are_data_their_core_first() {
+        for t in TEMPLATES {
+            assert!(!t.panels.is_empty(), "{}", t.id);
+            assert_eq!(t.core(), t.panels[0].panel);
+            assert_eq!(template(t.id), Some(t));
+            for (i, p) in t.panels.iter().enumerate() {
+                assert!(
+                    t.panels[..i].iter().all(|o| o.panel != p.panel),
+                    "{}: {} twice",
+                    t.id,
+                    p.panel
+                );
+                if let Some(d) = decl(p.panel) {
+                    assert_eq!(d.template, Some(t.id), "{}", p.panel);
+                    assert_eq!(d.role, p.role, "{}", p.panel);
+                }
+            }
+        }
+        assert_eq!(ACTIVITY_TEMPLATE.core(), JOB_PANEL);
+        assert_eq!(
+            ACTIVITY_TEMPLATE.role_of("egui_pop.jobs"),
+            Some(PanelRole::Navigator)
+        );
+        assert!(ACTIVITY_TEMPLATE.role_of("helios.vault").is_none());
     }
 
     #[test]

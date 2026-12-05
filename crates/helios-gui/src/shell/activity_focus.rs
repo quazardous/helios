@@ -1,49 +1,59 @@
-//! The Activity focus: every background job in one place, as two panels.
+//! The Activity: every background job in one place, a studio topology
+//! laid out from its template ([`crate::panel_registry::ACTIVITY_TEMPLATE`]).
 //!
-//! - **Jobs** (left): one row per job, those running first, then the
-//!   recent ones, newest first. Each row has an icon by kind, the label
-//!   and the source; a progress bar when the job reports how far it is
-//!   (`done` of `total`), else an activity mark and the time elapsed (no
-//!   fake bar); its state; Cancel while it runs, on the row hovered or
-//!   selected. Filters by kind and state, and "Clear finished".
-//! - **Job detail** (right): the selected job's label, kind, source and
-//!   who started it (the person, an agent, the command line, the node on
-//!   its own); its start, elapsed time and time left; its progress and
-//!   current step; the per-item outcome when it has items (an import's
-//!   added, skipped and failed files, with the reasons); its log (the
-//!   notes and states followed, [`crate::activity::LogLine`]); its
-//!   console (the lines the job wrote, `helios.job.log`, heard in the journal);
-//!   Cancel
-//!   (unless the job says it cannot stop; a connected node's job is
-//!   cancelled on that node, through its relay), Retry when the failure may be
-//!   retried, and once done its result links: "Open folder" (an export, a
-//!   backup, a snapshot), "Show in Library" (an import's photos, its
-//!   session in the Library; a job naming its photos, a batch's or the
-//!   trash's, exactly those: `library.show`) and "Import history" (the import window,
-//!   whose History lists the record), and what the job offered (a batch's
-//!   actions).
+//! - **The jobs list** (its navigator, on the start side) is egui-pop's
+//!   Jobs panel, the one jobs list of the app: Helios declares the node's
+//!   promises there as a row source ([`ROW_SOURCE`], `pop.jobs.rows`), a
+//!   connected node's jobs grouped under that node. Each row has the
+//!   kind's symbol, its state, its bar when the job says how far it is,
+//!   its source and, held or failed, why; its actions run Helios's
+//!   commands: Details (`activity.show`, the job opened in the
+//!   inspector), Cancel (`activity.cancel`) and Retry or Resume
+//!   (`activity.resume`). egui-pop's filter bar filters by source and
+//!   state.
+//! - **Job detail** (its core, in the window's centre): the job opened's
+//!   label, kind, source and who started it (the person, an agent, the
+//!   command line, the node on its own); its start, elapsed time and
+//!   time left; its progress and current step; the per-item outcome when
+//!   it has items (an import's added, skipped and failed files, with the
+//!   reasons); its log (the notes and states followed,
+//!   [`crate::activity::LogLine`]); its console (the lines the job wrote,
+//!   `helios.job.log`, heard in the journal); Cancel (unless the job says
+//!   it cannot stop; a connected node's job is cancelled on that node,
+//!   through its relay), Retry when the failure may be retried, the
+//!   notice its failure raised, and once done its result links: "Open
+//!   folder" (an export, a backup, a snapshot), "Show in Library" (an
+//!   import's photos, its session in the Library; a job naming its
+//!   photos, a batch's or the trash's, exactly those: `library.show`) and
+//!   "Import history" (the import window, whose History lists the
+//!   record).
 //!
-//! Both read the node's promises (`promises.list`, followed by
-//! [`crate::activity::Activity`]), so a job an agent or the command line
-//! started shows the same way as one started here. The status bar's
-//! indicator opens the focus on the job clicked (`activity.show` with
+//! The two panels know the bus, not each other: the list's Details runs
+//! `activity.show` with the job's id, and the detail shows the job the
+//! shell opened. Both read the node's promises (`promises.list`, followed
+//! by [`crate::activity::Activity`]), so a job an agent or the command
+//! line started shows the same way as one started here. The status bar's
+//! indicator opens the Activity on the job clicked (`activity.show` with
 //! `id`); View › Activity and its key open it too.
 //!
-//! One window is one focus (ROADMAP, "One window is one focus"): the
-//! focus opens in an OS window of its own (`activity`), as the
-//! Calibration focus does, and comes to the front when it is open
-//! already; where the backend has no windows of its own (kittest, the
-//! web), in a window of the main one. The window's pass only queues what
-//! was asked ([`Event`]); the main window's pass runs it.
+//! The Activity's home window (`activity`) is a centre-dock window
+//! ([`super::focus_window`]): its panels are its content. Each opening
+//! lays out the template's panels not shown anywhere yet, once; the user
+//! then moves, closes and docks them as anywhere else. The window's pass
+//! only queues what was asked ([`Event`]); the main window's pass runs
+//! it.
 
 use std::cell::RefCell;
-use std::collections::BTreeSet;
 use std::rc::Rc;
 
-use egui::{Context as Egui, Rect, Sense};
+use egui::Context as Egui;
+use egui_pop::api::AppHandle;
+use egui_pop::api::bus::{JobRowsAsk, OpenPlace, PanelOpenAsk};
 use egui_pop::api::windows::WindowId;
 use egui_pop::core::icon::{IconWidget, Source};
 use egui_pop::core::ui::{Space, TextRole, Tone, UiPop as _};
+use egui_pop::model::job_rows::{JobRow, RowAction, RowActionKind, RowState};
+use egui_pop::model::jobs::JobBadge;
 use egui_pop::model::notice::Kept;
 use helios_core::Message;
 use helios_ui::{Progress, Scroll};
@@ -65,11 +75,14 @@ pub(super) static FRAME: FocusWindow = FocusWindow {
     min_size: egui::vec2(640.0, 360.0),
     max_default_size: egui::vec2(1100.0, 720.0),
     share: 0.8,
-    centre_dock: false,
+    centre_dock: true,
 };
-/// A row's height in the Jobs list: two lines, the second holding a
-/// compact row button (Cancel).
-const ROW: f32 = 50.0;
+
+/// The row source the node's promises are in the jobs list
+/// (`pop.jobs.rows`).
+pub const ROW_SOURCE: &str = "helios.promises";
+/// Who declares it, and asks the Activity's panels open.
+const OWNER: &str = "helios.activity";
 /// How many failed items the detail lists.
 const FAILED_SHOWN: usize = 20;
 /// How many lines of its console a job keeps.
@@ -207,36 +220,6 @@ fn job_notice(app: &egui_pop::api::AppHandle, p: &Promise) -> Option<Kept> {
     })
 }
 
-/// Which jobs the list shows, by state.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-enum StateFilter {
-    #[default]
-    All,
-    Running,
-    Done,
-    Failed,
-}
-
-impl StateFilter {
-    fn keeps(self, s: &State) -> bool {
-        match self {
-            Self::All => true,
-            Self::Running => !s.is_settled(),
-            Self::Done => matches!(s, State::Done { .. }),
-            Self::Failed => matches!(s, State::Failed { .. } | State::Cancelled),
-        }
-    }
-
-    fn message(self) -> Message {
-        match self {
-            Self::All => Message::new("gui-jobs-state-all", "Every state"),
-            Self::Running => Message::new("gui-jobs-state-running", "Running"),
-            Self::Done => Message::new("gui-jobs-state-done", "Done"),
-            Self::Failed => Message::new("gui-jobs-state-failed", "Failed or cancelled"),
-        }
-    }
-}
-
 /// The focus's state, shared by the shell and the window's content.
 #[derive(Default)]
 pub(crate) struct Jobs {
@@ -256,15 +239,12 @@ pub(crate) struct Jobs {
     console_order: std::collections::VecDeque<String>,
     /// The journal read so far.
     console_seen: egui_pop::api::host::Seq,
+    /// The job the detail shows.
     selected: Option<String>,
-    /// The row under the pointer last frame.
-    hovered: Option<String>,
-    kind: Option<String>,
-    state: StateFilter,
-    /// The settled jobs "Clear finished" took out of the list.
-    cleared: BTreeSet<String>,
-    /// The rows drawn last frame, and whether each had a progress bar.
-    drawn: Vec<(String, bool)>,
+    /// The rows the jobs list was last given ([`ROW_SOURCE`]).
+    said: Option<Vec<JobRow>>,
+    /// The template laid out since the window opened.
+    laid: bool,
     /// The result links run, oldest first (for tests and agents).
     linked: Vec<(String, Value)>,
     /// Now, in seconds since the epoch.
@@ -411,36 +391,23 @@ impl Jobs {
         }
     }
 
-    /// The rows the list shows, in its order: running first, then the
-    /// rest, newest first.
-    fn rows(&self) -> Vec<&Promise> {
-        let kept = |p: &&Promise| {
-            !(p.state.is_settled() && self.cleared.contains(&p.id))
-                && self.kind.as_ref().is_none_or(|k| &p.kind == k)
-                && self.state.keeps(&p.state)
-        };
-        let running = self
-            .promises
-            .iter()
-            .filter(|p| !p.state.is_settled())
-            .filter(kept);
-        let settled = self
-            .promises
-            .iter()
-            .filter(|p| p.state.is_settled())
-            .filter(kept);
+    /// The jobs in the list's order: running first, then the rest,
+    /// newest first.
+    fn ordered(&self) -> Vec<&Promise> {
+        let running = self.promises.iter().filter(|p| !p.state.is_settled());
+        let settled = self.promises.iter().filter(|p| p.state.is_settled());
         running.chain(settled).collect()
     }
 
-    /// The selected job, the first row's when none is or it is gone.
+    /// The job the detail shows: the one opened, the first one's when
+    /// none is or it is gone.
     fn fix_selection(&mut self) {
-        let rows = self.rows();
         let kept = self
             .selected
             .as_ref()
-            .is_some_and(|s| rows.iter().any(|p| &p.id == s));
+            .is_some_and(|s| self.promises.iter().any(|p| &p.id == s));
         if !kept {
-            self.selected = rows.first().map(|p| p.id.clone());
+            self.selected = self.ordered().first().map(|p| p.id.clone());
         }
     }
 
@@ -449,195 +416,101 @@ impl Jobs {
         self.promises.iter().find(|p| &p.id == id)
     }
 
-    #[expect(
-        clippy::disallowed_methods,
-        reason = "hand-drawn, to replace by egui-pop's widgets::Splitter (widget audit, see docs/design/ui-responsibilities.md)"
-    )]
-    fn window_ui(&mut self, ui: &mut egui::Ui) {
-        let full = ui.available_rect_before_wrap();
-        let left_w = (full.width() * 0.45).clamp(280.0, 520.0);
-        let left = Rect::from_min_size(full.min, egui::vec2(left_w, full.height()));
-        let right = Rect::from_min_max(egui::pos2(left.max.x + 12.0, full.min.y), full.max);
-        ui.scope_builder(egui::UiBuilder::new().max_rect(left), |ui| {
-            self.list_ui(ui);
-        });
-        ui.painter().vline(
-            left.max.x + 6.0,
-            full.y_range(),
-            ui.visuals().widgets.noninteractive.bg_stroke,
-        );
-        ui.scope_builder(egui::UiBuilder::new().max_rect(right), |ui| {
-            helios_ui::scroll(ui, "helios.activity.detail", Scroll::Region, |ui| {
-                self.detail_ui(ui);
-            });
-        });
-        ui.allocate_rect(full, Sense::hover());
-    }
-
-    /// The Jobs panel: its filters, then one row per job.
-    fn list_ui(&mut self, ui: &mut egui::Ui) {
-        ui.text_role(
-            TextRole::Title,
-            text(ui, Message::new("gui-jobs-title", "Jobs")),
-        );
-        ui.horizontal(|ui| {
-            let mut kinds: Vec<String> = self.promises.iter().map(|p| p.kind.clone()).collect();
-            kinds.sort();
-            kinds.dedup();
-            let all = text(ui, Message::new("gui-jobs-kind-all", "Every kind"));
-            // A kind filtered on stays offered once its jobs are gone.
-            if let Some(k) = &self.kind
-                && !kinds.contains(k)
-            {
-                kinds.push(k.clone());
-            }
-            let kinds: Vec<(Option<String>, String)> = std::iter::once((None, all))
-                .chain(kinds.into_iter().map(|k| (Some(k.clone()), k)))
-                .collect();
-            let name = text(ui, Message::new("gui-jobs-filter-kind", "Kind shown"));
-            helios_ui::choice(ui, "helios.activity.kind", &name, &mut self.kind, &kinds);
-            let states = [
-                StateFilter::All,
-                StateFilter::Running,
-                StateFilter::Done,
-                StateFilter::Failed,
-            ]
-            .map(|s| (s, text(ui, s.message())));
-            let name = text(ui, Message::new("gui-jobs-filter-state", "State shown"));
-            helios_ui::choice(ui, "helios.activity.state", &name, &mut self.state, &states);
-            let finished: Vec<String> = self
-                .promises
-                .iter()
-                .filter(|p| p.state.is_settled() && !self.cleared.contains(&p.id))
-                .map(|p| p.id.clone())
-                .collect();
-            let clear = text(ui, Message::new("gui-jobs-clear", "Clear finished"));
-            let cleared = ui
-                .add_enabled_ui(!finished.is_empty(), |ui| {
-                    helios_ui::action(ui, helios_ui::Action::Secondary, &clear).clicked()
-                })
-                .inner;
-            if cleared {
-                self.cleared.extend(finished);
-            }
-        });
-        ui.divider();
+    /// The Job detail panel's content, scrolled; drawn in the Activity's
+    /// own window, what it asked goes to the main window's pass.
+    fn panel_ui(&mut self, ui: &mut egui::Ui, app: &AppHandle) {
         self.fix_selection();
-        let rows: Vec<Promise> = self.rows().into_iter().cloned().collect();
-        self.drawn.clear();
-        let mut hovered = None;
-        helios_ui::scroll(ui, "helios.activity.jobs", Scroll::Region, |ui| {
-            if rows.is_empty() {
-                helios_ui::empty(ui, helios_ui::Empty::NoJobs);
-            }
-            for p in &rows {
-                if self.row_ui(ui, p) {
-                    hovered = Some(p.id.clone());
+        helios_ui::scroll(ui, "helios.activity.detail", Scroll::Region, |ui| {
+            self.detail_ui(ui);
+        });
+        if !self.events.is_empty() && ui.ctx().viewport_id() != egui::ViewportId::ROOT {
+            super::main_pass::ask(app, WINDOW);
+        }
+    }
+
+    /// The jobs list's rows of the node's promises, in its order: what
+    /// each says (its state, bar, source, why it is held or failed), the
+    /// kind's symbol, the node a relayed job runs on as its group, and
+    /// its actions.
+    fn job_rows(&self, ctx: &Egui) -> Vec<JobRow> {
+        let tr = |m: Message| crate::i18n::text(ctx, m);
+        self.ordered()
+            .into_iter()
+            .map(|p| {
+                let state = match &p.state {
+                    _ if (p.paused.is_some() || p.cancel_asked) && !p.state.is_settled() => {
+                        RowState::Waiting
+                    }
+                    State::Pending => RowState::Queued,
+                    State::Running { .. } => RowState::Running,
+                    State::Done { .. } | State::Cancelled => RowState::Done,
+                    State::Failed { .. } => RowState::Failed,
+                };
+                let mut row = JobRow::new(p.id.clone(), p.label.clone(), state)
+                    .badge(JobBadge::new(kind_icon(&p.kind), &p.kind));
+                if let Some(f) = fraction(&p.state) {
+                    row = row.progress(f64::from(f));
                 }
-            }
-        });
-        self.hovered = hovered;
-    }
-
-    /// One job's row; whether the pointer is over it.
-    #[expect(
-        clippy::disallowed_methods,
-        reason = "hand-drawn, to replace by egui-pop's views::list::ListView and views::item::ListItem (widget audit, see docs/design/ui-responsibilities.md)"
-    )]
-    fn row_ui(&mut self, ui: &mut egui::Ui, p: &Promise) -> bool {
-        let selected = self.selected.as_ref() == Some(&p.id);
-        let (rect, response) =
-            ui.allocate_exact_size(egui::vec2(ui.available_width(), ROW), Sense::click());
-        response.widget_info(|| {
-            egui::WidgetInfo::selected(egui::Role::Button, true, selected, &p.label)
-        });
-        if response.clicked() {
-            self.selected = Some(p.id.clone());
-        }
-        if selected || response.hovered() {
-            let fill = if selected {
-                ui.visuals().selection.bg_fill
-            } else {
-                ui.visuals().widgets.hovered.weak_bg_fill
-            };
-            ui.painter().rect_filled(rect, 4.0, fill);
-        }
-        let bar = fraction(&p.state);
-        let actions = selected || self.hovered.as_ref() == Some(&p.id);
-        let inner = rect.shrink2(egui::vec2(6.0, 3.0));
-        ui.scope_builder(egui::UiBuilder::new().max_rect(inner), |ui| {
-            ui.horizontal(|ui| {
-                ui.add(IconWidget::new(Source::named(
-                    kind_icon(&p.kind),
-                    "activity jobs",
-                )));
-                ui.vertical(|ui| {
-                    ui.horizontal(|ui| {
-                        ui.text_role(TextRole::Body, &p.label);
-                        if let Some(s) = source(p) {
-                            ui.muted(s);
+                let mut detail: Vec<String> = source(p).into_iter().collect();
+                match (&p.state, &p.paused) {
+                    (s, Some(paused)) if !s.is_settled() => detail.push(tr(paused_message(paused))),
+                    (State::Running { done, total, .. }, _) => detail.push(tr(match total {
+                        Some(total) => {
+                            Message::new("gui-promise-counts", "{ $done } of { $total }")
+                                .with("done", *done)
+                                .with("total", *total)
                         }
-                    });
-                    ui.horizontal(|ui| {
-                        self.progress_ui(ui, p, bar);
-                        if actions && cancellable(p) {
-                            let cancel = text(ui, Message::new("gui-promise-cancel", "Cancel"));
-                            if helios_ui::row_action(ui, helios_ui::Action::Secondary, &cancel)
-                                .clicked()
-                            {
-                                self.events.push(Event::Ask(Action::Cancel, p.id.clone()));
-                            }
-                        }
-                    });
-                });
-            });
-        });
-        self.drawn.push((p.id.clone(), bar.is_some()));
-        response.hovered() || ui.rect_contains_pointer(rect)
-    }
-
-    /// A row's progress: a bar when the job says how far it is, else an
-    /// activity mark and the time elapsed; its state once settled.
-    fn progress_ui(&self, ui: &mut egui::Ui, p: &Promise, bar: Option<f32>) {
-        match (&p.state, bar) {
-            (State::Running { done, total, .. }, Some(f)) => {
-                helios_ui::progress(ui, Progress::Row, &p.label, Some(f));
-                ui.text_role(
-                    TextRole::Body,
-                    text(
-                        ui,
-                        Message::new("gui-promise-counts", "{ $done } of { $total }")
-                            .with("done", *done)
-                            .with("total", total.unwrap_or(0)),
-                    ),
-                );
-            }
-            (s, _) if !s.is_settled() => {
-                helios_ui::progress(ui, Progress::Row, &p.label, None);
-                ui.muted(span(self.now.saturating_sub(p.created)));
-                if p.cancel_asked {
-                    ui.muted(text(
-                        ui,
-                        Message::new("gui-promise-cancelling", "Cancelling…"),
+                        None => Message::new("gui-promise-so-far", "{ $done } so far")
+                            .with("done", *done),
+                    })),
+                    (s @ (State::Failed { .. } | State::Cancelled), _) => {
+                        detail.push(tr(state_message(s)));
+                    }
+                    _ => {}
+                }
+                if p.cancel_asked && !p.state.is_settled() {
+                    detail.push(tr(Message::new("gui-promise-cancelling", "Cancelling…")));
+                }
+                if !detail.is_empty() {
+                    row = row.detail(detail.join(" · "));
+                }
+                if let Some(node) = relayed(p).and_then(|job| crate::relay::split_node_job(job)) {
+                    row = row.group(tr(
+                        Message::new("gui-jobs-on-node", "On { $node }").with("node", node.0)
                     ));
                 }
-            }
-            (s @ State::Failed { .. }, _) => {
-                ui.text_tone(Tone::Danger, text(ui, state_message(s)));
-            }
-            (State::Cancelled, _) => {
-                ui.muted(text(ui, state_message(&p.state)));
-            }
-            (s, _) => {
-                ui.text_role(TextRole::Body, text(ui, state_message(s)));
-            }
-        }
-        // Held: why, beside its progress.
-        if let Some(paused) = &p.paused
-            && !p.state.is_settled()
-        {
-            ui.text_tone(Tone::Warning, text(ui, paused_message(paused)));
-        }
+                let id = json!({ "id": p.id });
+                row = row.action(
+                    RowAction::new(RowActionKind::Open, crate::activity::COMMAND)
+                        .args(id.clone())
+                        .title(tr(Message::new("gui-jobs-details", "Details"))),
+                );
+                if cancellable(p) {
+                    row = row.action(
+                        RowAction::new(RowActionKind::Cancel, crate::activity::CANCEL)
+                            .args(id.clone()),
+                    );
+                }
+                if p.paused.is_some() && !p.state.is_settled() {
+                    row = row.action(
+                        RowAction::new(RowActionKind::Retry, crate::activity::RESUME)
+                            .args(id.clone())
+                            .title(tr(Message::new("gui-promise-resume", "Resume"))),
+                    );
+                } else if matches!(
+                    p.state,
+                    State::Failed {
+                        retryable: true,
+                        ..
+                    }
+                ) {
+                    row = row.action(
+                        RowAction::new(RowActionKind::Retry, crate::activity::RESUME).args(id),
+                    );
+                }
+                row
+            })
+            .collect()
     }
 
     /// Folds the journal's `helios.job.log` lines since the last call into the
@@ -686,10 +559,7 @@ impl Jobs {
         reason = "the detail's sections in their order"
     )]
     fn detail_ui(&mut self, ui: &mut egui::Ui) {
-        ui.text_role(
-            TextRole::Title,
-            text(ui, Message::new("gui-jobs-detail", "Job detail")),
-        );
+        // Its tab says what it is: no title of its own.
         let Some(p) = self.selected().cloned() else {
             ui.muted(text(
                 ui,
@@ -697,7 +567,6 @@ impl Jobs {
             ));
             return;
         };
-        ui.divider();
         ui.horizontal(|ui| {
             ui.add(IconWidget::new(Source::named(
                 kind_icon(&p.kind),
@@ -990,8 +859,8 @@ impl WindowFocus for Jobs {
         crate::i18n::text(ctx, window_title())
     }
 
-    fn window_ui(&mut self, ui: &mut egui::Ui) {
-        Jobs::window_ui(self, ui);
+    fn window_ui(&mut self, _ui: &mut egui::Ui) {
+        // A centre-dock window: its panels are its content.
     }
 
     fn asks_main_pass(&self) -> bool {
@@ -1018,11 +887,10 @@ impl Shell {
         let mut j = self.activity_focus.state.borrow_mut();
         if let Some(id) = args["id"].as_str().or(mirrored.as_deref()) {
             j.selected = Some(id.to_string());
-            // The job asked for shows, whatever the filters said.
-            j.kind = None;
-            j.state = StateFilter::All;
-            j.cleared.remove(id);
         }
+        // The template's panels closed since open again: the job asked
+        // for shows in its detail.
+        j.laid = false;
     }
 
     /// `activity.resume`: held promise `id` goes on now (`promises.retry`
@@ -1170,14 +1038,16 @@ impl Shell {
         self.activity_focus.state.borrow_mut().frozen = Some(now);
     }
 
-    /// The focus as it is, for tests and agents: open, the job selected,
-    /// the rows in their order (each with whether it shows a bar).
+    /// The Activity as it is, for tests and agents: open, the job its
+    /// detail shows, the rows the jobs list was given in their order
+    /// (each with whether it shows a bar), the result links and what ran.
     pub fn activity_focus_state(&self) -> Value {
         let j = self.activity_focus.state.borrow();
         let rows: Vec<Value> = j
-            .drawn
+            .said
             .iter()
-            .map(|(id, bar)| json!({ "id": id, "bar": bar }))
+            .flatten()
+            .map(|r| json!({ "id": r.id, "bar": r.progress.is_some() }))
             .collect();
         let links: Vec<Value> = j
             .selected()
@@ -1196,15 +1066,19 @@ impl Shell {
                     .collect::<Vec<_>>() })
     }
 
-    /// Each frame of the main window: the promises read, what the window
-    /// asked run, and its OS window opened or closed as the focus is.
+    /// Each frame of the main window: the promises read and given to the
+    /// jobs list when they changed, what the Activity's panels asked run,
+    /// its window opened or closed as the Activity is, and its template's
+    /// panels laid out once it shows.
     pub(super) fn activity_frame(&mut self, ctx: &Egui) {
-        let events = {
+        let app = self.core.app.handle().clone();
+        let (events, rows) = {
             let mut j = self.activity_focus.state.borrow_mut();
-            j.hear_consoles(self.core.app.handle());
+            j.hear_consoles(&app);
+            j.promises = self.core.activity.promises();
             if j.open {
-                j.promises = self.core.activity.promises();
                 j.now = j.frozen.unwrap_or_else(now);
+                j.fix_selection();
                 j.log = j
                     .selected
                     .as_ref()
@@ -1213,26 +1087,87 @@ impl Shell {
                 let kept = j
                     .selected()
                     .filter(|p| matches!(p.state, State::Failed { .. }))
-                    .and_then(|p| job_notice(self.core.app.handle(), p));
+                    .and_then(|p| job_notice(&app, p));
                 // Shown in the job's detail, the notice is read.
                 if let Some(k) = kept.as_ref().filter(|k| !k.seen) {
-                    self.core.app.handle().see_notice(k.notice.id.clone());
+                    app.see_notice(k.notice.id.clone());
                 }
                 j.notice = kept.map(|k| k.notice);
                 if j.promises.iter().any(|p| !p.state.is_settled()) {
                     ctx.request_repaint_after(std::time::Duration::from_millis(500));
                 }
             }
-            std::mem::take(&mut j.events)
+            let rows = j.job_rows(ctx);
+            let rows = (j.said.as_ref() != Some(&rows)).then(|| {
+                j.said = Some(rows.clone());
+                rows
+            });
+            (std::mem::take(&mut j.events), rows)
         };
+        if let Some(rows) = rows {
+            let title =
+                crate::i18n::text(ctx, Message::new("gui-jobs-row-source", "Library tasks"));
+            app.request_job_rows(JobRowsAsk::new(ROW_SOURCE, title, OWNER, rows));
+        }
         for event in events {
             match event {
                 Event::Ask(action, id) => self.ask_activity(action, &id),
                 Event::Link(command, args) => self.run_link(&command, &args),
             }
         }
-        let app = self.core.app.handle().clone();
         FRAME.follow(&app, ctx, &self.activity_focus.state);
+        self.lay_activity(&app);
+    }
+
+    /// Once the Activity's window shows, after each opening: the
+    /// template's panels shown nowhere open in it, each in its area. One
+    /// shown elsewhere (the jobs list docked under the main window's
+    /// photos) stays at its place, still the Activity's. Laid out already
+    /// and none of them shown any more while the window is (a layout
+    /// applied over the whole workbench, as a place's, took them), they
+    /// open again.
+    fn lay_activity(&mut self, app: &AppHandle) {
+        let layout = app.layout();
+        {
+            let mut j = self.activity_focus.state.borrow_mut();
+            if !j.open || app.window_viewport(&FRAME.id()).is_none() {
+                return;
+            }
+            if j.laid {
+                let gone = crate::panel_registry::ACTIVITY_TEMPLATE
+                    .panels
+                    .iter()
+                    .all(|p| crate::studio_topologies::window_of(&layout, p.panel).is_none());
+                if !gone {
+                    return;
+                }
+                j.laid = false;
+            }
+        }
+        for p in crate::panel_registry::ACTIVITY_TEMPLATE.panels {
+            if crate::studio_topologies::window_of(&layout, p.panel).is_some() {
+                continue;
+            }
+            let ask = PanelOpenAsk::new(p.panel, OpenPlace::Area(p.area), OWNER).origin(WINDOW);
+            if let Err(e) = app.open_panel(ask) {
+                log::warn!(target: "helios", "the Activity's {} did not open: {e}", p.panel);
+            }
+        }
+        self.activity_focus.state.borrow_mut().laid = true;
+    }
+
+    /// The Job detail panel's content: the job the Activity opened, from
+    /// the shared state, wherever the panel is docked.
+    pub(super) fn set_job_panel(&mut self) {
+        let (state, app) = (
+            self.activity_focus.state.clone(),
+            self.core.app.handle().clone(),
+        );
+        self.set_content(crate::panel_registry::JOB_PANEL, move |ui| {
+            if let Ok(mut j) = state.try_borrow_mut() {
+                j.panel_ui(ui, &app);
+            }
+        });
     }
 }
 
@@ -1274,15 +1209,24 @@ mod tests {
     }
 
     #[test]
-    fn rows_put_running_jobs_first_and_filters_and_clear_keep_their_word() {
+    fn rows_put_running_jobs_first_with_their_actions() {
+        let mut failed = promise(
+            "p4",
+            State::Failed {
+                reason: "the disk is full".into(),
+                retryable: true,
+            },
+        );
+        failed.request = json!({ "origin": "agent", "source": "NAS" });
         let mut j = Jobs {
             promises: vec![
+                failed,
                 promise("p3", State::Done { result: json!({}) }),
                 promise(
                     "p2",
                     State::Running {
                         done: 1,
-                        total: None,
+                        total: Some(4),
                         note: None,
                     },
                 ),
@@ -1290,14 +1234,29 @@ mod tests {
             ],
             ..Jobs::default()
         };
-        let ids = |j: &Jobs| j.rows().iter().map(|p| p.id.clone()).collect::<Vec<_>>();
-        assert_eq!(ids(&j), ["p2", "p3", "p1"]);
-        j.state = StateFilter::Failed;
-        assert_eq!(ids(&j), ["p1"]);
-        j.state = StateFilter::All;
-        j.cleared.extend(["p3".to_string(), "p2".to_string()]);
-        // A running job is never cleared.
-        assert_eq!(ids(&j), ["p2", "p1"]);
+        let ctx = Egui::default();
+        let rows = j.job_rows(&ctx);
+        let ids: Vec<&str> = rows.iter().map(|r| r.id.as_str()).collect();
+        assert_eq!(ids, ["p2", "p4", "p3", "p1"]);
+        assert_eq!(rows[0].state, RowState::Running);
+        assert_eq!(rows[0].progress, Some(0.25));
+        assert_eq!(rows[0].detail.as_deref(), Some("1 of 4"));
+        let kinds = |r: &JobRow| r.actions.iter().map(|a| a.kind).collect::<Vec<_>>();
+        assert_eq!(
+            kinds(&rows[0]),
+            [RowActionKind::Open, RowActionKind::Cancel]
+        );
+        assert_eq!(rows[0].actions[0].command, crate::activity::COMMAND);
+        assert_eq!(rows[0].actions[0].args, json!({ "id": "p2" }));
+        assert_eq!(rows[1].state, RowState::Failed);
+        assert_eq!(
+            rows[1].detail.as_deref(),
+            Some("NAS · Failed: the disk is full")
+        );
+        assert_eq!(kinds(&rows[1]), [RowActionKind::Open, RowActionKind::Retry]);
+        assert_eq!(rows[3].state, RowState::Done);
+        assert_eq!(kinds(&rows[3]), [RowActionKind::Open]);
+        // The detail opens on the first row when none is asked.
         j.fix_selection();
         assert_eq!(j.selected.as_deref(), Some("p2"));
         assert_eq!(text_of(started_by(&j.promises[0])), "An agent");

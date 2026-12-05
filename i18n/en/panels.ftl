@@ -19,6 +19,9 @@ panel-helios-filters =
 panel-helios-graph =
     .title = Graph
 
+panel-helios-job =
+    .title = Job detail
+
 panel-helios-library-details =
     .title = Photo details
 

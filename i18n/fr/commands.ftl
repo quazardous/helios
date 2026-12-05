@@ -1057,3 +1057,15 @@ command-library-pane-move =
 
 command-library-pane-switch =
     .title = Passer le clavier à l’autre volet de grille, qui devient le volet en cours, comme la touche Tab d’un gestionnaire de fichiers à deux volets
+
+command-helios-job-detach =
+    .title = Déplacer Détail de la tâche dans une nouvelle fenêtre
+
+command-helios-job-dock =
+    .title = Remettre Détail de la tâche dans sa zone
+
+command-helios-job-float =
+    .title = Faire flotter Détail de la tâche au-dessus de l’interface (`pos` : [x, y])
+
+command-helios-job-moveTo =
+    .title = Déplacer Détail de la tâche vers une zone (`area`)

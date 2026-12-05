@@ -190,6 +190,18 @@ command-helios-graph-float =
 command-helios-graph-moveTo =
     .title = Move Graph to an area (`area`)
 
+command-helios-job-detach =
+    .title = Move Job detail to a new window
+
+command-helios-job-dock =
+    .title = Dock Job detail back in its area
+
+command-helios-job-float =
+    .title = Float Job detail over the interface (`pos`: [x, y])
+
+command-helios-job-moveTo =
+    .title = Move Job detail to an area (`area`)
+
 command-helios-library-choose =
     .title = Choose the library's folder (`mode`: new, made empty, or open, an existing library; `path`): remembered, then Helios starts again on it
 
