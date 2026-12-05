@@ -948,9 +948,9 @@ pub struct Shell {
     activity_focus: activity_focus::ActivityFocus,
     /// The Library focus, in an OS window of its own.
     library_focus: library_focus::LibraryFocus,
-    /// The live panel networks, said on the bus as they change.
-    networks: Rc<RefCell<crate::panel_networks::Networks>>,
-    /// The main window's Library network's contracts: what its displays
+    /// The live studio topologies, said on the bus as they change.
+    topologies: Rc<RefCell<crate::studio_topologies::StudioTopologies>>,
+    /// The main window's Library topology's contracts: what its displays
     /// publish and whom each consumer follows.
     contracts: Rc<RefCell<crate::panel_contracts::Board>>,
     /// The focus windows' list as last kept (`focus_window::OPEN_DOC`).
@@ -1246,10 +1246,11 @@ impl Shell {
             // The question before quitting and the quit itself, on the
             // main window's `window.close` step.
             .plugin(lifetime::QuitHooks(quit.clone()))
-            // Undo asked from another window walks its network's history
+            // Undo asked from another window walks its topology's history
             // (`pop.history.target`).
             .plugin(crate::command_origin::OriginHooks);
         if let Some(dir) = ui_settings {
+            crate::display_surfaces::upgrade_saved_settings(&dir);
             builder = builder.persist(dir);
         }
         ShellBuilder {
@@ -1458,7 +1459,7 @@ impl Shell {
             calibration: calibrate_focus::CalibrationFocus::default(),
             activity_focus: activity_focus::ActivityFocus::default(),
             library_focus: library_focus::LibraryFocus::default(),
-            networks: Rc::default(),
+            topologies: Rc::default(),
             contracts: Rc::default(),
             focus_windows_kept: None,
             lifetime: lifetime::Lifetime::new(quit),
@@ -1760,8 +1761,9 @@ impl Shell {
             .set_app(shell.core.app.handle().clone());
         shell.listen_decisions();
         // Where a panel opens (`pop.panel.home`): rule A, from the live
-        // networks.
-        if let Err(e) = crate::panel_home::listen(shell.core.app.handle(), shell.networks.clone()) {
+        // topologies.
+        if let Err(e) = crate::panel_home::listen(shell.core.app.handle(), shell.topologies.clone())
+        {
             log::error!(target: "helios", "{}: {e}", crate::panel_home::LISTENER);
         }
         // Each change to the values is asked on `values.changed`, heard
@@ -1913,11 +1915,11 @@ impl Shell {
                 let comparison = shell.focus.comparison.clone();
                 let compares = shell.focus.compares.clone();
                 let window = shell.library_focus.state.clone();
-                let networks = shell.networks.clone();
+                let topologies = shell.topologies.clone();
                 let contracts = shell.contracts.clone();
                 let views = std::rc::Rc::new(RefCell::new(crate::library_views::Views::default()));
                 shell.set_instance_content(panel, move |ui, app, drawn| {
-                    // The panel's content, its network's chip painted
+                    // The panel's content, its topology's chip painted
                     // over its top end corner once drawn.
                     let content = ui.max_rect();
                     // Another Library view (a Results instance): its own
@@ -1942,29 +1944,32 @@ impl Shell {
                         {
                             w.home_drawn(app, ui, content, &library);
                         }
-                        // The core of a network (the home view, a
+                        // The core of a topology (the home view, a
                         // commander's pane): its chip.
-                        let chip = networks.borrow().chip_for_core(drawn.as_str()).cloned();
-                        if let Some(network) = chip {
-                            crate::panel_networks::chip(ui, content, drawn.as_str(), &network);
+                        let chip = topologies.borrow().chip_for_core(drawn.as_str()).cloned();
+                        if let Some(topology) = chip {
+                            crate::studio_topologies::chip(ui, content, drawn.as_str(), &topology);
                         }
                         return;
                     }
                     let mut library = library.borrow_mut();
-                    // The network chip, on the main window's Library
+                    // The topology chip, on the main window's Library
                     // panels (their base instances).
                     let chip = if !drawn.is_instance() {
                         matches!(view, 0 | 3 | 4 | 5)
                             .then(|| {
-                                networks
+                                topologies
                                     .borrow()
-                                    .chip_for(panel, crate::panel_networks::MAIN_WINDOW)
+                                    .chip_for(panel, crate::studio_topologies::MAIN_WINDOW)
                                     .cloned()
                             })
                             .flatten()
                     } else if matches!(view, 3 | 5) && serves_a_pane(app, drawn) {
-                        // A commander's pane's Filters: its network's.
-                        networks.borrow().chip_for_instance(drawn.as_str()).cloned()
+                        // A commander's pane's Filters: its topology's.
+                        topologies
+                            .borrow()
+                            .chip_for_instance(drawn.as_str())
+                            .cloned()
                     } else {
                         None
                     };
@@ -1998,7 +2003,7 @@ impl Shell {
                             // It only filters, whatever else is open: the
                             // sources are Explore's, the marks the Photo
                             // details' (principle 2).
-                            // The main grid's, its network's navigator:
+                            // The main grid's, its topology's navigator:
                             // a commander's pane has Filters of its own.
                             library.show(ui, &crate::library::GalleryOptions::FILTERS_PANEL);
                         }
@@ -2014,8 +2019,8 @@ impl Shell {
                         }
                         _ => library.compare_ui(ui, &mut comparison.borrow_mut(), None),
                     }
-                    if let Some(network) = chip {
-                        crate::panel_networks::chip(ui, content, drawn.as_str(), &network);
+                    if let Some(topology) = chip {
+                        crate::studio_topologies::chip(ui, content, drawn.as_str(), &topology);
                     }
                 });
             }
@@ -3501,9 +3506,9 @@ impl Shell {
 
     /// Runs a command a window asked (a menu's, a panel's request,
     /// answered in the main window's pass): in its origin, the window
-    /// drawn in `window`, the panel focused there and their network
+    /// drawn in `window`, the panel focused there and their topology
     /// (`crate::command_origin`). Its handlers read the origin; Library
-    /// commands without a gallery act on the origin network's display,
+    /// commands without a gallery act on the origin topology's display,
     /// and egui-pop runs it in that window's context (`appWindow`), what
     /// it opens showing there.
     pub fn run_from(
@@ -3514,7 +3519,7 @@ impl Shell {
         window: egui::ViewportId,
     ) -> Result<Value, String> {
         let app = self.core.app.handle().clone();
-        let from = crate::command_origin::resolve(&app, &self.networks.borrow(), window);
+        let from = crate::command_origin::resolve(&app, &self.topologies.borrow(), window);
         self.last_origin = Some(from.clone());
         let mut cx = app.when_context();
         if let Some(w) = app.window_at(window) {
@@ -3525,7 +3530,7 @@ impl Shell {
 
     /// Runs `f` in `origin` (`crate::command_origin::enter`). When the
     /// Library's gallery in force (what commands without a gallery act
-    /// on) is in another window, the origin network's display takes its
+    /// on) is in another window, the origin topology's display takes its
     /// place, put back after unless `f` moved it.
     /// What a command queues for the frame keeps its origin and runs in
     /// it again ([`Shell::apply_queue`]). `None`: `f` alone.
@@ -3537,8 +3542,8 @@ impl Shell {
         let Some(origin) = origin else {
             return f(self);
         };
-        let gallery = origin.network.as_deref().and_then(|n| {
-            self.networks
+        let gallery = origin.topology.as_deref().and_then(|n| {
+            self.topologies
                 .borrow()
                 .live()
                 .iter()
@@ -3547,7 +3552,7 @@ impl Shell {
         });
         // The gallery in force stays when it is in the origin's window
         // (the user pressed there: a Library view docked beside the
-        // main grid is no member of its network yet).
+        // main grid is no member of its topology yet).
         let layout = self.core.app.handle().layout();
         let put_back = gallery.and_then(|g| {
             let mut l = self.focus.library.try_borrow_mut().ok()?;
@@ -3557,7 +3562,7 @@ impl Shell {
             } else {
                 in_force
             };
-            if crate::panel_networks::window_of(&layout, panel).as_deref()
+            if crate::studio_topologies::window_of(&layout, panel).as_deref()
                 == Some(origin.window.as_str())
             {
                 return None;
@@ -3578,7 +3583,7 @@ impl Shell {
     }
 
     /// The origin of the last command a window asked, as tests and
-    /// agents read it (`{window, network, panel}`); null before one.
+    /// agents read it (`{window, topology, panel}`); null before one.
     pub fn last_command_origin(&self) -> Value {
         self.last_origin
             .as_ref()
@@ -6966,18 +6971,18 @@ impl Shell {
     }
 
     /// The pane F5 and F6 copy and move from, none named: the display of
-    /// the network the user works in, the focused panel's (a grid or the
+    /// the topology the user works in, the focused panel's (a grid or the
     /// Filters paired with it, as a two-pane file manager's active side),
     /// else the pane last pressed in ([`crate::library::Library::pane`]).
     fn source_pane(&self, app: &AppHandle, panes: &[String]) -> String {
         let focused = app.focused_panel();
-        let network = focused.as_ref().and_then(|p| {
-            self.networks
+        let topology = focused.as_ref().and_then(|p| {
+            self.topologies
                 .borrow()
                 .working_in(p.as_str())
                 .map(|n| crate::library_views::gallery_of(&n.core).to_string())
         });
-        match network {
+        match topology {
             Some(gallery) if panes.contains(&gallery) => gallery,
             _ => self.focus.library.borrow().pane().to_string(),
         }
@@ -8293,28 +8298,28 @@ impl Shell {
         } else {
             {
                 let from = args.get("from").and_then(Value::as_str);
-                // The gallery's network, else the command's origin's.
-                let network = {
-                    let networks = self.networks.borrow();
+                // The gallery's topology, else the command's origin's.
+                let topology = {
+                    let topologies = self.topologies.borrow();
                     let origin = crate::command_origin::current();
                     from.and_then(|f| {
-                        networks
+                        topologies
                             .live()
                             .iter()
                             .find(|n| n.members.iter().any(|m| m.panel == f))
                     })
                     .or_else(|| {
-                        let id = origin.and_then(|o| o.network)?;
-                        networks.live().iter().find(|n| n.id() == id)
+                        let id = origin.and_then(|o| o.topology)?;
+                        topologies.live().iter().find(|n| n.id() == id)
                     })
-                    .map(crate::panel_networks::Network::windows)
+                    .map(crate::studio_topologies::StudioTopology::windows)
                     .unwrap_or_default()
                 };
                 match self.focus.surfaces.route(
                     self.double_click_strategy(),
                     &layout,
                     from,
-                    &network,
+                    &topology,
                 ) {
                     ds::Route::Surface(s) => s,
                     ds::Route::New => return self.show_in_new(&photo, &photos, false),
@@ -8384,9 +8389,9 @@ impl Shell {
     }
 
     /// The Image made reachable before a photo is shown on it: shown in a
-    /// window on screen, else opened again where the panel networks put
+    /// window on screen, else opened again where the studio topologies put
     /// it (`pop.panel.home`, asked from the active window: the Library
-    /// window's network when the main window that held it was closed).
+    /// window's topology when the main window that held it was closed).
     fn reach_image(&mut self) -> Result<(), String> {
         use crate::display_surfaces as ds;
         use egui_pop::api::bus::{OpenPlace, PanelOpenAsk};
@@ -8396,7 +8401,7 @@ impl Shell {
         let image = PanelId::from_static(ds::IMAGE);
         let layout = app.layout();
         let window = layout.window_place(&image).map_or_else(
-            || crate::panel_networks::MAIN_WINDOW.to_string(),
+            || crate::studio_topologies::MAIN_WINDOW.to_string(),
             |(w, _)| w.to_string(),
         );
         if app.panel_visible(&image) && shown(&window) {
@@ -9879,9 +9884,9 @@ impl Shell {
         // A Library view's scope or filters changed by the commands
         // above: said on the bus before anything is drawn.
         self.library_scope_news();
-        // The panel networks as this frame's commands left them: said on
+        // The studio topologies as this frame's commands left them: said on
         // the bus when they changed, their chips drawn from them.
-        self.panel_networks_frame();
+        self.studio_topologies_frame();
         // The Library's contracts: what each display shows, published,
         // and the panel focused, for the consumers following the focus.
         self.panel_contracts_frame();
@@ -10918,7 +10923,7 @@ pub(crate) fn surface_name(surface: &str) -> Message {
 }
 
 /// Whether the panel instance `id` is paired with a commander's pane
-/// (its Filters, the navigator of the pane's network).
+/// (its Filters, the navigator of the pane's topology).
 fn serves_a_pane(app: &AppHandle, id: &PanelId) -> bool {
     matches!(
         crate::library_views::companion_view(app, id),

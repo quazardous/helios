@@ -15,7 +15,7 @@
 //! same in both windows. Its gallery is its own (the instance's id): its
 //! search, filter, album or folder and selection, and a command (a key,
 //! a menu, an agent's) acts on the gallery with the input. It is the
-//! core of the window's network wherever it is moved to. The window is
+//! core of the window's topology wherever it is moved to. The window is
 //! opened as the other foci's are ([`super::focus_window`]); its size and
 //! place are kept by egui-pop and it opens again at the next start when
 //! it was open at the last quit.
@@ -204,24 +204,24 @@ impl Shell {
         json!({ "open": w.open, "drawn": drawn })
     }
 
-    /// The live panel networks, as the bus last heard them
-    /// (`helios.panels.networks`), for tests and agents.
-    pub fn panel_networks(&self) -> Value {
-        self.networks.borrow().to_json()
+    /// The live studio topologies, as the bus last heard them
+    /// (`helios.panels.topologies`), for tests and agents.
+    pub fn studio_topologies(&self) -> Value {
+        self.topologies.borrow().to_json()
     }
 
     /// Each frame of the main window, before the panels are drawn: the
-    /// panel networks seen now (the main window's Library, the Library
+    /// studio topologies seen now (the main window's Library, the Library
     /// window), said on the bus when they changed; the Library window's
     /// chip follows them.
-    pub(super) fn panel_networks_frame(&mut self) {
+    pub(super) fn studio_topologies_frame(&mut self) {
         let handle = self.core.app.handle().clone();
         let window_open = self.library_focus.state.borrow().open;
-        let seen = crate::panel_networks::seen(&handle, window_open.then_some(WINDOW));
-        let mut networks = self.networks.borrow_mut();
-        networks.update(seen);
-        if let Some(data) = networks.news() {
-            handle.publish("helios", None, crate::panel_networks::NETWORKS, data);
+        let seen = crate::studio_topologies::seen(&handle, window_open.then_some(WINDOW));
+        let mut topologies = self.topologies.borrow_mut();
+        topologies.update(seen);
+        if let Some(data) = topologies.news() {
+            handle.publish("helios", None, crate::studio_topologies::TOPOLOGIES, data);
         }
     }
 

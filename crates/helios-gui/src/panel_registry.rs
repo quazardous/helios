@@ -2,24 +2,24 @@
 //! (`docs/design/ergonomics.md`).
 //!
 //! One [`PanelDecl`] per panel kind says:
-//! - its **role** in a network ([`PanelRole`]: a navigator, a display or
+//! - its **role** in a topology ([`PanelRole`]: a navigator, a display or
 //!   an inspector);
 //! - its **multiplicity** ([`Multiplicity`]: one per app, or as many as
 //!   asked);
-//! - the **network template** it joins, if any (the Library's panels),
+//! - the **topology template** it joins, if any (the Library's panels),
 //!   and the **contracts** it provides and consumes, by name;
 //! - what it **accepts by drag and drop** ([`DropDecl`]), nested: on its
 //!   background or on one of its elements, the most specific winning;
 //!   and what it **offers as a drag source** ([`DragDecl`]): the payload
 //!   and its ghost ([`GhostKind`]), the drag session painting it;
-//! - its **side** in a network's home window ([`HomeSide`]);
+//! - its **side** in a topology's home window ([`HomeSide`]);
 //! - what egui-pop's workbench needs today: its title, its area and the
 //!   areas it may move to, whether it starts open, its kind
 //!   ([`PanelKind`]: view, control or mixed), its icon, whether it is a
 //!   palette and whether it follows the photo shown.
 //!
 //! The name `PanelRole` keeps clear of egui-pop's `PanelKind`, which says
-//! whether a panel edits the photo, not where it stands in a network.
+//! whether a panel edits the photo, not where it stands in a topology.
 //!
 //! The contracts are live for the Library's displays: each publishes
 //! its `photo-in-view`, and a Library view's link follows one through
@@ -31,7 +31,7 @@ use egui_pop::model::panels::{Area, PanelKind};
 
 use crate::{display_surfaces, library, workshops};
 
-/// A panel's role in a network (the Library's table in
+/// A panel's role in a topology (the Library's table in
 /// `docs/design/ergonomics.md`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum PanelRole {
@@ -39,7 +39,7 @@ pub enum PanelRole {
     /// filmstrip). It provides a `photo-set`.
     Navigator,
     /// It shows the photos (the grid, Compare, the image). It provides
-    /// the `photo-in-view`; the network's core is one of them.
+    /// the `photo-in-view`; the topology's core is one of them.
     Display,
     /// It shows or edits what a display shows (the details, the modules,
     /// the scopes), or serves the whole app (the Log, the Queue).
@@ -67,7 +67,7 @@ pub enum Multiplicity {
     Multiple,
 }
 
-/// Where a panel goes in its network's home window, beside the core.
+/// Where a panel goes in its topology's home window, beside the core.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum HomeSide {
     /// The centre: a display.
@@ -176,16 +176,16 @@ pub struct DropDecl {
     pub command: &'static str,
 }
 
-/// What may hold a panel. Every panel today lives in a network's
+/// What may hold a panel. Every panel today lives in a topology's
 /// windows (docked, tabbed, floating or detached); other hosts, such as a
 /// wizard window's fixed regions, join this list when they come.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum PanelHost {
-    /// A network's windows, where the user places it.
-    Network,
+    /// A topology's windows, where the user places it.
+    StudioTopology,
 }
 
-/// The Library's network template.
+/// The Library's topology template.
 pub const LIBRARY: &str = "library";
 
 /// The contract of a set of photos to show: a place and filters.
@@ -202,8 +202,8 @@ pub struct PanelDecl {
     pub title: &'static str,
     pub role: PanelRole,
     pub multiplicity: Multiplicity,
-    /// The network template it joins ([`LIBRARY`]); `None`: it belongs to
-    /// no network yet.
+    /// The topology template it joins ([`LIBRARY`]); `None`: it belongs to
+    /// no topology yet.
     pub template: Option<&'static str>,
     /// The contracts it provides, by name.
     pub provides: &'static [&'static str],
@@ -213,7 +213,7 @@ pub struct PanelDecl {
     pub accepts: &'static [DropDecl],
     /// What it offers as a drag source, and the ghost of each.
     pub offers: &'static [DragDecl],
-    /// Its side in a network's home window.
+    /// Its side in a topology's home window.
     pub side: HomeSide,
     /// The workbench area it starts in.
     pub area: Area,
@@ -239,7 +239,7 @@ pub struct PanelDecl {
 }
 
 impl PanelDecl {
-    /// A single, closed inspector of no network, on the end side, a view
+    /// A single, closed inspector of no topology, on the end side, a view
     /// panel: the fields each entry then changes.
     const fn new(id: &'static str, title: &'static str, icon: &'static str) -> Self {
         PanelDecl {
@@ -260,7 +260,7 @@ impl PanelDecl {
             icon,
             palette: false,
             follows_photo: false,
-            hosts: &[PanelHost::Network],
+            hosts: &[PanelHost::StudioTopology],
         }
     }
 }
@@ -322,7 +322,7 @@ pub const PANELS: &[PanelDecl] = &[
         kind: PanelKind::Control,
         ..PanelDecl::new("helios.graph", "Graph", "phosphor:graph")
     },
-    // The Library's Results: the grid, the network's core.
+    // The Library's Results: the grid, the topology's core.
     PanelDecl {
         role: PanelRole::Display,
         multiplicity: Multiplicity::Multiple,
@@ -578,7 +578,7 @@ mod tests {
         ] {
             assert!(library.iter().any(|p| p.role == role), "a {role:?}");
         }
-        // What one provides, another of the network consumes.
+        // What one provides, another of the topology consumes.
         for p in &library {
             for c in p.consumes {
                 assert!(

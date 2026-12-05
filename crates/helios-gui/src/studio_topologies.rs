@@ -1,24 +1,27 @@
-//! Panel networks: named groups of panel instances that work together,
+//! Studio topologies: named groups of panel instances that work together,
 //! wherever they sit (`docs/design/ergonomics.md`, principles 10 to 12).
+//! A Studio is made of its geometry (where each panel is) and one or more
+//! topologies; the user sees no word for a topology, only its link mark
+//! on the linked panels.
 //!
-//! A network comes from a template ([`crate::panel_registry::LIBRARY`]),
+//! A topology comes from a template ([`crate::panel_registry::LIBRARY`]),
 //! has an id (`library#1`), a link colour and a core: the main panel new
 //! panels attach to (the Library's display). Its members are panel
 //! instances, each in a window. The live list is said on the bus as the
-//! fact [`NETWORKS`] (`helios.panels.networks`) each time it changes,
-//! and each member panel shows the network's chip: a swatch of its
+//! fact [`TOPOLOGIES`] (`helios.panels.topologies`) each time it changes,
+//! and each member panel shows the topology's chip: a swatch of its
 //! colour, its name read by screen readers and in its tooltip.
 //!
 //! Today the Library is the one template: the main window's Library
-//! panels form one network, the Library window another (its home view,
+//! panels form one topology, the Library window another (its home view,
 //! a Results instance, its core), and each commander's pane (the
 //! Compare panes template's second grid) one more, with the Filters
-//! paired with it: the two sides of the Commander are two networks, F5
+//! paired with it: the two sides of the Commander are two topologies, F5
 //! and F6 copying and moving from the one the user works in to the
-//! other ([`crate::library::commander`]). A network keeps
+//! other ([`crate::library::commander`]). A topology keeps
 //! its number while it lives; a new one takes the lowest number its
 //! template has free. The focus code is unchanged: this names the
-//! networks and says them, nothing follows them yet.
+//! topologies and says them, nothing follows them yet.
 
 use egui::{Color32, Rect, Ui};
 use egui_pop::api::AppHandle;
@@ -28,21 +31,21 @@ use serde_json::{Value as Json, json};
 
 use crate::panel_registry::{self, PanelRole};
 
-/// The fact saying the live networks, each time they change.
-pub const NETWORKS: &str = "helios.panels.networks";
+/// The fact saying the live topologies, each time they change.
+pub const TOPOLOGIES: &str = "helios.panels.topologies";
 
 /// The fact kinds of this module, declared on the desktop's bus
 /// ([`crate::FACTS`]).
 pub const FACTS: &[helios_core::FactDecl] = &[helios_core::FactDecl::json(
-    NETWORKS,
-    "{ networks: [{ id, template, index, colour, core, home, panels: [{ panel, window, role }] }] }",
-    "The live panel networks, each with its panels",
+    TOPOLOGIES,
+    "{ topologies: [{ id, template, index, colour, core, home, panels: [{ panel, window, role }] }] }",
+    "The live studio topologies, each with its panels",
 )];
 
 /// The window a panel of the main window's workbench is in.
 pub const MAIN_WINDOW: &str = "main";
 
-/// The colours networks take, in turn, by number: distinct link colours,
+/// The colours topologies take, in turn, by number: distinct link colours,
 /// as trading terminals' link groups have them.
 pub const COLOURS: &[(&str, Color32)] = &[
     ("blue", Color32::from_rgb(66, 133, 244)),
@@ -53,12 +56,12 @@ pub const COLOURS: &[(&str, Color32)] = &[
     ("teal", Color32::from_rgb(40, 165, 165)),
 ];
 
-/// The colour of network number `index` (from 1): its name and value.
+/// The colour of topology number `index` (from 1): its name and value.
 pub fn colour(index: usize) -> (&'static str, Color32) {
     COLOURS[index.saturating_sub(1) % COLOURS.len()]
 }
 
-/// One panel instance of a network.
+/// One panel instance of a topology.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Member {
     /// Its panel id (`helios.filters`).
@@ -69,11 +72,11 @@ pub struct Member {
     pub role: PanelRole,
 }
 
-/// A network as the shell sees it this frame, before it has a number.
+/// A topology as the shell sees it this frame, before it has a number.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Seen {
     pub template: &'static str,
-    /// What keeps it the same network from frame to frame: the window
+    /// What keeps it the same topology from frame to frame: the window
     /// holding its core.
     pub home: String,
     /// Its core panel.
@@ -81,18 +84,18 @@ pub struct Seen {
     pub members: Vec<Member>,
 }
 
-/// A live network.
+/// A live topology.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Network {
+pub struct StudioTopology {
     pub template: &'static str,
-    /// Its number among its template's networks, from 1.
+    /// Its number among its template's topologies, from 1.
     pub index: usize,
     pub home: String,
     pub core: String,
     pub members: Vec<Member>,
 }
 
-impl Network {
+impl StudioTopology {
     /// Its id (`library#1`).
     pub fn id(&self) -> String {
         format!("{}#{}", self.template, self.index)
@@ -130,30 +133,30 @@ impl Network {
     /// Its name, translated (`Library 1`).
     pub fn name(&self, ctx: &egui::Context) -> String {
         let m = match self.template {
-            panel_registry::LIBRARY => Message::new("gui-network-library", "Library { $index }"),
+            panel_registry::LIBRARY => Message::new("gui-topology-library", "Library { $index }"),
             _ => Message::plain(self.template),
         };
         crate::i18n::text(ctx, m.with("index", self.index as u64))
     }
 }
 
-/// The live networks.
+/// The live topologies.
 #[derive(Debug, Default)]
-pub struct Networks {
-    live: Vec<Network>,
+pub struct StudioTopologies {
+    live: Vec<StudioTopology>,
     /// What the bus was last told.
     said: Option<Json>,
 }
 
-impl Networks {
-    /// Takes the networks seen this frame: one already live keeps its
+impl StudioTopologies {
+    /// Takes the topologies seen this frame: one already live keeps its
     /// number (same template, home and core; else same template and
     /// home, its core changed, as the main window's Library whose grid
     /// closed), a new one takes the lowest its template has free, one no
-    /// longer seen is gone. Two networks may share a home window (the
+    /// longer seen is gone. Two topologies may share a home window (the
     /// Commander's two sides): their cores tell them apart.
     pub fn update(&mut self, seen: Vec<Seen>) {
-        let mut next: Vec<Network> = Vec::with_capacity(seen.len());
+        let mut next: Vec<StudioTopology> = Vec::with_capacity(seen.len());
         let mut taken = vec![false; self.live.len()];
         let mut unmatched = Vec::new();
         for s in seen {
@@ -163,7 +166,7 @@ impl Networks {
             match same {
                 Some(i) => {
                     taken[i] = true;
-                    next.push(Network {
+                    next.push(StudioTopology {
                         template: s.template,
                         index: self.live[i].index,
                         home: s.home,
@@ -184,7 +187,7 @@ impl Networks {
             match moved {
                 Some(i) => {
                     taken[i] = true;
-                    next.push(Network {
+                    next.push(StudioTopology {
                         template: s.template,
                         index: self.live[i].index,
                         home: s.home,
@@ -196,7 +199,7 @@ impl Networks {
             }
         }
         for s in fresh {
-            // One more number than there are networks: one is free.
+            // One more number than there are topologies: one is free.
             let index = (1..=next.len() + 1)
                 .find(|i| {
                     !next
@@ -204,7 +207,7 @@ impl Networks {
                         .any(|n| n.template == s.template && n.index == *i)
                 })
                 .unwrap_or(1);
-            next.push(Network {
+            next.push(StudioTopology {
                 template: s.template,
                 index,
                 home: s.home,
@@ -216,14 +219,14 @@ impl Networks {
         self.live = next;
     }
 
-    /// The live networks, by template then number.
-    pub fn live(&self) -> &[Network] {
+    /// The live topologies, by template then number.
+    pub fn live(&self) -> &[StudioTopology] {
         &self.live
     }
 
     /// As the bus says them.
     pub fn to_json(&self) -> Json {
-        json!({ "networks": self.live.iter().map(Network::to_json).collect::<Vec<_>>() })
+        json!({ "topologies": self.live.iter().map(StudioTopology::to_json).collect::<Vec<_>>() })
     }
 
     /// The fact's data when the list changed since the bus was last told,
@@ -237,20 +240,20 @@ impl Networks {
         Some(now)
     }
 
-    /// The network whose chip `panel`, in `window`, shows: its own, while
-    /// more than one network lives. With one alone the chip would tell
+    /// The topology whose chip `panel`, in `window`, shows: its own, while
+    /// more than one topology lives. With one alone the chip would tell
     /// nothing apart, so none shows.
-    pub fn chip_for(&self, panel: &str, window: &str) -> Option<&Network> {
+    pub fn chip_for(&self, panel: &str, window: &str) -> Option<&StudioTopology> {
         if self.live.len() < 2 {
             return None;
         }
         self.live.iter().find(|n| n.holds(panel, window))
     }
 
-    /// The network holding the panel instance `panel` (a Filters
+    /// The topology holding the panel instance `panel` (a Filters
     /// instance paired with a view), wherever it is docked, while more
     /// than one lives.
-    pub fn chip_for_instance(&self, panel: &str) -> Option<&Network> {
+    pub fn chip_for_instance(&self, panel: &str) -> Option<&StudioTopology> {
         if self.live.len() < 2 {
             return None;
         }
@@ -259,10 +262,10 @@ impl Networks {
             .find(|n| n.members.iter().any(|m| m.panel == panel))
     }
 
-    /// The network of the panel `panel` as a source of the user's work:
+    /// The topology of the panel `panel` as a source of the user's work:
     /// the one holding it as a display or a navigator (an inspector
     /// follows the focus and says nothing of where the user works).
-    pub fn working_in(&self, panel: &str) -> Option<&Network> {
+    pub fn working_in(&self, panel: &str) -> Option<&StudioTopology> {
         self.live.iter().find(|n| {
             n.members
                 .iter()
@@ -270,9 +273,9 @@ impl Networks {
         })
     }
 
-    /// The network whose core is `panel` (the Library window's home
+    /// The topology whose core is `panel` (the Library window's home
     /// view, wherever it is docked), while more than one lives.
-    pub fn chip_for_core(&self, panel: &str) -> Option<&Network> {
+    pub fn chip_for_core(&self, panel: &str) -> Option<&StudioTopology> {
         if self.live.len() < 2 {
             return None;
         }
@@ -280,7 +283,7 @@ impl Networks {
     }
 }
 
-/// The window the panel `id` is in, as the networks name windows:
+/// The window the panel `id` is in, as the topologies name windows:
 /// [`MAIN_WINDOW`] for the main window's workbench (docked or
 /// floating), an application window's id for its own areas (the Library
 /// window's), a detached panel's window by its first panel; `None` for a
@@ -301,7 +304,7 @@ pub fn window_of(layout: &egui_pop::model::layout::Layout, id: &str) -> Option<S
         .map(|a| a.panel.as_str().to_string())
 }
 
-impl Network {
+impl StudioTopology {
     /// The windows it is in: its home first, then each other window one
     /// of its panels is in.
     pub fn windows(&self) -> Vec<String> {
@@ -315,7 +318,7 @@ impl Network {
     }
 }
 
-/// The networks the main window's workbench and the Library window hold
+/// The topologies the main window's workbench and the Library window hold
 /// this frame: the main window's Library while its display or its
 /// Filters are open, the Library window while it is open.
 pub fn seen(app: &AppHandle, library_window: Option<&str>) -> Vec<Seen> {
@@ -323,7 +326,7 @@ pub fn seen(app: &AppHandle, library_window: Option<&str>) -> Vec<Seen> {
     let layout = app.layout();
     let window_of = |id: &str| window_of(&layout, id);
     // The Library's panels docked in the Library window's own areas
-    // belong to its network; the others to the main window's.
+    // belong to its topology; the others to the main window's.
     let (in_window, members): (Vec<Member>, Vec<Member>) = panel_registry::PANELS
         .iter()
         .filter(|p| p.template == Some(panel_registry::LIBRARY))
@@ -396,7 +399,7 @@ pub fn seen(app: &AppHandle, library_window: Option<&str>) -> Vec<Seen> {
             }
         }
         // Without a Results instance (its home view not open yet, or
-        // closed), the window holds no network.
+        // closed), the window holds no topology.
         let core = members.first().map(|m| m.panel.clone());
         members.extend(in_window);
         if let Some(core) = core {
@@ -409,7 +412,7 @@ pub fn seen(app: &AppHandle, library_window: Option<&str>) -> Vec<Seen> {
         }
     }
     // Each commander's pane (the Compare panes template's second grid):
-    // a network of its own, the pane its core, with the Filters paired
+    // a topology of its own, the pane its core, with the Filters paired
     // with it, wherever they are docked.
     for pane in crate::library_views::open_views(app)
         .into_iter()
@@ -461,33 +464,33 @@ fn paired_with(
     out
 }
 
-/// The indicator id of the network chip on `host` (a panel id, or a
-/// window's for a window drawing its network whole), for tests and
+/// The indicator id of the topology chip on `host` (a panel id, or a
+/// window's for a window drawing its topology whole), for tests and
 /// agents.
 pub fn chip_id(host: &str) -> String {
-    format!("network-chip:{host}")
+    format!("topology-chip:{host}")
 }
 
-/// Paints `network`'s chip on the top end corner of `rect`, the content
+/// Paints `topology`'s chip on the top end corner of `rect`, the content
 /// of `host`: a swatch of its colour, read-only, its name read by screen
 /// readers and shown in its tooltip.
-pub fn chip(ui: &mut Ui, rect: Rect, host: &str, network: &Network) {
+pub fn chip(ui: &mut Ui, rect: Rect, host: &str, topology: &StudioTopology) {
     let ctx = ui.ctx().clone();
-    let name = network.name(&ctx);
+    let name = topology.name(&ctx);
     let said = crate::i18n::text(
         &ctx,
-        Message::new("gui-network-chip", "Network { $name }").with("name", name.as_str()),
+        Message::new("gui-link-chip", "Linked: { $name }").with("name", name.as_str()),
     );
     let tip = crate::i18n::text(
         &ctx,
         Message::new(
-            "gui-network-chip-tip",
-            "Network { $name } ({ $id }): its panels work together, wherever they are",
+            "gui-link-chip-tip",
+            "Linked: { $name } ({ $id }): these panels work together, wherever they are",
         )
         .with("name", name.as_str())
-        .with("id", network.id()),
+        .with("id", topology.id()),
     );
-    Indicator::swatch(network.colour().1)
+    Indicator::swatch(topology.colour().1)
         .id(chip_id(host))
         .name(said)
         .tooltip(tip)
@@ -508,9 +511,9 @@ pub fn schema() -> Json {
     });
     json!({
         "type": "object",
-        "required": ["networks"],
+        "required": ["topologies"],
         "properties": {
-            "networks": {
+            "topologies": {
                 "type": "array",
                 "items": {
                     "type": "object",
@@ -534,7 +537,7 @@ pub fn schema() -> Json {
 /// window.
 pub fn example() -> Json {
     json!({
-        "networks": [
+        "topologies": [
             {
                 "id": "library#1",
                 "template": "library",
@@ -582,50 +585,51 @@ mod tests {
     }
 
     #[test]
-    fn the_networks_fact_has_a_schema_its_example_fits() {
+    fn the_topologies_fact_has_a_schema_its_example_fits() {
         assert_eq!(validate(&schema(), &example()), Ok(()));
-        assert!(validate(&schema(), &json!({ "networks": [{ "id": "x" }] })).is_err());
+        assert!(validate(&schema(), &json!({ "topologies": [{ "id": "x" }] })).is_err());
         assert!(FACTS.iter().all(|f| f.kind.starts_with("helios.")));
         assert!(
             crate::FACTS
                 .iter()
-                .any(|t| t.iter().any(|f| f.kind == NETWORKS))
+                .any(|t| t.iter().any(|f| f.kind == TOPOLOGIES))
         );
     }
 
     #[test]
     fn what_the_bus_is_told_fits_the_schema() {
-        let mut networks = Networks::default();
-        networks.update(vec![library("main"), library("library")]);
-        let said = networks.news().expect("first news");
+        let mut topologies = StudioTopologies::default();
+        topologies.update(vec![library("main"), library("library")]);
+        let said = topologies.news().expect("first news");
         assert_eq!(validate(&schema(), &said), Ok(()));
-        assert_eq!(said["networks"][0]["id"], "library#1");
-        assert_eq!(said["networks"][1]["id"], "library#2");
-        assert!(networks.news().is_none(), "said once");
+        assert_eq!(said["topologies"][0]["id"], "library#1");
+        assert_eq!(said["topologies"][1]["id"], "library#2");
+        assert!(topologies.news().is_none(), "said once");
     }
 
     #[test]
-    fn a_network_keeps_its_number_and_a_new_one_takes_the_lowest_free() {
-        let mut networks = Networks::default();
-        networks.update(vec![library("main")]);
-        networks.update(vec![library("main"), library("library")]);
-        let ids = |n: &Networks| n.live().iter().map(Network::id).collect::<Vec<_>>();
-        assert_eq!(ids(&networks), ["library#1", "library#2"]);
+    fn a_topology_keeps_its_number_and_a_new_one_takes_the_lowest_free() {
+        let mut topologies = StudioTopologies::default();
+        topologies.update(vec![library("main")]);
+        topologies.update(vec![library("main"), library("library")]);
+        let ids =
+            |n: &StudioTopologies| n.live().iter().map(StudioTopology::id).collect::<Vec<_>>();
+        assert_eq!(ids(&topologies), ["library#1", "library#2"]);
         // The first goes: the second keeps its number.
-        networks.update(vec![library("library")]);
-        assert_eq!(ids(&networks), ["library#2"]);
+        topologies.update(vec![library("library")]);
+        assert_eq!(ids(&topologies), ["library#2"]);
         // A new one takes the free number.
-        networks.update(vec![library("library"), library("main")]);
-        assert_eq!(networks.live()[0].home, "main");
-        assert_eq!(ids(&networks), ["library#1", "library#2"]);
-        assert_ne!(networks.live()[0].colour(), networks.live()[1].colour());
+        topologies.update(vec![library("library"), library("main")]);
+        assert_eq!(topologies.live()[0].home, "main");
+        assert_eq!(ids(&topologies), ["library#1", "library#2"]);
+        assert_ne!(topologies.live()[0].colour(), topologies.live()[1].colour());
     }
 
     /// The Commander's two sides share the main window: their cores tell
-    /// them apart, each keeping its number; the main window's network
+    /// them apart, each keeping its number; the main window's topology
     /// keeps its own when its core changes.
     #[test]
-    fn two_networks_in_one_window_keep_their_numbers() {
+    fn two_topologies_in_one_window_keep_their_numbers() {
         let pane = |core: &str| Seen {
             core: core.to_string(),
             members: vec![Member {
@@ -635,59 +639,68 @@ mod tests {
             }],
             ..library(MAIN_WINDOW)
         };
-        let mut networks = Networks::default();
-        networks.update(vec![library(MAIN_WINDOW), pane("helios.vault#2")]);
-        let id_of = |n: &Networks, core: &str| {
+        let mut topologies = StudioTopologies::default();
+        topologies.update(vec![library(MAIN_WINDOW), pane("helios.vault#2")]);
+        let id_of = |n: &StudioTopologies, core: &str| {
             n.live()
                 .iter()
                 .find(|x| x.core == core)
-                .map(Network::id)
+                .map(StudioTopology::id)
                 .unwrap()
         };
-        assert_eq!(id_of(&networks, crate::library::RESULTS_PANEL), "library#1");
-        assert_eq!(id_of(&networks, "helios.vault#2"), "library#2");
+        assert_eq!(
+            id_of(&topologies, crate::library::RESULTS_PANEL),
+            "library#1"
+        );
+        assert_eq!(id_of(&topologies, "helios.vault#2"), "library#2");
         // Seen in the other order: the same numbers.
-        networks.update(vec![pane("helios.vault#2"), library(MAIN_WINDOW)]);
-        assert_eq!(id_of(&networks, crate::library::RESULTS_PANEL), "library#1");
-        assert_eq!(id_of(&networks, "helios.vault#2"), "library#2");
+        topologies.update(vec![pane("helios.vault#2"), library(MAIN_WINDOW)]);
+        assert_eq!(
+            id_of(&topologies, crate::library::RESULTS_PANEL),
+            "library#1"
+        );
+        assert_eq!(id_of(&topologies, "helios.vault#2"), "library#2");
         // The main grid closed, its Filters the core: still number 1.
-        networks.update(vec![
+        topologies.update(vec![
             pane(crate::library::FILTERS_PANEL),
             pane("helios.vault#2"),
         ]);
-        assert_eq!(id_of(&networks, crate::library::FILTERS_PANEL), "library#1");
-        assert_eq!(id_of(&networks, "helios.vault#2"), "library#2");
+        assert_eq!(
+            id_of(&topologies, crate::library::FILTERS_PANEL),
+            "library#1"
+        );
+        assert_eq!(id_of(&topologies, "helios.vault#2"), "library#2");
         // Where the user works: a display or a navigator, never an
         // inspector.
         assert_eq!(
-            networks
+            topologies
                 .working_in("helios.vault#2")
-                .map(Network::id)
+                .map(StudioTopology::id)
                 .as_deref(),
             Some("library#2")
         );
-        assert!(networks.working_in("helios.scopes").is_none());
+        assert!(topologies.working_in("helios.scopes").is_none());
     }
 
     #[test]
-    fn the_chip_shows_only_while_networks_are_to_tell_apart() {
-        let mut networks = Networks::default();
-        networks.update(vec![library("main")]);
+    fn the_chip_shows_only_while_topologies_are_to_tell_apart() {
+        let mut topologies = StudioTopologies::default();
+        topologies.update(vec![library("main")]);
         assert!(
-            networks
+            topologies
                 .chip_for(crate::library::RESULTS_PANEL, MAIN_WINDOW)
                 .is_none()
         );
-        networks.update(vec![library("main"), library("library")]);
-        let chip = networks.chip_for(crate::library::RESULTS_PANEL, MAIN_WINDOW);
-        assert_eq!(chip.map(Network::id).as_deref(), Some("library#1"));
+        topologies.update(vec![library("main"), library("library")]);
+        let chip = topologies.chip_for(crate::library::RESULTS_PANEL, MAIN_WINDOW);
+        assert_eq!(chip.map(StudioTopology::id).as_deref(), Some("library#1"));
         assert_eq!(
-            networks
+            topologies
                 .chip_for_core(crate::library::RESULTS_PANEL)
-                .map(Network::id)
+                .map(StudioTopology::id)
                 .as_deref(),
             Some("library#1")
         );
-        assert!(networks.chip_for("helios.scopes", MAIN_WINDOW).is_none());
+        assert!(topologies.chip_for("helios.scopes", MAIN_WINDOW).is_none());
     }
 }

@@ -383,14 +383,14 @@ pub fn browse(specs: &[PanelSpec]) -> Layout {
 }
 
 /// The **Compare panes** layout of these panels (see [`PANES`]): two
-/// Library networks side by side, as a two-pane file manager's sides.
+/// Library topologies side by side, as a two-pane file manager's sides.
 /// The first is the Commander's: Explore and the Filters on the start
 /// side, the main grid in the centre's left half. The second is a Library
 /// view made a pane (`helios.vault#2`, its own scope:
 /// [`crate::library_views::pane_state`]) in the centre's right half, its
 /// own Filters (`helios.filters#2`) on the end side above the Photo
-/// details. Each network's navigator drives its own grid; F5 and F6 copy
-/// and move from the network the user works in to the other. Photos
+/// details. Each topology's navigator drives its own grid; F5 and F6 copy
+/// and move from the topology the user works in to the other. Photos
 /// dragged from one pane onto an album, a virtual folder or a keyword of
 /// Explore (or of the other pane's sources) are added there, as from the
 /// grid.
@@ -652,7 +652,7 @@ mod tests {
             .find(|i| i.id == second)
             .expect("the second pane's instance");
         assert_eq!(instance.payload["pane"], true);
-        // Its network's navigator: its own Filters, on the end side,
+        // Its topology's navigator: its own Filters, on the end side,
         // paired both ways.
         let filters = id(crate::library_views::SECOND_PANE_FILTERS);
         assert_eq!(layout.area_of(&filters), Some(Area::EndSide));

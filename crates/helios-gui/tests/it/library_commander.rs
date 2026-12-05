@@ -250,7 +250,7 @@ fn compare_panes_opens_two_grids_each_with_its_scope_explore_driving_the_main_on
     }
     h.run_steps(3);
     // A click on Explore's year browses the main grid, Explore being
-    // its network's navigator: the second pane, its own network, keeps
+    // its topology's navigator: the second pane, its own topology, keeps
     // its scope, and the main grid becomes the pane in use.
     let explore = h
         .state()

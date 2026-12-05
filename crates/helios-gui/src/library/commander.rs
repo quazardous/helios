@@ -1,9 +1,9 @@
 //! The Library's file-commander keys (`docs/design/library.md`, section
 //! 8), as Total Commander and Midnight Commander have them, between the
 //! Compare panes template's two grids. The template's two sides are two
-//! Library networks (`docs/design/ergonomics.md`, "The reference case"):
+//! Library topologies (`docs/design/ergonomics.md`, "The reference case"):
 //! the main grid with Explore and the main Filters, and a commander's
-//! pane with Filters of its own. The source is the network the user
+//! pane with Filters of its own. The source is the topology the user
 //! works in (the focused panel's: a grid or its Filters, else the pane
 //! last pressed in), the target the other one:
 //!
@@ -40,7 +40,7 @@ pub const COPY_COMMAND: &str = "library.pane.copy";
 pub const MOVE_COMMAND: &str = "library.pane.move";
 
 /// Hands the keyboard to the other grid pane, which becomes the pane in
-/// use: its network is the source of F5 and F6 after. Tab.
+/// use: its topology is the source of F5 and F6 after. Tab.
 pub const SWITCH_COMMAND: &str = "library.pane.switch";
 
 /// The context key saying two grid panes or more are open: the

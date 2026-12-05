@@ -2241,7 +2241,7 @@ pub struct Library {
     /// which beats a host of the main window's.
     focus_claim: (u64, u8),
     /// The pane in use: the gallery of the last of the Compare panes
-    /// template's two networks the pointer pressed in (a grid or its
+    /// template's two topologies the pointer pressed in (a grid or its
     /// Filters, [`GalleryOptions::drives_pane`]; the main window's
     /// Explore for the main grid). F5 and F6 copy and move from it, the
     /// Photo details follow it.
@@ -2270,7 +2270,7 @@ pub struct Library {
     /// whether it takes them.
     drop_hover: std::cell::Cell<Option<(DropOn, bool)>>,
     /// The pass `drop_hover` was last cleared in: cleared once a pass, so
-    /// a tree drawn after the hovered one (two networks' navigators, each
+    /// a tree drawn after the hovered one (two topologies' navigators, each
     /// its sources) does not clear the hover the first one found.
     drop_hover_pass: std::cell::Cell<u64>,
     /// The workspace has an import source: the Library panel's toolbar
@@ -3273,7 +3273,7 @@ impl Library {
     }
 
     /// Makes the gallery `id` the one commands without a gallery act
-    /// on, while it is there (a command run in the network it displays,
+    /// on, while it is there (a command run in the topology it displays,
     /// `crate::command_origin`): the gallery that was, to put back.
     pub fn focus_gallery(&mut self, id: &str) -> Option<String> {
         if !self.has_gallery(id) || self.focused == id {
@@ -6435,7 +6435,7 @@ impl Library {
         self.activate_focused();
     }
 
-    /// The pane the user works in, whose network F5 and F6 copy and move
+    /// The pane the user works in, whose topology F5 and F6 copy and move
     /// from and the Photo details follow: the last pane worked in, while
     /// it is there, else the main gallery.
     pub fn pane(&self) -> &str {
@@ -6466,7 +6466,7 @@ impl Library {
     /// depends on its photo set alone, never on the other panels.
     pub fn explore(&mut self, ui: &mut Ui) {
         // The main grid's navigator: a press in it makes the main grid
-        // the pane in use (the Compare panes template's first network),
+        // the pane in use (the Compare panes template's first topology),
         // as a press in the main Filters does.
         if ui.input(|i| i.pointer.any_pressed()) && ui.rect_contains_pointer(ui.max_rect()) {
             self.pane = MAIN_GALLERY.to_string();

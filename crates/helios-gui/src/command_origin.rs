@@ -1,4 +1,4 @@
-//! Where a command comes from: the window, the panel network and the
+//! Where a command comes from: the window, the studio topology and the
 //! panel it was asked in (`docs/design/ergonomics.md`, principle 3:
 //! commands act where they come from).
 //!
@@ -11,20 +11,21 @@
 //! command inside it ([`enter`]): its handlers read it with [`current`],
 //! never the main window's state.
 //!
-//! - **The window** is named as the panel networks name it
+//! - **The window** is named as the studio topologies name it
 //!   ([`window_name`]): `main` for the main window's workbench, an
 //!   application window's id (`library`), a detached panel's id.
 //! - **The panel** is the focused panel, when it is in that window.
-//! - **The network** is the focused panel's when it belongs to one (a
-//!   window showing several networks, such as the Commander's two
-//!   sides, gives the command to the network of its focused panel,
-//!   principle 13); otherwise the network the window is the home of,
+//! - **The topology** is the focused panel's when it belongs to one (a
+//!   window showing several topologies, such as the Commander's two
+//!   sides, gives the command to the topology of its focused panel,
+//!   principle 13); otherwise the topology the window is the home of,
 //!   when it is the home of exactly one.
 //!
 //! What follows the origin: the gallery Library commands act on (the
-//! origin network's display), the history Ctrl+Z and the Edit menu walk
-//! (`pop.history.target`, [`library_scope_for`]), and where "same
-//! network" shows a photo (`crate::display_surfaces::Strategy`).
+//! origin topology's display), the history Ctrl+Z and the Edit menu walk
+//! (`pop.history.target`, [`library_scope_for`]), and where the
+//! "linked" double click shows a photo
+//! (`crate::display_surfaces::Strategy`).
 
 use std::cell::RefCell;
 
@@ -32,15 +33,15 @@ use egui::ViewportId;
 use egui_pop::api::AppHandle;
 use serde_json::{Value as Json, json};
 
-use crate::panel_networks::{MAIN_WINDOW, Network, Networks};
+use crate::studio_topologies::{MAIN_WINDOW, StudioTopologies, StudioTopology};
 
 /// Where a command was asked.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct CommandOrigin {
-    /// The window, named as the networks name it ([`window_name`]).
+    /// The window, named as the topologies name it ([`window_name`]).
     pub window: String,
-    /// The network it acts in (`library#2`), if any.
-    pub network: Option<String>,
+    /// The topology it acts in (`library#2`), if any.
+    pub topology: Option<String>,
     /// The panel focused in that window, if any.
     pub panel: Option<String>,
 }
@@ -50,13 +51,13 @@ impl CommandOrigin {
     pub fn to_json(&self) -> Json {
         json!({
             "window": self.window,
-            "network": self.network,
+            "topology": self.topology,
             "panel": self.panel,
         })
     }
 }
 
-/// The name the networks give the window drawn in `viewport`: a
+/// The name the topologies give the window drawn in `viewport`: a
 /// detached panel's id, an application window's id (the main window's
 /// is [`MAIN_WINDOW`]).
 pub fn window_name(app: &AppHandle, viewport: ViewportId) -> String {
@@ -67,14 +68,14 @@ pub fn window_name(app: &AppHandle, viewport: ViewportId) -> String {
         .map_or_else(|| MAIN_WINDOW.to_string(), |w| w.as_str().to_string())
 }
 
-/// The network a command from `panel` in `window` belongs to: the
-/// focused panel's, else the one network whose home `window` is.
-pub fn network_of<'a>(
-    networks: &'a Networks,
+/// The topology a command from `panel` in `window` belongs to: the
+/// focused panel's, else the one topology whose home `window` is.
+pub fn topology_of<'a>(
+    topologies: &'a StudioTopologies,
     window: &str,
     panel: Option<&str>,
-) -> Option<&'a Network> {
-    let live = networks.live();
+) -> Option<&'a StudioTopology> {
+    let live = topologies.live();
     if let Some(panel) = panel
         && let Some(n) = live
             .iter()
@@ -90,20 +91,24 @@ pub fn network_of<'a>(
 }
 
 /// The origin of a command asked in `viewport`: its window, the panel
-/// focused there, their network.
-pub fn resolve(app: &AppHandle, networks: &Networks, viewport: ViewportId) -> CommandOrigin {
+/// focused there, their topology.
+pub fn resolve(
+    app: &AppHandle,
+    topologies: &StudioTopologies,
+    viewport: ViewportId,
+) -> CommandOrigin {
     let window = window_name(app, viewport);
     let layout = app.layout();
     let panel = app
         .focused_panel()
         .map(|p| p.as_str().to_string())
         .filter(|p| {
-            crate::panel_networks::window_of(&layout, p).as_deref() == Some(window.as_str())
+            crate::studio_topologies::window_of(&layout, p).as_deref() == Some(window.as_str())
         });
-    let network = network_of(networks, &window, panel.as_deref()).map(Network::id);
+    let topology = topology_of(topologies, &window, panel.as_deref()).map(StudioTopology::id);
     CommandOrigin {
         window,
-        network,
+        topology,
         panel,
     }
 }
@@ -138,22 +143,22 @@ pub fn current() -> Option<CommandOrigin> {
     ENTERED.with(|e| e.borrow().last().cloned())
 }
 
-/// The history scope a command from `origin` walks when its network
-/// has one of its own: a Library network walks the library's
+/// The history scope a command from `origin` walks when its topology
+/// has one of its own: a Library topology walks the library's
 /// ([`crate::library_history::LIBRARY`]). `None`: the focus decides.
 pub fn library_scope_for(origin: &CommandOrigin) -> Option<egui_pop::api::history::ScopeId> {
     origin
-        .network
+        .topology
         .as_deref()
         .and_then(|id| id.split_once('#'))
         .filter(|(template, _)| *template == crate::panel_registry::LIBRARY)
         .map(|_| crate::library_history::LIBRARY)
 }
 
-/// The plugin that resolves undo through the origin network: on
+/// The plugin that resolves undo through the origin topology: on
 /// egui-pop's `pop.history.target` step, a command asked from another
 /// window than the one whose pass runs it (the Library window's Edit
-/// menu, answered in the main window's pass) walks its network's
+/// menu, answered in the main window's pass) walks its topology's
 /// history, not the scope the main window focused last.
 pub struct OriginHooks;
 
@@ -205,8 +210,8 @@ fn history_target(app: &AppHandle, args: &Json) -> egui_pop::api::steps::Before 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::panel_networks::{Member, Seen};
     use crate::panel_registry::{LIBRARY, PanelRole};
+    use crate::studio_topologies::{Member, Seen};
 
     fn member(panel: &str, window: &str) -> Member {
         Member {
@@ -229,8 +234,8 @@ mod tests {
 
     /// The main window's Library, the Library window's, and a
     /// commander's pane sharing the main window.
-    fn networks() -> Networks {
-        let mut n = Networks::default();
+    fn topologies() -> StudioTopologies {
+        let mut n = StudioTopologies::default();
         n.update(vec![
             seen(
                 MAIN_WINDOW,
@@ -243,10 +248,10 @@ mod tests {
     }
 
     #[test]
-    fn the_focused_panel_s_network_first_else_the_window_s_home() {
-        let n = networks();
-        let id = |w: &str, p: Option<&str>| network_of(&n, w, p).map(Network::id);
-        // The Library window: its home network, focused panel or not.
+    fn the_focused_panel_s_topology_first_else_the_window_s_home() {
+        let n = topologies();
+        let id = |w: &str, p: Option<&str>| topology_of(&n, w, p).map(StudioTopology::id);
+        // The Library window: its home topology, focused panel or not.
         assert_eq!(id("library", None).as_deref(), Some("library#2"));
         assert_eq!(
             id("library", Some("helios.vault#2")).as_deref(),
@@ -257,24 +262,24 @@ mod tests {
             id(MAIN_WINDOW, Some("helios.filters")).as_deref(),
             Some("library#1")
         );
-        // A panel of no network in the main window (the viewport): the
-        // window's one home network.
+        // A panel of no topology in the main window (the viewport): the
+        // window's one home topology.
         assert_eq!(
             id(MAIN_WINDOW, Some("helios.viewport")).as_deref(),
             Some("library#1")
         );
-        // A window holding no network: none.
+        // A window holding no topology: none.
         assert_eq!(id("import", None), None);
     }
 
     #[test]
-    fn two_networks_in_one_window_are_told_apart_by_the_focused_panel() {
-        let mut n = Networks::default();
+    fn two_topologies_in_one_window_are_told_apart_by_the_focused_panel() {
+        let mut n = StudioTopologies::default();
         n.update(vec![
             seen(MAIN_WINDOW, "helios.vault", &[]),
             seen(MAIN_WINDOW, "helios.vault#3", &[]),
         ]);
-        let id = |p: Option<&str>| network_of(&n, MAIN_WINDOW, p).map(Network::id);
+        let id = |p: Option<&str>| topology_of(&n, MAIN_WINDOW, p).map(StudioTopology::id);
         assert_eq!(id(Some("helios.vault")).as_deref(), Some("library#1"));
         assert_eq!(id(Some("helios.vault#3")).as_deref(), Some("library#2"));
         // Nothing focused: the window alone cannot tell, none.
@@ -286,7 +291,7 @@ mod tests {
         assert_eq!(current(), None);
         let outer = CommandOrigin {
             window: "library".into(),
-            network: Some("library#2".into()),
+            topology: Some("library#2".into()),
             panel: None,
         };
         {

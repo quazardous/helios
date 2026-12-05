@@ -312,7 +312,7 @@ impl GalleryOptions {
 
     /// A commander's pane ([`crate::library_views`], the Compare panes
     /// template's second grid): its photos and their bar alone, as the
-    /// main Results, the core of a network of its own. Its Filters are a
+    /// main Results, the core of a topology of its own. Its Filters are a
     /// Filters instance of their own ([`GalleryOptions::PANE_FILTERS`]);
     /// the Photo details follow it while it is the pane in use
     /// ([`super::Library::pane`]). Drawn with the instance's own gallery.
@@ -328,7 +328,7 @@ impl GalleryOptions {
 
     /// A commander's pane's Filters, a Filters instance paired with it
     /// ([`crate::library_views::CompanionState`]): its search and
-    /// sources, its network's navigator. Worked in, it makes its pane
+    /// sources, its topology's navigator. Worked in, it makes its pane
     /// the pane in use, as a press in the pane's grid does.
     pub const PANE_FILTERS: GalleryOptions = GalleryOptions {
         // Told apart from a plain view's Filters by its id alone.
@@ -344,7 +344,7 @@ impl GalleryOptions {
     /// gallery the pane in use ([`super::Library::pane`]): the main
     /// Results and Filters, a commander's pane and its Filters, the
     /// display and navigator of the Compare panes template's two
-    /// networks.
+    /// topologies.
     pub fn drives_pane(&self) -> bool {
         [
             GalleryOptions::RESULTS_PANEL,
