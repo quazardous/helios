@@ -52,9 +52,9 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode};
 
 use crate::manifest::{self, Manifest};
-use crate::train::{Baseline, Fate, Mode, Recheck, RedRun, Rig, Round};
+use crate::train::{Baseline, FailedTest, Fate, Mode, Recheck, RedRun, Rig, Round};
 
-pub const USAGE: &str = "gate <PR> | gate <PR> <PR>… | gate --train <PR>,<PR>… [--reruns N]  (one pull request: merge it into next on a temporary branch, run its manifest on the box, fast-forward next when green; several: a merge train, the union of their manifests in one run, bisected on red, each green part merged as soon as proven; see train.rs)";
+pub const USAGE: &str = "gate <PR> | gate <PR> <PR>… | gate --train <PR>,<PR>… [--reruns N] [--rerun]  (one pull request: merge it into next on a temporary branch, run its manifest on the box, fast-forward next when green; several: a merge train, the union of their manifests in one run, bisected on red (a red whose failing tests are in one pull request's files blames it at once; --rerun bisects anyway), each green part merged as soon as proven; see train.rs)";
 
 /// A pull request the gate takes.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -465,6 +465,55 @@ pub fn culprits(run: &Run, log: &str) -> (BTreeSet<u64>, String) {
         );
     }
     (prs, lines.join("; "))
+}
+
+/// The failing tests the log of the red `run` names, with its crate; none
+/// for a job other than `test-crate`.
+pub fn failed_of(run: &Run, log: &str) -> Vec<FailedTest> {
+    if run.args.first().map(String::as_str) != Some("test-crate") {
+        return Vec::new();
+    }
+    let krate = run
+        .args
+        .iter()
+        .find_map(|a| a.strip_prefix("crate="))
+        .unwrap_or("");
+    failed_tests(log)
+        .into_iter()
+        .map(|(binary, name)| FailedTest {
+            krate: krate.to_string(),
+            binary,
+            name,
+        })
+        .collect()
+}
+
+/// The folder of the workspace crate named `krate` in the checkout
+/// `work`, from its root: the `crates/`, `modules/` and `plugins/`
+/// members whose `Cargo.toml` names it.
+fn crate_dir(work: &Path, krate: &str) -> Option<String> {
+    let wanted = format!("name = \"{krate}\"");
+    let mut dirs = Vec::new();
+    for top in ["crates", "modules", "plugins"] {
+        let Ok(entries) = std::fs::read_dir(work.join(top)) else {
+            continue;
+        };
+        for e in entries.flatten() {
+            let p = e.path();
+            dirs.push(p.clone());
+            // plugins/<category>/<name>
+            if let Ok(inner) = std::fs::read_dir(&p) {
+                dirs.extend(inner.flatten().map(|i| i.path()));
+            }
+        }
+    }
+    dirs.into_iter().find_map(|d| {
+        let toml = std::fs::read_to_string(d.join("Cargo.toml")).ok()?;
+        toml.lines()
+            .any(|l| l.trim() == wanted)
+            .then(|| d.strip_prefix(work).ok()?.to_str().map(str::to_string))
+            .flatten()
+    })
 }
 
 /// The test target a nextest binary id is in `krate`: `lib` for the
@@ -898,7 +947,7 @@ fn pr(number: u64) -> Result<Pr, String> {
 pub fn run(root: &Path, args: &[&str]) -> Option<ExitCode> {
     let result = match crate::train::parse_args(args)? {
         Mode::Single(n) => gate(root, &[n]),
-        Mode::Train { prs, reruns } => train(root, &prs, reruns),
+        Mode::Train { prs, reruns, rerun } => train(root, &prs, reruns, !rerun),
     };
     Some(match result {
         Ok(report) => {
@@ -1252,6 +1301,7 @@ fn execute(
                 request: request_of(&r.args),
                 why,
                 rechecks: rechecks_of(r, &text),
+                tests: failed_of(r, &text),
             });
         }
     }
@@ -1288,6 +1338,7 @@ fn execute(
             request: vec!["build-gui".into()],
             why: "it failed: every pull request of the round is a suspect".into(),
             rechecks: Vec::new(),
+            tests: Vec::new(),
         });
     }
     Ok(Executed {
@@ -1577,6 +1628,8 @@ struct BoxRig<'a> {
     pushed: bool,
     /// The desktop build of the last green round.
     desktop: Option<PathBuf>,
+    /// Each pull request's changed files, read once.
+    changed: BTreeMap<u64, Vec<String>>,
 }
 
 impl Rig for BoxRig<'_> {
@@ -1689,6 +1742,34 @@ impl Rig for BoxRig<'_> {
         }
         crate::remote::drop_branch_target(self.root, &self.temp);
     }
+
+    fn changed_files(&mut self, n: u64) -> Vec<String> {
+        let prep = &self.prep;
+        self.changed
+            .entry(n)
+            .or_insert_with(|| {
+                prep.heads
+                    .get(&n)
+                    .and_then(|sha| {
+                        git(
+                            &prep.work,
+                            &["diff", "--name-only", &format!("{}...{sha}", prep.base)],
+                        )
+                        .ok()
+                    })
+                    .map(|out| out.lines().map(str::to_string).collect())
+                    .unwrap_or_default()
+            })
+            .clone()
+    }
+
+    fn test_source(&mut self, tested: &str, t: &FailedTest) -> Option<String> {
+        let work = &self.prep.work;
+        let dir = crate_dir(work, &t.krate)?;
+        crate::train::test_source(&dir, t, |path| {
+            git(work, &["cat-file", "-e", &format!("{tested}:{path}")]).is_ok()
+        })
+    }
 }
 
 /// A train's branch: `gate/train-<stamp>`.
@@ -1697,7 +1778,7 @@ fn train_branch(stamp: &str) -> String {
 }
 
 /// Runs a merge train (`train.rs`) from the checkout `root`.
-fn train(root: &Path, numbers: &[u64], reruns: u32) -> Result<String, String> {
+fn train(root: &Path, numbers: &[u64], reruns: u32, by_file: bool) -> Result<String, String> {
     let prep = prepare(root, numbers, true)?;
     let stamp = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -1739,8 +1820,9 @@ fn train(root: &Path, numbers: &[u64], reruns: u32) -> Result<String, String> {
         own_benchfile: false,
         pushed: false,
         desktop: None,
+        changed: BTreeMap::new(),
     };
-    let out = crate::train::drive(&mut rig, &take, reruns);
+    let out = crate::train::drive(&mut rig, &take, reruns, by_file);
     report.push_str(&crate::train::summary(numbers, &dropped, &out));
     if let (Some(dir), Some(tested)) = (&rig.desktop, &out.last_green) {
         let _ = writeln!(

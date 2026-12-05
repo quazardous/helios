@@ -6,8 +6,11 @@
 //!   `[patch.crates-io]` table: every crate of a repository from the same
 //!   revision, so the graph holds one egui-pop.
 //! - `pin-bump [egui-pop=REV] [egui_hud=REV] [--pr]` moves those revisions
-//!   to the given commits, or to the newest commit of each repository's
-//!   `next` its CI passed on (one `gh run list` per repository). It
+//!   to the given commits, or to the head of each repository's `next` once
+//!   every workflow run on that commit has completed with success
+//!   ([`readiness`]: `ci.yml`, `Platforms` and any other). While one still
+//!   runs (or none has started yet) it says "not ready", exits with
+//!   code 2 and moves nothing; a failed one is an error (code 1). It
 //!   rewrites the table, lets cargo move Cargo.lock for those crates only
 //!   (`cargo metadata`: no `cargo update`, nothing else re-resolved), checks
 //!   the graph holds one of each egui-family crate (`deps-worlds`' lock
@@ -34,12 +37,10 @@ pub const USAGE: &str = "pin-bump [egui-pop=REV] [egui_hud=REV] [--pr] | pins [-
 /// sources.
 const ORG: &str = "https://github.com/quazardous/";
 
-/// A repository Helios follows on `next`: its name under [`ORG`], the CI
-/// workflow whose green run names the commit to take, and which crates
-/// (by name) come from it.
+/// A repository Helios follows on `next`: its name under [`ORG`] and which
+/// crates (by name) come from it.
 struct Repo {
     name: &'static str,
-    workflow: &'static str,
     owns: fn(&str) -> bool,
 }
 
@@ -49,14 +50,12 @@ const NOT_IN_EGUI_POP: &[&str] = &["egui-pop-phosphor"];
 const REPOS: &[Repo] = &[
     Repo {
         name: "egui-pop",
-        workflow: "ci.yml",
         // egui-pop-phosphor (the icon font) is published from its own
         // repository: a patch to the egui-pop repo cannot hold it.
         owns: |n| n == "egui-pop" || (n.starts_with("egui-pop-") && !NOT_IN_EGUI_POP.contains(&n)),
     },
     Repo {
         name: "egui_hud",
-        workflow: "ci.yml",
         owns: |n| n == "egui_hud",
     },
 ];
@@ -324,39 +323,111 @@ fn run_out(dir: &Path, program: &str, args: &[&str]) -> Result<String, String> {
     }
 }
 
-/// The newest commit of `repo`'s `next` its CI passed on.
-fn green_next(dir: &Path, repo: &Repo) -> Result<String, String> {
+/// Whether a commit's workflow runs let Helios take it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Readiness {
+    /// Every workflow run on it completed with success.
+    Ready,
+    /// A run is still queued or in progress, or none has started yet: why.
+    NotReady(String),
+    /// A run completed without success: which.
+    Failed(String),
+}
+
+/// The conclusions a completed run may have and still let the commit go:
+/// a workflow whose jobs were all skipped (a path filter) passed nothing
+/// and failed nothing.
+const PASSING: &[&str] = &["success", "skipped", "neutral"];
+
+/// What the workflow runs on one commit say, from `gh run list --commit
+/// <sha> --json workflowName,status,conclusion,databaseId` (`runs`, newest
+/// first as gh lists them). Each workflow counts by its newest run, so a
+/// failed run re-run green no longer blocks; a run still going (or a
+/// commit with no run at all yet) is not ready; a failed one fails at once,
+/// even while others still run: that commit will never be taken.
+pub fn readiness(runs: &str) -> Result<Readiness, String> {
+    let list: serde_json::Value =
+        serde_json::from_str(runs).map_err(|e| format!("gh run list said no JSON: {e}"))?;
+    let list = list
+        .as_array()
+        .ok_or("gh run list said no JSON list of runs")?;
+    let field = |r: &serde_json::Value, k: &str| {
+        r.get(k)
+            .and_then(serde_json::Value::as_str)
+            .unwrap_or_default()
+            .to_string()
+    };
+    // newest run of each workflow: the highest run id
+    let mut newest: std::collections::BTreeMap<String, (u64, String, String)> =
+        std::collections::BTreeMap::new();
+    for r in list {
+        let name = field(r, "workflowName");
+        let id = r
+            .get("databaseId")
+            .and_then(serde_json::Value::as_u64)
+            .unwrap_or(0);
+        let run = (id, field(r, "status"), field(r, "conclusion"));
+        match newest.get(&name) {
+            Some((seen, _, _)) if *seen >= id => {}
+            _ => {
+                newest.insert(name, run);
+            }
+        }
+    }
+    if newest.is_empty() {
+        return Ok(Readiness::NotReady("no workflow run on it yet".into()));
+    }
+    let failed: Vec<String> = newest
+        .iter()
+        .filter(|(_, (_, status, c))| status == "completed" && !PASSING.contains(&c.as_str()))
+        .map(|(name, (_, _, c))| format!("{name} {c}"))
+        .collect();
+    if !failed.is_empty() {
+        return Ok(Readiness::Failed(failed.join(", ")));
+    }
+    let running: Vec<String> = newest
+        .iter()
+        .filter(|(_, (_, status, _))| status != "completed")
+        .map(|(name, (_, status, _))| format!("{name} {status}"))
+        .collect();
+    if running.is_empty() {
+        Ok(Readiness::Ready)
+    } else {
+        Ok(Readiness::NotReady(running.join(", ")))
+    }
+}
+
+/// The head of `repo`'s `next` and what its workflow runs say of it.
+fn next_head(dir: &Path, repo: &Repo) -> Result<(String, Readiness), String> {
+    let slug = format!("quazardous/{}", repo.name);
     let sha = run_out(
+        dir,
+        "gh",
+        &["api", &format!("repos/{slug}/commits/next"), "-q", ".sha"],
+    )?;
+    if sha.len() < 8 {
+        return Err(format!(
+            "{}'s next has no head: give {}=REV",
+            repo.name, repo.name
+        ));
+    }
+    let runs = run_out(
         dir,
         "gh",
         &[
             "run",
             "list",
             "-R",
-            &format!("quazardous/{}", repo.name),
-            "--workflow",
-            repo.workflow,
-            "--branch",
-            "next",
-            "--event",
-            "push",
-            "--status",
-            "success",
+            &slug,
+            "--commit",
+            &sha,
             "--limit",
-            "1",
+            "100",
             "--json",
-            "headSha",
-            "-q",
-            ".[0].headSha",
+            "workflowName,status,conclusion,databaseId",
         ],
     )?;
-    if sha.len() < 8 {
-        return Err(format!(
-            "no green CI run on {}'s next: give {}=REV",
-            repo.name, repo.name
-        ));
-    }
-    Ok(sha[..8].to_string())
+    Ok((sha[..8].to_string(), readiness(&runs)?))
 }
 
 fn read(path: &Path) -> Result<String, String> {
@@ -433,23 +504,50 @@ fn bump(dir: &Path, revs: &[(&Repo, String)]) -> Result<(Vec<Move>, String), Str
     Ok((moves, body))
 }
 
-fn resolve_revs(
-    dir: &Path,
-    given: &[(&str, &str)],
-) -> Result<Vec<(&'static Repo, String)>, String> {
-    REPOS
-        .iter()
-        .map(|r| {
-            let rev = match given.iter().find(|(k, _)| *k == r.name) {
-                Some((_, v)) => (*v).to_string(),
-                None => green_next(dir, r)?,
-            };
-            Ok((r, rev))
-        })
-        .collect()
+/// Why a bump does not go: a workflow still runs ([`NOT_READY`]), or an
+/// error.
+enum Stop {
+    NotReady(String),
+    Error(String),
 }
 
-fn pin_bump(root: &Path, given: &[(&str, &str)], pr: bool) -> Result<(), String> {
+impl From<String> for Stop {
+    fn from(e: String) -> Self {
+        Stop::Error(e)
+    }
+}
+
+/// The exit code of a bump that waits for a workflow still running.
+const NOT_READY: u8 = 2;
+
+fn resolve_revs(dir: &Path, given: &[(&str, &str)]) -> Result<Vec<(&'static Repo, String)>, Stop> {
+    let mut revs = Vec::new();
+    let mut waiting = Vec::new();
+    for r in REPOS {
+        if let Some((_, v)) = given.iter().find(|(k, _)| *k == r.name) {
+            revs.push((r, (*v).to_string()));
+            continue;
+        }
+        let (sha, ready) = next_head(dir, r)?;
+        match ready {
+            Readiness::Ready => revs.push((r, sha)),
+            Readiness::NotReady(why) => waiting.push(format!("{} next {sha}: {why}", r.name)),
+            Readiness::Failed(why) => {
+                return Err(Stop::Error(format!(
+                    "{} next {sha} has a failed workflow ({why}): fix it, or give {}=REV",
+                    r.name, r.name
+                )));
+            }
+        }
+    }
+    if waiting.is_empty() {
+        Ok(revs)
+    } else {
+        Err(Stop::NotReady(waiting.join("; ")))
+    }
+}
+
+fn pin_bump(root: &Path, given: &[(&str, &str)], pr: bool) -> Result<(), Stop> {
     let revs = resolve_revs(root, given)?;
     if !pr {
         let (moves, body) = bump(root, &revs)?;
@@ -478,7 +576,9 @@ fn pin_bump(root: &Path, given: &[(&str, &str)], pr: bool) -> Result<(), String>
         .and_then(|n| n.to_str())
         .unwrap_or("helios");
     let tree: PathBuf = root.with_file_name(format!("{name}-pin-bump"));
-    let tree_str = tree.to_str().ok_or("a worktree path that is not UTF-8")?;
+    let tree_str = tree
+        .to_str()
+        .ok_or_else(|| Stop::Error("a worktree path that is not UTF-8".into()))?;
     run_out(
         root,
         "git",
@@ -519,7 +619,7 @@ fn pin_bump(root: &Path, given: &[(&str, &str)], pr: bool) -> Result<(), String>
     if matches!(result, Ok(false)) {
         let _ = run_out(root, "git", &["branch", "-D", &branch]);
     }
-    result.and(removed).map(|_| ())
+    Ok(result.and(removed).map(|_| ())?)
 }
 
 fn pins(root: &Path, release: bool) -> Result<bool, String> {
@@ -563,7 +663,11 @@ pub fn run_bump(root: &Path, args: &[&str]) -> Option<ExitCode> {
     }
     Some(match pin_bump(root, &given, pr) {
         Ok(()) => ExitCode::SUCCESS,
-        Err(e) => {
+        Err(Stop::NotReady(why)) => {
+            println!("not ready: {why}; nothing bumped, no pull request");
+            ExitCode::from(NOT_READY)
+        }
+        Err(Stop::Error(e)) => {
             eprintln!("xtask: {e}");
             ExitCode::from(1)
         }
@@ -701,5 +805,80 @@ mod tests {
         );
         assert!(body.contains("- egui-pop: d76e8d22 -> abcdef12"), "{body}");
         assert!(body.contains("\nTests:\n- check\n"), "{body}");
+    }
+
+    fn run(id: u64, name: &str, status: &str, conclusion: &str) -> String {
+        format!(
+            r#"{{"databaseId":{id},"workflowName":"{name}","status":"{status}","conclusion":"{conclusion}"}}"#
+        )
+    }
+
+    fn runs(list: &[String]) -> String {
+        format!("[{}]", list.join(","))
+    }
+
+    #[test]
+    fn pins_wait_for_every_workflow_of_the_commit() {
+        // ci.yml green while Platforms still runs: not ready (the bump of
+        // 2026-12-05 went out on ci.yml alone)
+        let r = readiness(&runs(&[
+            run(2, "CI", "completed", "success"),
+            run(3, "Platforms", "in_progress", ""),
+        ]))
+        .unwrap();
+        assert_eq!(r, Readiness::NotReady("Platforms in_progress".into()));
+        let r = readiness(&runs(&[
+            run(2, "CI", "queued", ""),
+            run(3, "Platforms", "completed", "success"),
+        ]))
+        .unwrap();
+        assert_eq!(r, Readiness::NotReady("CI queued".into()));
+        // a commit pushed a moment ago has no run yet
+        assert!(matches!(readiness("[]").unwrap(), Readiness::NotReady(_)));
+    }
+
+    #[test]
+    fn pins_take_a_commit_only_when_every_workflow_passed() {
+        let r = readiness(&runs(&[
+            run(2, "CI", "completed", "success"),
+            run(3, "Platforms", "completed", "success"),
+            run(4, "Docs", "completed", "skipped"),
+        ]))
+        .unwrap();
+        assert_eq!(r, Readiness::Ready);
+    }
+
+    #[test]
+    fn pins_refuse_a_commit_with_a_failed_workflow() {
+        let r = readiness(&runs(&[
+            run(2, "CI", "completed", "success"),
+            run(3, "Platforms", "completed", "failure"),
+            run(4, "Audit", "completed", "cancelled"),
+        ]))
+        .unwrap();
+        assert_eq!(
+            r,
+            Readiness::Failed("Audit cancelled, Platforms failure".into())
+        );
+        // a failure is final even while another workflow still runs
+        let r = readiness(&runs(&[
+            run(2, "CI", "in_progress", ""),
+            run(3, "Platforms", "completed", "failure"),
+        ]))
+        .unwrap();
+        assert_eq!(r, Readiness::Failed("Platforms failure".into()));
+    }
+
+    #[test]
+    fn pins_count_each_workflow_by_its_newest_run() {
+        // a red run triggered again and now green no longer blocks
+        let r = readiness(&runs(&[
+            run(9, "Platforms", "completed", "success"),
+            run(3, "Platforms", "completed", "failure"),
+            run(2, "CI", "completed", "success"),
+        ]))
+        .unwrap();
+        assert_eq!(r, Readiness::Ready);
+        assert!(readiness("not json").is_err());
     }
 }
