@@ -82,6 +82,8 @@ pub(super) struct Core {
     pub(super) no_library: Option<Message>,
     /// The Health check page (a page of the Settings app).
     pub(super) health: health::HealthPage,
+    /// The update check (its page is one of the Settings app).
+    pub(super) updates: super::updates::UpdatesPage,
     /// The first-run setup and its partial runs.
     pub(super) init: super::init_wizard::InitState,
     /// "Where is your library?" (`library_root`).

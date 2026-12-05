@@ -555,6 +555,7 @@ pub fn title(path: &str) -> Message {
         "hardware" => Message::new("gui-settings-hardware", "Hardware"),
         "health" => Message::new("gui-settings-health", "Health"),
         "health/check" => Message::new("gui-settings-health-check", "Health check"),
+        "health/updates" => Message::new("gui-settings-updates", "Updates"),
         "accounts" => Message::new("gui-settings-accounts", "Accounts"),
         "accounts/list" => Message::new("gui-settings-accounts-list", "Import accounts"),
         "accounts/clients" => {
@@ -709,6 +710,10 @@ pub fn manifest(
     })
     .section("health/check", &tt("health/check"), |s| {
         health_section(s, plugins, t);
+    })
+    .section("health/updates", &tt("health/updates"), |s| {
+        updates_section(s, schema, t);
+        s.after("health/check");
     })
     .section("accounts/list", &tt("accounts/list"), |s| {
         accounts_section(s, t);
@@ -986,6 +991,74 @@ fn health_section(
     );
     s.group_when(HEALTH_OTHERS);
     s.list(list("findings-others", "/others"));
+}
+
+/// The Updates page: the setting, this version and the latest, how it
+/// stands and when it was last checked (`update.state`), "Check now",
+/// how to update this copy with its lines to copy (never run), and the
+/// latest release's notes.
+fn updates_section(s: &mut SectionBuilder<'_>, schema: &Schema, t: &dyn Fn(Message) -> String) {
+    use crate::shell::{UPDATE_CHECK_NOW, UPDATE_COPY, UPDATE_STATE};
+    s.description(&t(Message::new(
+        "gui-updates-about",
+        "Helios can ask GitHub whether a newer version is out. It sends nothing about you or this computer, and never downloads or installs anything: it says how to update this copy.",
+    )));
+    if let Some(setting) = schema.get(crate::updates::SETTING) {
+        // Read as it changes: no restart.
+        s.field(Field::setting(crate::updates::SETTING).scopes(scopes(setting.concern)));
+    }
+    let status = |id: &str, title: Message, pointer: &str| {
+        Status::command(id, &t(title), UPDATE_STATE, pointer)
+    };
+    s.status(status(
+        "running",
+        Message::new("gui-updates-running", "This version"),
+        "/running",
+    ));
+    s.status(status(
+        "latest",
+        Message::new("gui-updates-latest", "Latest release"),
+        "/latest",
+    ));
+    s.status(status(
+        "state",
+        Message::new("gui-updates-state", "Status"),
+        "/state",
+    ));
+    s.status(status(
+        "checked",
+        Message::new("gui-updates-checked", "Last checked"),
+        "/checked",
+    ));
+    s.action(
+        Action::command(UPDATE_CHECK_NOW)
+            .title(&t(Message::new("gui-updates-check-now", "Check now")))
+            .primary(),
+    );
+    s.group("how", &t(Message::new("gui-updates-how", "How to update")));
+    s.status(status(
+        "how",
+        Message::new("gui-updates-how-this", "For this copy"),
+        "/how",
+    ));
+    s.list(
+        Records::command("lines", "", UPDATE_STATE, "/lines", "id")
+            .titles("line", Some("note"))
+            .row_action(
+                Action::command(UPDATE_COPY)
+                    .title(&t(Message::new("gui-updates-copy", "Copy")))
+                    .args(json!({ "line": "${row.line}" })),
+            ),
+    );
+    s.group(
+        "whats-new",
+        &t(Message::new("gui-updates-whats-new", "What's new")),
+    );
+    s.status(status(
+        "notes",
+        Message::new("gui-updates-notes", "Latest release"),
+        "/whatsNew",
+    ));
 }
 
 /// The Caches page's usage: what each cache holds (`cache.stats`), per
