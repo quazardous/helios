@@ -913,6 +913,9 @@ command-profile-resolved =
 command-profile-use =
     .title = Use a saved profile by name
 
+command-renditions-regenerate =
+    .title = Regenerate Thumbnails: the photos' cached renditions (thumbnails, both sizes, rendered here or fetched from other nodes) dropped and made again from their file (`ids`: photo ids, else the selection); their cells show their loading state meanwhile. Mends a thumbnail made badly once
+
 command-scopes-histogram =
     .title = Scopes: histogram
 

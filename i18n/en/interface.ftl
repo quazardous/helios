@@ -11,6 +11,8 @@ category-developer = Developer
 
 category-display = Display
 
+category-doctor = Doctor
+
 category-experimental = Experimental
 
 category-helios = Helios
