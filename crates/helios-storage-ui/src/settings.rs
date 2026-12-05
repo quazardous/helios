@@ -394,12 +394,17 @@ pub const CHECK_ENROL: &str = "storage.nodes.enrolFile.check";
 /// The draft key holding the enrolment file's path.
 pub const ENROL_KEY: &str = "enrol";
 
-/// Storage › Nodes: the other nodes the library knows (`storage.nodes`),
-/// each with its state, toned (online, or offline since a day) and
-/// whether it listens; how the last add ended, with its reason when the
-/// node refused, and the enrolment file left to delete; "Add a node…".
+/// Storage › Nodes: every node of the network (`storage.nodes`), this
+/// computer first, each with its state, toned (online, or offline since
+/// a day), its Helios version and the symbol of its state against this
+/// computer (behind, ahead, incompatible: the reason in its tip), the
+/// package it runs from, when it was last seen, its latency and whether
+/// it listens; "Ping now" and "How to update" on its row (the
+/// instruction for its package, copied on the user's go); how the last
+/// add ended, with its reason when the node refused, and the enrolment
+/// file left to delete; "Add a node…".
 pub fn nodes_section(s: &mut SectionBuilder<'_>, t: &dyn Fn(Message) -> String) {
-    use crate::nodes::{DELETE_FILE, NODES, RESUME_ADD};
+    use crate::nodes::{DELETE_FILE, NODES, PING, RESUME_ADD};
     s.description(&t(Message::new(
         "gui-nodes-intro",
         "Other computers running Helios, such as a NAS, that keep or back up the library's photos.",
@@ -442,9 +447,18 @@ pub fn nodes_section(s: &mut SectionBuilder<'_>, t: &dyn Fn(Message) -> String) 
                 None,
             )
             .icon("kindIcon", &t(Message::new("gui-nodes-kind", "Kind")), None)
+            .column(
+                "versionShort",
+                &t(Message::new("gui-nodes-version", "Version")),
+            )
             .icon(
                 "versionIcon",
-                &t(Message::new("gui-nodes-version", "Version")),
+                &t(Message::new("gui-nodes-version-state", "Version state")),
+                None,
+            )
+            .icon(
+                "packageIcon",
+                &t(Message::new("gui-nodes-package", "Package")),
                 None,
             )
             .icon(
@@ -458,8 +472,39 @@ pub fn nodes_section(s: &mut SectionBuilder<'_>, t: &dyn Fn(Message) -> String) 
                 "spaceText",
             )
             .column(
+                "lastSeenShort",
+                &t(Message::new("gui-nodes-detail-last-seen", "Last seen")),
+            )
+            .column(
+                "latencyShort",
+                &t(Message::new("gui-nodes-detail-latency", "Latency")),
+            )
+            .column(
                 "listenText",
                 &t(Message::new("gui-nodes-listen", "Listen role")),
+            )
+            .row_action(
+                Action::command(PING)
+                    .title(&t(Message::new("gui-nodes-ping", "Ping now")))
+                    .args(json!({ "id": "${row.id}" }))
+                    .when("row.pingable"),
+            )
+            // The instruction for the node's package, shown before it is
+            // copied: Helios runs none of it.
+            .row_action(
+                Action::command("clipboard.write")
+                    .title(&t(Message::new("gui-nodes-how-to-update", "How to update")))
+                    .args(json!({
+                        "format": "text/plain",
+                        "data": "${row.updateCommand}",
+                        "title": "${row.updateTitle}",
+                    }))
+                    .when("row.updatable")
+                    .confirmation(Confirmation::new(
+                        "${row.updateTitle}",
+                        "${row.updateText}",
+                        &t(Message::new("gui-nodes-update-copy", "Copy")),
+                    )),
             )
             // A node enrolled whose join stopped: finished with no new
             // enrolment file.
@@ -483,6 +528,14 @@ pub fn nodes_section(s: &mut SectionBuilder<'_>, t: &dyn Fn(Message) -> String) 
                     .line(
                         "versionText",
                         &t(Message::new("gui-nodes-version", "Version")),
+                    )
+                    .line(
+                        "packageText",
+                        &t(Message::new("gui-nodes-package", "Package")),
+                    )
+                    .line(
+                        "updateText",
+                        &t(Message::new("gui-nodes-how-to-update", "How to update")),
                     )
                     .line(
                         "systemText",

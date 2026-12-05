@@ -184,6 +184,23 @@ fn health(runner: &Runner) -> Value {
     })
 }
 
+/// The package this program runs from (`helios_update::Package::key`):
+/// a headless node's or the desktop's, read once from its environment.
+fn package(kind: Option<Kind>) -> &'static str {
+    static PACKAGE: std::sync::OnceLock<&'static str> = std::sync::OnceLock::new();
+    PACKAGE.get_or_init(|| {
+        let program = match kind {
+            Some(Kind::Headless) => helios_update::Program::Node,
+            _ => helios_update::Program::Desktop,
+        };
+        helios_update::detect(&helios_update::Snapshot::capture(
+            env!("CARGO_PKG_VERSION"),
+            program,
+        ))
+        .key()
+    })
+}
+
 /// This node's status record, as `nodes.hello` answers it.
 ///
 /// # Errors
@@ -205,6 +222,7 @@ pub fn record<S: Store>(vault: &Vault<S>) -> Result<Value, String> {
         "format": FORMAT,
         "kind": kind.map(Kind::name),
         "version": env!("CARGO_PKG_VERSION"),
+        "package": package(kind),
         "os": os(),
         "uptime_s": started().elapsed().as_secs(),
         "at": crate::nodes::now_ms(),

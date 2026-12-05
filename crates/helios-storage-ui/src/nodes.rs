@@ -3,9 +3,14 @@
 //! one-time file"), as commands the Settings app's page and its "Add a
 //! node" form read and run, and agents too.
 //!
-//! - `storage.nodes` (read-only): the known nodes as rows (`/nodes`):
-//!   their name, their state (online, or offline since a day) with its
-//!   tone, whether they listen; and the last add's outcome (`/added`).
+//! - `storage.nodes` (read-only): every node of the network as rows
+//!   (`/nodes`), this computer first: their name, their state (online,
+//!   or offline since a day) with its tone, whether they listen, their
+//!   Helios version with its state against this one, the package each
+//!   runs from, when each was last seen and its latency, and how to
+//!   update a node behind; and the last add's outcome (`/added`).
+//! - `storage.nodes.ping` (`{"id"}`): reaches a known node now, off the
+//!   interface's thread; the rows show what it answered once read again.
 //! - `storage.nodes.enrolFile` (read-only, `{"enrol": PATH}`): what an
 //!   enrolment file says, for the form: the node's name, its addresses,
 //!   a short fingerprint, when it expires. The token is never read out:
@@ -57,6 +62,12 @@ pub const RESUME_ADD: &str = "storage.nodes.resumeAdd";
 
 /// Deletes the enrolment file the last add left.
 pub const DELETE_FILE: &str = "storage.nodes.deleteFile";
+
+/// Reaches a known node now.
+pub const PING: &str = "storage.nodes.ping";
+
+/// The row id of this computer in `storage.nodes`.
+pub const SELF_ROW: &str = "self";
 
 /// Lists the library's members from its admission roll (read-only).
 pub const MEMBERS: &str = "storage.nodes.members";
@@ -180,6 +191,17 @@ pub fn read_enrolment(path: &Path) -> Result<Enrolment, Message> {
 /// `healthText`, `foldersText` one safe folder per line, `latencyText`,
 /// `lastSeenText`).
 pub fn node_row(t: &dyn Fn(Message) -> String, node: &Value) -> Value {
+    node_row_with(t, node, None)
+}
+
+/// [`node_row`], `own` this computer's own (`nodes.list`'s `self`): its
+/// package says how to update this computer when the node is newer.
+/// Also: `versionShort` the version it runs, `packageIcon` and
+/// `packageText` the package it runs from, `lastSeenShort` and
+/// `latencyShort`, `pingable`, and `updatable` with `updateTitle`,
+/// `updateText` (the instruction in words) and `updateCommand` (the lines
+/// to copy) for a node behind this one or ahead of it.
+pub fn node_row_with(t: &dyn Fn(Message) -> String, node: &Value, own: Option<&Value>) -> Value {
     let id = node["id"].as_str().unwrap_or_default();
     let state = node["state"].as_str().unwrap_or("offline");
     let online = state == "online";
@@ -226,7 +248,19 @@ pub fn node_row(t: &dyn Fn(Message) -> String, node: &Value) -> Value {
         Some(ms) => format!("{} ({})", day_of(ms / 1000), ago(t, ms, now)),
         None => t(Message::new("gui-nodes-never", "Not reached yet")),
     };
+    let package = package_cell(t, &node["status"]);
+    let update = update_of(t, node, own);
     json!({
+        "versionShort": version_of(node).unwrap_or_default(),
+        "packageIcon": package.as_ref().map_or(Value::Null, |p| p.0.clone()),
+        "packageText": package.map(|p| p.1).unwrap_or_default(),
+        "lastSeenShort": node["last_seen"].as_u64().map(|ms| ago(t, ms, now)).unwrap_or_default(),
+        "latencyShort": node["latency_ms"].as_u64().map(|ms| format!("{ms} ms")).unwrap_or_default(),
+        "pingable": true,
+        "updatable": update.is_some(),
+        "updateTitle": update.as_ref().map(|u| u.title.clone()).unwrap_or_default(),
+        "updateText": update.as_ref().map(|u| u.text.clone()).unwrap_or_default(),
+        "updateCommand": update.map(|u| u.command).unwrap_or_default(),
         "kindIcon": what.kind,
         "versionIcon": what.version,
         "healthIcon": what.health,
@@ -376,6 +410,217 @@ pub fn compat_of(t: &dyn Fn(Message) -> String, node: &Value) -> Option<CompatCe
         }
         _ => None,
     }
+}
+
+/// The version a node runs: its status record's, else its hello's.
+fn version_of(node: &Value) -> Option<&str> {
+    node["status"]["version"]
+        .as_str()
+        .or_else(|| node["version"].as_str())
+        .filter(|v| !v.is_empty())
+}
+
+/// The package a status record says its node runs from, as an icon cell
+/// with its words, and the words; `None` when it does not say (a node
+/// older than the field).
+fn package_cell(t: &dyn Fn(Message) -> String, status: &Value) -> Option<(Value, String)> {
+    let key = status["package"].as_str()?;
+    let (name, text) = match key {
+        "appimage" => (
+            "phosphor:app-window",
+            Message::new("gui-nodes-package-appimage", "AppImage"),
+        ),
+        "flatpak" => (
+            "phosphor:cube",
+            Message::new("gui-nodes-package-flatpak", "Flatpak bundle"),
+        ),
+        "rpm" | "node-rpm" => (
+            "phosphor:package",
+            Message::new("gui-nodes-package-rpm", "RPM package (dnf)"),
+        ),
+        "deb" | "node-deb" => (
+            "phosphor:package",
+            Message::new("gui-nodes-package-deb", "Debian package (apt)"),
+        ),
+        "tarball" | "static-tarball" => (
+            "phosphor:file-archive",
+            Message::new("gui-nodes-package-tarball", "Archive run in place"),
+        ),
+        "container" => (
+            "phosphor:shipping-container",
+            Message::new("gui-nodes-package-container", "Container image"),
+        ),
+        "dev" => (
+            "phosphor:code",
+            Message::new("gui-nodes-package-dev", "Development build"),
+        ),
+        other => {
+            let text = t(
+                Message::new("gui-nodes-package-other", "Package { $package }")
+                    .with("package", other.to_string()),
+            );
+            return Some((icon("phosphor:package", Tone::Muted, &text), text));
+        }
+    };
+    let text = t(text);
+    Some((icon(name, Tone::Info, &text), text))
+}
+
+/// How to update a node, or this computer, as the row's "How to update"
+/// shows it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Update {
+    /// "Update cloudy to Helios 0.99.3".
+    pub title: String,
+    /// The instruction in words, its command lines included.
+    pub text: String,
+    /// What "Copy" puts on the clipboard: the command lines, or the
+    /// download's address.
+    pub command: String,
+}
+
+/// How to bring the known node `node` and this computer level, from the
+/// node's record (`compat`, `status.package`, `status.os.arch`) and this
+/// computer's own (`own`, `nodes.list`'s `self`): the older one is
+/// updated to the newer one's version, with the instruction for its
+/// package (`helios_update::instruction`). `None` when both run the same
+/// release, or the package to update is not known.
+pub fn update_of(
+    t: &dyn Fn(Message) -> String,
+    node: &Value,
+    own: Option<&Value>,
+) -> Option<Update> {
+    let compat = &node["compat"];
+    let mine = compat["own"].as_str().unwrap_or(OWN_VERSION);
+    let theirs = compat["peer"].as_str().or_else(|| version_of(node))?;
+    let (mine_v, theirs_v) = (
+        helios_update::parse_version(mine)?,
+        helios_update::parse_version(theirs)?,
+    );
+    let node_older = match compat["state"].as_str()? {
+        "behind" => true,
+        "ahead" => false,
+        _ => match theirs_v.cmp_precedence(&mine_v) {
+            std::cmp::Ordering::Less => true,
+            std::cmp::Ordering::Greater => false,
+            std::cmp::Ordering::Equal => return None,
+        },
+    };
+    let (status, target, who) = if node_older {
+        (&node["status"], mine_v, node_name(node).to_string())
+    } else {
+        (
+            &own?["status"],
+            theirs_v,
+            t(Message::new("gui-nodes-update-this", "this computer")),
+        )
+    };
+    let package = helios_update::Package::from_key(status["package"].as_str()?)?;
+    let arch = status["os"]["arch"]
+        .as_str()
+        .unwrap_or(std::env::consts::ARCH);
+    let release = helios_update::Release::expected(&target, &package, arch);
+    let instruction = helios_update::instruction(&package, arch, &release, None)?;
+    let title = t(Message::new(
+        "gui-nodes-update-title",
+        "Update { $node } to Helios { $version }",
+    )
+    .with("node", who.clone())
+    .with("version", target.to_string()));
+    let (text, command) = match instruction {
+        helios_update::Instruction::Commands {
+            lines,
+            sums_url,
+            then,
+        } => {
+            let command = lines.join("\n");
+            let mut text = vec![
+                t(Message::new("gui-nodes-update-run", "Run on { $node }:").with("node", who)),
+                command.clone(),
+            ];
+            if let Some(url) = sums_url {
+                text.push(t(Message::new(
+                    "gui-nodes-update-sums",
+                    "The checksums of the release's files: { $url }",
+                )
+                .with("url", url)));
+            }
+            if then == Some(helios_update::Then::RecreateContainer) {
+                text.push(t(Message::new(
+                    "gui-nodes-update-recreate",
+                    "Then recreate the container from the image pulled.",
+                )));
+            }
+            (text.join("\n"), command)
+        }
+        helios_update::Instruction::Link { url, sha256, .. }
+        | helios_update::Instruction::InAppDownload { url, sha256, .. } => {
+            let mut text = vec![t(Message::new(
+                "gui-nodes-update-download",
+                "Download { $url } on { $node } and use it in place of the copy it runs.",
+            )
+            .with("url", url.clone())
+            .with("node", who))];
+            if let Some(sha) = sha256 {
+                text.push(t(Message::new(
+                    "gui-nodes-update-sha",
+                    "Its SHA-256: { $sha }",
+                )
+                .with("sha", sha)));
+            }
+            (text.join("\n"), url)
+        }
+    };
+    Some(Update {
+        title,
+        text,
+        command,
+    })
+}
+
+/// This computer's row in `storage.nodes`, from its own (`nodes.list`'s
+/// `self`: its version and status record): named "This computer", its
+/// state a house, its version the reference the others are compared
+/// with; nothing to ping, nothing to update from here.
+pub fn self_row(t: &dyn Fn(Message) -> String, own: &Value) -> Value {
+    let mut status = own["status"].clone();
+    // The page is the desktop's: this computer is one.
+    if status.is_object() && status["kind"].is_null() {
+        status["kind"] = json!("desktop");
+    }
+    let me = json!({
+        "id": SELF_ROW,
+        "name": t(Message::new("gui-nodes-self", "This computer")),
+        "state": "online",
+        "version": own["version"],
+        "status": status,
+    });
+    let mut row = node_row_with(t, &me, None);
+    let version = version_of(&me).unwrap_or(OWN_VERSION).to_string();
+    let state_text = t(Message::new(
+        "gui-nodes-self-state",
+        "This computer, running now",
+    ));
+    let version_text = t(Message::new(
+        "gui-nodes-self-version",
+        "Helios { $version }: the version the other nodes are compared with",
+    )
+    .with("version", version));
+    row["stateText"] = json!(state_text);
+    row["stateIcon"] = icon("phosphor:house", Tone::Success, &state_text);
+    row["versionIcon"] = icon("phosphor:seal-check", Tone::Success, &version_text);
+    row["versionText"] = json!(version_text);
+    row["lastSeenText"] = json!("");
+    // Its own health check may not run: no symbol rather than "unknown".
+    if !status["health"].is_object() {
+        row["healthIcon"] = Value::Null;
+        row["healthText"] = json!("");
+    }
+    row["self"] = json!(true);
+    row["pingable"] = json!(false);
+    row["listen"] = json!(false);
+    row["listenText"] = json!("");
+    row
 }
 
 fn icon(name: &str, tone: Tone, tip: &str) -> Value {
@@ -821,7 +1066,20 @@ pub fn node_rows(
     nodes: &[Value],
     added: Option<&Added>,
 ) -> Vec<Value> {
-    let mut rows: Vec<Value> = nodes.iter().map(|n| node_row(t, n)).collect();
+    network_rows(t, None, nodes, added)
+}
+
+/// Every node of the network as rows: this computer first (`own`,
+/// `nodes.list`'s `self`; none from a node older than it), then the
+/// known nodes with the one being added ([`node_rows`]).
+pub fn network_rows(
+    t: &dyn Fn(Message) -> String,
+    own: Option<&Value>,
+    nodes: &[Value],
+    added: Option<&Added>,
+) -> Vec<Value> {
+    let mut rows: Vec<Value> = own.map(|o| self_row(t, o)).into_iter().collect();
+    rows.extend(nodes.iter().map(|n| node_row_with(t, n, own)));
     let (id, name, icon, tone, text, resumable) = match added {
         Some(Added::Running { name, step, id }) => (
             id.clone().unwrap_or_else(|| ADDING_ROW.to_string()),
@@ -963,8 +1221,12 @@ pub fn register_commands(
     let (l, i18n) = (link.clone(), texts.clone());
     let nodes: Handler = Box::new(move |_, _| {
         let t = |m: Message| helios_i18n::message(&i18n, &m);
-        let rows = node_rows(&t, &l.nodes()?, l.added().as_ref());
-        let online = rows.iter().filter(|r| r["online"] == true).count();
+        let own = l.this_node();
+        let rows = network_rows(&t, own.as_ref(), &l.nodes()?, l.added().as_ref());
+        let online = rows
+            .iter()
+            .filter(|r| r["online"] == true && r["self"] != true)
+            .count();
         Ok(json!({
             "nodes": rows,
             "online": online,
@@ -1001,6 +1263,18 @@ pub fn register_commands(
         let e = read_enrolment(&path).map_err(t)?;
         l.add_node(&path, &e.name)?;
         Ok(json!({ "adding": e.name }))
+    });
+    let l = link.clone();
+    let ping: Handler = Box::new(move |args, _| {
+        let id = args["id"]
+            .as_str()
+            .filter(|v| !v.is_empty() && *v != SELF_ROW)
+            .ok_or("`id`: the known node to reach")?;
+        if !l.nodes()?.iter().any(|n| n["id"] == id) {
+            return Err(format!("no known node `{id}`"));
+        }
+        l.ping(id)?;
+        Ok(json!({ "pinging": id }))
     });
     let l = link.clone();
     let resume: Handler = Box::new(move |args, _| {
@@ -1071,11 +1345,19 @@ pub fn register_commands(
         register(
             CommandSpec::new(
                 NODES,
-                "List the nodes the library knows: name, state (online, or offline since a day), listen role; and how the last add ended",
+                "List every node of the network, this computer first: name, state (online, or offline since a day), listen role, Helios version and its state against this computer, package, last seen, latency, how to update a node behind; and how the last add ended",
                 "Library",
             )
             .read_only(),
             nodes,
+        ),
+        register(
+            CommandSpec::new(
+                PING,
+                "Reach a known node now (`id`), off the interface's thread: storage.nodes then shows its state, version, package and latency as it answered",
+                "Library",
+            ),
+            ping,
         ),
         register(
             CommandSpec::new(
@@ -1342,6 +1624,112 @@ mod tests {
         let fixed = asks.update(&english, &[node(Value::Null)]);
         assert!(fixed.raise.is_empty());
         assert_eq!(fixed.resolve, ["node-compat:node-1"]);
+    }
+
+    #[test]
+    fn how_to_update_gives_the_instruction_for_the_nodes_package() {
+        // cloudy, an rpm node one release behind: dnf with both packages,
+        // to the version this computer runs.
+        let cloudy = json!({
+            "id": "node-1", "name": "cloudy", "state": "online",
+            "last_seen": 1, "latency_ms": 12,
+            "status": { "version": "0.99.2", "package": "node-rpm",
+                        "os": { "arch": "x86_64" } },
+            "compat": { "state": "behind", "own": "0.99.3", "peer": "0.99.2", "points": [] },
+        });
+        let row = node_row(&english, &cloudy);
+        assert_eq!(row["versionShort"], "0.99.2");
+        assert_eq!(row["packageIcon"]["icon"], "phosphor:package");
+        assert_eq!(row["packageIcon"]["tip"], "RPM package (dnf)");
+        assert_eq!(row["latencyShort"], "12 ms");
+        assert_eq!(row["pingable"], true);
+        assert_eq!(row["updatable"], true);
+        assert_eq!(row["updateTitle"], "Update cloudy to Helios 0.99.3");
+        let base = "https://github.com/quazardous/helios/releases/download/v0.99.3";
+        assert_eq!(
+            row["updateCommand"],
+            format!(
+                "sudo dnf install {base}/helios-node-0.99.3-1.x86_64.rpm {base}/helios-cli-0.99.3-1.x86_64.rpm"
+            )
+        );
+        let text = row["updateText"].as_str().unwrap();
+        assert!(
+            text.starts_with("Run on cloudy:\nsudo dnf install"),
+            "{text}"
+        );
+        assert!(text.contains(&format!("{base}/SHA256SUMS")), "{text}");
+
+        // The same node in a container: docker pull, then recreate it.
+        let mut boxed = cloudy.clone();
+        boxed["status"]["package"] = json!("container");
+        let row = node_row(&english, &boxed);
+        assert_eq!(row["packageIcon"]["icon"], "phosphor:shipping-container");
+        assert_eq!(
+            row["updateCommand"],
+            "docker pull ghcr.io/quazardous/helios-node:0.99.3"
+        );
+        assert!(
+            row["updateText"]
+                .as_str()
+                .unwrap()
+                .ends_with("Then recreate the container from the image pulled."),
+            "{row}"
+        );
+
+        // A node ahead: this computer is the one to update, with its own
+        // package, to the node's version.
+        let mut newer = cloudy.clone();
+        newer["compat"] =
+            json!({ "state": "ahead", "own": "0.99.3", "peer": "0.100.0", "points": [] });
+        let own = json!({ "version": "0.99.3",
+                          "status": { "package": "deb", "os": { "arch": "x86_64" } } });
+        let row = node_row_with(&english, &newer, Some(&own));
+        assert_eq!(row["updateTitle"], "Update this computer to Helios 0.100.0");
+        assert!(
+            row["updateCommand"].as_str().unwrap().ends_with(
+                "sudo apt install ./helios_0.100.0_amd64.deb ./helios-cli_0.100.0_amd64.deb"
+            ),
+            "{row}"
+        );
+        // This computer's package unknown: nothing to say rather than a
+        // guess.
+        assert_eq!(node_row(&english, &newer)["updatable"], false);
+
+        // Level, or a node older than the package field: no instruction.
+        let mut level = cloudy.clone();
+        level["compat"] = Value::Null;
+        assert_eq!(node_row(&english, &level)["updatable"], false);
+        let mut old = cloudy;
+        old["status"]["package"] = Value::Null;
+        let row = node_row(&english, &old);
+        assert_eq!(row["updatable"], false);
+        assert_eq!(row["packageIcon"], Value::Null);
+    }
+
+    #[test]
+    fn the_network_lists_this_computer_first() {
+        let own = json!({ "version": OWN_VERSION,
+                          "status": { "version": OWN_VERSION, "package": "appimage" } });
+        let nas = json!({ "id": "node-1", "name": "NAS", "state": "online",
+                          "status": { "version": OWN_VERSION, "kind": "headless" } });
+        let nodes = [nas];
+        let rows = network_rows(&english, Some(&own), &nodes, None);
+        assert_eq!(rows.len(), 2);
+        let me = &rows[0];
+        assert_eq!(me["id"], SELF_ROW);
+        assert_eq!(me["name"], "This computer");
+        assert_eq!(me["self"], true);
+        assert_eq!(me["stateIcon"]["icon"], "phosphor:house");
+        assert_eq!(me["kindIcon"]["icon"], "phosphor:desktop");
+        assert_eq!(me["versionShort"], OWN_VERSION);
+        assert_eq!(me["packageIcon"]["tip"], "AppImage");
+        // Nothing to reach or update from here, and no unknown health.
+        assert_eq!(me["pingable"], false);
+        assert_eq!(me["updatable"], false);
+        assert_eq!(me["healthIcon"], Value::Null);
+        assert_eq!(rows[1]["name"], "NAS");
+        // A node older than `self`: the known nodes only, as before.
+        assert_eq!(node_rows(&english, &nodes, None).len(), 1);
     }
 
     #[test]

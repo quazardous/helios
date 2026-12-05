@@ -60,6 +60,17 @@ pub trait StorageLink: Send + Sync {
     fn nodes(&self) -> Result<Vec<Value>, String> {
         Ok(Vec::new())
     }
+    /// This computer's own, as `nodes.list` answers it (`self`: its
+    /// version and status record); `None` from a node older than it.
+    fn this_node(&self) -> Option<Value> {
+        None
+    }
+    /// Reaches the known node `id` now (`nodes.ping`), off the caller's
+    /// thread: [`StorageLink::nodes`] shows what it answered once read
+    /// again.
+    fn ping(&self, _id: &str) -> Result<(), String> {
+        Err("no node here to reach another from".into())
+    }
     /// Adds the node the enrolment file at `enrol` names (`name`, for
     /// what is said meanwhile), off the caller's thread: [`StorageLink::added`]
     /// says how it ended.
@@ -240,6 +251,8 @@ struct Read {
     mounted: Vec<Volume>,
     /// The other nodes known (`nodes.list`).
     nodes: Vec<Value>,
+    /// This computer's own (`nodes.list`'s `self`).
+    me: Option<Value>,
     /// How the last add of a node went.
     added: Option<Added>,
     /// The library's members (`nodes.members`).
@@ -256,6 +269,8 @@ enum Job {
     Mark(Volume, String),
     Strategy(Option<Strategy>),
     RemoveMember(String),
+    /// Reaches the known node (its id) now.
+    Ping(String),
 }
 
 impl NodeStorage {
@@ -365,6 +380,7 @@ fn work(node: &Weak<Client>, mounted: &dyn Volumes, cached: &Cached, queue: &Rec
                     Job::Strategy(s) => {
                         node.request("storage.strategy.set", json!({ "strategy": s }))
                     }
+                    Job::Ping(id) => node.request("nodes.ping", json!({ "id": id })),
                     Job::RemoveMember(vault_id) => {
                         node.request("nodes.members.remove", json!({ "vault_id": vault_id }))
                     }
@@ -615,6 +631,7 @@ fn read_all(node: &Client) -> Result<Read, String> {
             .ok_or_else(|| format!("no `{what}` read"))
     };
     let photos: HashMap<String, usize> = from(field(&volumes, "photos")?)?;
+    let listed = ask("nodes.list").ok();
     Ok(Read {
         known: from(field(&stored, "volumes")?)?,
         strategy: from(field(&stored, "strategy")?)?,
@@ -625,10 +642,15 @@ fn read_all(node: &Client) -> Result<Read, String> {
         statuses: from(field(&statuses, "statuses")?)?,
         mounted: Vec::new(),
         // A node with no vault knows no other: none listed.
-        nodes: ask("nodes.list")
-            .ok()
+        nodes: listed
+            .as_ref()
             .and_then(|l| l["nodes"].as_array().cloned())
             .unwrap_or_default(),
+        me: listed
+            .as_ref()
+            .and_then(|l| l.get("self"))
+            .filter(|me| me.is_object())
+            .cloned(),
         members: ask("nodes.members")
             .ok()
             .and_then(|l| l["members"].as_array().cloned())
@@ -729,6 +751,18 @@ impl StorageLink for NodeStorage {
 
     fn nodes(&self) -> Result<Vec<Value>, String> {
         Ok(self.read(|read| read.nodes.clone()))
+    }
+
+    fn this_node(&self) -> Option<Value> {
+        self.read(|read| read.me.clone())
+    }
+
+    fn ping(&self, id: &str) -> Result<(), String> {
+        if id.is_empty() {
+            return Err("no node named".into());
+        }
+        self.send(Job::Ping(id.to_string()));
+        Ok(())
     }
 
     fn add_node(&self, enrol: &std::path::Path, name: &str) -> Result<(), String> {
