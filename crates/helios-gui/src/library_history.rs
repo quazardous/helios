@@ -655,9 +655,14 @@ impl LibraryHistory {
     }
 
     /// Records `changes` as [`LibraryHistory::record`] does, or, made by
-    /// batch `group`, into the batch's step: the newest step when it is
-    /// the batch's, else a new one by the batch's origin, labelled
+    /// batch `group`, into the batch's step: the step just before it when
+    /// it is the batch's, else a new one by the batch's origin, labelled
     /// [`batch_label`]. Nothing changed, nothing recorded. The step's id.
+    ///
+    /// The step goes in the order asked (`at`), before the steps asked
+    /// after it: the library's writes may end in another order than asked
+    /// (a quick write passes a slow one on other photos, see
+    /// `persist::lanes`), and undo still takes back the newest ask first.
     pub fn record_in(
         &self,
         group: Option<&Group>,
@@ -672,17 +677,23 @@ impl LibraryHistory {
         inner.redo.clear();
         inner.cleared += 1;
         inner.rev += 1;
+        let place = inner
+            .undo
+            .iter()
+            .rposition(|e| e.info.at <= at)
+            .map_or(0, |p| p + 1);
         if let Some(g) = group
-            && let Some(top) = inner.undo.last_mut()
-            && top.group == Some(g.id)
+            && let Some(before) = place.checked_sub(1)
+            && let Some(step) = inner.undo.get_mut(before)
+            && step.group == Some(g.id)
         {
-            top.changes.push(changes);
-            top.info.label = g
+            step.changes.push(changes);
+            step.info.label = g
                 .label
                 .clone()
-                .unwrap_or_else(|| batch_label(&g.origin, top.changes.len()));
-            top.info.at = at;
-            return Some(top.info.id);
+                .unwrap_or_else(|| batch_label(&g.origin, step.changes.len()));
+            step.info.at = at;
+            return Some(step.info.id);
         }
         inner.next += 1;
         let id = FIRST_ID + inner.next;
@@ -695,11 +706,14 @@ impl LibraryHistory {
         };
         let mut info = StepInfo::new(id, LIBRARY, label, origin);
         info.at = at;
-        inner.undo.push(Entry {
-            info,
-            changes: vec![changes],
-            group: group.map(|g| g.id),
-        });
+        inner.undo.insert(
+            place,
+            Entry {
+                info,
+                changes: vec![changes],
+                group: group.map(|g| g.id),
+            },
+        );
         Some(id)
     }
 
@@ -1029,6 +1043,31 @@ mod tests {
             }],
             ..Changes::default()
         }
+    }
+
+    #[test]
+    fn a_step_ending_after_a_newer_one_goes_under_it_in_the_order_asked() {
+        let h = LibraryHistory::default();
+        h.record(import_label(1), changes_of(1), 1.0);
+        h.record(import_label(1), changes_of(3), 3.0);
+        // Asked at 2, its write ended last: under the step asked at 3.
+        let late = h.record(import_label(1), changes_of(2), 2.0).unwrap();
+        let at: Vec<f64> = h.line().undo.iter().map(|s| s.at).collect();
+        assert_eq!(at, [1.0, 2.0, 3.0]);
+        assert_eq!(h.line().undo[1].id, late);
+        // A batch's late step joins the batch's step asked just before it.
+        let batch = Group {
+            id: 7,
+            origin: PopOrigin::Agent("mcp".into()),
+            label: None,
+        };
+        h.record_in(Some(&batch), import_label(1), changes_of(4), 4.0);
+        h.record(import_label(1), changes_of(6), 6.0);
+        h.record_in(Some(&batch), import_label(1), changes_of(5), 5.0);
+        let line = h.line();
+        assert_eq!(line.undo.len(), 5, "{line:?}");
+        assert_eq!(line.undo[3].at, 5.0);
+        assert_eq!(line.undo[4].at, 6.0);
     }
 
     #[test]

@@ -2,7 +2,11 @@
 //! by. The desktop's own code goes through the node's client and its
 //! [`Library`] instead (`cargo xtask check`, the desktop's rule).
 
-use std::sync::Arc;
+use std::sync::{Arc, Condvar, Mutex, PoisonError};
+
+use helios_inspect::client::Client;
+use helios_inspect::rpc::{Call, Error, Group, Service};
+use serde_json::Value;
 
 use helios_core::Bus;
 use helios_node_core::desktop::Library;
@@ -64,5 +68,89 @@ impl<S: Store + 'static> Persist<S> {
     /// The vault under the node's library.
     pub fn vault(&self) -> &Arc<Vault<S>> {
         self.library().vault()
+    }
+
+    /// Holds the node's calls of `method` sent from now on until the
+    /// [`Held`] returned opens (tests: a write that takes long). The
+    /// library's other calls go through at once, and every call's method
+    /// is noted in the order the node starts them.
+    pub fn hold_calls(&mut self, method: &str) -> Held {
+        let held = Held {
+            method: method.to_string(),
+            ..Held::default()
+        };
+        let service = Arc::new(Holding {
+            inner: Arc::new(
+                self.library()
+                    .service(&format!("desktop-{}", std::process::id())),
+            ),
+            held: held.clone(),
+        });
+        self.node = Arc::new(Client::in_process(service).with_origin(super::WHO));
+        held
+    }
+}
+
+/// The calls [`Persist::hold_calls`] holds, and the calls the node started.
+#[derive(Clone, Default)]
+pub struct Held {
+    method: String,
+    state: Arc<(Mutex<HeldState>, Condvar)>,
+}
+
+#[derive(Default)]
+struct HeldState {
+    open: bool,
+    started: Vec<String>,
+}
+
+impl Held {
+    fn lock(&self) -> std::sync::MutexGuard<'_, HeldState> {
+        self.state.0.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Lets the calls held, and every one after, through.
+    pub fn open(&self) {
+        self.lock().open = true;
+        self.state.1.notify_all();
+    }
+
+    /// The methods of the calls the node started, in that order (a call
+    /// held counts once it started waiting).
+    pub fn started(&self) -> Vec<String> {
+        self.lock().started.clone()
+    }
+}
+
+/// The node's service, with [`Held`]'s method held.
+struct Holding {
+    inner: Arc<dyn Service>,
+    held: Held,
+}
+
+impl Service for Holding {
+    fn call(&self, method: &str, params: Value, call: &Call) -> Result<Value, Error> {
+        let mut state = self.held.lock();
+        state.started.push(method.to_string());
+        if method == self.held.method {
+            while !state.open {
+                state = self
+                    .held
+                    .state
+                    .1
+                    .wait(state)
+                    .unwrap_or_else(PoisonError::into_inner);
+            }
+        }
+        drop(state);
+        self.inner.call(method, params, call)
+    }
+
+    fn cancellable(&self, method: &str) -> bool {
+        self.inner.cancellable(method)
+    }
+
+    fn group(&self, params: &Value) -> Option<Group> {
+        self.inner.group(params)
     }
 }

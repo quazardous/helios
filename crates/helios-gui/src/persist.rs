@@ -6,8 +6,12 @@
 //! - writes what the user changed in the library, as field commands in one
 //!   batch, through the desktop's node (`library.fields.set` on its
 //!   in-process client, [`Persist::node`]): the call runs off the UI
-//!   thread and its answer is picked up at a later frame, the writes
-//!   sent one after the other in the order made. Whether the batch is
+//!   thread and its answer is picked up at a later frame. The writes go
+//!   in two lanes, quick catalogue writes and slow ones (files, many
+//!   rows, an edit saved), each lane one write at a time in the order
+//!   made; a quick write passes a slow one only when they share no photo
+//!   nor anything else, so a turn or a mark never waits behind sidecars
+//!   being written (`lanes`). Whether the batch is
 //!   kept or refused, the touched images are read back through the node
 //!   (`library.fields.get`) and shown as the vault holds them, so a failed
 //!   write never leaves the grid showing a value that is not stored (and
@@ -70,8 +74,11 @@ use serde_json::{Value, json};
 use crate::Shell;
 
 mod fixtures;
+pub use fixtures::Held;
+mod lanes;
 use crate::dialogs::Level;
 use crate::library::{Entry, NodeNote};
+use lanes::{Lane, Touches};
 
 /// A search filter's answer: the photos it takes and the facet counts.
 type Searched = (Vec<String>, helios_vault::Facets);
@@ -164,8 +171,9 @@ pub struct Persist<S: Store> {
     /// listeners of the asks made while the panels drew (`stacks.answer`,
     /// `library.write`), which add theirs in the pass they are heard.
     writes: Arc<Mutex<VecDeque<Write>>>,
-    /// The write the node runs now.
-    writing: Option<(Write, Pending)>,
+    /// The writes the node runs now: one a lane at most ([`lanes`]), so
+    /// a quick write never waits behind a slow one.
+    writing: Vec<Running>,
     /// The reads back of written images, with the images each names.
     reading: Vec<(BTreeSet<String>, Pending)>,
     /// The library's reads through the node.
@@ -478,7 +486,115 @@ impl Write {
             | Self::Snapshots(..) => Vec::new(),
         }
     }
+
+    /// Its lane ([`lanes`]): quick for a catalogue write of a few rows (a
+    /// turn, marks, a removal, a stack, an album, a pairing, a version
+    /// switched), slow for one that touches files, writes many rows or
+    /// saves an edit or a document.
+    fn lane(&self) -> Lane {
+        use crate::library::KeywordAsk;
+        match self {
+            Self::Expand(..)
+            | Self::Decline(_)
+            | Self::Remove(..)
+            | Self::Rotate(..)
+            | Self::SwitchVersion(..)
+            | Self::RemoveVersion(..)
+            | Self::Stack(..)
+            | Self::Keyword(KeywordAsk::Synonyms { .. }, ..)
+            | Self::Meta(..)
+            | Self::Pair(..)
+            | Self::Album(..) => Lane::Quick,
+            Self::Suggest(_)
+            | Self::Accept(..)
+            | Self::Duplicate(..)
+            | Self::SaveMetadata(_)
+            | Self::Files(_)
+            | Self::Trash(..)
+            | Self::Restore(_)
+            | Self::EmptyTrash
+            | Self::Keyword(..)
+            | Self::Document { .. }
+            | Self::Session(..)
+            | Self::Edit(_)
+            | Self::Snapshots(..) => Lane::Slow,
+        }
+    }
+
+    /// What it writes, for its order with the other lane's writes
+    /// ([`lanes::Touches`]).
+    fn touches(&self) -> Touches {
+        use crate::library::{AlbumEdit, KeywordAsk, PairAsk, StackAsk};
+        fn ids(images: &[String]) -> impl Iterator<Item = &str> {
+            images.iter().map(String::as_str)
+        }
+        let stacks = || "stacks".to_string();
+        let albums = || "albums".to_string();
+        match self {
+            Self::Expand(..) | Self::Suggest(_) | Self::Accept(..) | Self::Decline(_) => {
+                Touches::of([], [stacks()])
+            }
+            Self::Remove(images, ..)
+            | Self::Rotate(images, ..)
+            | Self::Duplicate(images, _)
+            | Self::SaveMetadata(images)
+            | Self::Trash(images, _)
+            | Self::Restore(images) => Touches::of(ids(images), []),
+            Self::Meta(edit, ..) => Touches::of(ids(&edit.images), []),
+            // A relink names no photo: every file of a folder.
+            Self::Files(ask) if ask.images.is_empty() => Touches::every(),
+            Self::Files(ask) => Touches::of(ids(&ask.images), []),
+            Self::SwitchVersion(image, ..) | Self::RemoveVersion(image, ..) => {
+                Touches::of([image.as_str()], [])
+            }
+            Self::Stack(ask, ..) => match ask {
+                StackAsk::Group { images, .. } | StackAsk::Ungroup { images } => {
+                    Touches::of(ids(images), [stacks()])
+                }
+                StackAsk::Top { image, .. } => Touches::of([image.as_str()], [stacks()]),
+            },
+            Self::Keyword(KeywordAsk::Synonyms { .. }, ..) => {
+                Touches::of([], ["keywords".to_string()])
+            }
+            // Empty Trash, a keyword renamed or merged on every photo that
+            // has it, the whole library paired.
+            Self::EmptyTrash
+            | Self::Keyword(..)
+            | Self::Pair(PairAsk::Pair { images: None, .. }, ..) => Touches::every(),
+            Self::Pair(
+                PairAsk::Pair {
+                    images: Some(images),
+                    ..
+                }
+                | PairAsk::Unpair { images },
+                ..,
+            ) => Touches::of(ids(images), [stacks(), albums()]),
+            Self::Album(edit, ..) => match edit {
+                AlbumEdit::Create { images, .. }
+                | AlbumEdit::Add { images, .. }
+                | AlbumEdit::Remove { images, .. }
+                | AlbumEdit::QuickToggle { images, .. }
+                | AlbumEdit::QuickCreate { images, .. } => Touches::of(ids(images), [albums()]),
+                _ => Touches::of([], [albums()]),
+            },
+            Self::Document { ns, key, .. } => Touches::of([], [format!("doc:{ns}/{key}")]),
+            Self::Session(id, _) => Touches::of([], [format!("session:{id}")]),
+            Self::Edit(step) => Touches::of([step.version.image.hex().as_str()], []),
+            Self::Snapshots(image, _) => Touches::of([image.hex().as_str()], []),
+        }
+    }
 }
+
+/// A write the node runs now, in its lane, since when.
+struct Running {
+    lane: Lane,
+    write: Write,
+    pending: Pending,
+    since: std::time::Instant,
+}
+
+/// A write running longer than this is said in the log.
+const SLOW_WRITE: std::time::Duration = std::time::Duration::from_secs(1);
 
 /// A turn as `library.images.rotate` names it.
 fn turn_word(turn: crate::library::Turn) -> &'static str {
@@ -1923,7 +2039,7 @@ impl<S: Store + 'static> Persist<S> {
             asking: Mutex::new(None),
             node,
             writes: Arc::default(),
-            writing: None,
+            writing: Vec::new(),
             reading: Vec::new(),
             reader,
             reads,
@@ -1948,7 +2064,7 @@ impl<S: Store + 'static> Persist<S> {
     /// Whether a call to the node is still to be answered: the host
     /// comes back at the next frame to pick its answer up.
     pub fn busy(&self) -> bool {
-        self.writing.is_some()
+        !self.writing.is_empty()
             || !held(&self.writes).is_empty()
             || !self.reading.is_empty()
             || held(&self.reads.filling).is_some()
@@ -1983,19 +2099,31 @@ impl<S: Store + 'static> Persist<S> {
         self.settle(shell);
     }
 
-    /// Picks up the node's answers that came and sends the next write.
+    /// Picks up the node's answers that came and sends the next writes,
+    /// one a lane.
     fn pump(&mut self, shell: &mut Shell) {
-        if let Some(answer) = self.writing.as_ref().and_then(|(_, p)| p.poll()) {
-            let (write, _) = self.writing.take().expect("a write runs");
+        let mut at = 0;
+        while at < self.writing.len() {
+            let Some(answer) = self.writing[at].pending.poll() else {
+                at += 1;
+                continue;
+            };
+            let Running {
+                lane, write, since, ..
+            } = self.writing.remove(at);
+            let took = since.elapsed();
+            if took > SLOW_WRITE {
+                log::warn!(
+                    target: "helios",
+                    "the library's write {} took {} ms ({} lane)",
+                    write.call().0,
+                    took.as_millis(),
+                    lane.word()
+                );
+            }
             self.written(shell, write, answer);
         }
-        if self.writing.is_none()
-            && let Some(write) = held(&self.writes).pop_front()
-        {
-            let (method, params) = write.call();
-            let pending = self.node.call(method, params);
-            self.writing = Some((write, pending));
-        }
+        self.start_writes();
         let mut still = Vec::new();
         for (images, pending) in std::mem::take(&mut self.reading) {
             match pending.poll() {
@@ -2540,13 +2668,43 @@ impl<S: Store + 'static> Persist<S> {
         self.reading.push((touched, pending));
     }
 
+    /// Starts, in each lane free, the write [`lanes::next`] lets go.
+    fn start_writes(&mut self) {
+        for lane in Lane::ALL {
+            if self.writing.iter().any(|r| r.lane == lane) {
+                continue;
+            }
+            let running: Vec<Touches> = self.writing.iter().map(|r| r.write.touches()).collect();
+            let write = {
+                let mut queue = held(&self.writes);
+                lanes::next(
+                    lane,
+                    &running,
+                    queue.iter().map(|w| (w.lane(), w.touches())),
+                )
+                .and_then(|at| queue.remove(at))
+            };
+            let Some(write) = write else {
+                continue;
+            };
+            let (method, params) = write.call();
+            let pending = self.node.call(method, params);
+            self.writing.push(Running {
+                lane,
+                write,
+                pending,
+                since: std::time::Instant::now(),
+            });
+        }
+    }
+
     /// The images with a write running or queued whose shown fields it
     /// writes ([`Write::images`]): its read back will show them.
     fn writes_coming(&self) -> BTreeSet<String> {
         let writes = held(&self.writes);
         self.writing
             .iter()
-            .map(|(w, _)| w)
+            .map(|r| &r.write)
             .chain(writes.iter())
             .flat_map(Write::images)
             .map(str::to_string)
@@ -3180,7 +3338,7 @@ impl<S: Store + 'static> Persist<S> {
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
         let edits = |p: &Self| {
             let edit = |w: &Write| matches!(w, Write::Edit(_) | Write::Snapshots(..));
-            p.writing.iter().any(|(w, _)| edit(w)) || held(&p.writes).iter().any(edit)
+            p.writing.iter().any(|r| edit(&r.write)) || held(&p.writes).iter().any(edit)
         };
         while edits(self) && std::time::Instant::now() < deadline {
             self.pump(shell);
