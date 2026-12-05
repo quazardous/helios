@@ -696,3 +696,141 @@ fn a_warm_cache_fills_a_screen_within_three_frames_with_the_pool() {
     drop(loader);
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// What the large-entry tests draw: the one Library
+/// every window shares, two comparisons drawn from it, and the large
+/// entries it asked of the pool.
+struct Surfaces {
+    library: helios_gui::library::Library,
+    main: helios_gui::comparison::Comparison,
+    other: helios_gui::comparison::Comparison,
+    /// The viewer opening this photo, after the Compares in each pass.
+    opening: Option<String>,
+    /// The large entry the viewer was handed.
+    stand_in: Option<egui::TextureHandle>,
+    asked: std::rc::Rc<std::cell::RefCell<Vec<String>>>,
+}
+
+/// The library holding the JPEGs `ids`, drawing a main Compare on
+/// `main`, another Compare on `other` (none: not drawn), and the viewer
+/// opening `opening` (taking its large entry as the shell does).
+fn surfaces(
+    ids: &[&str],
+    main: &[&str],
+    other: &[&str],
+    opening: Option<&str>,
+) -> egui_kittest::Harness<'static, Surfaces> {
+    let mut library = helios_gui::library::Library::default();
+    library.set_entries(
+        ids.iter()
+            .map(|id| Entry {
+                id: (*id).into(),
+                name: format!("{id}.jpg"),
+                ..Entry::default()
+            })
+            .collect(),
+    );
+    let asked = std::rc::Rc::<std::cell::RefCell<Vec<String>>>::default();
+    let log = asked.clone();
+    library.set_on_large(move |id| log.borrow_mut().push(id.to_string()));
+    let comparison = |photos: &[&str]| {
+        let mut c = helios_gui::comparison::Comparison::default();
+        c.set_photos(photos.iter().map(|p| (*p).to_string()).collect());
+        c
+    };
+    let state = Surfaces {
+        library,
+        main: comparison(main),
+        other: comparison(other),
+        opening: opening.map(str::to_string),
+        stand_in: None,
+        asked,
+    };
+    egui_kittest::Harness::builder()
+        .with_size(vec2(1280.0, 800.0))
+        .build_ui_state(
+            |ui, s: &mut Surfaces| {
+                ui.columns(2, |cols| {
+                    s.library.compare_ui(&mut cols[0], &mut s.main, None);
+                    if !s.other.photos().is_empty() {
+                        s.library
+                            .compare_ui(&mut cols[1], &mut s.other, Some("helios.compare#2"));
+                    }
+                });
+                // The viewer's opening, as the shell follows it.
+                if s.stand_in.is_none()
+                    && let Some(id) = s.opening.clone()
+                {
+                    s.stand_in = s.library.take_large(ui.ctx(), &id);
+                }
+            },
+            state,
+        )
+}
+
+/// Answers each large entry asked since the last call, as the pool does
+/// (a while later: the next pass takes it).
+fn answer_large(h: &mut egui_kittest::Harness<'static, Surfaces>, answered: &mut usize) {
+    let asked: Vec<String> = h.state().asked.borrow()[*answered..].to_vec();
+    *answered += asked.len();
+    let sink = h.state().library.thumbnails();
+    for id in asked {
+        let large = helios_thumbs::Rgb8 {
+            width: helios_thumbs::LARGE,
+            height: 683,
+            pixels: vec![100; (helios_thumbs::LARGE * 683 * 3) as usize],
+        };
+        assert!(sink.send_large(id, large));
+    }
+}
+
+/// The Library is shared by every window: a Compare drawn in one window
+/// (or another Compare, `helios.compare#<n>`) must not free the large
+/// entry another one draws. Each surface's large entry is asked once and
+/// stays drawn over many passes: no ask again, no fall back to the small
+/// thumbnail (before, each Compare kept its own photos' entries alone,
+/// freeing the other's, which asked it again: the picture flickered
+/// between sharp and blurred, and a window drew a freed texture).
+#[test]
+fn two_compares_keep_their_large_entries() {
+    let mut h = surfaces(&["a", "b"], &["a"], &["b"], None);
+    let mut answered = 0;
+    for _ in 0..40 {
+        h.step();
+        answer_large(&mut h, &mut answered);
+    }
+    let s = h.state();
+    let mut asked = s.asked.borrow().clone();
+    asked.sort();
+    assert_eq!(asked, ["a", "b"], "each large entry asked once");
+    assert!(
+        s.library.large_thumbnail("a").is_some(),
+        "a's large entry kept"
+    );
+    assert!(
+        s.library.large_thumbnail("b").is_some(),
+        "b's large entry kept"
+    );
+}
+
+/// The viewer opening a photo while Compare shows another: the viewer's
+/// large entry is asked once and handed to it, not freed by Compare and
+/// asked again in a loop; Compare's stays drawn.
+#[test]
+fn the_viewer_gets_its_large_entry_while_compare_draws_another() {
+    let mut h = surfaces(&["a", "b"], &["a"], &[], Some("b"));
+    let mut answered = 0;
+    for _ in 0..40 {
+        h.step();
+        answer_large(&mut h, &mut answered);
+    }
+    let s = h.state();
+    let mut asked = s.asked.borrow().clone();
+    asked.sort();
+    assert_eq!(asked, ["a", "b"], "each large entry asked once");
+    assert!(s.stand_in.is_some(), "the viewer drew b's large entry");
+    assert!(
+        s.library.large_thumbnail("a").is_some(),
+        "a's large entry kept"
+    );
+}
