@@ -2602,6 +2602,8 @@ gui-import-window-select-none = rien
 
 gui-import-window-sources = Sources
 
+gui-import-panel-closed = La fenêtre d’import est fermée.
+
 gui-import-window-title = Importer des photos
 
 gui-import-window-types = Types
@@ -3733,6 +3735,8 @@ gui-settings-imports = Importations
 gui-settings-library = Bibliothèque
 
 gui-library-window = Bibliothèque
+gui-topology-import = Import { $index }
+
 gui-topology-library = Bibliothèque { $index }
 gui-link-chip = Lié : { $name }
 gui-link-chip-tip = Lié : { $name } ({ $id }) : ces panneaux travaillent ensemble, où qu’ils soient

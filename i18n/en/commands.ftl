@@ -190,6 +190,42 @@ command-helios-graph-float =
 command-helios-graph-moveTo =
     .title = Move Graph to an area (`area`)
 
+command-helios-import-detail-detach =
+    .title = Move Import detail to a new window
+
+command-helios-import-detail-dock =
+    .title = Dock Import detail back in its area
+
+command-helios-import-detail-float =
+    .title = Float Import detail over the interface (`pos`: [x, y])
+
+command-helios-import-detail-moveTo =
+    .title = Move Import detail to an area (`area`)
+
+command-helios-import-photos-detach =
+    .title = Move Photos to import to a new window
+
+command-helios-import-photos-dock =
+    .title = Dock Photos to import back in its area
+
+command-helios-import-photos-float =
+    .title = Float Photos to import over the interface (`pos`: [x, y])
+
+command-helios-import-photos-moveTo =
+    .title = Move Photos to import to an area (`area`)
+
+command-helios-import-sources-detach =
+    .title = Move Import sources to a new window
+
+command-helios-import-sources-dock =
+    .title = Dock Import sources back in its area
+
+command-helios-import-sources-float =
+    .title = Float Import sources over the interface (`pos`: [x, y])
+
+command-helios-import-sources-moveTo =
+    .title = Move Import sources to an area (`area`)
+
 command-helios-library-choose =
     .title = Choose the library's folder (`mode`: new, made empty, or open, an existing library; `path`): remembered, then Helios starts again on it
 

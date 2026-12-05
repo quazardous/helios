@@ -341,7 +341,15 @@ tests. The critical path is S1, S2, S3, S4, S5, S6.
   most specific wins, every accepting target highlights. After S1.
 - **S9.** Import becomes a topology: connectors as navigator, photos as
   display, the connector's detail as inspector. After S1 and S4, and the
-  open decision on the wizard.
+  open decision on the wizard. The topology is done (2026-12-05): the
+  Import window is the home of a topology laid out from its template
+  (`IMPORT_TEMPLATE`, data: the photos to import its core in the
+  window's centre, the sources its navigator on the start side, the
+  import detail its inspector on the end side), once per opening; the
+  photos keep the import's own grid, not a new photo browser. Left: the
+  activity-wizard frame (steps, protected panels in a private topology),
+  and the profile editor and "Add a source…" as small wizards; until
+  then both take the display's room.
 - **S10.** Activity and Calibration become topologies. After S4, and the
   open decision on the jobs list.
 - **S11.** The Darkroom becomes a topology template, with the focus split

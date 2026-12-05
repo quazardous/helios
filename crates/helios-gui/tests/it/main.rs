@@ -74,6 +74,7 @@ mod import_handoff;
 mod import_profiles;
 mod import_snapshots;
 mod import_source_switch;
+mod import_topology;
 mod importer_plugins;
 mod init_wizard;
 mod input;

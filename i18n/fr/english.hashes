@@ -138,6 +138,18 @@ command-helios-graph-detach.title 9c66660e81a92c56
 command-helios-graph-dock.title efbd19a0b99d9c4b
 command-helios-graph-float.title e5e1d50eabaf97e1
 command-helios-graph-moveTo.title a9c4be3b4ae86089
+command-helios-import-detail-detach.title 44f86eeea662f29c
+command-helios-import-detail-dock.title 368408b564a81751
+command-helios-import-detail-float.title 6cfe298fac674a7f
+command-helios-import-detail-moveTo.title d2984926626b6fa3
+command-helios-import-photos-detach.title 0a75322587470fa3
+command-helios-import-photos-dock.title a6a401d9b435c0d8
+command-helios-import-photos-float.title 65be1b2613426548
+command-helios-import-photos-moveTo.title 6aff746702b4b604
+command-helios-import-sources-detach.title 4293ddc5684bf373
+command-helios-import-sources-dock.title f1a1c054bb098c4c
+command-helios-import-sources-float.title b53753640c8a8ce8
+command-helios-import-sources-moveTo.title 86cf89bba024b534
 command-helios-library-choose.title 73e2e23bbbb47484
 command-helios-library-details-detach.title 0304bfc1e2cdf808
 command-helios-library-details-dock.title c26d91e41fbe0cf9
@@ -1023,6 +1035,7 @@ gui-import-metadata 4527af2f3dee5442
 gui-import-no-library 8616507b955eb56d
 gui-import-no-library-error 20cc542909de7d21
 gui-import-no-library-folder 44f14e63119f12da
+gui-import-panel-closed 2a2268b03bd325b3
 gui-import-path 54572ccc6f105c66
 gui-import-profile-library 6d7e88ea6aaf5346
 gui-import-profile-summary-added f6db7490742053f8
@@ -2234,6 +2247,7 @@ gui-template-keys-error 79b6acf6ef87110a
 gui-theme-exported bd511001e8a42de3
 gui-theme-problem 96dfd71611027a04
 gui-theme-unknown 440ee9790a2a4952
+gui-topology-import ddcdfee35f4924be
 gui-topology-library 58b30756c4c6b322
 gui-trash-emptied 40e469f131eafdcc
 gui-trash-empty-detail 036cdb110ca92105
@@ -2582,6 +2596,9 @@ panel-helios-duplicates.title 29e870919dd2ab47
 panel-helios-filmstrip.title aa303106450875c3
 panel-helios-filters.title fdbe415c9ba6d77a
 panel-helios-graph.title 2aaea6126d76b34f
+panel-helios-import-detail.title 7b0b2f7c9890b25d
+panel-helios-import-photos.title 2de0ee220c2f4aa0
+panel-helios-import-sources.title 615441e425400f64
 panel-helios-library-details.title 64003a78e8b36d29
 panel-helios-library-explore.title f4b6506cfaec0eba
 panel-helios-log.title a80c03551590b8a9

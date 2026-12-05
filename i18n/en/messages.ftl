@@ -1247,6 +1247,8 @@ gui-import-no-library-error = No library is open: { $error }
 
 gui-import-no-library-folder = Choose a library folder first: imports copy photos into it (Helios menu › Set up Helios…).
 
+gui-import-panel-closed = The import window is closed.
+
 gui-import-path = card or folder
 
 gui-import-profile-library = Library
@@ -3668,6 +3670,8 @@ gui-theme-exported = theme exported to { $path }
 gui-theme-problem = theme { $name }: { $problem }
 
 gui-theme-unknown = theme { $name }: no theme `{ $name }`: { $default } is used instead
+
+gui-topology-import = Import { $index }
 
 gui-topology-library = Library { $index }
 

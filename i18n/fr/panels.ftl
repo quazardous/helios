@@ -56,3 +56,12 @@ panel-helios-library-explore =
 
 panel-helios-library-details =
     .title = Détails de la photo
+
+panel-helios-import-sources =
+    .title = Sources d’import
+
+panel-helios-import-photos =
+    .title = Photos à importer
+
+panel-helios-import-detail =
+    .title = Détail de l’import

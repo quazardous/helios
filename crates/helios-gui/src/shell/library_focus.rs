@@ -212,12 +212,17 @@ impl Shell {
 
     /// Each frame of the main window, before the panels are drawn: the
     /// studio topologies seen now (the main window's Library, the Library
-    /// window), said on the bus when they changed; the Library window's
-    /// chip follows them.
+    /// window, the Import window), said on the bus when they changed; the
+    /// Library window's chip follows them.
     pub(super) fn studio_topologies_frame(&mut self) {
         let handle = self.core.app.handle().clone();
         let window_open = self.library_focus.state.borrow().open;
-        let seen = crate::studio_topologies::seen(&handle, window_open.then_some(WINDOW));
+        let mut templates = Vec::new();
+        if self.import_window_open() {
+            templates.push(&crate::panel_registry::IMPORT_TEMPLATE);
+        }
+        let seen =
+            crate::studio_topologies::seen(&handle, window_open.then_some(WINDOW), &templates);
         let mut topologies = self.topologies.borrow_mut();
         topologies.update(seen);
         if let Some(data) = topologies.news() {
