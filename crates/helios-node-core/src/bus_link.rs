@@ -343,6 +343,74 @@ impl Thinning {
     }
 }
 
+/// The points a link does not cross because the two nodes declare them
+/// at another major version (`crate::compat`), each with its plain
+/// reason and how many of its entries were refused. Set when the link's
+/// handshake is done, read for every entry: an entry on such a point is
+/// neither sent nor taken in, and never dropped unsaid (logged at its
+/// point's first refusal, counted in [`Mesh::status`]).
+#[derive(Debug, Default)]
+pub struct Refusing {
+    points: Mutex<Vec<RefusedPoint>>,
+}
+
+/// A point a link refuses ([`Refusing`]).
+#[derive(Clone, Debug)]
+struct RefusedPoint {
+    clash: crate::compat::PointClash,
+    count: u64,
+}
+
+impl Refusing {
+    /// The points not crossed from now on: those of `found` (none when
+    /// compatible). `peer` names the other node in the log.
+    pub fn set(&self, peer: &str, found: &crate::compat::Compat) {
+        let mut points = self.points.lock().unwrap_or_else(PoisonError::into_inner);
+        *points = found
+            .clashes()
+            .iter()
+            .map(|clash| RefusedPoint {
+                clash: clash.clone(),
+                count: 0,
+            })
+            .collect();
+        for p in points.iter() {
+            log::warn!(target: "helios::node", "bus link with {peer}: {}: its entries are not crossed", p.clash.reason());
+        }
+    }
+
+    /// Why an entry of `kind` is not crossed, counted; None when it may
+    /// cross.
+    pub fn refuses(&self, kind: &str) -> Option<String> {
+        let mut points = self.points.lock().unwrap_or_else(PoisonError::into_inner);
+        let p = points.iter_mut().find(|p| p.clash.point == kind)?;
+        p.count += 1;
+        if p.count == 1 {
+            log::warn!(target: "helios::node", "bus link: an entry refused: {}", p.clash.reason());
+        }
+        Some(p.clash.reason())
+    }
+
+    /// The points refused, each `{point, here, there, reason, refused}`
+    /// (`refused`: how many entries).
+    pub fn status(&self) -> Vec<Value> {
+        self.points
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .iter()
+            .map(|p| {
+                json!({
+                    "point": p.clash.point,
+                    "here": p.clash.here,
+                    "there": p.clash.there,
+                    "reason": p.clash.reason(),
+                    "refused": p.count,
+                })
+            })
+            .collect()
+    }
+}
+
 /// How a declared point crosses: not at all, or crossable, private or
 /// not.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -369,6 +437,8 @@ pub struct CrossableBus {
     /// node is granted (read on this node, by the asker's vault id);
     /// `None`: it answers none.
     requests: Option<(Answerers, GrantedFn)>,
+    /// The points the other node declares at another major: not crossed.
+    refusing: Arc<Refusing>,
 }
 
 /// The requests this node grants the node of a vault id, read now.
@@ -390,7 +460,21 @@ impl CrossableBus {
             private: None,
             thinning: Arc::new(Thinning::default()),
             requests: None,
+            refusing: Arc::default(),
         }
+    }
+
+    /// The same view, not crossing the points `refusing` names (set once
+    /// the link's handshake compared the two nodes, `crate::compat`).
+    #[must_use]
+    pub fn with_refusing(mut self, refusing: Arc<Refusing>) -> Self {
+        self.refusing = refusing;
+        self
+    }
+
+    /// The points it does not cross.
+    pub fn refusing(&self) -> &Arc<Refusing> {
+        &self.refusing
     }
 
     /// The same view, answering the requests of the closed list that
@@ -494,6 +578,9 @@ impl Relay for CrossableBus {
             .entries
             .retain_mut(|e| match self.crossing(&e.kind) {
                 Crossing::Stays => false,
+                // The other node means another payload by it: not sent,
+                // said and counted ([`Refusing`]).
+                _ if self.refusing.refuses(&e.kind).is_some() => false,
                 Crossing::Crosses { private: false } => {
                     if let Some((_, fields)) = REDACTED.iter().find(|(k, _)| *k == e.kind)
                         && !private()
@@ -512,6 +599,12 @@ impl Relay for CrossableBus {
     fn ingest(&self, origin: &Origin, entry: RelayedEntry) -> Result<u64, IngestError> {
         if !self.crosses(&entry.kind) {
             return Err(IngestError::NotRelayable { kind: entry.kind });
+        }
+        if let Some(reason) = self.refusing.refuses(&entry.kind) {
+            return Err(IngestError::Refused {
+                kind: entry.kind,
+                reason,
+            });
         }
         match self.relay_of() {
             Some(relay) => relay.ingest(origin, entry),
@@ -842,16 +935,35 @@ impl std::fmt::Display for HandshakeError {
     }
 }
 
+/// What one side of the handshake says it speaks, with its vault id:
+/// its Helios version and crossable points (`own_points`), which the
+/// other side compares with its own (`crate::compat`). A node older than
+/// the check reads past them.
+fn speaks(vault_id: &Value, own_points: &[Value]) -> Value {
+    json!({
+        "vault_id": vault_id,
+        "version": crate::compat::OWN_VERSION,
+        "crossable": own_points,
+    })
+}
+
+/// What the serving side's handshake found: the id here and the vault id
+/// of the known node that dialed, what `admit` gave for it, and what the
+/// dialing node said it speaks.
+type Accepted<T> = (String, String, T, Value);
+
 /// The serving side's handshake on `stream`: the id here and the vault id
 /// of the known node that dialed, with what `admit` gave for it, or the
 /// refusal sent. `admit` refuses a node already linked the other way
-/// (`linked`, [`Mesh::admit`]).
+/// (`linked`, [`Mesh::admit`]). Each side says what it speaks
+/// (`own_points` here, [`speaks`]).
 fn accept_handshake<S: Store, T>(
     vault: &Vault<S>,
     stream: &mut dyn Duplex,
     caller: crate::members::Caller<'_>,
+    own_points: &[Value],
     admit: impl FnOnce(&str) -> Option<T>,
-) -> Result<(String, String, T), HandshakeError> {
+) -> Result<Accepted<T>, HandshakeError> {
     let deadline = Instant::now() + HANDSHAKE;
     let identity = crate::nodes::identity(vault).map_err(|e| HandshakeError::new("vault", e))?;
     let refuse = |stream: &mut dyn Duplex, code: &str, message: &str| {
@@ -878,8 +990,7 @@ fn accept_handshake<S: Store, T>(
             "this node is not paired with the token presented",
         );
     }
-    write_line(stream, &json!({ "vault_id": identity["vault_id"] }))
-        .map_err(HandshakeError::link)?;
+    write_line(stream, &speaks(&identity["vault_id"], own_points)).map_err(HandshakeError::link)?;
     let who = read_line(stream, deadline).map_err(HandshakeError::link)?;
     let from = who["from"].as_str().unwrap_or_default();
     let from_token = who["from_token"].as_str().unwrap_or_default();
@@ -915,7 +1026,8 @@ fn accept_handshake<S: Store, T>(
         );
     };
     write_line(stream, &json!({ "accepted": true })).map_err(HandshakeError::link)?;
-    Ok((id, from.to_string(), admitted))
+    let from = from.to_string();
+    Ok((id, from, admitted, who))
 }
 
 /// What the dialing side needs to open the bus channel to a known node,
@@ -994,8 +1106,10 @@ impl Target {
         })
     }
 
-    /// Opens the bus channel and runs the dialing side's handshake.
-    fn open(&self) -> Result<Box<dyn Duplex>, HandshakeError> {
+    /// Opens the bus channel and runs the dialing side's handshake,
+    /// saying it speaks `own_points` ([`speaks`]): the stream, and what
+    /// the serving node said it speaks.
+    fn open(&self, own_points: &[Value]) -> Result<(Box<dyn Duplex>, Value), HandshakeError> {
         let direct = match &self.reach {
             Some(reach) => {
                 let peer = Peer {
@@ -1032,10 +1146,11 @@ impl Target {
         };
         let deadline = Instant::now() + HANDSHAKE;
         write_line(&mut *stream, &json!({ "token": self.token })).map_err(HandshakeError::link)?;
-        let answer = read_line(&mut *stream, deadline).map_err(HandshakeError::link)?;
-        if let Some(refused) = HandshakeError::of(&answer) {
+        let said = read_line(&mut *stream, deadline).map_err(HandshakeError::link)?;
+        if let Some(refused) = HandshakeError::of(&said) {
             return Err(refused);
         }
+        let answer = &said;
         if answer["vault_id"] != self.vault_id.as_str() {
             return Err(HandshakeError::new(
                 "vault",
@@ -1046,11 +1161,13 @@ impl Target {
                 ),
             ));
         }
-        write_line(
-            &mut *stream,
-            &json!({ "from": self.own_vault_id, "from_token": self.own_token }),
-        )
-        .map_err(HandshakeError::link)?;
+        let mut who = speaks(&json!(self.own_vault_id), own_points);
+        who["from"] = json!(self.own_vault_id);
+        who["from_token"] = json!(self.own_token);
+        if let Some(fields) = who.as_object_mut() {
+            fields.remove("vault_id");
+        }
+        write_line(&mut *stream, &who).map_err(HandshakeError::link)?;
         let answer = read_line(&mut *stream, deadline).map_err(HandshakeError::link)?;
         if let Some(refused) = HandshakeError::of(&answer) {
             return Err(refused);
@@ -1058,7 +1175,7 @@ impl Target {
         if answer["accepted"] != true {
             return Err(HandshakeError::link("the node did not accept the link"));
         }
-        Ok(stream)
+        Ok((stream, said))
     }
 }
 
@@ -1118,6 +1235,8 @@ struct Inbound {
     token: u64,
     vault_id: String,
     thinning: Arc<Thinning>,
+    /// The points it does not cross ([`Refusing`]).
+    refusing: Arc<Refusing>,
     /// Its bus-bridge end, once made: what a request to that node is
     /// asked through when this node did not dial it.
     endpoint: Option<Arc<Endpoint>>,
@@ -1224,7 +1343,12 @@ impl Mesh {
     /// `thinning`: refused while closing, or when this node's own link to
     /// it is up and is the one kept; this node's own link is dropped when
     /// the new one is kept instead.
-    fn admit(self: &Arc<Self>, vault_id: &str, thinning: Arc<Thinning>) -> Option<Admitted> {
+    fn admit(
+        self: &Arc<Self>,
+        vault_id: &str,
+        thinning: Arc<Thinning>,
+        refusing: Arc<Refusing>,
+    ) -> Option<Admitted> {
         let mut state = self.lock();
         if state.closing {
             return None;
@@ -1244,6 +1368,7 @@ impl Mesh {
             token,
             vault_id: vault_id.to_string(),
             thinning,
+            refusing,
             endpoint: None,
         });
         Some(Admitted {
@@ -1432,6 +1557,7 @@ impl Mesh {
                     "saturated": stats.saturated,
                     "merged": thinned.merged,
                     "dropped": thinned.dropped,
+                    "incompatible": out.link.crossable.refusing().status(),
                 })
             })
             .collect();
@@ -1445,6 +1571,7 @@ impl Mesh {
                     "vault_id": i.vault_id,
                     "merged": thinned.merged,
                     "dropped": thinned.dropped,
+                    "incompatible": i.refusing.status(),
                 })
             })
             .collect();
@@ -1488,6 +1615,28 @@ struct NodeDial<S: Store> {
     backoff: Backoff,
     failures: std::sync::atomic::AtomicU32,
     first: Mutex<Option<Piped>>,
+    /// This node's crossable points, said in each handshake.
+    own_points: Vec<Value>,
+    /// The points not crossed, compared again at each handshake.
+    refusing: Arc<Refusing>,
+}
+
+/// Compares what the known node `node` said it speaks (`said`, a
+/// handshake line) with `own_points`: kept on its record
+/// (`crate::compat::note`), and its incompatible points refused on the
+/// link from now on.
+fn compared<S: Store>(
+    vault: &Vault<S>,
+    node: &str,
+    own_points: &[Value],
+    said: &Value,
+    refusing: &Refusing,
+) {
+    let found = crate::compat::note(vault, node, own_points, said).unwrap_or_else(|e| {
+        log::warn!(target: "helios::node", "bus link to {node}: its compatibility not kept: {e}");
+        crate::compat::of_hello(own_points, said)
+    });
+    refusing.set(node, &found);
 }
 
 impl<S: Store + Send + 'static> NodeDial<S> {
@@ -1520,9 +1669,16 @@ impl<S: Store + Send + 'static> Dial for NodeDial<S> {
                 return Err(Self::closed());
             }
         }
-        let stream = Target::of(&self.vault, &self.node)
-            .and_then(|target| target.open())
+        let (stream, said) = Target::of(&self.vault, &self.node)
+            .and_then(|target| target.open(&self.own_points))
             .map_err(|e| self.failed(e))?;
+        compared(
+            &self.vault,
+            &self.node,
+            &self.own_points,
+            &said,
+            &self.refusing,
+        );
         if self.mesh.closing() {
             return Err(Self::closed());
         }
@@ -1563,6 +1719,12 @@ impl NodeBus {
     /// What its sending side held back ([`Thinning`]).
     pub fn thinned(&self) -> Thinned {
         self.crossable.thinning().thinned()
+    }
+
+    /// The points it does not cross, the two nodes declaring them at
+    /// another major ([`Refusing::status`]).
+    pub fn incompatible(&self) -> Vec<Value> {
+        self.crossable.refusing().status()
     }
 
     /// The bus-bridge end, for its events.
@@ -1635,13 +1797,20 @@ fn dial<S: Store + Send + 'static>(
     target: &Target,
     mesh: Arc<Mesh>,
     backoff: Backoff,
-    first: Option<Piped>,
+    first: Option<(Piped, Value)>,
     answerers: &Answerers,
 ) -> Result<NodeBus, HandshakeError> {
+    let own_points = crossable_points_of(&*bus);
+    let refusing = Arc::new(Refusing::default());
+    let first = first.map(|(piped, said)| {
+        compared(vault, &target.id, &own_points, &said, &refusing);
+        piped
+    });
     let crossable = Arc::new(
         CrossableBus::new(bus)
             .with_private(private_gate(vault.clone(), target.id.clone()))
-            .with_requests(answerers.clone(), granted_fn(vault.clone())),
+            .with_requests(answerers.clone(), granted_fn(vault.clone()))
+            .with_refusing(refusing.clone()),
     );
     let endpoint = Endpoint::new(
         crossable.clone() as Arc<dyn Bus>,
@@ -1656,6 +1825,8 @@ fn dial<S: Store + Send + 'static>(
         backoff,
         failures: std::sync::atomic::AtomicU32::new(0),
         first: Mutex::new(first),
+        own_points,
+        refusing,
     });
     Ok(NodeBus {
         endpoint: Arc::new(endpoint),
@@ -1679,7 +1850,8 @@ pub fn connect<S: Store + Send + 'static>(
     node: &str,
 ) -> Result<NodeBus, HandshakeError> {
     let target = Target::of(vault, node)?;
-    let first = pipe(target.open()?).map_err(HandshakeError::link)?;
+    let (stream, said) = target.open(&crossable_points_of(&*bus))?;
+    let first = (pipe(stream).map_err(HandshakeError::link)?, said);
     let mesh = Mesh::new(target.own_vault_id.clone());
     dial(
         vault,
@@ -1947,15 +2119,18 @@ impl<S: Store + Send + 'static> Service<S> {
 
     fn answer_from(&self, mut stream: Box<dyn Duplex>, caller: crate::members::Caller<'_>) {
         let thinning = Arc::new(Thinning::default());
-        let admit = |from: &str| self.mesh.admit(from, thinning.clone());
-        let (node, vault_id, admitted) =
-            match accept_handshake(&self.vault, &mut *stream, caller, admit) {
+        let refusing = Arc::new(Refusing::default());
+        let admit = |from: &str| self.mesh.admit(from, thinning.clone(), refusing.clone());
+        let own_points = crossable_points_of(&*self.bus);
+        let (node, vault_id, admitted, said) =
+            match accept_handshake(&self.vault, &mut *stream, caller, &own_points, admit) {
                 Ok(known) => known,
                 Err(refused) => {
                     log::info!(target: "helios::node", "bus link refused: {refused}");
                     return;
                 }
             };
+        compared(&self.vault, &node, &own_points, &said, &refusing);
         let piped = match pipe(stream) {
             Ok(piped) => piped,
             Err(e) => {
@@ -1966,7 +2141,8 @@ impl<S: Store + Send + 'static> Service<S> {
         let crossable = CrossableBus::new(self.bus.clone())
             .with_private(private_gate(self.vault.clone(), node))
             .with_thinning(thinning.clone())
-            .with_requests(self.answerers.clone(), granted_fn(self.vault.clone()));
+            .with_requests(self.answerers.clone(), granted_fn(self.vault.clone()))
+            .with_refusing(refusing);
         let endpoint = match Endpoint::new(Arc::new(crossable), config(&self.mesh.own, &vault_id)) {
             Ok(endpoint) => Arc::new(endpoint),
             Err(e) => {
@@ -2273,14 +2449,14 @@ mod tests {
         // Node "b" is dialed by "a" (smaller): admitted, and "b" leaves
         // the dialing to it while it is up.
         let b = Mesh::new("b");
-        let from_a = b.admit("a", thinning()).expect("admitted");
+        let from_a = b.admit("a", thinning(), Arc::default()).expect("admitted");
         assert!(b.yields_to("a"));
         drop(from_a);
         assert!(!b.yields_to("a"));
         // Node "a" dialed by "c" (larger): admitted when "a" has no link
         // of its own up, and "a" still dials it (its link is the one kept).
         let a = Mesh::new("a");
-        let from_c = a.admit("c", thinning()).expect("admitted");
+        let from_c = a.admit("c", thinning(), Arc::default()).expect("admitted");
         assert!(!a.yields_to("c"));
         let status = a.status();
         assert_eq!(status["answered"][0]["vault_id"], "c", "{status}");
@@ -2295,7 +2471,7 @@ mod tests {
         // Closing: nothing more admitted.
         a.close();
         assert!(a.closing());
-        assert!(a.admit("c", thinning()).is_none());
+        assert!(a.admit("c", thinning(), Arc::default()).is_none());
         assert!(!a.sleep(Duration::from_secs(5)));
     }
 
@@ -2367,8 +2543,8 @@ mod tests {
         // Each node answered the other's link before its own was up (a
         // node started again, both dialing at once): both admitted.
         let (a, b) = (Mesh::new("a"), Mesh::new("b"));
-        let from_b = a.admit("b", thinning()).expect("admitted");
-        let from_a = b.admit("a", thinning()).expect("admitted");
+        let from_b = a.admit("b", thinning(), Arc::default()).expect("admitted");
+        let from_a = b.admit("a", thinning(), Arc::default()).expect("admitted");
         let _a_to_b = dialed(&a, "node-b", "b");
         let _b_to_a = dialed(&b, "node-a", "a");
         let up = |mesh: &Mesh| mesh.status()["dialed"][0]["connected"] == true;
@@ -2402,7 +2578,7 @@ mod tests {
         // the kept one, the other only once that one is gone.
         let b = Mesh::new("b");
         let from_a = b
-            .admit("a", Arc::new(Thinning::default()))
+            .admit("a", Arc::new(Thinning::default()), Arc::default())
             .expect("admitted");
         let _b_to_a = dialed(&b, "node-a", "a");
         let scratch = Mesh::new("b");
@@ -2423,7 +2599,7 @@ mod tests {
         // On "a", the kept link is its own.
         let a = Mesh::new("a");
         let from_b = a
-            .admit("b", Arc::new(Thinning::default()))
+            .admit("b", Arc::new(Thinning::default()), Arc::default())
             .expect("admitted");
         let _a_to_b = dialed(&a, "node-b", "b");
         let _far_b = dialed(&scratch, "node-b", "b");

@@ -234,6 +234,7 @@ pub fn node_row(t: &dyn Fn(Message) -> String, node: &Value) -> Value {
         "spaceText": what.space_text,
         "statusDetail": what.detail,
         "versionDiffers": what.version_differs,
+        "compat": compat_of(t, node).map(|c| c.state),
         "kindText": what.kind_text,
         "versionText": what.version_text,
         "systemText": what.system_text,
@@ -283,6 +284,99 @@ struct StatusCells {
 
 /// The version this computer runs.
 const OWN_VERSION: &str = env!("CARGO_PKG_VERSION");
+
+/// How a known node compares with this one, as its record keeps it
+/// (`compat`, `helios_node_core::compat`): its state, a symbol and the
+/// plain reason, the symbol's tip.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CompatCell {
+    /// `behind`, `ahead` or `incompatible`.
+    pub state: String,
+    pub icon: &'static str,
+    pub tone: Tone,
+    /// "cloudy runs 0.99.2, this Helios runs 0.99.3"; "Incompatible:
+    /// helios.photo.x v2 here, v1 there".
+    pub text: String,
+}
+
+impl CompatCell {
+    /// Whether the two nodes do not cross some points.
+    pub fn incompatible(&self) -> bool {
+        self.state == "incompatible"
+    }
+}
+
+/// A known node's name: its name, else its id.
+pub fn node_name(node: &Value) -> &str {
+    node["name"]
+        .as_str()
+        .filter(|n| !n.is_empty())
+        .or_else(|| node["id"].as_str())
+        .unwrap_or_default()
+}
+
+/// How the known node `node` compares with this one: out of date (another
+/// Helios release) or incompatible (a bus point at another major, not
+/// crossed); None when the record says nothing.
+pub fn compat_of(t: &dyn Fn(Message) -> String, node: &Value) -> Option<CompatCell> {
+    let compat = &node["compat"];
+    let state = compat["state"].as_str()?;
+    let text = |v: &Value| v.as_str().unwrap_or_default().to_string();
+    match state {
+        // The other node is older: it is out of date.
+        "behind" => Some(CompatCell {
+            state: state.to_string(),
+            icon: "phosphor:arrow-circle-up",
+            tone: Tone::Warning,
+            text: t(Message::new(
+                "gui-nodes-compat-gap",
+                "Out of date: { $node } runs { $version }, this Helios runs { $own }",
+            )
+            .with("node", node_name(node).to_string())
+            .with("version", text(&compat["peer"]))
+            .with("own", text(&compat["own"]))),
+        }),
+        // The other node is newer: this Helios is the one behind.
+        "ahead" => Some(CompatCell {
+            state: state.to_string(),
+            icon: "phosphor:arrow-circle-up",
+            tone: Tone::Warning,
+            text: t(Message::new(
+                "gui-nodes-compat-ahead",
+                "This Helios ({ $own }) is older than { $node } ({ $version }): update this computer",
+            )
+            .with("node", node_name(node).to_string())
+            .with("version", text(&compat["peer"]))
+            .with("own", text(&compat["own"]))),
+        }),
+        "incompatible" => {
+            let points: Vec<String> = compat["points"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .map(|p| {
+                    t(Message::new(
+                        "gui-nodes-compat-point",
+                        "{ $point } v{ $here } here, v{ $there } there",
+                    )
+                    .with("point", text(&p["point"]))
+                    .with("here", text(&p["here"]))
+                    .with("there", text(&p["there"])))
+                })
+                .collect();
+            Some(CompatCell {
+                state: state.to_string(),
+                icon: "phosphor:plugs",
+                tone: Tone::Danger,
+                text: t(
+                    Message::new("gui-nodes-compat-incompatible", "Incompatible: { $points }")
+                        .with("points", points.join("; ")),
+                ),
+            })
+        }
+        _ => None,
+    }
+}
 
 fn icon(name: &str, tone: Tone, tip: &str) -> Value {
     serde_json::to_value(IconCell::new(name).tone(tone).tip(CellText::plain(tip)))
@@ -407,6 +501,16 @@ fn status_cells(t: &dyn Fn(Message) -> String, node: &Value, now: u64) -> Status
             icon("phosphor:seal-check", Tone::Success, &text)
         }
         None => icon("phosphor:question", Tone::Muted, &unknown),
+    };
+    // Out of date or incompatible (`helios_node_core::compat`): its own
+    // symbol over the version's, the reason in its tip.
+    let version = match compat_of(t, node) {
+        Some(c) => {
+            detail.push(c.text.clone());
+            version_text.clone_from(&c.text);
+            icon(c.icon, c.tone, &c.text)
+        }
+        None => version,
     };
     let mut system_text = String::new();
     if let Some(os) = status["os"]["name"].as_str() {
@@ -633,6 +737,81 @@ pub fn step_text(t: &dyn Fn(Message) -> String, step: AddStep) -> String {
         AddStep::Exchanging => Message::new("gui-nodes-step-exchanging", "First exchange"),
         AddStep::Linking => Message::new("gui-nodes-step-linking", "Linked"),
     })
+}
+
+/// The id of the Decisions panel's question about the known node `id`
+/// found incompatible ([`CompatAsks`]).
+pub fn compat_ask_id(id: &str) -> String {
+    format!("node-compat:{id}")
+}
+
+/// The Decisions panel's questions about the known nodes found
+/// incompatible (`helios_node_core::compat`): one per node, "Update
+/// cloudy", its reason the points not crossed. No popup: a question
+/// waits in the panel ([`Kind::Ask`](egui_pop::model::notice::Kind)).
+/// Raised once, again only when its reason changes; resolved once the
+/// node is compatible again or forgotten.
+#[derive(Debug, Default)]
+pub struct CompatAsks {
+    /// The questions raised, by node id: their reason.
+    raised: std::collections::BTreeMap<String, String>,
+}
+
+/// What [`CompatAsks::update`] found: the questions to raise (new, or
+/// their reason changed), and the ids of those to resolve.
+#[derive(Debug, Default)]
+pub struct AskChanges {
+    pub raise: Vec<egui_pop::model::notice::Notice>,
+    pub resolve: Vec<String>,
+}
+
+impl CompatAsks {
+    /// The changes since the last update, the known nodes now `nodes`
+    /// (as `nodes.list` answers them).
+    pub fn update(&mut self, t: &dyn Fn(Message) -> String, nodes: &[Value]) -> AskChanges {
+        use egui_pop::model::notice::{Notice, Origin};
+        let mut changes = AskChanges::default();
+        let mut now = std::collections::BTreeMap::new();
+        for node in nodes {
+            let Some(id) = node["id"].as_str() else {
+                continue;
+            };
+            let Some(cell) = compat_of(t, node).filter(CompatCell::incompatible) else {
+                continue;
+            };
+            now.insert(id.to_string(), cell.text.clone());
+            if self.raised.get(id) == Some(&cell.text) {
+                continue;
+            }
+            let name = node_name(node).to_string();
+            let headline = t(Message::new("gui-nodes-compat-update", "Update { $node }")
+                .with("node", name.clone()));
+            let hint = t(Message::new(
+                "gui-nodes-compat-update-hint",
+                "Install on { $node } the Helios release this computer runs ({ $own }): the points listed do not cross until then",
+            )
+            .with("node", name.clone())
+            .with("own", OWN_VERSION));
+            changes.raise.push(
+                Notice::warning(headline)
+                    .id(compat_ask_id(id))
+                    .ask()
+                    .origin(Origin::Background)
+                    .reason(cell.text)
+                    .hint(hint)
+                    .subject(format!("node:{id}"))
+                    .place("settings/storage/nodes"),
+            );
+        }
+        changes.resolve = self
+            .raised
+            .keys()
+            .filter(|id| !now.contains_key(*id))
+            .map(|id| compat_ask_id(id))
+            .collect();
+        self.raised = now;
+        changes
+    }
 }
 
 /// The known nodes' rows, the node being added (or left to finish) in
@@ -1093,6 +1272,76 @@ mod tests {
         assert_eq!(old["kindIcon"]["icon"], "phosphor:question");
         assert_eq!(old["healthIcon"]["icon"], "phosphor:question");
         assert_eq!(old["space"], Value::Null);
+    }
+
+    #[test]
+    fn a_node_row_shows_out_of_date_or_incompatible_as_a_symbol_with_its_reason() {
+        let node = |compat: Value| {
+            json!({ "id": "node-1", "name": "cloudy", "state": "online",
+                    "status": { "version": OWN_VERSION }, "compat": compat })
+        };
+        // The same point versions: no state, the version's own symbol.
+        let same = node_row(&english, &node(Value::Null));
+        assert_eq!(same["compat"], Value::Null);
+        assert_eq!(same["versionIcon"]["icon"], "phosphor:seal-check");
+        // A release apart: out of date, the versions in its tip.
+        let gap = node_row(
+            &english,
+            &node(json!({ "state": "behind", "own": "0.99.3", "peer": "0.99.2", "points": [] })),
+        );
+        assert_eq!(gap["compat"], "behind");
+        assert_eq!(gap["versionIcon"]["icon"], "phosphor:arrow-circle-up");
+        assert_eq!(gap["versionIcon"]["tone"], "warning");
+        assert_eq!(
+            gap["versionIcon"]["tip"],
+            "Out of date: cloudy runs 0.99.2, this Helios runs 0.99.3"
+        );
+        // The other node newer: this Helios is the one behind.
+        let ahead = node_row(
+            &english,
+            &node(json!({ "state": "ahead", "own": "0.99.3", "peer": "0.100.0", "points": [] })),
+        );
+        assert_eq!(ahead["compat"], "ahead");
+        assert_eq!(ahead["versionIcon"]["icon"], "phosphor:arrow-circle-up");
+        assert_eq!(
+            ahead["versionIcon"]["tip"],
+            "This Helios (0.99.3) is older than cloudy (0.100.0): update this computer"
+        );
+        // A point at another major: incompatible, the point in its tip.
+        let clash = node(
+            json!({ "state": "incompatible", "own": "0.99.3", "peer": "0.99.3",
+            "points": [{ "point": "helios.photo.x", "here": "2", "there": "1" }] }),
+        );
+        let row = node_row(&english, &clash);
+        assert_eq!(row["compat"], "incompatible");
+        assert_eq!(row["versionIcon"]["icon"], "phosphor:plugs");
+        assert_eq!(row["versionIcon"]["tone"], "danger");
+        assert_eq!(
+            row["versionIcon"]["tip"],
+            "Incompatible: helios.photo.x v2 here, v1 there"
+        );
+        assert_eq!(row["versionText"], row["versionIcon"]["tip"]);
+
+        // In the Decisions panel: one question for the incompatible node
+        // only, raised once, resolved once it is compatible again.
+        let mut asks = CompatAsks::default();
+        let gap_node = node(json!({ "state": "ahead", "own": "0.99.3", "peer": "0.100.0" }));
+        let first = asks.update(&english, &[clash.clone(), gap_node.clone()]);
+        assert_eq!(first.raise.len(), 1);
+        let ask = &first.raise[0];
+        assert_eq!(ask.id.as_str(), "node-compat:node-1");
+        assert_eq!(ask.kind, egui_pop::model::notice::Kind::Ask);
+        assert_eq!(ask.headline, "Update cloudy");
+        assert_eq!(
+            ask.reason.as_deref(),
+            Some("Incompatible: helios.photo.x v2 here, v1 there")
+        );
+        assert!(ask.hint.as_deref().unwrap().contains(OWN_VERSION));
+        let again = asks.update(&english, &[clash]);
+        assert!(again.raise.is_empty() && again.resolve.is_empty());
+        let fixed = asks.update(&english, &[node(Value::Null)]);
+        assert!(fixed.raise.is_empty());
+        assert_eq!(fixed.resolve, ["node-compat:node-1"]);
     }
 
     #[test]

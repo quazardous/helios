@@ -414,6 +414,14 @@ pub(crate) fn hello_answer<S: Store>(vault: &Vault<S>) -> Result<Value, String> 
     }))
 }
 
+/// This node's crossable points, as its `nodes.hello` lists them.
+fn own_points() -> Vec<Value> {
+    crate::bus_link::crossable_points()
+        .as_array()
+        .cloned()
+        .unwrap_or_default()
+}
+
 /// Whether a known node's record is a member learned through the
 /// library (`crate::members`), with no pairing token of its own.
 pub fn is_learned_member(doc: &Value) -> bool {
@@ -550,7 +558,13 @@ fn add<S: Store>(
         "latency_ms": latency.as_millis(),
         "supports": [],
         "status": hello.get("status").cloned().unwrap_or(Value::Null),
+        "crossable": hello.get("crossable").cloned().unwrap_or(json!([])),
     });
+    // Whether the two understand each other (`crate::compat`): kept on
+    // the record, an incompatible point not crossed.
+    let found = crate::compat::of_hello(&own_points(), &hello);
+    crate::compat::said(&id, &Value::Null, &found);
+    found.apply(&mut doc);
     crate::status::learn(&id, Some(doc["status"].clone()));
     if let Some(presented) = presented {
         // Pinned: every later link requires this certificate.
@@ -650,6 +664,11 @@ fn ping<S: Store>(vault: &Vault<S>, id: &str) -> Result<Value, String> {
             // What its bus speaks: its crossable points and their
             // versions (none from a node older than the list).
             doc["crossable"] = hello.get("crossable").cloned().unwrap_or(json!([]));
+            // Whether the two still understand each other
+            // (`crate::compat`), told when it changes.
+            let found = crate::compat::of_hello(&own_points(), &hello);
+            crate::compat::said(id, &before, &found);
+            found.apply(&mut doc);
             if let Some(fields) = doc.as_object_mut() {
                 fields.remove("reason");
                 fields.remove(REACHABLE_VIA);
@@ -657,6 +676,9 @@ fn ping<S: Store>(vault: &Vault<S>, id: &str) -> Result<Value, String> {
             answer["latency_ms"] = json!(latency.as_millis());
             answer["version"] = hello["version"].clone();
             answer["crossable"] = doc["crossable"].clone();
+            if let Some(compat) = doc.get(crate::compat::KEY) {
+                answer[crate::compat::KEY] = compat.clone();
+            }
             answer["vault_id"] = hello["vault_id"].clone();
             // What it says it is (`crate::status`; `null` from a node
             // older than the record): kept in memory, recorded with the

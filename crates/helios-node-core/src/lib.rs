@@ -16,6 +16,7 @@ pub mod bus_link;
 pub mod calibrate;
 pub mod catalogue;
 pub mod commands;
+pub mod compat;
 pub mod conflicts;
 pub mod cross_requests;
 pub mod cursor;

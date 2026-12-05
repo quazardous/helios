@@ -94,6 +94,14 @@ struct Node {
 
 impl Node {
     fn new(name: &str) -> Self {
+        Self::on(
+            Self::fresh_dir(name),
+            Arc::new(Vault::new(MemoryStore::default())),
+        )
+    }
+
+    /// An empty folder of its own for the node `name`.
+    fn fresh_dir(name: &str) -> PathBuf {
         static N: AtomicU32 = AtomicU32::new(0);
         let dir = std::env::temp_dir().join(format!(
             "hl-bus-{}-{}-{name}",
@@ -102,20 +110,37 @@ impl Node {
         ));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
-        Self::on(dir, Arc::new(Vault::new(MemoryStore::default())))
+        dir
     }
 
     /// The node of `vault` in `dir`, its sockets there: a node started
     /// again on the vault of one stopped.
     fn on(dir: PathBuf, vault: Arc<Vault<MemoryStore>>) -> Self {
+        Self::on_with(dir, vault, FACTS)
+    }
+
+    /// A new node declaring the facts `facts` instead of [`FACTS`].
+    fn with_facts(name: &str, facts: &'static [FactDecl]) -> Self {
+        Self::on_with(
+            Self::fresh_dir(name),
+            Arc::new(Vault::new(MemoryStore::default())),
+            facts,
+        )
+    }
+
+    fn on_with(
+        dir: PathBuf,
+        vault: Arc<Vault<MemoryStore>>,
+        declared: &'static [FactDecl],
+    ) -> Self {
         let facts = Arc::new(Bus::new());
-        facts.declare([FACTS, helios_core::jobs::FACTS]);
+        facts.declare([declared, helios_core::jobs::FACTS]);
         let (kernel, journal) = BusJournal::attach(
             facts.clone(),
             |j| Kernel::new().with_journal(j.clone()).with_relay(j),
             Kernel::declaration,
         );
-        let refused = journal.declare(&*kernel, [FACTS, helios_core::jobs::FACTS]);
+        let refused = journal.declare(&*kernel, [declared, helios_core::jobs::FACTS]);
         assert!(refused.is_empty(), "{refused:?}");
         let command = dir.join("node.sock");
         let _ = std::fs::remove_file(&command);
@@ -593,6 +618,94 @@ fn two_nodes_link_by_themselves_once_reconnect_after_a_restart_and_close_cleanly
     std::thread::sleep(Duration::from_millis(300));
     assert_eq!(nas.count(Crossing::KIND, &from_pc), before);
     drop(nas_links);
+}
+
+/// A second crossable fact, kept at the same version on both nodes.
+#[derive(Serialize)]
+struct Other {
+    n: u32,
+}
+
+impl Event for Other {
+    const KIND: &'static str = "test.other";
+}
+
+/// [`Crossing`] at the point version `version`, and [`Other`] at 1.
+fn facts_at(version: u32) -> &'static [FactDecl] {
+    let mut crossing = FactDecl::of::<Crossing>("A fact that crosses between nodes").crossable();
+    crossing.point = crossing.point.map(|p| p.version(version));
+    Box::leak(Box::new([
+        crossing,
+        FactDecl::of::<Other>("Another fact that crosses").crossable(),
+    ]))
+}
+
+#[test]
+fn a_point_at_another_major_is_refused_with_its_reason_and_the_others_still_cross() {
+    let pc = Node::with_facts("pc8", facts_at(2));
+    let nas = Node::with_facts("nas8", facts_at(1));
+    let nas_here = pc.pair(&nas, false);
+    let pc_there = nas.pair(&pc, false);
+    let link = bus_link::connect(&pc.vault, pc.bus(), &nas_here).unwrap();
+
+    // Compared at the link's handshake, on both sides, kept on the
+    // records with the plain reason.
+    let record = pc.vault.known_node(&nas_here).unwrap().unwrap();
+    assert_eq!(record["compat"]["state"], "incompatible", "{record}");
+    assert_eq!(
+        record["compat"]["points"][0]["reason"],
+        "incompatible: test.crossing v2 here, v1 there"
+    );
+    let there = || nas.vault.known_node(&pc_there).unwrap().unwrap();
+    assert!(
+        until(SOON, || there()["compat"]["state"] == "incompatible"),
+        "{}",
+        there()
+    );
+    assert_eq!(
+        there()["compat"]["points"][0]["reason"],
+        "incompatible: test.crossing v1 here, v2 there"
+    );
+
+    // Each side's facts: the point at another major stays home, said and
+    // counted; the other point crosses, both ways.
+    nas.facts.publish("nas", None, &Crossing { n: 1 });
+    nas.facts.publish("nas", None, &Other { n: 2 });
+    pc.facts.publish("pc", None, &Crossing { n: 3 });
+    pc.facts.publish("pc", None, &Other { n: 4 });
+    let (from_nas, from_pc) = (
+        format!("node:{}", nas.vault_id()),
+        format!("node:{}", pc.vault_id()),
+    );
+    assert!(pc.wait_for(Other::KIND, &from_nas));
+    assert!(nas.wait_for(Other::KIND, &from_pc));
+    assert_eq!(pc.count(Crossing::KIND, &from_nas), 0);
+    assert_eq!(nas.count(Crossing::KIND, &from_pc), 0);
+    let refused = link.incompatible();
+    assert_eq!(refused.len(), 1, "{refused:?}");
+    assert_eq!(refused[0]["point"], Crossing::KIND);
+    assert!(refused[0]["refused"].as_u64().unwrap() >= 1, "{refused:?}");
+    let answered = nas.service.mesh().status()["answered"].clone();
+    assert!(
+        answered[0]["incompatible"][0]["refused"].as_u64().unwrap() >= 1,
+        "{answered}"
+    );
+    drop(link);
+}
+
+#[test]
+fn the_same_point_versions_leave_no_compat_state() {
+    let pc = Node::with_facts("pc9", facts_at(1));
+    let nas = Node::with_facts("nas9", facts_at(1));
+    let nas_here = pc.pair(&nas, false);
+    nas.pair(&pc, false);
+    let link = bus_link::connect(&pc.vault, pc.bus(), &nas_here).unwrap();
+    let record = pc.vault.known_node(&nas_here).unwrap().unwrap();
+    assert!(record.get("compat").is_none(), "{record}");
+    assert!(link.incompatible().is_empty());
+    nas.facts.publish("nas", None, &Crossing { n: 1 });
+    assert!(pc.wait_for(Crossing::KIND, &format!("node:{}", nas.vault_id())));
+    drop(link);
 }
 
 #[test]

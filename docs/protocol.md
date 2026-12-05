@@ -1280,6 +1280,9 @@ dialing node sends `{"token"}` (the serving node's pairing token) and
 gets `{"vault_id"}`, which must be the vault it paired with; it then
 sends `{"from", "from_token"}` (its own vault id and pairing token) and
 gets `{"accepted": true}` only from a node that paired with it too.
+Both lines also say what their node speaks, `version` (its Helios) and
+`crossable` (as `nodes.hello` lists them), for the compatibility check
+below; a node older than it reads past them.
 Otherwise `{"refused": "unpaired" | "unknown" | "linked", "message"}`
 and the stream closes. A fact taken in carries the origin
 `node:<vault id>`, from the node's own record of the peer, never from the
@@ -1305,6 +1308,20 @@ its peers, then closes every link both ways before its vault closes.
 and version: `crossable: [{point, version, private}]`, so a peer can
 tell what the other side speaks; a ping keeps the list on the known
 node's record (`crossable`, shown by `nodes.list`).
+
+**Compatibility** (`helios_node_core::compat`). At pairing, at each ping
+and each time a bus link opens, a node compares what the other says it
+speaks with its own. A crossable point both declare at another major
+version is **incompatible**: its entries are not crossed (not sent, and
+refused when taken in with the reason `incompatible: <point> v2 here, v1
+there`), logged, and counted per link in `bus_links` (`incompatible:
+[{point, here, there, reason, refused}]`); the rest of the link stays
+up. A different minor, or a point one side only declares, is fine.
+Another Helios major or minor is a warning: the other node is `behind`
+or `ahead`. The outcome is kept on the known node's record, `compat:
+{state, own, peer, points}` (left out when compatible), shown by
+`nodes.list`: the desktop shows it as a symbol on the node's row, and an
+incompatible node as a question in its Decisions panel.
 
 **Crossable facts** (slice F1): decisions waiting and proposed
 (`helios.decision.pending`, `helios.decision.proposed`) and library
