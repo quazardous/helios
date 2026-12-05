@@ -600,7 +600,10 @@ mod tests {
 
     impl NodeJobs for Stuck {
         fn name(&self) -> Message {
-            Message::new("node-end-links", "links")
+            Message::new(
+                "node-end-links",
+                "Stopping the exchanges with the other nodes",
+            )
         }
         fn running(&self) -> Vec<String> {
             Vec::new()
