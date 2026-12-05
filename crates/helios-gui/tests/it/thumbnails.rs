@@ -834,3 +834,116 @@ fn the_viewer_gets_its_large_entry_while_compare_draws_another() {
         "a's large entry kept"
     );
 }
+
+/// A pass of window `window` (egui counts passes per window), drawing a
+/// Compare of `cmp` in it; the main window keeps `child` open, as a
+/// deferred viewport, while `child` is `Some`.
+fn window_pass(
+    ctx: &egui::Context,
+    library: &mut helios_gui::library::Library,
+    cmp: &mut helios_gui::comparison::Comparison,
+    window: egui::ViewportId,
+    child: Option<egui::ViewportId>,
+) {
+    let mut input = egui::RawInput {
+        viewport_id: window,
+        screen_rect: Some(egui::Rect::from_min_size(
+            egui::Pos2::ZERO,
+            vec2(800.0, 600.0),
+        )),
+        ..egui::RawInput::default()
+    };
+    let parent = (window != egui::ViewportId::ROOT).then_some(egui::ViewportId::ROOT);
+    input.viewports.insert(
+        window,
+        egui::ViewportInfo {
+            parent,
+            ..egui::ViewportInfo::default()
+        },
+    );
+    let mut out = ctx.run_ui(input, |ui| {
+        if let Some(child) = child {
+            ui.ctx()
+                .show_viewport_deferred(child, egui::ViewportBuilder::default(), |_, _| {});
+        }
+        library.compare_ui(ui, cmp, None);
+    });
+    // No painter here: the textures uploaded and freed are dropped.
+    out.textures_delta.clear();
+}
+
+/// The small thumbnails' textures are shared by every window (one
+/// Library), while egui counts passes per window. Over the budget, a
+/// window must not free a texture another window drew at its last pass:
+/// the main window, repainting often, freed the thumbnail a second
+/// window idle since its last pass still showed (it flickered back once
+/// asked again, and `egui_wgpu` warned of a "Missing texture"). A
+/// thumbnail the second window waits for, received by the main window
+/// (whichever window draws first drains the arrivals), is kept for it
+/// too. Once the second window is closed, its thumbnail is freed.
+#[test]
+fn a_window_does_not_free_the_thumbnails_another_window_draws() {
+    let mut library = helios_gui::library::Library::default();
+    library.set_entries(
+        ["a", "b"]
+            .iter()
+            .map(|id| Entry {
+                id: (*id).into(),
+                name: format!("{id}.jpg"),
+                ..Entry::default()
+            })
+            .collect(),
+    );
+    // Any texture is over this budget: only those drawn are kept.
+    library.set_texture_budget(1);
+    let sink = library.thumbnails();
+    library.set_on_view(move |ids| {
+        for id in ids {
+            let thumb = helios_thumbs::Rgb8 {
+                width: 4,
+                height: 2,
+                pixels: vec![100; 4 * 2 * 3],
+            };
+            assert!(sink.send_srgb(id.clone(), thumb));
+        }
+    });
+    let comparison = |photo: &str| {
+        let mut c = helios_gui::comparison::Comparison::default();
+        c.set_photos(vec![photo.to_string()]);
+        c
+    };
+    let (mut main, mut other) = (comparison("a"), comparison("b"));
+    let ctx = egui::Context::default();
+    ctx.set_embed_viewports(false);
+    let root = egui::ViewportId::ROOT;
+    let child = egui::ViewportId::from_hash_of("helios.test.second-window");
+    // Each window draws its photo, waiting for its thumbnail.
+    window_pass(&ctx, &mut library, &mut main, root, Some(child));
+    window_pass(&ctx, &mut library, &mut other, child, None);
+    // The main window repaints, receiving b, which the second window,
+    // idle, has not drawn yet.
+    for pass in 0..10 {
+        window_pass(&ctx, &mut library, &mut main, root, Some(child));
+        assert!(library.has_thumbnail("a"), "pass {pass}: a, drawn, kept");
+        assert!(
+            library.has_thumbnail("b"),
+            "pass {pass}: b, waited for by the second window, kept"
+        );
+    }
+    window_pass(&ctx, &mut library, &mut other, child, None);
+    // The main window repaints, the second one stays as drawn.
+    for pass in 0..10 {
+        window_pass(&ctx, &mut library, &mut main, root, Some(child));
+        assert!(library.has_thumbnail("a"), "pass {pass}: a, drawn, kept");
+        assert!(
+            library.has_thumbnail("b"),
+            "pass {pass}: b, drawn at the second window's last pass, kept"
+        );
+    }
+    // The second window closed: nothing draws b any more.
+    for _ in 0..2 {
+        window_pass(&ctx, &mut library, &mut main, root, None);
+    }
+    assert!(library.has_thumbnail("a"), "a, drawn, kept");
+    assert!(!library.has_thumbnail("b"), "b, drawn by no window, freed");
+}
