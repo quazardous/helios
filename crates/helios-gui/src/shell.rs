@@ -2015,9 +2015,9 @@ impl Shell {
                             // layout, as the other views' are.
                             views.borrow_mut().keep_main(app, drawn, &mut library);
                         }
-                        // A Filters or Photo details instance paired
-                        // with a Library view: that view's.
-                        3 | 5
+                        // A Filters, Explore or Photo details instance
+                        // paired with a Library view: that view's.
+                        3..=5
                             if crate::library_views::draw_companion(
                                 ui,
                                 app,

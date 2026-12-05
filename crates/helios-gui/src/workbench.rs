@@ -367,7 +367,7 @@ pub fn library(specs: &[PanelSpec]) -> Layout {
 
 /// The share of the start side's height the Commander's Explore panel
 /// opens with, above the Filters.
-const EXPLORE_SHARE: f32 = 0.6;
+pub const EXPLORE_SHARE: f32 = 0.6;
 
 /// The **Browse** layout of these panels (see [`BROWSE`]): the grid the
 /// whole centre, the current photo's details on the end side, every
