@@ -459,8 +459,11 @@ const SOURCE_DROPS: &[DropDecl] = &[
 
 /// Every panel Helios declares, in the order the workbench gets them.
 pub const PANELS: &[PanelDecl] = &[
+    // As many as asked: each Darkroom topology draws its own image
+    // ([`crate::darkrooms`]).
     PanelDecl {
         role: PanelRole::Display,
+        multiplicity: Multiplicity::Multiple,
         provides: &[PHOTO_IN_VIEW],
         // Photos dropped on it: the first shown there
         // ([`display_surfaces::take_photo_drop`]).
@@ -526,6 +529,7 @@ pub const PANELS: &[PanelDecl] = &[
         area: Area::StartSide,
         open: true,
         kind: PanelKind::Control,
+        multiplicity: Multiplicity::Multiple,
         ..PanelDecl::new("helios.modules", "Modules", "phosphor:puzzle-piece")
     },
     PanelDecl {
@@ -535,6 +539,7 @@ pub const PANELS: &[PanelDecl] = &[
         open: true,
         kind: PanelKind::Control,
         palette: true,
+        multiplicity: Multiplicity::Multiple,
         ..PanelDecl::new("helios.masks", "Masks", "phosphor:selection")
     },
     PanelDecl {
@@ -543,12 +548,14 @@ pub const PANELS: &[PanelDecl] = &[
         area: Area::StartSide,
         palette: true,
         follows_photo: true,
+        multiplicity: Multiplicity::Multiple,
         ..PanelDecl::new("helios.navigator", "Navigator", "phosphor:compass")
     },
     PanelDecl {
         consumes: &[PHOTO_IN_VIEW],
         open: true,
         kind: PanelKind::Control,
+        multiplicity: Multiplicity::Multiple,
         ..PanelDecl::new("helios.params", "Parameters", "phosphor:sliders-horizontal")
     },
     PanelDecl {
@@ -557,6 +564,7 @@ pub const PANELS: &[PanelDecl] = &[
         kind: PanelKind::Mixed,
         palette: true,
         follows_photo: true,
+        multiplicity: Multiplicity::Multiple,
         ..PanelDecl::new("helios.scopes", "Scopes", "phosphor:chart-bar")
     },
     PanelDecl {
@@ -709,7 +717,9 @@ pub fn follows_photo() -> impl Iterator<Item = &'static str> {
 }
 
 /// The panels that open as many times as asked (egui-pop's panel
-/// instances, `<panel>#<n>`): the Library's Results, each new one a
+/// instances, `<panel>#<n>`): the Darkroom's (the Image and its
+/// inspectors, each Darkroom topology drawing its own,
+/// [`crate::darkrooms`]); the Library's Results, each new one a
 /// Library view of its own ([`crate::library_views`]), with its Filters
 /// and Photo details paired with it; and Compare, each new one a
 /// comparison of its own ([`crate::display_surfaces`]).
@@ -883,8 +893,14 @@ mod tests {
         assert_eq!(
             multiple().collect::<Vec<_>>(),
             [
+                display_surfaces::IMAGE,
                 library::RESULTS_PANEL,
                 library::FILTERS_PANEL,
+                "helios.modules",
+                "helios.masks",
+                "helios.navigator",
+                "helios.params",
+                "helios.scopes",
                 display_surfaces::COMPARE,
                 library::EXPLORE_PANEL,
                 library::DETAILS_PANEL

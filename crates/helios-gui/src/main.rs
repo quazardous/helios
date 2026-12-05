@@ -2003,6 +2003,13 @@ impl eframe::App for App {
         {
             self.shell.notify(helios_gui::dialogs::Level::Error, e);
         }
+        // A Darkroom took the turn at the edit: its photo opened again
+        // (`helios_gui::darkrooms`).
+        if let Some(id) = self.shell.take_darkroom_open()
+            && let Err(e) = self.open_from_library(&id)
+        {
+            self.shell.notify(helios_gui::dialogs::Level::Error, e);
+        }
         if let Some(persist) = &mut self.persist {
             {
                 let _stall = helios_gui::stall::section("the library's changes sent to the vault");

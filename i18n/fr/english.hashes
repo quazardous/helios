@@ -94,6 +94,7 @@ command-controls-reset.title 561b82a52d0a82d2
 command-controls-reveal-all.title 4d521252c7f0365d
 command-controls-reveal.title c4136caed5096554
 command-controls-set.title de1344de90b8a8e4
+command-darkroom-open-in-new-window.title 5d42a6c9df93ae6b
 command-decision-accept.title 97a9433a6753c218
 command-decision-acceptAbove.title 3774ecbaaaa24ddd
 command-decision-decide.title cc72bb0fc2794634
@@ -698,6 +699,10 @@ gui-copied-files 3f8356c6e2ce0997
 gui-copied-files-missing cac988d22f12cea2
 gui-copied-image 513f6c53c2034b35
 gui-copy-image-failed fc49d5d80621fdbf
+gui-darkroom-inactive 873c1354914eef89
+gui-darkroom-none 17f96dd447d09792
+gui-darkroom-take-turn 8cfb71bdaac5e517
+gui-darkroom-window 85327dfe18519848
 gui-decisions-accept 7c5af01faa9909b1
 gui-decisions-accept-above 11b8a82a4868d334
 gui-decisions-answer 6b392d53a834f861

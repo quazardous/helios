@@ -1,5 +1,8 @@
 # Traduction de ../en/commands.ftl, sous les mêmes clés.
 
+command-darkroom-open-in-new-window =
+    .title = Retoucher dans une nouvelle fenêtre (`photo` : son identifiant)
+
 command-decision-accept =
     .title = Accepter la proposition d’une décision (`node` ; `option`, 0 pour la meilleure du modèle)
 
