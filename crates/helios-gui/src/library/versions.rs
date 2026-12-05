@@ -19,9 +19,10 @@ use egui_pop::core::ui::{TextRole, UiPop as _};
 use egui_pop::core::widgets::SelectableRow;
 use helios_core::Message;
 
-use super::{Library, Wake, rgb_image, turned};
+use super::{Library, Wake, rgb_image};
 use crate::head_render::VersionRender;
 use crate::library_write::WriteAsk;
+use crate::thumb_textures::Turnable;
 use helios_node_core::photo_access::Reason;
 
 /// Removes one of a photo's versions, a copy, with the edits only it
@@ -103,7 +104,7 @@ impl VersionSink {
 /// a version is never edited in place (an edit makes a new one), so a
 /// render stays true to its version until the network changes.
 pub(super) struct VersionRenders {
-    textures: HashMap<VersionOf, TextureHandle>,
+    textures: HashMap<VersionOf, Turnable>,
     /// The order they came in, the oldest first.
     order: Vec<VersionOf>,
     /// Asked and not back yet.
@@ -138,7 +139,18 @@ impl Default for VersionRenders {
 impl VersionRenders {
     /// The render of `version`, one of `image`'s heads, when it is held.
     pub(super) fn texture(&self, image: &str, version: &str) -> Option<&TextureHandle> {
-        self.textures.get(&(image.to_string(), version.to_string()))
+        self.textures
+            .get(&(image.to_string(), version.to_string()))
+            .map(Turnable::texture)
+    }
+
+    /// Shows the renders of `image` turned `turns` quarters clockwise.
+    pub(super) fn turn_of(&mut self, image: &str, turns: u8) {
+        for ((id, _), t) in &mut self.textures {
+            if id == image {
+                t.turn(turns);
+            }
+        }
     }
 
     /// Drops the renders of `image` whose version `keep` refuses.
@@ -232,10 +244,11 @@ impl Library {
             self.version_renders.pending.remove(&key);
             match r.picture {
                 Ok(picture) => {
-                    let texture = ctx.load_texture(
+                    let texture = Turnable::load(
+                        ctx,
                         format!("helios.library.version.{}.{}", r.id, r.version),
-                        turned(rgb_image(&picture), self.turns(&r.id)),
-                        egui::TextureOptions::LINEAR,
+                        rgb_image(&picture),
+                        self.turns(&r.id),
                     );
                     let renders = &mut self.version_renders;
                     renders.order.retain(|k| *k != key);
@@ -261,7 +274,7 @@ impl Library {
         self.version_renders
             .textures
             .get(&(image.to_string(), version.to_string()))
-            .map(TextureHandle::size)
+            .map(|t| t.texture().size())
     }
 
     /// Drops every render of versions: the network changed, or (for
@@ -377,7 +390,12 @@ impl Library {
             .iter()
             .map(|head| {
                 let key = (image.to_string(), head.version.clone());
-                if let Some(t) = self.version_renders.textures.get(&key) {
+                if let Some(t) = self
+                    .version_renders
+                    .textures
+                    .get(&key)
+                    .map(Turnable::texture)
+                {
                     Some((t.id(), t.size_vec2()))
                 } else {
                     self.ask_version_render(image, &head.version, size.clamp(16, 256));

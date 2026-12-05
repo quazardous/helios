@@ -51,7 +51,7 @@ use egui_pop::core::ui::{TextRole, UiPop as _};
 use egui_pop::core::widgets;
 use helios_ui::{Action, Scroll};
 
-use crate::thumb_textures::Resident;
+use crate::thumb_textures::{Resident, Turnable};
 use egui_pop::views::library::compare::{CompareView, Intent, Pane};
 use helios_node_core::photo_access::Reason;
 
@@ -394,7 +394,7 @@ struct HeadTexture {
     version: Option<String>,
     /// The longest side it was asked at.
     size: u32,
-    texture: TextureHandle,
+    texture: Turnable,
     /// The edit or the network changed since: rendered again, drawn
     /// until the new one lands.
     stale: bool,
@@ -2393,7 +2393,7 @@ pub struct Library {
     /// The thumbnails' textures, within their budget.
     textures: Resident,
     /// The large thumbnails Compare draws until a render lands.
-    large_textures: HashMap<String, TextureHandle>,
+    large_textures: HashMap<String, Turnable>,
     /// The large thumbnails asked for, not arrived yet.
     large_asked: HashSet<String>,
     /// Asked an image's large thumbnail.
@@ -2980,7 +2980,7 @@ impl LibraryItems<String> for Items<'_> {
 struct CompareThumbs<'a> {
     heads: &'a HashMap<String, HeadTexture>,
     /// The cache's large entries, drawn until a render lands.
-    large_textures: &'a HashMap<String, TextureHandle>,
+    large_textures: &'a HashMap<String, Turnable>,
     thumbs: Thumbs<'a>,
 }
 
@@ -2988,13 +2988,13 @@ impl ThumbSource<String> for CompareThumbs<'_> {
     fn thumb(&self, key: &String, size: u32) -> Thumb {
         match self.heads.get(key) {
             Some(h) => {
-                let [w, ht] = h.texture.size();
+                let [w, ht] = h.texture.texture().size();
                 Thumb::Ready {
-                    texture: h.texture.id(),
+                    texture: h.texture.texture().id(),
                     size: [w as u32, ht as u32],
                 }
             }
-            None => match self.large_textures.get(key) {
+            None => match self.large_textures.get(key).map(Turnable::texture) {
                 Some(t) => {
                     let [w, h] = t.size();
                     Thumb::Ready {
@@ -3824,18 +3824,24 @@ impl Library {
         // A photo found changed outside Helios has a new thumbnail under
         // its key: its texture is read again.
         // A photo turned (an undo, another writer) shows its pictures
-        // turned again.
+        // turned, from the pixels held.
+        let mut turned = Vec::new();
         for e in &entries {
             let before = self.entry(&e.id).and_then(|old| old.changed_outside);
-            let turned = self
-                .entry(&e.id)
-                .is_some_and(|old| old.rotation != e.rotation);
-            if (e.changed_outside.is_some() && e.changed_outside != before) || turned {
+            if e.changed_outside.is_some() && e.changed_outside != before {
                 self.forget_pictures(&e.id);
+            } else if self
+                .entry(&e.id)
+                .is_some_and(|old| old.rotation != e.rotation)
+            {
+                turned.push(e.id.clone());
             }
         }
         self.entries = entries;
         self.reindex();
+        for id in turned {
+            self.turn_pictures(&id);
+        }
         // Photos came or went: the folders are counted again when shown,
         // the last counts shown until then.
         if let FolderCounts::Read(counts) = std::mem::take(&mut self.folders) {
@@ -4386,10 +4392,10 @@ impl Library {
     pub fn take_large(&mut self, ctx: &egui::Context, id: &str) -> Option<TextureHandle> {
         self.receive(ctx);
         if let Some(h) = self.heads.renders.get(id) {
-            return Some(h.texture.clone());
+            return Some(h.texture.texture().clone());
         }
         if let Some(t) = self.large_textures.remove(id) {
-            return Some(t);
+            return Some(t.texture().clone());
         }
         self.ask_large(id);
         None
@@ -4455,7 +4461,7 @@ impl Library {
     /// The large thumbnail Compare draws for an image until its render
     /// lands: its size, when one is held.
     pub fn large_thumbnail(&self, id: &str) -> Option<[usize; 2]> {
-        self.large_textures.get(id).map(TextureHandle::size)
+        self.large_textures.get(id).map(|t| t.texture().size())
     }
 
     /// After a pass drawing thumbnails: asks those drawn without one (and,
@@ -4494,10 +4500,11 @@ impl Library {
         let (found, missed, left) = read_cached(cache, ids, self.warm_budget);
         let pass = ctx.cumulative_pass_nr();
         for (id, rgb) in found {
-            let texture = ctx.load_texture(
+            let texture = Turnable::load(
+                ctx,
                 format!("helios.library.{id}"),
-                turned(rgb_image(&rgb), self.turns(&id)),
-                egui::TextureOptions::LINEAR,
+                rgb_image(&rgb),
+                self.turns(&id),
             );
             self.textures.insert(id, texture, false, pass);
         }
@@ -4554,6 +4561,12 @@ impl Library {
     /// photo is (width, height), once received.
     pub fn thumb_size(&self, id: &str) -> Option<[usize; 2]> {
         self.textures.get(id).map(egui::TextureHandle::size)
+    }
+
+    /// The texture an image's cell draws, once received: a turn keeps
+    /// it (its pixels turned in place).
+    pub fn thumb_texture(&self, id: &str) -> Option<egui::TextureId> {
+        self.textures.get(id).map(egui::TextureHandle::id)
     }
 
     /// Whether this image's cell shows the placeholder (no preview).
@@ -4614,10 +4627,11 @@ impl Library {
             let now = self.heads.generations.get(&r.id).copied().unwrap_or(0);
             match r.image {
                 Ok(image) => {
-                    let texture = ctx.load_texture(
+                    let texture = Turnable::load(
+                        ctx,
                         format!("helios.library.head.{}", r.id),
-                        turned(srgb(&image), self.turns(&r.id)),
-                        egui::TextureOptions::LINEAR,
+                        srgb(&image),
+                        self.turns(&r.id),
                     );
                     self.heads.renders.insert(
                         r.id,
@@ -4675,7 +4689,7 @@ impl Library {
         self.heads
             .renders
             .get(id)
-            .map(|r| (r.version.as_deref(), r.texture.size(), r.stale))
+            .map(|r| (r.version.as_deref(), r.texture.texture().size(), r.stale))
     }
 
     /// The grid's cells in view at its last pass, by id.
@@ -5349,7 +5363,7 @@ impl Library {
                 self.revision += 1;
             }
             if self.entries[i].rotation != turns {
-                self.forget_pictures(image);
+                self.turn_pictures(image);
             }
             if field == TAGS {
                 self.reindex();
@@ -5372,6 +5386,26 @@ impl Library {
             let generation = self.heads.generations.entry(id.to_string()).or_default();
             *generation += 1;
         }
+    }
+
+    /// Shows an image's pictures held (its thumbnail, its large
+    /// preview, its head's and versions' renders) at its quarter turns
+    /// now: each turned from the pixels it came as, into its own texture,
+    /// at once; nothing dropped, read or fetched again (a node's photo
+    /// turns as fast as a local one). A thumbnail with no pixels to turn
+    /// (a placeholder) stays as it is.
+    fn turn_pictures(&mut self, id: &str) {
+        let turns = self.turns(id);
+        self.textures.turn(id, turns);
+        if let Some(t) = self.large_textures.get_mut(id) {
+            t.turn(turns);
+        }
+        if let Some(h) = self.heads.renders.get_mut(id) {
+            h.texture.turn(turns);
+        }
+        self.version_renders.turn_of(id, turns);
+        // Its cells drawn again: the size of their pictures changed.
+        self.revision += 1;
     }
 
     /// An image's quarter turns clockwise, as its pictures are shown.
@@ -5412,10 +5446,11 @@ impl Library {
                 Arrival::Large(rgb) => {
                     self.large_asked.remove(&id);
                     if !self.heads.renders.contains_key(&id) {
-                        let texture = ctx.load_texture(
+                        let texture = Turnable::load(
+                            ctx,
                             format!("helios.library.large.{id}"),
-                            turned(rgb_image(&rgb), self.turns(&id)),
-                            egui::TextureOptions::LINEAR,
+                            rgb_image(&rgb),
+                            self.turns(&id),
                         );
                         self.large_textures.insert(id, texture);
                         any = true;
@@ -5459,15 +5494,17 @@ impl Library {
                             )
                         })
                         .clone();
-                    self.textures.insert(id, texture, true, pass);
+                    self.textures
+                        .insert(id, Turnable::fixed(texture), true, pass);
                     any = true;
                     continue;
                 }
             };
-            let texture = ctx.load_texture(
+            let texture = Turnable::load(
+                ctx,
                 format!("helios.library.{id}"),
-                turned(picture, self.turns(&id)),
-                egui::TextureOptions::LINEAR,
+                picture,
+                self.turns(&id),
             );
             // A thumbnail came (the node's, fetched by the link watch):
             // nothing is awaited any more.

@@ -450,16 +450,16 @@ impl Write {
     }
 
     /// The images whose shown fields it writes (a mark, a group edit of
-    /// metadata): read back once it ends.
+    /// metadata, a turn): read back once it ends.
     fn images(&self) -> Vec<&str> {
         match self {
             Self::Meta(edit, ..) => edit.images.iter().map(String::as_str).collect(),
+            Self::Rotate(images, ..) => images.iter().map(String::as_str).collect(),
             Self::Expand(..)
             | Self::Suggest(_)
             | Self::Accept(..)
             | Self::Decline(_)
             | Self::Remove(..)
-            | Self::Rotate(..)
             | Self::Duplicate(..)
             | Self::Trash(..)
             | Self::SaveMetadata(_)
@@ -2475,6 +2475,19 @@ impl<S: Store + 'static> Persist<S> {
         self.reading.push((touched, pending));
     }
 
+    /// The images with a write running or queued whose shown fields it
+    /// writes ([`Write::images`]): its read back will show them.
+    fn writes_coming(&self) -> BTreeSet<String> {
+        let writes = held(&self.writes);
+        self.writing
+            .iter()
+            .map(|(w, _)| w)
+            .chain(writes.iter())
+            .flat_map(Write::images)
+            .map(str::to_string)
+            .collect()
+    }
+
     /// Shows the stored fields read back, but for images with a write
     /// still to come: that write's own read back shows them.
     fn show_read(
@@ -2497,14 +2510,7 @@ impl<S: Store + 'static> Persist<S> {
                 return;
             }
         };
-        let writes = held(&self.writes);
-        let coming: BTreeSet<&str> = self
-            .writing
-            .iter()
-            .map(|(w, _)| w)
-            .chain(writes.iter())
-            .flat_map(Write::images)
-            .collect();
+        let coming = self.writes_coming();
         let mut library = shell.library_mut();
         for row in rows {
             let Some(id) = row["id"].as_str() else {
@@ -3572,6 +3578,13 @@ impl<S: Store + 'static> Persist<S> {
             } else if event.kind == "helios.vault.field_changed" {
                 let p = &event.payload;
                 if let (Some(image), Some(field)) = (p["image"].as_str(), p["field"].as_str()) {
+                    // A turn of a photo with a write still to come: the
+                    // library shows the turn asked already, and that
+                    // write's read back shows what the vault keeps (two
+                    // quick turns never show the first one again).
+                    if field == ROTATION && self.writes_coming().contains(image) {
+                        continue;
+                    }
                     let new = Some(&p["new"]).filter(|v| !v.is_null());
                     shell.library_mut().show_field(image, field, new);
                 }

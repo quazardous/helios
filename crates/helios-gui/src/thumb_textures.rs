@@ -1,11 +1,80 @@
 //! The grids' thumbnail textures, within a budget: the cells drawn hold
 //! theirs; beyond the budget, those drawn longest ago are freed, and asked
 //! again (from the disk cache) when their cells come back.
+//!
+//! Each picture keeps the pixels it came as beside its texture
+//! ([`Turnable`]): a photo turned (Rotate Left or Right, its undo) shows
+//! turned at the next frame, its pixels turned again into the same
+//! texture, nothing read or fetched again.
 
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 
-use egui::TextureHandle;
+use egui::{ColorImage, TextureHandle};
+
+/// A picture's texture, uploaded turned by its photo's quarter turns,
+/// with the pixels it came as (unturned): a new turn uploads them turned
+/// again into the same texture (its id kept, so whatever draws it draws
+/// it turned), nothing decoded or fetched again.
+pub struct Turnable {
+    texture: TextureHandle,
+    /// As it came; none for a picture never turned (a placeholder).
+    pixels: Option<ColorImage>,
+    /// The quarter turns clockwise it is uploaded at.
+    turns: u8,
+}
+
+impl Turnable {
+    /// `pixels`, as they came, uploaded turned `turns` quarters clockwise.
+    pub fn load(ctx: &egui::Context, name: String, pixels: ColorImage, turns: u8) -> Self {
+        let texture = ctx.load_texture(
+            name,
+            crate::library::turned(pixels.clone(), turns),
+            egui::TextureOptions::LINEAR,
+        );
+        Turnable {
+            texture,
+            pixels: Some(pixels),
+            turns: turns % 4,
+        }
+    }
+
+    /// A texture that never turns (a placeholder: the file type's sign).
+    pub fn fixed(texture: TextureHandle) -> Self {
+        Turnable {
+            texture,
+            pixels: None,
+            turns: 0,
+        }
+    }
+
+    pub fn texture(&self) -> &TextureHandle {
+        &self.texture
+    }
+
+    /// Shown turned `turns` quarters clockwise: its pixels uploaded
+    /// turned into the same texture, when they differ from those shown.
+    /// Whether it could (a fixed texture cannot).
+    pub fn turn(&mut self, turns: u8) -> bool {
+        let Some(pixels) = &self.pixels else {
+            return false;
+        };
+        let turns = turns % 4;
+        if turns != self.turns {
+            self.texture.set(
+                crate::library::turned(pixels.clone(), turns),
+                egui::TextureOptions::LINEAR,
+            );
+            self.turns = turns;
+        }
+        true
+    }
+
+    /// The quarter turns clockwise it shows.
+    pub fn turns(&self) -> u8 {
+        self.turns
+    }
+}
 
 /// The setting that limits the thumbnails' textures, in MiB.
 pub const BUDGET_SETTING: &str = "system.cache.textures";
@@ -15,7 +84,7 @@ pub const DEFAULT_BUDGET: u64 = 512 * 1024 * 1024;
 
 /// The textures held, by image id.
 pub struct Resident {
-    textures: HashMap<String, TextureHandle>,
+    textures: HashMap<String, Turnable>,
     /// The bytes of each texture held for one image alone (a
     /// placeholder's texture is shared: not counted, never freed).
     sizes: HashMap<String, u64>,
@@ -56,7 +125,7 @@ impl Resident {
     /// The texture of an image, for a cell drawn at `pass`: marked seen;
     /// none is noted as missing (to ask for it).
     pub fn draw(&self, id: &str, pass: u64) -> Option<&TextureHandle> {
-        let t = self.textures.get(id);
+        let t = self.textures.get(id).map(Turnable::texture);
         if t.is_some() {
             if let Some(s) = self.seen.borrow_mut().get_mut(id) {
                 *s = pass;
@@ -68,7 +137,14 @@ impl Resident {
     }
 
     pub fn get(&self, id: &str) -> Option<&TextureHandle> {
-        self.textures.get(id)
+        self.textures.get(id).map(Turnable::texture)
+    }
+
+    /// Shows an image's texture turned `turns` quarters clockwise, from
+    /// the pixels it came as. Whether it is shown so now: none held, or a
+    /// placeholder, is `false` (a placeholder never turns).
+    pub fn turn(&mut self, id: &str, turns: u8) -> bool {
+        self.textures.get_mut(id).is_some_and(|t| t.turn(turns))
     }
 
     pub fn contains(&self, id: &str) -> bool {
@@ -82,14 +158,15 @@ impl Resident {
     }
 
     /// Holds an image's texture (`shared`: a placeholder's), seen at
-    /// `pass`.
-    pub fn insert(&mut self, id: String, texture: TextureHandle, shared: bool, pass: u64) {
+    /// `pass`. Its pixels, kept to be turned, are not counted: they are
+    /// as many as the textures held, freed with them.
+    pub fn insert(&mut self, id: String, texture: Turnable, shared: bool, pass: u64) {
         self.requested.remove(&id);
         if let Some(old) = self.sizes.remove(&id) {
             self.bytes -= old;
         }
         if !shared {
-            let bytes = texture.byte_size() as u64;
+            let bytes = texture.texture().byte_size() as u64;
             self.sizes.insert(id.clone(), bytes);
             self.bytes += bytes;
         }

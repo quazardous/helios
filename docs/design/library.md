@@ -831,8 +831,13 @@ a library mark, as in Lightroom's catalogue, not an edit step.
 `library.rotateLeft` (Ctrl+[), `library.rotateRight` (Ctrl+]) and
 `library.resetRotation` on the selection, through the node's
 `library.images.rotate`, one library history step; the grid, the
-filmstrip and Compare turn their pictures at upload (a thumbnail read
-again from the cache, a head render made again). The darkroom and
+filmstrip and Compare turn their pictures at upload. Since 2026-12-05
+a turn shows at once, as a mark does: each picture held keeps the pixels
+it came as beside its texture, and a turn (or its undo, or another
+writer's) uploads them turned into the same texture on the next frame,
+nothing read or fetched again, so a node's photo turns as fast as a
+local one; the host writes the turn after, reads it back, and a refused
+write turns the photos back. The darkroom and
 exports turn the photo too (2026-12-03): the network's `flip` step at
 its default is given the file's EXIF orientation composed with the
 turns (`helios_vault::rotation::compose`), so the edit is unchanged and
