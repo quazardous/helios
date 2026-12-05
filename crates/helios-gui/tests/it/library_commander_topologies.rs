@@ -159,7 +159,7 @@ fn the_commander_opens_as_two_topologies_each_with_its_navigator() {
         Some(Area::EndSide)
     );
     assert_eq!(payload(&h, SECOND_PANE_FILTERS)["view"], SECOND_PANE);
-    let name = format!("StudioTopology Library {}", second["index"]);
+    let name = format!("Linked: Library {}", second["index"]);
     for host in [SECOND_PANE, SECOND_PANE_FILTERS] {
         let chip = egui_pop::core::indicator::find(&h.ctx, &chip_id(host))
             .unwrap_or_else(|| panic!("a topology chip on {host}"));
