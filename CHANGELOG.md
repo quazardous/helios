@@ -24,6 +24,12 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.99.2] - 2026-12-05
+
+### Fixed
+
+- A click on a thumbnail selects it even when the pointer moves a few pixels, instead of starting a drag nothing takes. A rotation, mark or deletion from a key or a menu acts on the photos of the place you last worked in (the Library's selection after a click there), never on the photo Compare shows. Each such write names its photos in the log, and the photo-access layer refuses an answer for a photo it was not asked for.
+
 ## [0.99.1] - 2026-12-04
 
 ### Fixed
