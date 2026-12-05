@@ -102,7 +102,7 @@ fn drawn_in(h: &Harness<'_, Shell>, panel: &str, label: &str) -> bool {
 /// The Library window's home view opens with its Filters on the
 /// window's start side and its Photo details (the Metadata panel) on its
 /// end side, each an instance paired with it and a member of its
-/// network; the home view draws its photos alone, its Filters show its
+/// topology; the home view draws its photos alone, its Filters show its
 /// own restriction.
 #[test]
 fn the_home_view_s_filters_and_photo_details_are_panels_of_their_own() {
@@ -138,14 +138,14 @@ fn the_home_view_s_filters_and_photo_details_are_panels_of_their_own() {
     // The main gallery keeps its own (the embedded window draws over the
     // main window's panels, so their rects tell nothing here).
     assert_eq!(h.state().library().collection(), None);
-    // Both members of the window's network.
-    let networks = h.state().panel_networks();
-    let window = networks["networks"]
+    // Both members of the window's topology.
+    let topologies = h.state().studio_topologies();
+    let window = topologies["topologies"]
         .as_array()
         .unwrap()
         .iter()
         .find(|n| n["home"] == LIBRARY_WINDOW)
-        .expect("the Library window's network")
+        .expect("the Library window's topology")
         .clone();
     let members: Vec<&str> = window["panels"]
         .as_array()

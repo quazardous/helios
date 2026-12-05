@@ -65,6 +65,20 @@ The menus follow it: View holds what is shown; Window holds Panels ▸
 (every panel, ticked while shown, a closed one reopening where it was),
 Studio ▸, then the OS windows. "Workbench" stays egui-pop's internal word.
 
+**A Studio's two parts** (2026-12-05, decided by the owner): in the code,
+a Studio is a `StudioGeometry` and one or more `StudioTopology`s.
+- `StudioGeometry` is the "where": the windows, and for each panel its
+  window, dock, tab, size and floating state.
+- A `StudioTopology` is one set of panels that work together (what the
+  2026-12-03 entry below calls a network). Commands, selection, undo and
+  placement next to a command's origin route by it. A Studio can hold
+  several: the Commander's two sides are two topologies in one window.
+- **Studio** stays the only user word: a topology shows only as a link
+  mark on its panels, and menus and settings never name it.
+- Considered and dropped: Desk, Cockpit, and `StudioNetwork` (one
+  topology made of networks). "Node network" (Helios's nodes) is
+  another thing and keeps its name.
+
 ### Two repositories
 
 1. **The darktable fork**

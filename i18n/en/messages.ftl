@@ -2253,6 +2253,10 @@ gui-library-where-verb = Continue
 
 gui-library-window = Library
 
+gui-link-chip = Linked: { $name }
+
+gui-link-chip-tip = Linked: { $name } ({ $id }): these panels work together, wherever they are
+
 gui-log-clear = Clear
 
 gui-log-empty = Nothing to report yet
@@ -2578,12 +2582,6 @@ gui-modules-restore-hint = Bring { $node } back: the image renders it again ({ $
 gui-modules-save-workshop = Save as workshop…
 
 gui-modules-save-workshop-hint = Give { $node } an intent and targets aimed per image, saved as a new version (experimental)
-
-gui-network-chip = Network { $name }
-
-gui-network-chip-tip = Network { $name } ({ $id }): its panels work together, wherever they are
-
-gui-network-library = Library { $index }
 
 gui-new-workspace-created = workspace { $path } created from { $template }
 
@@ -3670,6 +3668,8 @@ gui-theme-exported = theme exported to { $path }
 gui-theme-problem = theme { $name }: { $problem }
 
 gui-theme-unknown = theme { $name }: no theme `{ $name }`: { $default } is used instead
+
+gui-topology-library = Library { $index }
 
 gui-trash-emptied = The Trash was emptied: { $count } photos deleted, every copy
 

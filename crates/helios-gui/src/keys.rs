@@ -12,8 +12,8 @@ use crate::contexts::{COMPARISON, CULLING, DARKROOM, ORIENTATION, SUBWORKSPACE};
 pub const MAIN: &str = "window:main";
 
 /// The Library window's scope, for keymap files written before the
-/// Library's keys were bound once for every Library network
-/// ([`library_network`]); the default map no longer uses it.
+/// Library's keys were bound once for every Library topology
+/// ([`library_topology`]); the default map no longer uses it.
 pub const LIBRARY_WINDOW: &str = "window:library";
 
 /// No declared scope: egui-pop infers it from the clause (a panel's when
@@ -21,25 +21,25 @@ pub const LIBRARY_WINDOW: &str = "window:library";
 pub const INFERRED: &str = "";
 
 /// In the Library window: its gallery is the window's content, not a
-/// panel yet, so the window stands for its network's display.
+/// panel yet, so the window stands for its topology's display.
 pub fn library_window() -> String {
     "appWindow == 'library'".into()
 }
 
-/// Where a Library network has the keys, in whichever window holds it:
+/// Where a Library topology has the keys, in whichever window holds it:
 /// one of its displays focused (the grid, a Library view, the filmstrip
 /// or Compare, [`library`]; each window keeps its own focused panel, so the Import
 /// window's keys never reach it), or the Library window, whose content is
-/// its network's display. A Library key is bound once with this clause,
+/// its topology's display. A Library key is bound once with this clause,
 /// and its command acts on the gallery of the window the key was pressed
 /// in (`docs/design/ergonomics.md`, principle 13).
-pub fn library_network() -> String {
-    library_network_but(None)
+pub fn library_topology() -> String {
+    library_topology_but(None)
 }
 
-/// [`library_network`], the main window's Library left out while
+/// [`library_topology`], the main window's Library left out while
 /// `except` holds there (Compare's arrows, the commander's F5).
-pub fn library_network_but(except: Option<&str>) -> String {
+pub fn library_topology_but(except: Option<&str>) -> String {
     let library = library();
     let window = library_window();
     match except {
@@ -135,8 +135,8 @@ pub type Binding = (String, String, String, String);
 
 /// The default map. darktable's keys where they fit the credo,
 /// Lightroom's culling keys beside them. The Library's keys are bound
-/// once, for every Library network, wherever it has the keys
-/// ([`library_network`]); Compare's, culling's and the darkroom's listen
+/// once, for every Library topology, wherever it has the keys
+/// ([`library_topology`]); Compare's, culling's and the darkroom's listen
 /// in the main window ([`MAIN`]); the image's and the graph's are their
 /// panels' (inferred from `focusedPanel`); the rest are global.
 pub fn defaults() -> Vec<Binding> {
@@ -180,10 +180,10 @@ pub fn defaults() -> Vec<Binding> {
     // In Compare, the arrows move the active photo instead (below).
     let comparison = comparison();
     let arrows = compare_arrows();
-    // Each Library network's keys, bound once: in whichever window it
-    // has the keys ([`library_network`]). Culling, a mode of the main
+    // Each Library topology's keys, bound once: in whichever window it
+    // has the keys ([`library_topology`]). Culling, a mode of the main
     // window, keeps its own binding there.
-    let in_library = library_network();
+    let in_library = library_topology();
     let commander = commander();
     for (k, command) in &culling_keys {
         // Not in Compare's arrows; between two grid panes F5 copies
@@ -198,7 +198,7 @@ pub fn defaults() -> Vec<Binding> {
             INFERRED,
             k,
             command,
-            &behind_no_picker(&library_network_but(except)),
+            &behind_no_picker(&library_topology_but(except)),
         );
         let when = match except {
             Some(except) => format!("({culling}) && !({except})"),
@@ -469,18 +469,18 @@ pub fn defaults() -> Vec<Binding> {
 mod tests {
     use super::*;
 
-    /// The Library's keys are bound once for every Library network:
+    /// The Library's keys are bound once for every Library topology:
     /// none listens in a window named for it.
     #[test]
     fn no_library_key_is_bound_per_window() {
         let keys = defaults();
         assert!(keys.iter().all(|(_, _, _, scope)| scope != LIBRARY_WINDOW));
-        let in_library = behind_no_picker(&library_network());
+        let in_library = behind_no_picker(&library_topology());
         let rate: Vec<_> = keys
             .iter()
             .filter(|(k, command, _, _)| k == "3" && command == "vault.rate.3")
             .collect();
-        // Once for the Library networks, once for culling (the main
+        // Once for the Library topologies, once for culling (the main
         // window's mode).
         assert_eq!(rate.len(), 2, "{rate:?}");
         assert!(

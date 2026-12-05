@@ -5,7 +5,7 @@
 //! The registry ([`crate::panel_registry`]) declares the contracts by
 //! name: a Library display provides the [`PHOTO_IN_VIEW`] (the photo
 //! under its cursor and its selection), a navigator the
-//! [`PHOTO_SET`]. A network's [`Board`] holds what its providers last
+//! [`PHOTO_SET`]. A topology's [`Board`] holds what its providers last
 //! published, the order its panels were focused in, and the link of each
 //! consumer:
 //! - **following the focus** (the default): the consumer reads the last
@@ -69,7 +69,7 @@ pub struct Followed {
     pub fell_back: bool,
 }
 
-/// One network's contracts: the providers open, the order they were
+/// One topology's contracts: the providers open, the order they were
 /// focused in, what they published and whom each consumer follows.
 #[derive(Debug, Default)]
 pub struct Board {

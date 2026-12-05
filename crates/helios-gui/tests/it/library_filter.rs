@@ -4698,7 +4698,7 @@ fn an_old_library_window_s_scope_loads_into_its_home_view() {
 
 /// The Library window's grid is a Results instance like any panel: moved
 /// out of the window (into the main window's end side), it is still its
-/// network's core, and a folder chosen while it has the input scopes it.
+/// topology's core, and a folder chosen while it has the input scopes it.
 #[test]
 fn the_library_window_s_grid_answers_a_folder_after_it_moved_to_another_window() {
     use egui_pop::api::workbench::Change;
@@ -4722,14 +4722,14 @@ fn the_library_window_s_grid_answers_a_folder_after_it_moved_to_another_window()
     app.change_workbench(Change::Move(id.clone(), Area::EndSide));
     settle(&mut h, &mut persist, 2.0);
     assert_eq!(app.layout().area_of(&id), Some(Area::EndSide), "moved");
-    // Still the core of the window's network.
-    let networks = h.state().panel_networks();
-    let window = networks["networks"]
+    // Still the core of the window's topology.
+    let topologies = h.state().studio_topologies();
+    let window = topologies["topologies"]
         .as_array()
         .unwrap()
         .iter()
         .find(|n| n["home"] == "library")
-        .expect("the Library window's network");
+        .expect("the Library window's topology");
     assert_eq!(window["core"], home.as_str());
     // A folder, while it has the input.
     h.state_mut().library_mut().activate(&home);

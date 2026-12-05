@@ -12,12 +12,12 @@
 //! so they do the same. `photos` carries a selection ("Show in ▸" opened
 //! on one of its photos, as a drag of it does): a Compare compares them
 //! all, the Image shows `photo`. The Image is shown first when no window
-//! on screen holds it, opened again where the panel networks put it.
+//! on screen holds it, opened again where the studio topologies put it.
 //!
 //! Without a `surface`, the request follows the double-click strategy the
 //! user picked ([`STRATEGY_SETTING`]): the Studio's primary surface (the
 //! Image, as before), the surface focused last, the surface in the same
-//! panel network as the gallery (in the windows its network is in, its
+//! studio topology as the gallery (in the windows its topology is in, its
 //! home first), a new Compare each time, or ask each time. When more than one surface is
 //! open, the one a double click would reach wears a small target mark.
 //!
@@ -71,10 +71,10 @@ pub enum Strategy {
     Primary,
     /// The surface that had the focus last.
     LastFocused,
-    /// The surface in the gallery's network: in a window the network
+    /// The surface in the gallery's topology: in a window the topology
     /// is in, its home window first (`docs/design/ergonomics.md`,
-    /// principle 3); for a gallery in no network, its own window.
-    SameNetwork,
+    /// principle 3); for a gallery in no topology, its own window.
+    SameStudioTopology,
     /// A new Compare each time.
     AlwaysNew,
     /// A menu of the surfaces each time.
@@ -82,21 +82,16 @@ pub enum Strategy {
 }
 
 /// The strategies' setting words, in [`Strategy`]'s order.
-pub const STRATEGIES: &[&str] = &[
-    "primary",
-    "last_focused",
-    "same_network",
-    "always_new",
-    "ask",
-];
+pub const STRATEGIES: &[&str] = &["primary", "last_focused", "linked", "always_new", "ask"];
 
 impl Strategy {
     /// The strategy a setting word names (an unknown one: the primary).
     pub fn parse(word: &str) -> Strategy {
         match word {
             "last_focused" => Strategy::LastFocused,
-            // `same_window`: the word before networks, kept in settings.
-            "same_network" | "same_window" => Strategy::SameNetwork,
+            // `same_network` and `same_window`: the words before, kept
+            // in settings saved by earlier versions.
+            "linked" | "same_network" | "same_window" => Strategy::SameStudioTopology,
             "always_new" => Strategy::AlwaysNew,
             "ask" => Strategy::Ask,
             _ => Strategy::Primary,
@@ -108,10 +103,56 @@ impl Strategy {
         match self {
             Strategy::Primary => STRATEGIES[0],
             Strategy::LastFocused => STRATEGIES[1],
-            Strategy::SameNetwork => STRATEGIES[2],
+            Strategy::SameStudioTopology => STRATEGIES[2],
             Strategy::AlwaysNew => STRATEGIES[3],
             Strategy::Ask => STRATEGIES[4],
         }
+    }
+}
+
+/// The words [`Strategy::SameStudioTopology`] was saved under before:
+/// still read, and written as its own word when the settings load.
+pub const EARLIER_WORDS: &[&str] = &["same_network", "same_window"];
+
+/// Puts [`Strategy::SameStudioTopology`]'s own word in a saved settings
+/// document (egui-pop's `settings.json`) that names it by an earlier
+/// word: the setting declares its own word only, and a saved word it
+/// does not declare would be skipped. Whether it changed.
+pub fn upgrade_saved_word(doc: &mut serde_json::Value) -> bool {
+    let key = format!("settings/{STRATEGY_SETTING}");
+    let Some(word) = doc.get_mut("values").and_then(|v| v.get_mut(&key)) else {
+        return false;
+    };
+    if !word.as_str().is_some_and(|w| EARLIER_WORDS.contains(&w)) {
+        return false;
+    }
+    *word = serde_json::Value::from(Strategy::SameStudioTopology.word());
+    true
+}
+
+/// [`upgrade_saved_word`] on the settings saved under `dir`, before
+/// egui-pop loads them; a file missing or unreadable is left as it is.
+pub fn upgrade_saved_settings(dir: &std::path::Path) {
+    let path = dir.join("settings.json");
+    let Ok(text) = std::fs::read_to_string(&path) else {
+        return;
+    };
+    let Ok(mut doc) = serde_json::from_str::<serde_json::Value>(&text) else {
+        return;
+    };
+    if !upgrade_saved_word(&mut doc) {
+        return;
+    }
+    let tmp = path.with_extension("json.upgrade");
+    let written = serde_json::to_string_pretty(&doc)
+        .map_err(|e| e.to_string())
+        .and_then(|t| std::fs::write(&tmp, t).map_err(|e| e.to_string()))
+        .and_then(|()| std::fs::rename(&tmp, &path).map_err(|e| e.to_string()));
+    if let Err(e) = written {
+        log::warn!(
+            "{}: {STRATEGY_SETTING} keeps its earlier word: {e}",
+            path.display()
+        );
     }
 }
 
@@ -230,15 +271,15 @@ impl Surfaces {
 
     /// Where a request without a surface goes, by `strategy`, from the
     /// panel `from` (the gallery clicked; none: the main window), whose
-    /// network is in `network` (the windows it is in, as
-    /// [`crate::panel_networks::window_of`] names them, its home first;
-    /// empty: the gallery is in no network).
+    /// topology is in `topology` (the windows it is in, as
+    /// [`crate::studio_topologies::window_of`] names them, its home first;
+    /// empty: the gallery is in no topology).
     pub fn route(
         &self,
         strategy: Strategy,
         layout: &Layout,
         from: Option<&str>,
-        network: &[String],
+        topology: &[String],
     ) -> Route {
         let open = open(layout);
         let image = || Route::Surface(IMAGE.to_string());
@@ -249,15 +290,15 @@ impl Surfaces {
                 .clone()
                 .filter(|s| open.contains(s))
                 .map_or_else(image, Route::Surface),
-            Strategy::SameNetwork => {
-                let window_of = |p: &str| crate::panel_networks::window_of(layout, p);
-                let windows: Vec<String> = if network.is_empty() {
+            Strategy::SameStudioTopology => {
+                let window_of = |p: &str| crate::studio_topologies::window_of(layout, p);
+                let windows: Vec<String> = if topology.is_empty() {
                     from.and_then(window_of)
-                        .or_else(|| Some(crate::panel_networks::MAIN_WINDOW.to_string()))
+                        .or_else(|| Some(crate::studio_topologies::MAIN_WINDOW.to_string()))
                         .into_iter()
                         .collect()
                 } else {
-                    network.to_vec()
+                    topology.to_vec()
                 };
                 windows
                     .iter()
@@ -281,12 +322,12 @@ impl Surfaces {
         strategy: Strategy,
         layout: &Layout,
         from: Option<&str>,
-        network: &[String],
+        topology: &[String],
     ) -> Option<String> {
         if open(layout).len() < 2 {
             return None;
         }
-        match self.route(strategy, layout, from, network) {
+        match self.route(strategy, layout, from, topology) {
             Route::Surface(s) => Some(s),
             Route::New | Route::Ask => None,
         }
@@ -461,31 +502,31 @@ mod tests {
             surf(IMAGE)
         );
         // Same window: the surface beside the gallery clicked.
-        // A gallery in no network: the surface in its own window.
+        // A gallery in no topology: the surface in its own window.
         assert_eq!(
-            route(&s, Strategy::SameNetwork, Some("helios.vault")),
+            route(&s, Strategy::SameStudioTopology, Some("helios.vault")),
             surf(IMAGE)
         );
         assert_eq!(
-            route(&s, Strategy::SameNetwork, Some("helios.vault#2")),
+            route(&s, Strategy::SameStudioTopology, Some("helios.vault#2")),
             surf(COMPARE)
         );
-        // In a network: the surface in one of its windows, its home
+        // In a topology: the surface in one of its windows, its home
         // first, wherever the gallery itself is.
         let net = |w: &[&str]| w.iter().map(|w| (*w).to_string()).collect::<Vec<_>>();
         assert_eq!(
             s.route(
-                Strategy::SameNetwork,
+                Strategy::SameStudioTopology,
                 &layout,
                 Some("helios.vault"),
                 &net(&[COMPARE, "main"])
             ),
             surf(COMPARE),
-            "the network's home window holds Compare"
+            "the topology's home window holds Compare"
         );
         assert_eq!(
             s.route(
-                Strategy::SameNetwork,
+                Strategy::SameStudioTopology,
                 &layout,
                 Some("helios.vault#2"),
                 &net(&["main", COMPARE])
@@ -493,12 +534,41 @@ mod tests {
             surf(IMAGE)
         );
         assert_eq!(
-            s.route(Strategy::SameNetwork, &layout, None, &net(&["library"])),
+            s.route(
+                Strategy::SameStudioTopology,
+                &layout,
+                None,
+                &net(&["library"])
+            ),
             surf(IMAGE),
-            "no surface in the network's windows: the Image"
+            "no surface in the topology's windows: the Image"
         );
-        // The word before networks still reads as this strategy.
-        assert_eq!(Strategy::parse("same_window"), Strategy::SameNetwork);
+        // Its word, and the words before it, still read as this
+        // strategy; it saves its own word.
+        for word in ["linked", "same_network", "same_window"] {
+            assert_eq!(
+                Strategy::parse(word),
+                Strategy::SameStudioTopology,
+                "{word}"
+            );
+        }
+        assert_eq!(Strategy::SameStudioTopology.word(), "linked");
+        // A saved earlier word is written as its own word, once.
+        let mut doc = serde_json::json!({
+            "kind": "settings",
+            "values": { "settings/library.double_click": "same_network" },
+        });
+        assert!(upgrade_saved_word(&mut doc));
+        assert_eq!(doc["values"]["settings/library.double_click"], "linked");
+        assert!(!upgrade_saved_word(&mut doc));
+        let mut doc = serde_json::json!({
+            "values": { "settings/library.double_click": "same_window" },
+        });
+        assert!(upgrade_saved_word(&mut doc));
+        let mut doc = serde_json::json!({
+            "values": { "settings/library.double_click": "ask" },
+        });
+        assert!(!upgrade_saved_word(&mut doc));
         // Last focused: the primary until a surface had the focus.
         assert_eq!(route(&s, Strategy::LastFocused, None), surf(IMAGE));
         s.follow(Some(COMPARE));

@@ -631,21 +631,21 @@ fn a_right_click_in_the_library_window_opens_the_menu_there_at_the_pointer() {
     );
 }
 
-/// What the journal said on `helios.panels.networks`, in order: each
-/// time the live networks changed.
-fn networks_said(h: &Harness<'_, Shell>) -> Vec<Value> {
+/// What the journal said on `helios.panels.topologies`, in order: each
+/// time the live topologies changed.
+fn topologies_said(h: &Harness<'_, Shell>) -> Vec<Value> {
     h.state()
         .app()
         .handle()
         .events_since(0)
         .into_iter()
-        .filter(|e| e.name == helios_gui::panel_networks::NETWORKS)
+        .filter(|e| e.name == helios_gui::studio_topologies::TOPOLOGIES)
         .map(|e| e.data.clone())
         .collect()
 }
 
-fn ids(networks: &Value) -> Vec<String> {
-    networks["networks"]
+fn ids(topologies: &Value) -> Vec<String> {
+    topologies["topologies"]
         .as_array()
         .unwrap()
         .iter()
@@ -653,68 +653,68 @@ fn ids(networks: &Value) -> Vec<String> {
         .collect()
 }
 
-/// The main window's Library and the Library window are two networks of
+/// The main window's Library and the Library window are two topologies of
 /// the Library template, `library#1` and `library#2`, said on the bus as
 /// they come and go; while both live, each Library panel shows its
-/// network's chip (a swatch of its colour, its name in its tooltip).
+/// topology's chip (a swatch of its colour, its name in its tooltip).
 #[test]
-fn the_two_libraries_are_two_networks_on_the_bus_and_their_panels_show_their_chip() {
+fn the_two_libraries_are_two_topologies_on_the_bus_and_their_panels_show_their_chip() {
     use egui_pop::core::indicator;
-    use helios_gui::panel_networks::{NETWORKS, chip_id, schema};
+    use helios_gui::studio_topologies::{TOPOLOGIES, chip_id, schema};
     let mut shell = Shell::new(helios_panels(), None);
     shell.set_library(entries());
     let mut h = headless::harness(shell, vec2(1280.0, 800.0));
     h.ctx.set_embed_viewports(false);
     h.run();
-    // The main window's Library alone: one network, no chip.
-    let networks = h.state().panel_networks();
-    assert_eq!(ids(&networks), ["library#1"]);
-    assert_eq!(networks["networks"][0]["core"], "helios.vault");
-    assert_eq!(networks["networks"][0]["home"], "main");
+    // The main window's Library alone: one topology, no chip.
+    let topologies = h.state().studio_topologies();
+    assert_eq!(ids(&topologies), ["library#1"]);
+    assert_eq!(topologies["topologies"][0]["core"], "helios.vault");
+    assert_eq!(topologies["topologies"][0]["home"], "main");
     assert!(indicator::find(&h.ctx, &chip_id("helios.vault")).is_none());
-    // The Library window opens: a second network.
+    // The Library window opens: a second topology.
     run(&mut h, LIBRARY_WINDOW_COMMAND, Value::Null);
     h.run_steps(2);
-    let networks = h.state().panel_networks();
-    assert_eq!(ids(&networks), ["library#1", "library#2"]);
-    assert_eq!(networks["networks"][1]["home"], LIBRARY_WINDOW);
+    let topologies = h.state().studio_topologies();
+    assert_eq!(ids(&topologies), ["library#1", "library#2"]);
+    assert_eq!(topologies["topologies"][1]["home"], LIBRARY_WINDOW);
     assert_ne!(
-        networks["networks"][0]["colour"],
-        networks["networks"][1]["colour"]
+        topologies["topologies"][0]["colour"],
+        topologies["topologies"][1]["colour"]
     );
     // Said on the bus, each change once, in the fact's schema.
-    let said = networks_said(&h);
+    let said = topologies_said(&h);
     assert_eq!(
         said.iter().map(ids).collect::<Vec<_>>(),
         [vec!["library#1"], vec!["library#1", "library#2"]],
-        "{NETWORKS}: {said:?}"
+        "{TOPOLOGIES}: {said:?}"
     );
     for s in &said {
         assert_eq!(helios_core::schema::validate(&schema(), s), Ok(()));
     }
     // The main window's Library panel shows library#1's chip.
-    let chip = indicator::find(&h.ctx, &chip_id("helios.vault")).expect("the network chip");
+    let chip = indicator::find(&h.ctx, &chip_id("helios.vault")).expect("the topology chip");
     assert!(chip.shown);
     assert_eq!(chip.kind, "swatch");
-    assert_eq!(chip.name.as_deref(), Some("Network Library 1"));
+    assert_eq!(chip.name.as_deref(), Some("Linked: Library 1"));
     let [x, y, w, hh] = chip.rect;
     let around = egui::Rect::from_min_size(egui::pos2(x, y), egui::vec2(w, hh)).expand(6.0);
-    h.try_shot_of("network-chip-pop-dark-1x", around).unwrap();
-    // The window closes: one network again, the chip gone.
+    h.try_shot_of("link-chip-pop-dark-1x", around).unwrap();
+    // The window closes: one topology again, the chip gone.
     let app = h.state().app().handle().clone();
     app.close_window(&WindowId::new(LIBRARY_WINDOW));
     h.run_steps(3);
-    assert_eq!(ids(&h.state().panel_networks()), ["library#1"]);
+    assert_eq!(ids(&h.state().studio_topologies()), ["library#1"]);
     h.run_steps(1);
     assert!(indicator::find(&h.ctx, &chip_id("helios.vault")).is_none());
 }
 
-/// A Library key acts on the network that has the keys: pressed in the
+/// A Library key acts on the topology that has the keys: pressed in the
 /// Library window's own OS window, 4 rates the photo selected in that
 /// window's gallery, not the main window's; the key is bound once for
-/// every Library network, not once per window.
+/// every Library topology, not once per window.
 #[test]
-fn a_library_key_pressed_in_the_library_window_acts_on_its_network() {
+fn a_library_key_pressed_in_the_library_window_acts_on_its_topology() {
     let mut shell = Shell::new(helios_panels(), None);
     shell.set_library(entries());
     shell.library_mut().select(0);
@@ -740,13 +740,14 @@ fn a_library_key_pressed_in_the_library_window_acts_on_its_network() {
     let library = h.state().library();
     assert_eq!(library.entries[1].rating, 4, "the window's selection");
     assert_eq!(library.entries[0].rating, 0, "not the main window's");
-    // One binding of 4 on its rating for the Library networks.
+    // One binding of 4 on its rating for the Library topologies.
     let bound = helios_gui::keys::defaults()
         .into_iter()
         .filter(|(k, command, when, _)| {
             k == "4"
                 && command == "vault.rate.4"
-                && *when == helios_gui::keys::behind_no_picker(&helios_gui::keys::library_network())
+                && *when
+                    == helios_gui::keys::behind_no_picker(&helios_gui::keys::library_topology())
         })
         .count();
     assert_eq!(bound, 1);
@@ -777,7 +778,7 @@ fn with_library_window() -> Harness<'static, Shell> {
 
 /// The Library window is a home window: its middle is its centre dock,
 /// where its Results (a Results instance, its home view) open, the core
-/// of its network; a Library panel moved into the window docks in its
+/// of its topology; a Library panel moved into the window docks in its
 /// side area around them. Asked again, or closed and opened again, it
 /// keeps its one home view where it was.
 #[test]
@@ -812,14 +813,14 @@ fn the_library_window_opens_with_its_results_in_its_centre_and_panels_docked_aro
         place(&h, &home),
         Some((LIBRARY_WINDOW.into(), Area::Center))
     );
-    // Both members of the window's network, its home view the core.
-    let networks = h.state().panel_networks();
-    let window = networks["networks"]
+    // Both members of the window's topology, its home view the core.
+    let topologies = h.state().studio_topologies();
+    let window = topologies["topologies"]
         .as_array()
         .unwrap()
         .iter()
         .find(|n| n["home"] == LIBRARY_WINDOW)
-        .expect("the Library window's network")
+        .expect("the Library window's topology")
         .clone();
     assert_eq!(window["core"], home.as_str());
     let members: Vec<&str> = window["panels"]

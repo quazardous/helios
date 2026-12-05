@@ -318,14 +318,14 @@ setting-library-trash-quota-gb =
     .label = Taille de la corbeille
 
 setting-library-double-click =
-    .description = Où un double clic ou Entrée dans une galerie montre la photo : la surface principale (l’Image), la surface utilisée en dernier, celle du même réseau de panneaux que la galerie, un nouveau Comparer à chaque fois, ou demander à chaque fois. Avec deux surfaces ouvertes, celle qu’il atteint porte une marque de cible.
+    .description = Où un double clic ou Entrée dans une galerie montre la photo : la surface principale (l’Image), la surface utilisée en dernier, celle liée à la galerie (ses panneaux portent la même marque de lien), un nouveau Comparer à chaque fois, ou demander à chaque fois. Avec deux surfaces ouvertes, celle qu’il atteint porte une marque de cible.
     .label = Le double clic montre la photo dans
 
 setting-library-double-click-choice-primary = la surface principale
 
 setting-library-double-click-choice-last-focused = la dernière utilisée
 
-setting-library-double-click-choice-same-network = le même réseau
+setting-library-double-click-choice-linked = la surface liée
 
 setting-library-double-click-choice-always-new = un nouveau Comparer
 

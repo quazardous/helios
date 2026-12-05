@@ -1,10 +1,19 @@
-# Ergonomics: panels, networks and windows
+# Ergonomics: panels, topologies and windows
+
+Words (decided 2026-12-05): a **Studio** is the only word the user sees.
+In the code, a Studio is a `StudioGeometry`, the "where" (its windows,
+and each panel's window, dock, tab, size and floating state), and one or
+more `StudioTopology`s, each a set of panels that work together. A
+topology shows only as a link mark on its panels; menus and settings
+speak of panels, links and Studios, never of topologies. This page
+called topologies "networks" before; "node network" (Helios's nodes)
+is another thing.
 
 Status: **decided** (2026-12-03), except the two open decisions listed
 at the end. This is the reference for how Helios presents its panels and
 windows: where a panel opens, how panels link to each other, what a focus
 is and what a window is. It revises the focus model of
-[windows.md](windows.md) (a focus is a network of panels, windows are
+[windows.md](windows.md) (a focus is a topology of panels, windows are
 containers) and is the yardstick for every presentation change that
 follows.
 
@@ -60,7 +69,7 @@ below say where that panel should have gone, and why.
   ([Side by Side API](https://developers.lseg.com/en/article-catalog/article/side-by-side-api-in-python-an-fx-example-with-interactive-widgets)),
   TradingView's colour-tagged tabs
   ([symbol syncing](https://www.tradingview.com/support/solutions/43000673893-symbol-syncing-between-tabs/)).
-  This is the closest model to Helios's networks (principle 10).
+  This is the closest model to Helios's topologies (principle 10).
 
 ## The principles
 
@@ -71,7 +80,7 @@ below say where that panel should have gone, and why.
 2. **A panel remembers its place**, per workspace: its window, dock, tab
    group and size.
 3. **Commands act where they come from.** Menus, keys and the bus carry
-   their origin window and network; nothing lands in a hidden or closed
+   their origin window and topology; nothing lands in a hidden or closed
    window.
 4. **Context follows focus.** Inspector panels (Metadata, a photo's
    details) show the selection of the last focused provider, wherever they
@@ -106,65 +115,65 @@ below say where that panel should have gone, and why.
    (photos, a folder, a keyword, an album, a version, files from the OS)
    with the command each one runs, and the payloads it offers as a drag
    source. See "Drag and drop" below.
-10. **Panels form networks, independent of where they sit.** A network is
+10. **Panels form topologies, independent of where they sit.** A topology is
     a set of panels linked by contracts, with an id, a name and a colour.
     Its members can be in any dock, tab or window, and moving a panel never
-    changes its network. Several networks coexist. A new panel joins the
-    network its command came from. Each panel's header shows its network's
-    colour chip, whose menu offers *Join network ›*, *New network* and
-    *Leave (follow focus)*. Networks are named objects on the bus
-    (`helios.panels.networks`), and a panel's network is part of its saved
+    changes its topology. Several topologies coexist. A new panel joins the
+    topology its command came from. Each panel's header shows its topology's
+    colour chip, whose menu offers *Link to ›*, *New link* and
+    *Unlink (follow focus)*. Topologies are named objects on the bus
+    (`helios.panels.topologies`), and a panel's topology is part of its saved
     state.
-11. **A focus is a network.** A focus is a named network of panels serving
+11. **A focus is a topology.** A focus is a named topology of panels serving
     one work intention (Library, Darkroom, Import, Activity, Commander). It
     holds its panels, their contracts and links, its selection and
     context, and its saved layout. **Windows are containers only:** a
     focus's panels can spread over several windows, and one window can
     show panels of several focuses. Commands, undo scopes and the panels
-    following the focus resolve through the active focus's network, not
-    through the window. Two Darkroom focuses are two networks of the same
+    following the focus resolve through the active focus's topology, not
+    through the window. Two Darkroom focuses are two topologies of the same
     template.
-12. **A network has main panels, and one of them is the core.** The main
-    panels make the network what it is, declared by its template (Library:
+12. **A topology has main panels, and one of them is the core.** The main
+    panels make the topology what it is, declared by its template (Library:
     navigator and display; Darkroom: viewport and film strip; Import:
     connectors and photos to import; a process activity: its diagram). The
     **aggregation core** is the main panel new panels attach to (Library:
     the display; Darkroom: the viewport; process activity: the diagram).
-    Closing the last main panel closes the network and keeps its layout;
+    Closing the last main panel closes the topology and keeps its layout;
     closing the core alone moves the role to the next main panel the
-    template lists. The user can change the core from the network chip
+    template lists. The user can change the core from the topology chip
     ("Make this the core").
-13. **Each network has a home window.** The home window holds the
-    network's core and has the main window's presentation: a centre plus
+13. **Each topology has a home window.** The home window holds the
+    topology's core and has the main window's presentation: a centre plus
     left, right and bottom areas. The app's first window is just the home
-    window of the network it holds, with no special status (see "Closing
+    window of the topology it holds, with no special status (see "Closing
     windows"). When
-    a window shows several networks, a command belongs to the network of
+    a window shows several topologies, a command belongs to the topology of
     the focused panel.
 
 ### Rule A: where a panel opens
 
 A panel opened from a menu, a key, a drop or a command goes:
 
-1. **to its remembered place in that network**, if there is one and its
+1. **to its remembered place in that topology**, if there is one and its
    window is open;
-2. otherwise **to the network's home window, beside the core**, on the
+2. otherwise **to the topology's home window, beside the core**, on the
    side its role declares: a navigator on the left, an inspector on the
    right, a timeline or a log at the bottom;
-3. a panel that belongs to no network (the app-wide singletons Notices,
-   Activity and Decisions) goes to the **home window of the network the
+3. a panel that belongs to no topology (the app-wide singletons Notices,
+   Activity and Decisions) goes to the **home window of the topology the
    command came from**, in its bottom area by default.
 
-It never lands in a window holding nothing of that network, nor in a
+It never lands in a window holding nothing of that topology, nor in a
 hidden or closed window. A panel opened from a secondary window of a
-network (a floating Zoom on a second screen) goes to that network's home
+topology (a floating Zoom on a second screen) goes to that topology's home
 window. This matches VS Code, Visual Studio and GIMP's single-window mode;
 the alternatives (always a new floating window, or reopening the closed
 window that last held the panel) were set aside.
 
 ## The reference case: the Library
 
-The Library is a network of navigators, displays and inspectors. Each
+The Library is a topology of navigators, displays and inspectors. Each
 role can hold several panels, and each panel can be multiple.
 
 | Role | Panels | Provides | Consumes |
@@ -173,14 +182,14 @@ role can hold several panels, and each panel can be multiple.
 | **Display** | Gallery grid, List, Compare, Zoom | `photo-in-view` (current photo and selection) | `photo-set` |
 | **Inspector** | Metadata, the photo's details, the versions strip | — | `photo-in-view` |
 
-- **Two Libraries side by side** (the Commander) are two networks of this
+- **Two Libraries side by side** (the Commander) are two topologies of this
   template, each with its own navigator and display. F5 and F6 copy and
-  move between the two networks' displays, from the network the user
+  move between the two topologies' displays, from the topology the user
   works in (the focused panel's) to the other. Done in S6 (2026-12-05):
   the Compare panes template's second grid, a commander's pane, has its
   own Filters instance, and the two share the main window, told apart
   by their cores.
-- **Two displays in one network** (a grid and a Zoom) show the same
+- **Two displays in one topology** (a grid and a Zoom) show the same
   `photo-set`; the one the user acts in feeds the inspectors.
 - **The other focuses read the same way.**
   - *Darkroom:* a navigator (the film strip, a `photo-set`), a display
@@ -222,7 +231,7 @@ wins.**
 
 egui-pop already has a `PanelKind` (view, control or mixed; see
 [panel-kinds.md](panel-kinds.md)). The declaration this document calls a
-panel's role (multiplicity, role in its network, contracts, drag and
+panel's role (multiplicity, role in its topology, contracts, drag and
 drop, default side) takes another code name, such as `PanelRole`, so the
 two never collide.
 
@@ -263,7 +272,7 @@ What each category means, with the main places in the code:
   egui-pop's own panels have fixed areas; Activity's result links, the
   Settings page and orphaned menus fall back to the main window; the
   double-click destination is "the same window" rather than "the same
-  network" (`display_surfaces.rs`).
+  topology" (`display_surfaces.rs`).
 - **Focus tied to a window.** `shell/focus.rs` defines a focus as what
   belongs to one window and mixes render state with intention; one shell
   field and one code path per focus kind (`shell.rs`,
@@ -291,7 +300,7 @@ What each category means, with the main places in the code:
   window, so secondary windows cannot dock; application windows are
   closures; a panel-open request carries no origin; a panel spec has no
   role, contracts or drop declarations; the main window's content moves
-  when it closes; keymap scopes know windows, not networks; arrangements
+  when it closes; keymap scopes know windows, not topologies; arrangements
   are whole-window layouts; the drag session has no target registry.
 
 **What already points the right way** and keeps its behaviour: the
@@ -306,9 +315,9 @@ tests. The critical path is S1, S2, S3, S4, S5, S6.
 
 - **S0.** This document and the ROADMAP decision.
 - **S1.** The panel registry (role, multiplicity, contracts, drag and
-  drop, side) replacing the scattered tables; networks on the bus; the
-  Library as focus-as-network (the main window's Library and the Library
-  window as two networks); a read-only header chip. Needs nothing.
+  drop, side) replacing the scattered tables; topologies on the bus; the
+  Library as focus-as-topology (the main window's Library and the Library
+  window as two topologies); a read-only header chip. Needs nothing.
 - **S2.** The `photo-set` and `photo-in-view` contracts on the Library;
   Filters and Explore stop reading other panels' visibility; the views'
   link toggle becomes a pinned link. After S1.
@@ -319,51 +328,51 @@ tests. The critical path is S1, S2, S3, S4, S5, S6.
   left, right and bottom areas. Independent of Helios; needed by S5, S9,
   S10 and S11.
 - **S5.** The Library window becomes a real home window; keys scoped by
-  network, not by window name. After S2 and S4.
+  topology, not by window name. After S2 and S4.
 - **S6.** The end of `Parts::Both` and `FILTERS_WIDTH`: Library views
   become a display plus a Filters panel; the Commander becomes two
-  networks. After S2 and S5. Clippy bans the calls that split a layout by
+  topologies. After S2 and S5. Clippy bans the calls that split a layout by
   hand (`UiBuilder::max_rect`, `Rect::split_*`) in the UI crates; the
   sites left carry a reasoned `#[expect]` (owner, 2026-12-03).
-- **S7.** Commands carry their origin window and network: "same window"
-  becomes "same network", and the branches on the main window go. After
+- **S7.** Commands carry their origin window and topology: "same window"
+  becomes "same network" (since 2026-12-05 "linked"), and the branches on the main window go. After
   S1 and S3.
 - **S8.** Declared drag and drop, as decided above: nested targets, the
   most specific wins, every accepting target highlights. After S1.
-- **S9.** Import becomes a network: connectors as navigator, photos as
+- **S9.** Import becomes a topology: connectors as navigator, photos as
   display, the connector's detail as inspector. After S1 and S4, and the
   open decision on the wizard.
-- **S10.** Activity and Calibration become networks. After S4, and the
+- **S10.** Activity and Calibration become topologies. After S4, and the
   open decision on the jobs list.
-- **S11.** The Darkroom becomes a network template, with the focus split
-  into window state and network; this unblocks editing in a new window.
+- **S11.** The Darkroom becomes a topology template, with the focus split
+  into window state and topology; this unblocks editing in a new window.
   After S1, S2, S4 and S7.
-- **S12.** Places become network templates, and the shipped layouts
+- **S12.** Places become topology templates, and the shipped layouts
   become data templates. After S11.
 - **S13.** One generic focus loop in the shell; Settings and the other
-  focus screens built from networks. After S5, S9, S10 and S11.
-- **S14.** Closing windows and networks, as decided below: the main
-  window's content no longer migrates, and closing the last network
+  focus screens built from topologies. After S5, S9, S10 and S11.
+- **S14.** Closing windows and topologies, as decided below: the main
+  window's content no longer migrates, and closing the last topology
   quits. After S4.
 
 ## Closing windows
 
 Decided on 2026-12-03; slice S14 builds it.
 
-- **Closing a network's home window closes the network**, together with
-  the windows that hold only that network's panels. Its layout is saved,
-  so reopening the network restores it.
+- **Closing a topology's home window closes the topology**, together with
+  the windows that hold only that topology's panels. Its layout is saved,
+  so reopening the topology restores it.
 - **Closing a secondary window closes only that window;** its panels are
-  remembered in the network's layout.
-- **A window holding several networks closes only when all of them are
+  remembered in the topology's layout.
+- **A window holding several topologies closes only when all of them are
   closing.**
-- **Closing the last network quits Helios.**
+- **Closing the last topology quits Helios.**
 - **File › Quit always quits.**
 - The first window has no special status left.
 - **Opening and closing have their own window: the splash.** It is a
-  dedicated, simple window, not a network window: no panels, no docking,
-  no layout. It shows while Helios starts (until the first network's
-  home window is up) and while it quits (after the last network's
+  dedicated, simple window, not a topology window: no panels, no docking,
+  no layout. It shows while Helios starts (until the first topology's
+  home window is up) and while it quits (after the last topology's
   windows are gone, while the vault closes and jobs finish under their
   deadlines). Today the quit has no window at all once the last one
   closes (`helios-gui` `quit.rs`); the splash gives that time a face.
@@ -376,7 +385,7 @@ Jobs panel**, extended with what Activity shows (promises, nodes, notices).
 egui-pop stays agnostic: the panel shows rows the app supplies through a
 declared source (kind, state, progress, actions), and Helios declares its
 promises, node links and notices as sources. Activity's own list goes; the
-Activity network uses the Jobs panel as one of its panels.
+Activity topology uses the Jobs panel as one of its panels.
 
 ## Wizards
 
@@ -384,18 +393,18 @@ Decided on 2026-12-03; slice S9 builds it. There are exactly two kinds of
 wizard, and no more.
 
 - **Activity wizard** (the Import; later Calibration's setup): a window of
-  its own, non-modal, that can stay open beside the networks while it works.
+  its own, non-modal, that can stay open beside the topologies while it works.
   It has declared steps (the Import: source and selection, then destination
   and rules, then run). Its fixed regions host registry panels in a
   **protected mode**: a fixed place (no dragging out, closing, docking or
   remembered layout), and membership of the wizard's own **private
-  network**, so their contracts never reach the open networks (browsing a
+  topology**, so their contracts never reach the open topologies (browsing a
   NAS in the Import does not move the Library's selection). Inside it the
   panels keep their full interactions; for example the Import hosts the
   Library grid, the metadata detail inspector and the connector detail.
   Undo is scoped to the wizard and nothing is written before Finish; the
   run then continues as a job in the jobs list, and the result goes to the
-  network the wizard was opened from. A panel declares in the registry
+  topology the wizard was opened from. A panel declares in the registry
   whether an activity wizard may host it.
 - **Small wizard** (add an import source, pair a node, a profile, a rename
   pattern): window-modal, a sheet over its parent window that blocks only

@@ -175,17 +175,17 @@ pub struct ViewState {
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub strip: bool,
     /// A commander's pane (the Compare panes template's second grid):
-    /// its photos alone, the core of a network of its own, its Filters a
+    /// its photos alone, the core of a topology of its own, its Filters a
     /// Filters instance paired with it ([`companions`]); the Photo
     /// details follow it while it is the pane in use. A pane kept from
-    /// before it had its own Filters (its network driven by the main
+    /// before it had its own Filters (its topology driven by the main
     /// window's Explore and Filters) is paired at its first draw.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub pane: bool,
     /// The Library window's home view: the Results instance its window
     /// opens with, docked in its centre, drawn whole (its Filters and
     /// sources inside it, the full search, the marks), the core of the
-    /// window's network wherever it is moved to.
+    /// window's topology wherever it is moved to.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub home: bool,
     /// What its left panel shows, when not the virtual folders.
@@ -408,7 +408,7 @@ pub const SECOND_PANE: &str = "helios.vault#2";
 
 /// The second grid's Filters in the Compare panes template: a Filters
 /// instance paired with it ([`companions`]), the navigator of its
-/// network.
+/// topology.
 pub const SECOND_PANE_FILTERS: &str = "helios.filters#2";
 
 /// What the Compare panes template's second grid keeps when it opens:
@@ -610,7 +610,7 @@ pub enum Pairs {
     View,
     /// The Library window's home view ([`ViewState::home`]).
     Home,
-    /// A commander's pane ([`ViewState::pane`]): the second network of
+    /// A commander's pane ([`ViewState::pane`]): the second topology of
     /// the Compare panes template.
     Pane,
 }
@@ -620,7 +620,7 @@ pub enum Pairs {
 /// a part the view splits off by hand: its Filters on the start side,
 /// and for the Library window's home view its Photo details (the
 /// Metadata panel) on the end side. A commander's pane has its Filters
-/// on the end side, across from the main grid's: the two networks of
+/// on the end side, across from the main grid's: the two topologies of
 /// the Compare panes template, each its navigator and its display, as a
 /// two-pane file manager's sides. A quick collection and a culling strip
 /// have none (their source is given them).
@@ -665,7 +665,7 @@ fn window_holding(app: &AppHandle, id: &str) -> String {
     PanelId::new(id)
         .ok()
         .and_then(|p| layout.window_place(&p).map(|(w, _)| w.to_string()))
-        .unwrap_or_else(|| crate::panel_networks::MAIN_WINDOW.to_string())
+        .unwrap_or_else(|| crate::studio_topologies::MAIN_WINDOW.to_string())
 }
 
 /// What an instance of a panel paired with views (a Filters or Photo

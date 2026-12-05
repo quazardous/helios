@@ -162,10 +162,10 @@ fn each_double_click_strategy_routes_the_photo_as_set() {
     assert_eq!(shown(&mut h), (Some("b".to_string()), vec![]));
     assert_eq!(h.state().library().double_click_target(), Some(IMAGE));
 
-    // Same network: a gallery of the main window shows on the Image
+    // Same topology: a gallery of the main window shows on the Image
     // there (the rule across windows: `display_surfaces`'s unit test,
     // headless runs keeping one window).
-    set_strategy(&mut h, "same_network");
+    set_strategy(&mut h, "linked");
     double_click(&mut h, "a", "helios.vault");
     assert_eq!(shown(&mut h), (Some("a".to_string()), vec![]));
 
@@ -791,7 +791,7 @@ fn show_in_image_opens_the_image_again_when_its_window_was_closed() {
     assert_eq!(windows, [LIBRARY_WINDOW], "the Library window alone");
 
     // Show in ▸ Image from the Library: the Image opens in the Library
-    // window's network, and shows the photo.
+    // window's topology, and shows the photo.
     let ctx = h.ctx.clone();
     let items = h.state().library().show_in_items(&ctx, "c");
     run(&mut h, menu_args(&items, Some(IMAGE)), Origin::User);

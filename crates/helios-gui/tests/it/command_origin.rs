@@ -1,9 +1,9 @@
 //! Commands carry their origin (`docs/design/ergonomics.md`, principle
 //! 3): a command a window asks (a menu's item, a panel's request) runs
-//! in the main window's pass, yet acts in the window, the network and
+//! in the main window's pass, yet acts in the window, the topology and
 //! the panel it was asked from (`helios_gui::command_origin`). Asked from
-//! the Library window it acts on that window's network, whatever the main
-//! window focused last; its undo walks that network's history.
+//! the Library window it acts on that window's topology, whatever the main
+//! window focused last; its undo walks that topology's history.
 
 use egui::vec2;
 use egui_kittest::Harness;
@@ -52,7 +52,7 @@ fn ask_from(h: &mut Harness<'_, Shell>, viewport: egui::ViewportId, command: &st
 }
 
 #[test]
-fn a_command_from_the_library_window_acts_on_its_network_while_the_main_window_has_focus() {
+fn a_command_from_the_library_window_acts_on_its_topology_while_the_main_window_has_focus() {
     use egui_pop::model::ids::PanelId;
     let mut shell = Shell::new(helios_panels(), None);
     shell.set_library(entries());
@@ -96,14 +96,14 @@ fn a_command_from_the_library_window_acts_on_its_network_while_the_main_window_h
     }
     let origin = h.state().last_command_origin();
     assert_eq!(origin["window"], LIBRARY_WINDOW);
-    let network = origin["network"].as_str().expect("the window's network");
-    let networks = h.state().panel_networks();
-    let held = networks["networks"]
+    let topology = origin["topology"].as_str().expect("the window's topology");
+    let topologies = h.state().studio_topologies();
+    let held = topologies["topologies"]
         .as_array()
         .unwrap()
         .iter()
-        .find(|n| n["id"] == network)
-        .expect("a live network");
+        .find(|n| n["id"] == topology)
+        .expect("a live topology");
     assert_eq!(held["home"], LIBRARY_WINDOW, "the Library window's own");
     // The same command from the main window: its gallery's photo.
     ask_from(
@@ -131,7 +131,7 @@ fn album_changed() -> Changes {
 }
 
 #[test]
-fn undo_from_a_network_undoes_that_network_s_last_step() {
+fn undo_from_a_topology_undoes_that_topology_s_last_step() {
     let root = temp("command-origin-undo");
     let (mut h, _persist) = window(&root);
     let ev0 = value(&h, EV);
@@ -158,7 +158,7 @@ fn undo_from_a_network_undoes_that_network_s_last_step() {
         )),
         "the main window focused the image's edit last"
     );
-    // The Library window's Edit › Undo: its network's history.
+    // The Library window's Edit › Undo: its topology's history.
     h.state_mut()
         .run(LIBRARY_WINDOW_COMMAND, Value::Null, Origin::User)
         .unwrap();

@@ -87,7 +87,6 @@ pub mod no_picture;
 pub mod node_events;
 pub mod panel_contracts;
 pub mod panel_home;
-pub mod panel_networks;
 pub mod panel_registry;
 pub mod params;
 pub mod persist;
@@ -123,6 +122,7 @@ pub mod stack_review;
 pub mod stall;
 pub mod start;
 pub mod status_items;
+pub mod studio_topologies;
 pub mod workflow_queue;
 pub use helios_storage_ui::read as storage_read;
 pub mod templates;
@@ -166,7 +166,7 @@ pub const FACTS: &[&[helios_core::FactDecl]] = &[
     helios_vault_sqlite::FACTS,
     host::FACTS,
     panel_contracts::FACTS,
-    panel_networks::FACTS,
+    studio_topologies::FACTS,
     relay::FACTS,
 ];
 

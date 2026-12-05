@@ -1,8 +1,8 @@
 //! Ergonomics S6, part 2: the Commander (the Compare panes template) is
-//! two Library networks side by side, as a two-pane file manager's
+//! two Library topologies side by side, as a two-pane file manager's
 //! sides. The main grid with Explore and the main Filters is one; the
 //! second grid, a commander's pane, with Filters of its own is the
-//! other. F5 copies and F6 moves from the network the user works in (the
+//! other. F5 copies and F6 moves from the topology the user works in (the
 //! focused panel's) to the other; Tab hands the keyboard to the other
 //! side, which becomes the source. A Compare panes layout saved before
 //! the pane had its own Filters gets them at its first draw.
@@ -16,7 +16,7 @@ use egui_pop::model::panels::Area;
 use helios_gui::library::commander::{COPY_COMMAND, MOVE_COMMAND};
 use helios_gui::library::{EXPLORE_PANEL, Entry, FILTERS_PANEL, MAIN_GALLERY, RESULTS_PANEL};
 use helios_gui::library_views::{SECOND_PANE, SECOND_PANE_FILTERS};
-use helios_gui::panel_networks::chip_id;
+use helios_gui::studio_topologies::chip_id;
 use helios_gui::{Shell, headless, helios_panels};
 use serde_json::{Value, json};
 
@@ -57,18 +57,18 @@ fn payload(h: &Harness<'_, Shell>, id: &str) -> Value {
         .instance_payload(&PanelId::new(id).unwrap())
 }
 
-/// The live network whose core is `core`.
-fn network(h: &Harness<'_, Shell>, core: &str) -> Option<Value> {
-    h.state().panel_networks()["networks"]
+/// The live topology whose core is `core`.
+fn topology(h: &Harness<'_, Shell>, core: &str) -> Option<Value> {
+    h.state().studio_topologies()["topologies"]
         .as_array()?
         .iter()
         .find(|n| n["core"] == core)
         .cloned()
 }
 
-/// The panels of the network whose core is `core`.
+/// The panels of the topology whose core is `core`.
 fn members(h: &Harness<'_, Shell>, core: &str) -> Vec<String> {
-    network(h, core).map_or_else(Vec::new, |n| {
+    topology(h, core).map_or_else(Vec::new, |n| {
         n["panels"]
             .as_array()
             .unwrap()
@@ -137,11 +137,11 @@ fn last(h: &Harness<'_, Shell>, command: &str) -> Value {
 }
 
 #[test]
-fn the_commander_opens_as_two_networks_each_with_its_navigator() {
+fn the_commander_opens_as_two_topologies_each_with_its_navigator() {
     let mut h = harness(None);
     panes(&mut h);
-    let first = network(&h, RESULTS_PANEL).expect("the main grid's network");
-    let second = network(&h, SECOND_PANE).expect("the second pane's network");
+    let first = topology(&h, RESULTS_PANEL).expect("the main grid's topology");
+    let second = topology(&h, SECOND_PANE).expect("the second pane's topology");
     assert_ne!(first["id"], second["id"]);
     assert_eq!(first["home"], "main");
     assert_eq!(second["home"], "main", "both sides in the main window");
@@ -152,17 +152,17 @@ fn the_commander_opens_as_two_networks_each_with_its_navigator() {
     assert!(!left.iter().any(|p| p == SECOND_PANE_FILTERS), "{left:?}");
     assert_eq!(members(&h, SECOND_PANE), [SECOND_PANE, SECOND_PANE_FILTERS]);
     // The second pane's Filters: on the end side, paired with it, its
-    // network's chip on both.
+    // topology's chip on both.
     let layout = h.state().layout();
     assert_eq!(
         layout.area_of(&PanelId::new(SECOND_PANE_FILTERS).unwrap()),
         Some(Area::EndSide)
     );
     assert_eq!(payload(&h, SECOND_PANE_FILTERS)["view"], SECOND_PANE);
-    let name = format!("Network Library {}", second["index"]);
+    let name = format!("Linked: Library {}", second["index"]);
     for host in [SECOND_PANE, SECOND_PANE_FILTERS] {
         let chip = egui_pop::core::indicator::find(&h.ctx, &chip_id(host))
-            .unwrap_or_else(|| panic!("a network chip on {host}"));
+            .unwrap_or_else(|| panic!("a topology chip on {host}"));
         assert_eq!(chip.name.as_deref(), Some(name.as_str()), "{host}");
     }
     // Each side's navigator drives its own grid: the second pane's
@@ -203,7 +203,7 @@ fn f5_copies_from_the_focused_side_to_the_other() {
     let out = last(&h, COPY_COMMAND);
     assert_eq!(out["to"], json!({ "kind": "album", "id": "trip" }), "{out}");
     // Its Filters focused, the command run from the palette: the source
-    // is still the second side's network.
+    // is still the second side's topology.
     focus(&mut h, SECOND_PANE_FILTERS);
     let out = answer(&mut h, COPY_COMMAND);
     assert_eq!(out["to"], json!({ "kind": "album", "id": "trip" }), "{out}");
@@ -258,7 +258,7 @@ fn tab_switches_the_side_and_so_the_source() {
 /// A Compare panes layout saved before the second pane had Filters of
 /// its own (its kept state without paired panels, no `helios.filters#2`):
 /// loaded, the pane gets its Filters on the end side, paired with it and
-/// a member of its network; saved again and loaded, no second one.
+/// a member of its topology; saved again and loaded, no second one.
 #[test]
 fn an_old_saved_commander_layout_migrates() {
     let mut h = harness(None);

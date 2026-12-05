@@ -1526,6 +1526,8 @@ gui-library-where-room aa13e321be60166e
 gui-library-where-step 6d7e88ea6aaf5346
 gui-library-where-verb f11ffbc98a822522
 gui-library-window 6d7e88ea6aaf5346
+gui-link-chip 59b8cc2b5babf203
+gui-link-chip-tip d3507c1b42c3e97a
 gui-log-clear 238f7a82e564b550
 gui-log-empty 204c4ef685556125
 gui-look-fit-selection-done 6a5f0732e0e2eadf
@@ -1689,9 +1691,6 @@ gui-modules-open-hint f040da17abef89f9
 gui-modules-restore-hint c8974d4a6ead1982
 gui-modules-save-workshop 360647b3705a6d87
 gui-modules-save-workshop-hint 981d350acee1fa9d
-gui-network-chip ca18eee1a3acb62a
-gui-network-chip-tip 7e428b5fb5b1a112
-gui-network-library 58b30756c4c6b322
 gui-new-workspace-created 6ffa8013c877eae5
 gui-new-workspace-dialog 82856ca0e97dacc0
 gui-new-workspace-directory 790976655fc2525e
@@ -2235,6 +2234,7 @@ gui-template-keys-error 79b6acf6ef87110a
 gui-theme-exported bd511001e8a42de3
 gui-theme-problem 96dfd71611027a04
 gui-theme-unknown 440ee9790a2a4952
+gui-topology-library 58b30756c4c6b322
 gui-trash-emptied 40e469f131eafdcc
 gui-trash-empty-detail 036cdb110ca92105
 gui-trash-empty-nothing a9fc1dd9c312cbe7
@@ -3111,9 +3111,9 @@ setting-interface-panels-queue-when-empty.label 3720a27dcba4de2c
 setting-library-double-click-choice-always-new efc3586c09eb641d
 setting-library-double-click-choice-ask 739ccca321e44ce0
 setting-library-double-click-choice-last-focused 7b3fafea2f1628ff
+setting-library-double-click-choice-linked 5ba4d2ec9c6ae036
 setting-library-double-click-choice-primary 7af42ffd6cdc6b01
-setting-library-double-click-choice-same-network 403be8e5eeacd180
-setting-library-double-click.description 3cb68bb7b7efd9de
+setting-library-double-click.description 40010b3e5eb227c6
 setting-library-double-click.label 492606fa9eed8b22
 setting-library-remote-cache-max.description 4e2a4588098a2cba
 setting-library-remote-cache-max.label d45d2f13738b44c0

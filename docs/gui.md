@@ -441,20 +441,20 @@ they do the same. `photos` is a set: Compare compares them all, the Image
 shows `photo` (else the first). **Show in ▸** opened on a selected photo
 sends the whole selection, as a drag of it does; on another photo, that
 photo alone. When no window on screen holds the Image (the main window
-holding it was closed), it opens again where the panel networks put it:
-the network of the window the request came from.
+holding it was closed), it opens again where the studio topologies put it:
+the topology of the window the request came from.
 
 Without a `surface`, the setting **Double click shows the photo in**
 (`library.double_click`) chooses: the primary surface (the Image, as
-before), the surface focused last, the surface in the same panel network
-as the gallery (in one of the windows its network is in, the network's
+before), the surface focused last, the surface in the same studio topology
+as the gallery (in one of the windows its topology is in, the topology's
 home window first), a new Compare each time, or ask (a list of the
 surfaces). With two surfaces open, the one a double click reaches wears
 a target mark.
 
 A command asked from a window (a menu's item, a context menu, a panel's
 button) runs in the main window's pass but acts where it was asked: in
-that window, the panel focused there and their network
+that window, the panel focused there and their topology
 (`helios_gui::command_origin`). Rated from the Library window, the photo
 selected there is rated; its Edit › Undo walks the Library's history,
 whatever the main window focused last.
@@ -1082,7 +1082,7 @@ darktable and Lightroom columns behind each key):
    each window keeping its own focused panel), and has a `when` over
    named keys (`focusedPanel`, `place`, `mode.orientation`) for the rest;
    since 2026-12-04 the Library's keys are bound once for every Library
-   network, wherever it has the keys (one of its displays focused, or the
+   topology, wherever it has the keys (one of its displays focused, or the
    Library window), not once per window;
    a key pressed in one window never acts on another's, a plain key never
    fires while typing, and no single global letter switches the view.
