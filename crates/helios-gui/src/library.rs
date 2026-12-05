@@ -1910,46 +1910,19 @@ impl DraggedPhotos {
 /// photos or a keyword are carried, the grabbing hand, unless a drop
 /// target set its own cursor.
 ///
-/// The grid and the filmstrip signal a drag out on the press itself (a
-/// drag-only area): the carry waits ([`PendingCarry`]) until the press is
-/// decidedly a drag (moved past egui's click distance, or held past its
-/// click time), as the list and the details do. A press let go before is
-/// a click: it selects, and no drag starts (a drag refused on every click
-/// hid the clicks that never selected).
+/// Every view signals a drag out once the press is decidedly a drag
+/// (past egui's drag threshold): the grid and the filmstrip as the list
+/// and the details. A press let go before is a click: it selects, and no
+/// drag starts (a drag refused on every click hid the clicks that never
+/// selected).
 fn carry_out(
     ctx: &egui::Context,
     signals: &[Signal<String>],
     from: Option<String>,
     textures: &crate::thumb_textures::Resident,
 ) {
-    let pending_id = egui::Id::unique("helios.library.pending_carry");
-    let viewport = ctx.viewport_id();
     for s in signals {
         if let Signal::DragOut { keys } = s {
-            ctx.data_mut(|d| {
-                d.insert_temp(
-                    pending_id,
-                    PendingCarry {
-                        keys: keys.clone(),
-                        from: from.clone(),
-                        viewport,
-                    },
-                );
-            });
-        }
-    }
-    let (dragging, down) =
-        ctx.input(|i| (i.pointer.is_decidedly_dragging(), i.pointer.primary_down()));
-    // Read in the window it was pressed in alone: another window's
-    // pointer says nothing of it.
-    let pending = ctx
-        .data(|d| d.get_temp::<PendingCarry>(pending_id))
-        .filter(|p| p.viewport == viewport);
-    if let Some(PendingCarry { keys, from, .. }) = pending
-        && (dragging || !down)
-    {
-        ctx.data_mut(|d| d.remove::<PendingCarry>(pending_id));
-        if dragging && down {
             let thumb = keys.first().and_then(|k| textures.get(k)).map(|t| {
                 let [w, h] = t.size();
                 (t.id(), egui::vec2(w as f32, h as f32))
@@ -1960,7 +1933,12 @@ fn carry_out(
                 keys.len(),
                 "",
             );
-            drag::start_with(ctx, "photos", DraggedPhotos(keys, from), ghost);
+            drag::start_with(
+                ctx,
+                "photos",
+                DraggedPhotos(keys.clone(), from.clone()),
+                ghost,
+            );
         }
     }
     let carried = drag::payload::<DraggedPhotos>(ctx).is_some()
@@ -1969,16 +1947,6 @@ fn carry_out(
     if carried && ctx.output(|o| o.cursor_icon) == egui::CursorIcon::Default {
         ctx.set_cursor_icon(egui::CursorIcon::Grabbing);
     }
-}
-
-/// Photos a press on the grid or the filmstrip would carry out, once
-/// the press is decidedly a drag ([`carry_out`]).
-#[derive(Clone)]
-struct PendingCarry {
-    keys: Vec<String>,
-    from: Option<String>,
-    /// The window pressed in.
-    viewport: egui::ViewportId,
 }
 
 /// A row of the Albums section photos may be dropped on.
@@ -4242,24 +4210,37 @@ impl Library {
 
     /// The progress of the query `query` of the gallery `gallery`
     /// (`helios.library.progress`): how many photos the node counted,
-    /// once it did, and how many ids came. Kept while the gallery waits
-    /// for that query with its grid empty (a new selection); another's
-    /// is dropped: false.
+    /// once it did, how many ids came, and those come since the last
+    /// (`came`). Kept while the gallery waits for that query with its
+    /// grid emptied (a new selection): the count lays out the grid's
+    /// pending cells ([`Library::pending_len`]), the ids come fill them.
+    /// Another query's is dropped: false.
     pub fn set_progress(
         &mut self,
         gallery: &str,
         query: u64,
         expected: Option<usize>,
         received: usize,
+        came: &[String],
     ) -> bool {
         if !self.has_gallery(gallery) {
             return false;
         }
         let kept = self.with_gallery(gallery, |lib| match &mut lib.view.waiting {
             Some(w) if w.query == query && lib.view.awaiting == Some(query) => {
-                let changed = w.expected != expected || w.received != received;
+                let mut changed = w.expected != expected || w.received != received;
                 w.expected = expected;
                 w.received = received;
+                // The photos come so far shown before the answer, in
+                // the places of the first pending cells.
+                if let Some(matches) = lib.view.matches.as_mut() {
+                    let before = matches.len();
+                    matches.extend(came.iter().cloned());
+                    if matches.len() != before {
+                        lib.reorder_view();
+                        changed = true;
+                    }
+                }
                 Some(changed)
             }
             _ => None,
@@ -4308,6 +4289,18 @@ impl Library {
             .and_then(|(_, g)| helios_terms(&g.filter.text).folder)?;
         let node = helios_node_core::shared::node_of(Path::new(&folder))?;
         Some(self.nodes.get(&node).map_or(node, |n| n.name.clone()))
+    }
+
+    /// How many cells the grid of the gallery in force lays out for its
+    /// new selection on its way: the photos the node counted, while it
+    /// waits for the answer (0 before the count, and once answered). The
+    /// photos come take the first of them; the rest are pending cells.
+    pub fn pending_len(&self) -> usize {
+        self.view
+            .waiting
+            .as_ref()
+            .and_then(|w| w.expected)
+            .unwrap_or(0)
     }
 
     /// The query of `gallery` whose answer it waits for, by id.
@@ -6526,13 +6519,17 @@ impl Library {
             self.import_button(ui);
             return;
         }
-        if self.view.order.is_empty() && self.view.waiting.is_some() {
-            // A new selection on its way: no photo of the one before, and
-            // no "nothing matches" before it is answered.
+        // The photos a new selection on its way was counted to take: the
+        // grid lays them out at once, the rows come filling them.
+        let expected = self.pending_len();
+        if self.view.order.is_empty() && self.view.waiting.is_some() && expected == 0 {
+            // A new selection on its way, not counted yet: no photo of
+            // the one before, and no "nothing matches" before it is
+            // answered.
             self.waiting_part(ui);
             return;
         }
-        if self.view.order.is_empty() && self.answered() {
+        if self.view.order.is_empty() && self.view.waiting.is_none() && self.answered() {
             // Photos there, none shown: say why, with the way out (a
             // workspace may open on an empty album).
             let case = if self.collection().is_some() {
@@ -6591,6 +6588,11 @@ impl Library {
                 .resize(grid::GridResize::FixedSize);
             if let Some(app) = &self.app {
                 grid = grid.app(app);
+            }
+            // The photos still to come as pending cells after those come
+            // (a head per cell counts versions, not photos: none there).
+            if cells.is_none() {
+                grid = grid.expected_len(expected);
             }
             // The room the grid has, as it reads it: the view menu names
             // the zoom by the count per row its size shows there.
@@ -6689,7 +6691,8 @@ impl Library {
     /// counted its photos, a loader once [`WAIT_DELAY`] passed (a quick
     /// source shows none), its reason in its tooltip (the node it waits
     /// on); the offline-node symbol instead when that node is not
-    /// reached. Once the count is in, the loader goes.
+    /// reached. Once the count is in, the loader goes: the grid lays out
+    /// its pending cells instead (none for a count of 0).
     fn waiting_part(&mut self, ui: &mut Ui) {
         use egui_pop::core::motion::{self, Busy};
         use egui_pop::core::progress::Spinner;

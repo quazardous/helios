@@ -795,15 +795,16 @@ fn read_cursor(reader: &Reader, cursor: u64, count: usize) -> Result<(Vec<Entry>
 
 /// The ids a cursor holds from `offset`, `len` of them, in its order.
 fn cursor_ids(reader: &Reader, cursor: u64, len: usize) -> Result<Vec<String>, String> {
-    cursor_ids_told(reader, cursor, len, &|_| {})
+    cursor_ids_told(reader, cursor, len, &|_, _| {})
 }
 
-/// [`cursor_ids`], `told` how many came after each window read.
+/// [`cursor_ids`], `told` after each window read how many came so far
+/// and the window's own ids, in the cursor's order.
 fn cursor_ids_told(
     reader: &Reader,
     cursor: u64,
     len: usize,
-    told: &dyn Fn(usize),
+    told: &dyn Fn(usize, &[String]),
 ) -> Result<Vec<String>, String> {
     let window = helios_node_core::cursor::MAX_WINDOW;
     let mut ids = Vec::with_capacity(len);
@@ -812,6 +813,7 @@ fn cursor_ids_told(
             "cursor.window",
             json!({ "cursor": cursor, "offset": offset, "len": window, "fields": [] }),
         )?;
+        let before = ids.len();
         ids.extend(
             read["rows"]
                 .as_array()
@@ -819,7 +821,7 @@ fn cursor_ids_told(
                 .flatten()
                 .filter_map(|r| r["id"].as_str().map(String::from)),
         );
-        told(ids.len());
+        told(ids.len(), &ids[before..]);
     }
     Ok(ids)
 }
@@ -1086,8 +1088,10 @@ fn refresh(
 }
 
 /// How far a query read through the node is: the photos it takes once
-/// the node counted them (its cursor open), and how many ids came.
-type Told = (Option<usize>, usize);
+/// the node counted them (its cursor open), how many ids came, and the
+/// ids of the window just read (in the query's order), which fill the
+/// grid's pending cells before the answer.
+type Told = (Option<usize>, usize, Vec<String>);
 
 /// The photos a query takes, in its order, and how many of them carry
 /// each value of each facet: a cursor opened on the query (its count
@@ -1105,9 +1109,11 @@ fn search(
         .as_u64()
         .ok_or("the node opened no cursor")?;
     let count = to_usize(&opened["count"]);
-    told((Some(count), 0));
+    told((Some(count), 0, Vec::new()));
     let read = facets_of(reader, &query, rule).and_then(|facets| {
-        let ids = cursor_ids_told(reader, cursor, count, &|n| told((Some(count), n)))?;
+        let ids = cursor_ids_told(reader, cursor, count, &|n, came| {
+            told((Some(count), n, came.to_vec()));
+        })?;
         Ok((ids, facets))
     });
     reader.close(cursor);
@@ -2074,11 +2080,24 @@ impl<S: Store + 'static> Persist<S> {
                 self.ask_fill(shell, host);
             }
         }
-        // Each search's progress, the last said: through
-        // `library.progress`, kept by the gallery waiting for it.
+        // Each search's progress, the last count said with every id
+        // that came since: through `library.progress`, kept by the
+        // gallery waiting for it.
         for searching in &self.searching {
-            if let Some((expected, received)) = searching.told.try_iter().last() {
-                shell.library_progress(&searching.gallery, searching.query, expected, received);
+            let mut last = None;
+            let mut came = Vec::new();
+            for (expected, received, ids) in searching.told.try_iter() {
+                came.extend(ids);
+                last = Some((expected, received));
+            }
+            if let Some((expected, received)) = last {
+                shell.library_progress(
+                    &searching.gallery,
+                    searching.query,
+                    expected,
+                    received,
+                    came,
+                );
             }
         }
         let mut i = 0;

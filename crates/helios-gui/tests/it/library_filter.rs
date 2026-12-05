@@ -470,7 +470,8 @@ fn a_folder_chosen_empties_the_grid_at_once_and_a_late_answer_is_dropped() {
 /// source says it: through `library.progress`. Whether it was kept.
 fn progress(h: &mut Harness<'static, Shell>, id: u64, expected: Option<usize>, got: usize) -> bool {
     let main = h.state().library().focused_gallery().to_string();
-    h.state_mut().library_progress(&main, id, expected, got)
+    h.state_mut()
+        .library_progress(&main, id, expected, got, Vec::new())
 }
 
 /// What the grid of the gallery in force waits for: its query, the
@@ -643,6 +644,16 @@ fn a_new_selection_waits_with_a_delayed_loader_until_its_count() {
         .expect("its progress said");
     assert_eq!(told.data["expected"], json!(1));
     assert_eq!(told.data["waiting_on"], Value::Null);
+    // The ids came with the progress, before the answer: every one of
+    // them, for the grid's pending cells.
+    let came: u64 = events
+        .iter()
+        .filter(|e| {
+            e.name == helios_gui::library_changed::PROGRESS && e.data["query"] == fill.data["query"]
+        })
+        .filter_map(|e| e.data["came"].as_u64())
+        .sum();
+    assert_eq!(came, 1, "the folder's one photo came with its progress");
     drop((h, persist));
     let _ = std::fs::remove_dir_all(&root);
 }

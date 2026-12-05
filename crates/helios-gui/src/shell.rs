@@ -2874,6 +2874,7 @@ impl Shell {
                 progress.query,
                 progress.expected,
                 progress.received,
+                &progress.came,
             )
         });
         for (point, listened) in [
@@ -2906,7 +2907,8 @@ impl Shell {
     }
 
     /// A Library view's query on its way: how many photos the node
-    /// counted (once its cursor is open) and how many ids came, passed
+    /// counted (once its cursor is open), how many ids came and those
+    /// come since the last (`came`, in the query's order), passed
     /// through `library.progress` with the node it waits on, whose
     /// listeners keep it for the view waiting for that query (an older
     /// query's is dropped); then said on the journal. Whether it was kept.
@@ -2916,6 +2918,7 @@ impl Shell {
         query: u64,
         expected: Option<usize>,
         received: usize,
+        came: Vec<String>,
     ) -> bool {
         use crate::library_changed as lc;
         let handle = self.core.app.handle().clone();
@@ -2925,6 +2928,7 @@ impl Shell {
             query,
             expected,
             received,
+            came,
             waiting_on,
         };
         let mut data = progress.to_json();

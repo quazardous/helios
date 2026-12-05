@@ -37,10 +37,12 @@
 //! While it runs, the query's progress passes [`LibraryProgress`]
 //! (`helios.library.progress`): how many photos the node counted
 //! (`expected`, once its cursor is open), how many ids came
-//! (`received`), and the node it waits on (`waiting_on`). [`GRID`]
-//! keeps it for the view waiting for that query (an older query's is
-//! dropped): before the count, the empty grid shows a delayed loader,
-//! or the offline-node symbol.
+//! (`received`, those just come in `came`), and the node it waits on
+//! (`waiting_on`). [`GRID`] keeps it for the view waiting for that
+//! query (an older query's is dropped): before the count, the empty
+//! grid shows a delayed loader, or the offline-node symbol; once it is
+//! in, the grid lays out a pending cell per photo expected, which the
+//! ids that came fill in order, until the answer leaves none.
 
 use std::collections::BTreeSet;
 use std::sync::mpsc::{Receiver, Sender};
@@ -258,6 +260,10 @@ pub struct Progress {
     pub expected: Option<usize>,
     /// How many of their ids came so far.
     pub received: usize,
+    /// The ids that came since the progress before, in the query's
+    /// order: the grid shows them in its pending cells before the
+    /// answer. The journal says how many (`came`), not which.
+    pub came: Vec<String>,
     /// The node it waits on, by name: another node's folder; `None`:
     /// this computer's.
     pub waiting_on: Option<String>,
@@ -271,6 +277,7 @@ impl Progress {
             "query": self.query,
             "expected": self.expected,
             "received": self.received,
+            "came": self.came.len(),
             "waiting_on": self.waiting_on,
         })
     }
