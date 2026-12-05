@@ -152,6 +152,7 @@ crate.
 |---|---|---|---|
 | `helios.photo.rendition.get` | request | `{ photos: [id], rendition, purpose, asker }` | per photo, an `Answer` (below) |
 | `helios.photo.rendition.cancel` | request | `{ ticket }` | done or unknown |
+| `helios.photo.visible` | request | `{ view, ids: [id], ahead: [id], direction }` | the fetches dropped |
 
 - **`rendition`**: `thumb.256`, `thumb.1024`, `preview` (the largest
   embedded preview), `original`, `stream` (the original's bytes, no
@@ -335,6 +336,21 @@ The contract suite (one per driver) checks:
   rendition merge through `helios_cache::Flight`.
 - **On-screen work first.** `show` pre-empts `near` and `fill` in the
   queue; a transfer already running is not cut.
+- **One scheduler** (`photo_access::scheduler`) orders the fetches
+  waiting for a driver's slot, for every consumer and driver (cache, local
+  disk, card, node link). Classes: the photos a view shows now, in its
+  order; the next screen in the scroll direction; the rest of a view;
+  background work (`fill`). A `show` ask that names no view (Compare, the
+  loupe) comes first of all.
+- **Views declare what they show** with `helios.photo.visible` (the
+  desktop's `photo.visible`), debounced by the view (the grid: at most
+  every 100 ms, the last one always sent). This is a declaration of
+  interest, not logic in the panel. Each declaration re-ranks the queue
+  and drops the fetches a view asked (`view` in the ask) whose photo is
+  in no view's sight any more, before they start: the asker hears
+  `Reason::Queued` and asks again later (the thumbnail pool requeues it
+  at its tail). A running fetch finishes and its result is cached. What
+  waits and what runs is `Service::pending`.
 
 ## 5. The cache
 

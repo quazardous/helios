@@ -1058,6 +1058,7 @@ fn original_of(
         rendition,
         purpose: Purpose::Show,
         asker: "test".into(),
+        view: None,
     };
     let answer = service
         .hooks()

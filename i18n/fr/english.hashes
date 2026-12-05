@@ -2934,6 +2934,7 @@ photo-reason-no-copy d77cbeac9bca8ceb
 photo-reason-no-preview e3d1cd3caee1ba20
 photo-reason-node-offline 754b1011de88354d
 photo-reason-node-offline-since 19e733be7a816e36
+photo-reason-queued 1325bab5299a8c1d
 photo-reason-signed-out 6b31b114d5ca52ba
 photo-reason-unreadable 5ce7c74b1d68efba
 photo-reason-volume-unknown c646373072f8d849

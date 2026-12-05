@@ -41,6 +41,9 @@ pub enum Reason {
     /// On `node` (empty: not named yet): its thumbnail comes from there
     /// with the node's own.
     Awaiting { node: String },
+    /// Waiting its turn: its fetch was put back before it started (its
+    /// photo left the view's sight), asked again when wanted.
+    Queued,
     /// On `node`, which is not reached, since `since` (seconds since the
     /// epoch) when known.
     NodeOffline {
@@ -68,7 +71,7 @@ impl Reason {
     /// What it is.
     pub fn kind(&self) -> ReasonKind {
         match self {
-            Self::Coming { .. } | Self::Awaiting { .. } => ReasonKind::State,
+            Self::Coming { .. } | Self::Awaiting { .. } | Self::Queued => ReasonKind::State,
             Self::NodeOffline { .. }
             | Self::VolumeUnplugged { .. }
             | Self::AccountSignedOut { .. }
@@ -85,6 +88,7 @@ impl Reason {
         match self {
             Self::Coming { .. } => "phosphor:cloud-arrow-down",
             Self::Awaiting { .. } => "phosphor:cloud",
+            Self::Queued => "phosphor:hourglass",
             Self::NodeOffline { .. } => "phosphor:cloud-slash",
             Self::VolumeUnplugged { .. } => "phosphor:plugs",
             Self::AccountSignedOut { .. } => "phosphor:user-circle-minus",
@@ -132,6 +136,7 @@ impl Reason {
                 "On { $node }: its thumbnail comes from there",
             )
             .with("node", node.as_str()),
+            Self::Queued => Message::new("photo-reason-queued", "Waiting its turn"),
             Self::NodeOffline { node, since } => match since.and_then(&time) {
                 Some(when) => Message::new(
                     "photo-reason-node-offline-since",
@@ -201,6 +206,10 @@ impl helios_thumbs::Why for Reason {
     fn unreadable(detail: String) -> Self {
         Self::Unreadable { detail }
     }
+
+    fn is_queued(&self) -> bool {
+        matches!(self, Self::Queued)
+    }
 }
 
 #[cfg(test)]
@@ -237,6 +246,7 @@ mod tests {
                 detail: "truncated".into(),
             },
             Reason::NoPreview,
+            Reason::Queued,
         ]
     }
 

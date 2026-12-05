@@ -933,3 +933,108 @@ fn a_cache_written_by_0_75_is_read_as_hits() {
     }
     let _ = std::fs::remove_dir_all(&root);
 }
+
+/// The reasons of a source that puts photos back before fetching them, as
+/// the photo-access layer does for cells out of sight.
+#[derive(Debug)]
+enum Turn {
+    Queued,
+    Other,
+}
+
+impl helios_thumbs::Why for Turn {
+    fn no_preview() -> Self {
+        Self::Other
+    }
+
+    fn unreadable(_: String) -> Self {
+        Self::Other
+    }
+
+    fn is_queued(&self) -> bool {
+        matches!(self, Self::Queued)
+    }
+}
+
+/// Hands each file, but puts each photo back the first time it is asked.
+struct PutsBack {
+    files: std::collections::HashMap<String, PathBuf>,
+    asked: std::sync::Mutex<Vec<String>>,
+}
+
+impl helios_thumbs::Source for PutsBack {
+    type Why = Turn;
+
+    fn pictures(
+        &self,
+        ids: &[String],
+        _: u32,
+        _: helios_thumbs::Purpose,
+    ) -> Vec<(String, Result<helios_thumbs::Found, Turn>)> {
+        let mut asked = self.asked.lock().unwrap();
+        ids.iter()
+            .map(|id| {
+                let again = asked.contains(id);
+                asked.push(id.clone());
+                let got = if again {
+                    Ok(helios_thumbs::Found {
+                        file: self.files[id].clone(),
+                        fill: false,
+                    })
+                } else {
+                    Err(Turn::Queued)
+                };
+                (id.clone(), got)
+            })
+            .collect()
+    }
+}
+
+/// A photo the source put back (it left the view's sight before its
+/// fetch started) is asked again later, never shown as missing; the
+/// time to the first screen is measured once its cells all came.
+#[test]
+fn a_photo_put_back_is_asked_again_and_the_first_screen_is_timed() {
+    let dir = scratch("put-back");
+    let files: std::collections::HashMap<String, PathBuf> = ["a", "b"]
+        .into_iter()
+        .map(|id| {
+            let path = write(&dir, &format!("{id}.jpg"), &gradient_jpeg(400, 300));
+            (id.to_string(), path)
+        })
+        .collect();
+    let source = std::sync::Arc::new(PutsBack {
+        files,
+        asked: std::sync::Mutex::default(),
+    });
+    let (tx, rx) = channel();
+    let tx = std::sync::Mutex::new(tx);
+    let loader = Loader::start(None, 1, source.clone(), move |id, o| {
+        tx.lock().unwrap().send((id.to_string(), o)).is_ok()
+    });
+    let ids = ["a".to_string(), "b".to_string()];
+    loader.load(ids.iter().map(helios_thumbs::Job::new));
+    loader.first_screen(&ids);
+    let mut got = Vec::new();
+    for _ in 0..2 {
+        let (id, outcome) = rx.recv_timeout(Duration::from_secs(30)).unwrap();
+        assert!(matches!(outcome, Outcome::Thumb(_)), "{id}: {outcome:?}");
+        got.push(id);
+    }
+    got.sort();
+    assert_eq!(got, ids);
+    assert_eq!(
+        source.asked.lock().unwrap().len(),
+        4,
+        "each asked twice: put back, then handed"
+    );
+    let deadline = std::time::Instant::now() + Duration::from_secs(5);
+    while loader.time_to_first_screen().is_none() {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "the first screen never timed"
+        );
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}

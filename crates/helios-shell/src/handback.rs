@@ -206,6 +206,7 @@ pub const WORKERS: &[Worker] = &[
     nothing("helios-stall-watchdog"),
     nothing("helios-unkept-sessions"),
     wakes("helios-version-render"),
+    nothing("helios-visible"),
     wakes("helios-workshop-ask"),
     wakes("import-accounts"),
     wakes("import-album"),

@@ -4353,6 +4353,8 @@ photo-reason-node-offline = On { $node }, offline
 
 photo-reason-node-offline-since = On { $node }, offline since { $time }
 
+photo-reason-queued = Waiting its turn
+
 photo-reason-signed-out = { $connector }: signed out
 
 photo-reason-unreadable = Its file cannot be read: { $detail }

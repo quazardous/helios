@@ -54,6 +54,7 @@ use helios_ui::{Action, Scroll};
 use crate::thumb_textures::{Resident, Turnable};
 use egui_pop::views::library::compare::{CompareView, Intent, Pane};
 use helios_node_core::photo_access::Reason;
+use helios_node_core::photo_access::scheduler::{Direction, Visible};
 
 /// The Compare surface's name.
 const COMPARE_SURFACE: &str = "helios.compare";
@@ -290,6 +291,13 @@ pub struct ThumbnailSink {
 
 /// What is told the thumbnails wanted (see [`Library::set_on_view`]).
 type OnView = dyn Fn(&[String]);
+
+/// What is told what the grid shows (see [`Library::set_on_visible`]).
+type OnVisible = dyn Fn(&Visible);
+
+/// The grid's view id in the photo-access layer's declarations
+/// (`helios.photo.visible`).
+pub const GRID_VIEW: &str = "library.grid";
 
 /// What is asked an image's large thumbnail (see [`Library::set_on_large`]).
 type OnLarge = dyn Fn(&str);
@@ -2395,6 +2403,12 @@ pub struct Library {
     /// Told the thumbnails wanted (the cells in view without one, then a
     /// margin around them): the thumbnail pool reads those first.
     on_view: Option<Box<OnView>>,
+    /// Told what the grid shows, each time it changes: the photo-access
+    /// layer serves those first (a declaration of interest).
+    on_visible: Option<Box<OnVisible>>,
+    /// Where the grid's first cell in view was in its order, and the way
+    /// it scrolled last.
+    scrolled: std::cell::Cell<(Option<usize>, Direction)>,
     /// The thumbnail cache, read on the interface's frame for the cells
     /// drawn without a texture (see [`Library::set_thumb_cache`]).
     warm: Option<Arc<helios_thumbs::ThumbCache>>,
@@ -2634,6 +2648,8 @@ impl Default for Library {
             placeholders: HashMap::new(),
             in_view: RefCell::default(),
             on_view: None,
+            on_visible: None,
+            scrolled: std::cell::Cell::new((None, Direction::Still)),
             warm: None,
             warm_budget: WARM_FRAME_BUDGET,
             heads: Heads::default(),
@@ -4411,6 +4427,85 @@ impl Library {
         self.large_asked.clear();
     }
 
+    /// Tells `on_visible` what the grid shows, each time it changes
+    /// ([`Library::visible`]).
+    pub fn set_on_visible(&mut self, on_visible: impl Fn(&Visible) + 'static) {
+        self.on_visible = Some(Box::new(on_visible));
+    }
+
+    /// What the grid shows: its cells in view, in its order, the next
+    /// screen in the way it scrolled last (after them when it has not
+    /// scrolled), and that way.
+    pub fn visible(&self) -> Visible {
+        let ids = self.in_view.borrow().clone();
+        let (_, direction) = self.scrolled.get();
+        let ahead = match self.shown_span() {
+            Some((first, last)) => {
+                let m = ids.len();
+                let order: Vec<usize> = if direction == Direction::Backward {
+                    self.view.order[first.saturating_sub(m)..first]
+                        .iter()
+                        .rev()
+                        .copied()
+                        .collect()
+                } else {
+                    self.view
+                        .order
+                        .iter()
+                        .skip(last + 1)
+                        .take(m)
+                        .copied()
+                        .collect()
+                };
+                order
+                    .into_iter()
+                    .map(|e| self.entries[e].id.clone())
+                    .collect()
+            }
+            None => Vec::new(),
+        };
+        Visible {
+            view: GRID_VIEW.to_string(),
+            ids,
+            ahead,
+            direction,
+        }
+    }
+
+    /// The first and last places in the grid's order of its cells in
+    /// view.
+    fn shown_span(&self) -> Option<(usize, usize)> {
+        let in_view = self.in_view.borrow();
+        let shown: HashSet<usize> = in_view
+            .iter()
+            .filter_map(|k| self.index.get(k).copied())
+            .collect();
+        let mut span: Option<(usize, usize)> = None;
+        for (pos, e) in self.view.order.iter().enumerate() {
+            if shown.contains(e) {
+                span = Some(span.map_or((pos, pos), |(f, l)| (f.min(pos), l.max(pos))));
+            }
+        }
+        span
+    }
+
+    /// The grid's cells in view changed: the way it scrolled, then the
+    /// layer told what it shows.
+    fn tell_visible(&self) {
+        let Some(on_visible) = &self.on_visible else {
+            return;
+        };
+        let first = self.shown_span().map(|(f, _)| f);
+        let (before, way) = self.scrolled.get();
+        let way = match (before, first) {
+            (Some(b), Some(f)) if f > b => Direction::Forward,
+            (Some(b), Some(f)) if f < b => Direction::Backward,
+            _ => way,
+        };
+        self.scrolled.set((first, way));
+        on_visible(&self.visible());
+    }
+
     /// The image map's feed: the files of the grid's and Compare's cells
     /// in view are told it, so the thumbnail re-check reads them first.
     pub fn set_map_feed(&mut self, feed: helios_library::map_job::Feed) {
@@ -4560,6 +4655,7 @@ impl Library {
         if self.view_changed.replace(false) {
             let margin = self.margin();
             wanted.extend(self.textures.ask(margin));
+            self.tell_visible();
         }
         if !wanted.is_empty()
             && let Some(on_view) = &self.on_view

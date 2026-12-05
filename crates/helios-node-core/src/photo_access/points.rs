@@ -7,6 +7,7 @@
 //! |---|---|---|---|
 //! | [`GET`] | request | [`Ask`] | [`Answers`], one per photo |
 //! | [`CANCEL`] | request | [`CancelAsk`] | [`Cancelled`] |
+//! | [`VISIBLE`] | request | [`Visible`] | the fetches dropped |
 //! | [`DRIVERS`] | collect | [`DriversAsk`] | each driver's [`Offer`]s |
 //!
 //! The facts ([`Ready`], [`Coming`], [`Unavailable`]) are declared in the
@@ -21,12 +22,15 @@ use helios_core::Event;
 use helios_vault::Location;
 use serde::{Deserialize, Serialize};
 
+pub use super::scheduler::{Direction, Visible};
 use super::{Answer, Handle, Offer, Purpose, Reason, Rendition, Ticket};
 
 /// The ask for renditions of photos.
 pub const GET: &str = "helios.photo.rendition.get";
 /// The ask to cancel a fetch.
 pub const CANCEL: &str = "helios.photo.rendition.cancel";
+/// What a view shows: the scheduler's declaration of interest.
+pub const VISIBLE: &str = "helios.photo.visible";
 /// The drivers' offers, collected.
 pub const DRIVERS: &str = "helios.photo.drivers";
 
@@ -43,6 +47,11 @@ pub struct Ask {
     pub purpose: Purpose,
     /// Who asks (a surface, a command, an agent): logs and Activity.
     pub asker: String,
+    /// The view whose cells ask it (`library.grid`), if any: such a fetch
+    /// is dropped before it starts once its photo leaves every view's
+    /// sight ([`VISIBLE`]); one asked by no view is never dropped.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub view: Option<String>,
 }
 
 /// The answer to an ask: one per photo asked, by its id.
@@ -109,6 +118,19 @@ impl Point for RenditionCancel {
     type Value = Cancelled;
 }
 
+/// `helios.photo.visible`: a view says what it shows (debounced by the
+/// view), the scheduler re-ranks the fetches waiting and drops those that
+/// left sight before they started. The value: how many were dropped.
+#[derive(Debug)]
+pub struct PhotoVisible;
+
+impl Point for PhotoVisible {
+    const ID: PointId = PointId::new(VISIBLE);
+    const KIND: PointKind = PointKind::Request;
+    type Input = Visible;
+    type Value = usize;
+}
+
 /// A photo's copies, as the vault knows them.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PhotoCopies {
@@ -148,6 +170,9 @@ pub const POINTS: &[PointDecl] = &[
         "A fetch of a rendition cancelled by its ticket: done, or unknown",
     )
     .fail_closed(),
+    PointDecl::of::<PhotoVisible>(
+        "What a view shows (view, the photos in sight in its order, the next screen in the scroll direction, the direction), debounced: the fetches waiting are re-ranked, those that left sight before they started dropped",
+    ),
     PointDecl::of::<PhotoDrivers>(
         "The photo-access drivers' offers for the copies of the photos asked (renditions served at the source, cost, availability), which the layer ranks",
     ),
@@ -217,7 +242,7 @@ mod tests {
         declare(&bus);
         declare(&bus);
         let ids: Vec<_> = bus.points().into_iter().map(|p| p.id).collect();
-        for id in [GET, CANCEL, DRIVERS] {
+        for id in [GET, CANCEL, VISIBLE, DRIVERS] {
             assert!(ids.contains(&id), "{id} not declared: {ids:?}");
         }
         for kind in [Ready::KIND, Coming::KIND, Unavailable::KIND] {

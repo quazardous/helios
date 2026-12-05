@@ -9,6 +9,15 @@
 //! itself, reading the file handed (no preview in it, unreadable), are
 //! said in the source's own type ([`Why`]): one type for every reason.
 //!
+//! A photo the source put back before fetching it ([`Why::is_queued`]:
+//! it left the view's sight, the photo-access layer served others first)
+//! is queued again at the tail, not shown as missing: the pool asks it
+//! again when it comes back in view, or once the rest is read.
+//!
+//! The time to the first screen (the pool's start to the last thumbnail
+//! of the cells first shown, [`Loader::first_screen`]) is logged, and
+//! read by [`Loader::time_to_first_screen`].
+//!
 //! The pool reads no photo file itself: an entry an older reader stored
 //! ([`crate::cache::READER`]) is set aside and the source asked again,
 //! and put back as it was when nothing comes (a photo with no copy at
@@ -17,6 +26,7 @@
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::PathBuf;
 use std::sync::{Arc, Condvar, Mutex, Weak};
+use std::time::{Duration, Instant};
 
 use crate::cache::{Key, ThumbCache};
 use crate::{LARGE, Rgb8, SMALL, key_of, read};
@@ -63,6 +73,11 @@ pub trait Why: Send + 'static {
     fn no_preview() -> Self;
     /// The file handed could not be read: why.
     fn unreadable(detail: String) -> Self;
+    /// Whether the source put the photo back before fetching it (others
+    /// were wanted first): the pool asks it again later, nothing shown.
+    fn is_queued(&self) -> bool {
+        false
+    }
 }
 
 /// The reasons of a source with no layer behind it ([`Files`]).
@@ -181,10 +196,19 @@ struct Queue {
     /// The images whose next [`LARGE`] entry shown is read from their
     /// given file, not the cache ([`Loader::large_from`]).
     fresh: HashSet<String>,
+    /// The thumbnails being read, asked of the source.
+    reading: HashSet<String>,
+    /// The first screen's thumbnails not sent yet, and how many cells it
+    /// has, once it is known.
+    first: Option<(HashSet<String>, usize)>,
+    /// The time from the start to the first screen's last thumbnail.
+    first_took: Option<Duration>,
 }
 
 struct Shared<W: Why> {
     queue: Mutex<Queue>,
+    /// When the pool started: the first screen's time counts from it.
+    started: Instant,
     ready: Condvar,
     cache: Option<Arc<ThumbCache>>,
     source: Arc<dyn Source<Why = W>>,
@@ -222,7 +246,11 @@ impl<W: Why> Loader<W> {
                 fresh: HashSet::new(),
                 large: VecDeque::new(),
                 closed: false,
+                reading: HashSet::new(),
+                first: None,
+                first_took: None,
             }),
+            started: Instant::now(),
             ready: Condvar::new(),
             cache,
             source,
@@ -298,6 +326,35 @@ impl<W: Why> Loader<W> {
         }
     }
 
+    /// The cells first shown, `ids` (once: a later call is ignored): the
+    /// time from the pool's start until each one's thumbnail is sent (or
+    /// its reason) is the time to the first screen, logged once and kept
+    /// ([`Loader::time_to_first_screen`]). A cell neither queued nor being
+    /// read has its thumbnail already (the window read it from the cache).
+    pub fn first_screen(&self, ids: &[String]) {
+        first_screen(&self.shared, ids);
+    }
+
+    /// [`Loader::first_screen`] for a hook that must not keep the pool
+    /// alive (the grid's "what it shows" one).
+    pub fn first_screener(&self) -> impl Fn(&[String]) + Send + Sync + 'static {
+        let weak: Weak<Shared<W>> = Arc::downgrade(&self.shared);
+        move |ids| {
+            if let Some(shared) = weak.upgrade() {
+                first_screen(&shared, ids);
+            }
+        }
+    }
+
+    /// The time to the first screen, once its last thumbnail was sent.
+    pub fn time_to_first_screen(&self) -> Option<Duration> {
+        self.shared
+            .queue
+            .lock()
+            .expect("the pool's queue")
+            .first_took
+    }
+
     /// The jobs still queued (thumbnails to show, large entries to fill).
     pub fn queued(&self) -> (usize, usize) {
         let queue = self.shared.queue.lock().expect("the pool's queue");
@@ -308,6 +365,48 @@ impl<W: Why> Loader<W> {
 impl<W: Why> Drop for Loader<W> {
     fn drop(&mut self) {
         close(&self.shared);
+    }
+}
+
+fn first_screen<W: Why>(shared: &Shared<W>, ids: &[String]) {
+    let mut queue = shared.queue.lock().expect("the pool's queue");
+    if queue.first.is_some() || queue.first_took.is_some() || ids.is_empty() {
+        return;
+    }
+    let queued: HashSet<&str> = queue
+        .small
+        .iter()
+        .map(|j| j.id.as_str())
+        .chain(queue.reading.iter().map(String::as_str))
+        .collect();
+    let left: HashSet<String> = ids
+        .iter()
+        .filter(|id| queued.contains(id.as_str()))
+        .cloned()
+        .collect();
+    queue.first = Some((left, ids.len()));
+    first_sent(shared, &mut queue, None);
+}
+
+/// The first screen's thumbnail of `id` (if any) was sent: once none is
+/// left, its time is kept and logged.
+fn first_sent<W: Why>(shared: &Shared<W>, queue: &mut Queue, id: Option<&str>) {
+    let Some((left, n)) = &mut queue.first else {
+        return;
+    };
+    if let Some(id) = id {
+        left.remove(id);
+    }
+    if left.is_empty() {
+        let n = *n;
+        let took = shared.started.elapsed();
+        queue.first = None;
+        queue.first_took = Some(took);
+        log::info!(
+            target: "helios::thumbs",
+            "first screen: {n} thumbnails in {} ms",
+            took.as_millis()
+        );
     }
 }
 
@@ -381,7 +480,9 @@ fn work<W: Why>(shared: &Shared<W>) {
                 }
                 if !queue.small.is_empty() {
                     let n = queue.small.len().min(BATCH);
-                    break Task::Small(queue.small.drain(..n).collect());
+                    let jobs: Vec<Job> = queue.small.drain(..n).collect();
+                    queue.reading.extend(jobs.iter().map(|j| j.id.clone()));
+                    break Task::Small(jobs);
                 }
                 if let Some(job) = queue.large.pop_front() {
                     break Task::FillLarge(job);
@@ -398,9 +499,20 @@ fn work<W: Why>(shared: &Shared<W>) {
                 Some(outcome) => (shared.sink)(&job.id, outcome),
                 None => true,
             },
-            Task::Small(jobs) => small(shared, &jobs)
-                .into_iter()
-                .all(|(id, outcome)| (shared.sink)(&id, outcome)),
+            Task::Small(jobs) => {
+                let sent = small(shared, &jobs)
+                    .into_iter()
+                    .all(|(id, outcome)| (shared.sink)(&id, outcome));
+                let mut queue = shared.queue.lock().expect("the pool's queue");
+                for job in &jobs {
+                    queue.reading.remove(&job.id);
+                    // Put back: still waited for on the first screen.
+                    if !queue.small.iter().any(|j| j.id == job.id) {
+                        first_sent(shared, &mut queue, Some(&job.id));
+                    }
+                }
+                sent
+            }
         };
         if !sent {
             close(shared);
@@ -495,6 +607,11 @@ fn small<W: Why>(shared: &Shared<W>, jobs: &[Job]) -> Vec<(String, Outcome<W>)> 
             Err(why) => match (stale.remove(&id), cache) {
                 // Nothing new: the old entry back, shown as it was.
                 (Some(old), Some(cache)) => Outcome::Thumb(old.put_back(cache, &key)),
+                // Put back by the source: asked again at the tail.
+                _ if why.is_queued() => {
+                    queue_again(shared, &id);
+                    continue;
+                }
                 _ => Outcome::Missing(why),
             },
         };
@@ -551,6 +668,16 @@ fn cached(cache: &ThumbCache, key: &Key, size: u32) -> Option<Cached> {
     Some(Cached::Stale(Stale { thumb, jpegs }))
 }
 
+/// A thumbnail the source put back: queued again at the tail.
+fn queue_again<W: Why>(shared: &Shared<W>, id: &str) {
+    let mut queue = shared.queue.lock().expect("the pool's queue");
+    if !queue.small.iter().any(|j| j.id == id) {
+        queue.small.push_back(Job::new(id));
+    }
+    drop(queue);
+    shared.ready.notify_all();
+}
+
 fn queue_large<W: Why>(shared: &Shared<W>, id: &str) {
     shared
         .queue
@@ -599,6 +726,7 @@ fn show_large<W: Why>(shared: &Shared<W>, job: &Job) -> Option<Outcome<W>> {
     let ids = [job.id.clone()];
     let found = match pictures(shared, &ids, LARGE, Purpose::Show).pop() {
         Some((_, Ok(found))) => found,
+        Some((_, Err(why))) if why.is_queued() => return None,
         Some((_, Err(why))) => {
             return Some(match (stale, cache) {
                 (Some(old), Some(cache)) => Outcome::Large(old.put_back(cache, &key)),
