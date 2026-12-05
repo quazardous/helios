@@ -1543,8 +1543,6 @@ gui-jobs-by-user = You
 
 gui-jobs-console = Console
 
-gui-jobs-details = Details
-
 gui-jobs-elapsed = Elapsed
 
 gui-jobs-folder = Folder

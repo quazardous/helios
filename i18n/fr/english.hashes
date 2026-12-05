@@ -1187,7 +1187,6 @@ gui-jobs-by-cli fde86492d87473a5
 gui-jobs-by-node 86db4bf6ca0fe4e2
 gui-jobs-by-user 6d21a8e4ae64b24a
 gui-jobs-console ee8fbf755d1adce8
-gui-jobs-details 6b7485aa06c674c5
 gui-jobs-elapsed 0b2f468ceb6ddadb
 gui-jobs-folder 385fe1e894da806d
 gui-jobs-goes-on c24f97d594840e09

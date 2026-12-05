@@ -785,7 +785,6 @@ gui-jobs-by-agent = Un agent
 gui-jobs-by-cli = La ligne de commande
 gui-jobs-by-node = Automatique
 gui-jobs-by-user = Vous
-gui-jobs-details = Détails
 gui-jobs-on-node = Sur { $node }
 gui-jobs-row-source = Tâches de la bibliothèque
 gui-jobs-elapsed = Écoulé
