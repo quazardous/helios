@@ -13,6 +13,7 @@ pub mod activity;
 pub mod agent_preset;
 pub mod agent_state;
 pub mod app_quit;
+pub mod bus_tiers;
 pub use helios_storage_ui::backup_end;
 pub mod caches;
 pub mod calibrate;

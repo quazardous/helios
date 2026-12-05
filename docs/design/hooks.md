@@ -15,6 +15,10 @@ it too (`helios.vault.*`, `helios.volume.*`, `helios.job.*`…); a node or
 a desktop of 0.92 and before still pairs for one release, the relay
 translating the old names at the edge (`helios_core::legacy_kinds`).
 
+Tiers (2026-12-05): every point has a tier, view, intent, domain or
+node, and panels display only, their data coming from services; see
+[bus-tiers.md](bus-tiers.md).
+
 The owner's ask: re-read how Helios's modules depend on each other, in the
 light of the event bus, so that modules stop holding strong dependencies on
 one another. The inspiration is the owner's
