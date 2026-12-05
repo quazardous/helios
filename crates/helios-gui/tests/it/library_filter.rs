@@ -4771,9 +4771,15 @@ impl LibraryWindow {
             time: h.ctx.input(|i| i.time),
             nodes: Vec::new(),
         };
-        for _ in 0..3 {
+        // Its home view's companions are paired one a frame or so, the
+        // Explore last, then laid out above the Filters: passes until
+        // its modes are drawn (a deadline of 60).
+        for pass in 0..60 {
             w.pass(h, Vec::new());
             settle(h, persist, 1.0);
+            if pass >= 2 && w.nodes.iter().any(|(n, _)| n == "Albums") {
+                break;
+            }
         }
         w
     }
