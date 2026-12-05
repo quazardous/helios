@@ -13,7 +13,7 @@ use std::time::{Duration, Instant};
 
 use egui::vec2;
 use egui_kittest::Harness;
-use egui_kittest::kittest::Queryable as _;
+use egui_kittest::kittest::{NodeT as _, Queryable as _};
 use egui_pop::core::indicator;
 use helios_gui::shell::{UPDATE_BADGE, UPDATE_COMMAND};
 use helios_gui::updates::Config;
@@ -206,9 +206,15 @@ fn offline_shows_nothing_and_the_page_says_it_could_not_check() {
         .run(UPDATE_COMMAND, json!({}), Origin::User)
         .unwrap();
     until(&mut h, "the page", |h| h.state().updates_page_open());
-    until(&mut h, "could not check", |h| {
-        h.query_by_label_contains("Could not check").is_some()
-    });
+    // The page's status note, by role: a note is also announced, so the
+    // live region (a `Status` node) holds the same words once it is read.
+    let labels = |h: &Harness<'_, Shell>| {
+        h.query_all_by_label_contains("Could not check")
+            .filter(|n| n.accesskit_node().role() == egui::accesskit::Role::Label)
+            .count()
+    };
+    until(&mut h, "could not check", |h| labels(h) > 0);
+    assert_eq!(labels(&h), 1, "one control says it");
     assert!(badge(&h).is_none());
 }
 

@@ -399,6 +399,9 @@ pub fn schema(command: &str) -> Option<Json> {
                 ("from", any()),
             ],
         ),
+        // The update check.
+        "update.copy" => object(&["line"], &[("line", string())]),
+        "help.updates" => object(&[], &[("check", boolean())]),
         // The network (destructive).
         "node.reset" => object(&[], &[("node", any())]),
         "mask.member.delete" => object(&[], &[("member", any())]),
