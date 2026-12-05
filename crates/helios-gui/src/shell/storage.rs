@@ -197,6 +197,25 @@ impl Shell {
         if self.core.storage.frame(self.core.app.handle()) {
             self.absorb_said();
         }
+        self.node_compat_asks();
+    }
+
+    /// A known node found incompatible (`helios_node_core::compat`): a
+    /// question in the Decisions panel, "Update cloudy", never a popup;
+    /// resolved once the node is compatible again.
+    fn node_compat_asks(&mut self) {
+        let i18n = self.core.i18n.clone();
+        let t = |m: Message| helios_i18n::message(&i18n, &m);
+        let Some(changes) = self.core.storage.compat_asks(&t) else {
+            return;
+        };
+        let app = self.core.app.handle();
+        for notice in changes.raise {
+            app.report(notice);
+        }
+        for id in changes.resolve {
+            app.resolve_notice(id);
+        }
     }
 
     /// The import window's strategy line, and whether it is the one

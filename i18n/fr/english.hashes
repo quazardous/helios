@@ -1720,6 +1720,12 @@ gui-nodes-ago-hours 04a0baad73207e98
 gui-nodes-ago-minutes d78f04900898bc98
 gui-nodes-ago-now b0b376ef43586787
 gui-nodes-asleep 9726cbae3a830fd1
+gui-nodes-compat-ahead d9eef90f0510772a
+gui-nodes-compat-gap 592dfa4659246ee0
+gui-nodes-compat-incompatible 175104fdf2f07883
+gui-nodes-compat-point ae6634890b63bd4b
+gui-nodes-compat-update 2a5e413dc7e62c70
+gui-nodes-compat-update-hint aa841748c9433473
 gui-nodes-delete-file 6344b74a14bf9281
 gui-nodes-delete-file-explain 81ef55e11c1dc5e7
 gui-nodes-delete-file-title 6cbcfbe14103f200

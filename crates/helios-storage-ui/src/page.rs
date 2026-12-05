@@ -138,6 +138,11 @@ pub struct StoragePage {
     pub cards: CardList,
     /// The link's [`StorageLink::seq`] last shown.
     seen: u64,
+    /// The link's [`StorageLink::seq`] the known nodes' compatibility was
+    /// last read at ([`StoragePage::compat_asks`]).
+    compat_seen: u64,
+    /// The Decisions panel's questions about incompatible nodes.
+    compat: crate::nodes::CompatAsks,
     /// The waiting cards checked again off the frame, once a backup
     /// ended (`cards.safety`): each one's path and what it is now.
     checking: Rc<RefCell<Option<Receiver<Checked>>>>,
@@ -240,6 +245,23 @@ impl StoragePage {
             .filter_map(Result::err)
             .map(|e| format!("{}: {e}", backup_end::ENDED))
             .collect()
+    }
+
+    /// The Decisions panel's questions about the known nodes found
+    /// incompatible, changed since the link last read them
+    /// ([`crate::nodes::CompatAsks`]); None when it read nothing new.
+    pub fn compat_asks(
+        &mut self,
+        t: &dyn Fn(Message) -> String,
+    ) -> Option<crate::nodes::AskChanges> {
+        let link = self.read.borrow().link.clone()?;
+        let seq = link.seq();
+        if seq == self.compat_seen {
+            return None;
+        }
+        self.compat_seen = seq;
+        let nodes = link.nodes().ok()?;
+        Some(self.compat.update(t, &nodes))
     }
 
     /// Each frame: what the link read since it was last shown passes

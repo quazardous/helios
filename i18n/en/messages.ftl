@@ -2641,6 +2641,18 @@ gui-nodes-ago-now = just now
 
 gui-nodes-asleep = Asleep since { $day }
 
+gui-nodes-compat-ahead = This Helios ({ $own }) is older than { $node } ({ $version }): update this computer
+
+gui-nodes-compat-gap = Out of date: { $node } runs { $version }, this Helios runs { $own }
+
+gui-nodes-compat-incompatible = Incompatible: { $points }
+
+gui-nodes-compat-point = { $point } v{ $here } here, v{ $there } there
+
+gui-nodes-compat-update = Update { $node }
+
+gui-nodes-compat-update-hint = Install on { $node } the Helios release this computer runs ({ $own }): the points listed do not cross until then
+
 gui-nodes-delete-file = Delete the enrolment file
 
 gui-nodes-delete-file-explain = The node is added: the file can add no other computer, and deleting it leaves nothing behind.
