@@ -12,13 +12,16 @@
 //! and each member panel shows the topology's chip: a swatch of its
 //! colour, its name read by screen readers and in its tooltip.
 //!
-//! Today the Library is the one template: the main window's Library
+//! The Library is the first template: the main window's Library
 //! panels form one topology, the Library window another (its home view,
 //! a Results instance, its core), and each commander's pane (the
 //! Compare panes template's second grid) one more, with the Filters
 //! paired with it: the two sides of the Commander are two topologies, F5
 //! and F6 copying and moving from the one the user works in to the
-//! other ([`crate::library::commander`]). A topology keeps
+//! other ([`crate::library::commander`]). The templates laid out as data
+//! ([`crate::panel_registry::TEMPLATES`]) add theirs: the Activity in its
+//! window, the Darkroom in the main window while it shows the Darkroom
+//! place ([`templated`]). A topology keeps
 //! its number while it lives; a new one takes the lowest number its
 //! template has free. The focus code is unchanged: this names the
 //! topologies and says them, nothing follows them yet.
@@ -139,6 +142,9 @@ impl StudioTopology {
             }
             panel_registry::CALIBRATION => {
                 Message::new("gui-topology-calibration", "Calibration { $index }")
+            }
+            panel_registry::DARKROOM => {
+                Message::new("gui-topology-darkroom", "Darkroom { $index }")
             }
             _ => Message::plain(self.template),
         };
@@ -362,8 +368,8 @@ pub fn templated(
 /// The topologies the main window's workbench and the Library window hold
 /// this frame: the main window's Library while its display or its
 /// Filters are open, the Library window while it is open; then the
-/// topology of each template whose home window is open (`templates`,
-/// the Activity's).
+/// topology of each template whose home window is open (`templates`:
+/// the Activity's, the Darkroom's while the main window shows it).
 pub fn seen(
     app: &AppHandle,
     library_window: Option<&str>,

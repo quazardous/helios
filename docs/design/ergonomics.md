@@ -355,7 +355,22 @@ tests. The critical path is S1, S2, S3, S4, S5, S6.
   browser lists them.
 - **S11.** The Darkroom becomes a topology template, with the focus split
   into window state and topology; this unblocks editing in a new window.
-  After S1, S2, S4 and S7.
+  After S1, S2, S4 and S7. The first part is done (2026-12-05): the Darkroom is a
+  topology from its template (`DARKROOM_TEMPLATE`, data: the image its
+  core in the centre, the film strip its navigator at the bottom, the
+  Modules and egui-pop's History on the start side and the Parameters on
+  the end side its inspectors), living while the main window shows the
+  Darkroom place. Entering the place keeps the arrangement the user made
+  there, and lays the template out only when it shows none of its panels.
+  A command from a window holding only Darkroom panels (a detached
+  Modules) is the Darkroom's, and its undo walks the edit. The main
+  window's render state (viewport id, named rectangles, scale, pictures,
+  title, zen mode's choice, the image's surface) left the focus for a
+  `WindowState`; the focus keeps the topologies' work. Left: the
+  Darkroom's work (viewport, parameters, masks, scopes, decisions,
+  history) made per topology, so that two Darkroom topologies on two
+  photos coexist, each with its own undo and Metadata, and "Edit in a new
+  window" opens one.
 - **S12.** Places become topology templates, and the shipped layouts
   become data templates. After S11.
 - **S13.** One generic focus loop in the shell; Settings and the other

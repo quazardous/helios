@@ -74,8 +74,10 @@ pub use workspace_edit::STATE as WORKSPACE_STATE;
 
 mod accounts_admin;
 mod core;
+mod darkroom_topology;
 mod export;
 mod focus;
+mod window_state;
 pub use accounts_admin::{
     ACCOUNT_CONNECTORS as ACCOUNT_CONNECTORS_COMMAND, ACCOUNTS as ACCOUNTS_COMMAND,
     ADD_SOURCE as ADD_SOURCE_COMMAND, DISCONNECT as DISCONNECT_COMMAND,
@@ -938,7 +940,11 @@ fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
 pub struct Shell {
     /// What every window of the process shares.
     core: core::Core,
-    /// What belongs to the main window.
+    /// The main window's render state: its viewport, named rectangles,
+    /// scale, pictures and title.
+    window: window_state::WindowState,
+    /// The work of the main window's topologies: its workspace, views,
+    /// selection and the Darkroom's edit.
     focus: focus::Focus,
     /// The import focus, in an OS window of its own.
     import: import_window::ImportFocus,
@@ -1361,7 +1367,6 @@ impl Shell {
         );
         // The main window, the root viewport: always the first focus.
         let mut focus = focus::Focus::new(focus::Seed {
-            window: egui::ViewportId::ROOT,
             contents,
             workspace,
             subworkspaces,
@@ -1454,6 +1459,7 @@ impl Shell {
         let mut shell = Shell {
             agent_state,
             core,
+            window: window_state::WindowState::new(egui::ViewportId::ROOT),
             focus,
             import: import_window::ImportFocus::new(),
             calibration: calibrate_focus::CalibrationFocus::default(),
@@ -1869,7 +1875,7 @@ impl Shell {
         // double click reaches (`pop.zen.panel`).
         if let Err(e) = crate::display_surfaces::listen_zen(
             &*shell.core.app.handle().bus(),
-            shell.focus.zen_choice.clone(),
+            shell.window.zen_choice.clone(),
         ) {
             log::error!(target: "helios", "{}: {e}", crate::display_surfaces::ZEN_LISTENER);
         }
@@ -1877,7 +1883,7 @@ impl Shell {
         // (`pop.command.label`).
         if let Err(e) = crate::display_surfaces::listen_zen_label(
             &*shell.core.app.handle().bus(),
-            shell.focus.zen_label.clone(),
+            shell.window.zen_label.clone(),
         ) {
             log::error!(target: "helios", "{}: {e}", crate::display_surfaces::ZEN_LABEL_LISTENER);
         }
@@ -2743,7 +2749,7 @@ impl Shell {
         use crate::display::SurfaceStep;
         let on = crate::display::wide_gamut(self.core.app.handle());
         match self
-            .focus
+            .window
             .image_surface
             .step(on, self.core.gpu_info.is_some())
         {
@@ -2753,7 +2759,7 @@ impl Shell {
                     log::info!(target: "helios", "no image surface, the image stays sRGB: {why}");
                 }
             }
-            SurfaceStep::Down => crate::display::take_down_image_surface(ctx, self.focus.window),
+            SurfaceStep::Down => crate::display::take_down_image_surface(ctx, self.window.window),
             SurfaceStep::Keep | SurfaceStep::Up => {}
         }
     }
@@ -3252,7 +3258,7 @@ impl Shell {
     /// This machine, its screen as of the last frame.
     fn machine_now(&self) -> helios_profile::Machine {
         let mut m = self.core.machine.clone();
-        m.hidpi |= self.focus.native_scale.unwrap_or(1.0) >= HIDPI;
+        m.hidpi |= self.window.native_scale.unwrap_or(1.0) >= HIDPI;
         m
     }
 
@@ -3429,7 +3435,7 @@ impl Shell {
 
     /// The workspace's name, for the window's title.
     pub fn set_title(&mut self, title: &str) {
-        self.focus.title = title.into();
+        self.window.title = title.into();
         // The Settings header names the main window's focus by it.
         crate::config::name_workspace(self.core.app.handle(), Some(title));
     }
@@ -3437,7 +3443,7 @@ impl Shell {
     /// The window's title: the workspace, then Helios. The frame's title
     /// bar shows it.
     pub fn window_title(&self) -> String {
-        titled(&self.focus.title)
+        titled(&self.window.title)
     }
 
     /// Draws the window's frame (title bar, buttons, resize edges) instead
@@ -3479,7 +3485,7 @@ impl Shell {
     /// a name given by [`name_rect`]; `helios.dialog`, `helios.toasts` and
     /// `helios.menu` for what egui-pop and the shell show over the rest.
     pub fn target_rect(&self, target: &str) -> Result<Rect, String> {
-        self.focus
+        self.window
             .rects
             .get(target)
             .copied()
@@ -3490,17 +3496,17 @@ impl Shell {
     /// (the focus's window, `ViewportId::ROOT`) unless its panel is
     /// detached.
     pub fn target_window(&self, target: &str) -> egui::ViewportId {
-        self.focus
+        self.window
             .rect_windows
             .get(target)
             .copied()
-            .unwrap_or(self.focus.window)
+            .unwrap_or(self.window.window)
     }
 
     /// The main window's physical pixels per point (a detached panel's
     /// window has its own: `ui.ctx().pixels_per_point()` where it draws).
     pub fn pixels_per_point(&self) -> f32 {
-        self.focus.pixels_per_point
+        self.window.pixels_per_point
     }
 
     /// Runs a command as `origin`, in the context of the last frame. A
@@ -3564,6 +3570,9 @@ impl Shell {
                 .live()
                 .iter()
                 .find(|x| x.id() == n)
+                // A Library's display: a Darkroom's core (the image) is
+                // no gallery.
+                .filter(|x| x.template == crate::panel_registry::LIBRARY)
                 .map(|x| crate::library_views::gallery_of(&x.core).to_string())
         });
         // The gallery in force stays when it is in the origin's window
@@ -6254,7 +6263,7 @@ impl Shell {
 
     /// Opens a menu of commands at a position.
     pub fn open_menu(&mut self, at: egui::Pos2, items: Vec<MenuItem>) {
-        self.open_menu_in(self.focus.window, at, items);
+        self.open_menu_in(self.window.window, at, items);
     }
 
     /// Opens a menu of commands in `window`, at `at` of its points: the
@@ -7880,7 +7889,7 @@ impl Shell {
         let t = |m: Message| self.text(m);
         let words = crate::rule_editor_ui::Words::new(&t);
         let (asked, rect) = crate::rule_editor_ui::show(ctx, editor, &albums, &words);
-        self.focus
+        self.window
             .rects
             .insert(crate::rule_editor_ui::RECT.into(), rect);
         if let Some(args) = asked {
@@ -8223,14 +8232,14 @@ impl Shell {
         let culling = crate::contexts::state(app).mode_of(crate::contexts::ORIENTATION.as_str())
             == Some(&crate::contexts::CULLING);
         *self
-            .focus
+            .window
             .zen_choice
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner) =
             crate::display_surfaces::zen_choice(&self.focus.surfaces, strategy, &layout, culling);
         // Zen's title, from that choice (`pop.command.label`).
         *self
-            .focus
+            .window
             .zen_label
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner) =
@@ -9113,7 +9122,7 @@ impl Shell {
                 // (the window's top left when the system draws the frame).
                 self.core.menus.close();
                 let at = HitTable::of(ctx)
-                    .get(self.focus.window)
+                    .get(self.window.window)
                     .and_then(|r| r.caption)
                     .map_or(egui::pos2(0.0, 0.0), |c| {
                         let ppp = ctx.pixels_per_point();
@@ -9667,7 +9676,7 @@ impl Shell {
             Action::Snapshot { target, path } => {
                 // Taken at the end of a frame that drew the target
                 // (`take_pictures`), not from whatever this frame shows.
-                self.focus.pictures.push(Picture {
+                self.window.pictures.push(Picture {
                     target,
                     path,
                     until: self.core.now + PICTURE_WAIT,
@@ -9675,10 +9684,10 @@ impl Shell {
                 ctx.request_repaint();
             }
             Action::RecordStart { target, path, fps } => {
-                self.focus.recording = Some((target, Recorder::new(path, fps)));
+                self.window.recording = Some((target, Recorder::new(path, fps)));
             }
             Action::RecordStop => {
-                if let Some((_, rec)) = self.focus.recording.take() {
+                if let Some((_, rec)) = self.window.recording.take() {
                     let p = rec.finish().map_err(|e| format!("recording failed: {e}"))?;
                     self.note(
                         Message::new("gui-recording-saved", "recording saved to { $path }")
@@ -9722,7 +9731,7 @@ impl Shell {
     /// a detached panel's window is not in it (that window has a scale and
     /// pixels of its own).
     fn pictured_rect(&self, target: &str) -> Result<Rect, String> {
-        if self.target_window(target) != self.focus.window {
+        if self.target_window(target) != self.window.window {
             return Err(format!(
                 "`{target}` is in a detached window, which pictures do not reach yet"
             ));
@@ -9734,15 +9743,15 @@ impl Shell {
     /// screenshot; the others wait for a frame that draws it, the window
     /// kept drawing, and fail as not shown once their time is out.
     fn take_pictures(&mut self, ctx: &Egui) {
-        if self.focus.pictures.is_empty() {
+        if self.window.pictures.is_empty() {
             return;
         }
         let now = self.core.now;
         let mut waiting = Vec::new();
-        for picture in std::mem::take(&mut self.focus.pictures) {
-            if self.focus.rects.contains_key(&picture.target) {
+        for picture in std::mem::take(&mut self.window.pictures) {
+            if self.window.rects.contains_key(&picture.target) {
                 // One screenshot per shot: each answers the oldest.
-                self.focus.shots.push_back(Shot::Save(picture));
+                self.window.shots.push_back(Shot::Save(picture));
                 self.request_screenshot(ctx);
             } else if now >= picture.until {
                 self.note(
@@ -9758,8 +9767,8 @@ impl Shell {
                 waiting.push(picture);
             }
         }
-        self.focus.pictures = waiting;
-        if !self.focus.pictures.is_empty() {
+        self.window.pictures = waiting;
+        if !self.window.pictures.is_empty() {
             ctx.request_repaint_after(PICTURE_POLL);
         }
     }
@@ -9767,7 +9776,7 @@ impl Shell {
     /// Asks the window for a screenshot of its next frame; it comes back
     /// through `screenshots`, read at the start of a frame.
     fn request_screenshot(&self, ctx: &Egui) {
-        let screenshots = Arc::clone(&self.focus.screenshots);
+        let screenshots = Arc::clone(&self.window.screenshots);
         let repaint = ctx.clone();
         ctx.request_screenshot(move |image| {
             lock(&screenshots).push_back(image);
@@ -9777,22 +9786,22 @@ impl Shell {
 
     fn on_screenshot(&mut self, image: &egui::ColorImage) {
         let full = snapshot::from_color_image(image);
-        let Some(shot) = self.focus.shots.pop_front() else {
+        let Some(shot) = self.window.shots.pop_front() else {
             return;
         };
         match shot {
             Shot::Save(picture) => {
                 // Drawn when asked, gone from the frame pictured (a rare
                 // turn of the screen in between): it waits again.
-                if !self.focus.rects.contains_key(&picture.target) && self.core.now < picture.until
+                if !self.window.rects.contains_key(&picture.target) && self.core.now < picture.until
                 {
-                    self.focus.pictures.push(picture);
+                    self.window.pictures.push(picture);
                     return;
                 }
                 let Picture { target, path, .. } = picture;
                 let note = self
                     .pictured_rect(&target)
-                    .map(|r| snapshot::crop(&full, r, self.focus.pixels_per_point))
+                    .map(|r| snapshot::crop(&full, r, self.window.pixels_per_point))
                     .and_then(|img| snapshot::save(&img, &path))
                     .map_or_else(
                         |e| {
@@ -9808,20 +9817,20 @@ impl Shell {
                 self.note(note);
             }
             Shot::Frame => {
-                let target = self.focus.recording.as_ref().map(|(t, _)| t.clone());
+                let target = self.window.recording.as_ref().map(|(t, _)| t.clone());
                 if let Some(target) = target
                     && let rect = self.pictured_rect(&target)
-                    && let Some((_, rec)) = &mut self.focus.recording
+                    && let Some((_, rec)) = &mut self.window.recording
                 {
                     let pushed = rect
-                        .map(|r| snapshot::crop(&full, r, self.focus.pixels_per_point))
+                        .map(|r| snapshot::crop(&full, r, self.window.pixels_per_point))
                         .and_then(|img| rec.push(&img));
                     if let Err(e) = pushed {
                         self.warn(
                             Message::new("gui-recording-stopped", "recording stopped: { $error }")
                                 .with("error", e),
                         );
-                        self.focus.recording = None;
+                        self.window.recording = None;
                     }
                 }
             }
@@ -9836,10 +9845,10 @@ impl Shell {
     /// profile with a `hidpi` variant is applied again when the screen's
     /// class changes. The interface zoom changes the scale, not the class.
     fn follow_scale(&mut self, ctx: &Egui) {
-        self.focus.pixels_per_point = ctx.pixels_per_point();
+        self.window.pixels_per_point = ctx.pixels_per_point();
         let native = scale::Scale::of(ctx).native;
-        let changed = scale::changed(ctx).is_some() || self.focus.native_scale.is_none();
-        let was = self.focus.native_scale.replace(native).unwrap_or(1.0);
+        let changed = scale::changed(ctx).is_some() || self.window.native_scale.is_none();
+        let was = self.window.native_scale.replace(native).unwrap_or(1.0);
         if changed
             && (was >= HIDPI) != (native >= HIDPI)
             && let Some((source, _)) = &self.core.loaded
@@ -9861,7 +9870,7 @@ impl Shell {
         // The main window asked back (Helios ran with no window, macOS).
         self.show_reopened(&ctx);
         self.core.now = ctx.input(|i| i.time);
-        let screenshots = std::mem::take(&mut *lock(&self.focus.screenshots));
+        let screenshots = std::mem::take(&mut *lock(&self.window.screenshots));
         for image in screenshots {
             self.on_screenshot(&image);
         }
@@ -9900,6 +9909,8 @@ impl Shell {
         // A Library view's scope or filters changed by the commands
         // above: said on the bus before anything is drawn.
         self.library_scope_news();
+        // The Darkroom entered: its topology from its template.
+        self.darkroom_frame();
         // The studio topologies as this frame's commands left them: said on
         // the bus when they changed, their chips drawn from them.
         self.studio_topologies_frame();
@@ -9923,12 +9934,14 @@ impl Shell {
         self.follow_language();
         crate::start::mark_in_first_frame("commands run, theme installed");
 
-        self.focus.rects.clear();
-        self.focus.rect_windows.clear();
+        self.window.rects.clear();
+        self.window.rect_windows.clear();
         ctx.data_mut(|d| {
             d.remove::<BTreeMap<String, (Rect, egui::ViewportId)>>(Id::unique("helios.named"));
         });
-        self.focus.rects.insert("window".into(), ctx.content_rect());
+        self.window
+            .rects
+            .insert("window".into(), ctx.content_rect());
 
         // The graph shown, the edit's marks, the Decisions panel's cards
         // and the Queue panel follow the values on `values.changed`
@@ -10000,16 +10013,16 @@ impl Shell {
             d.get_temp::<BTreeMap<String, (Rect, egui::ViewportId)>>(Id::unique("helios.named"))
         });
         for (name, (rect, window)) in named.unwrap_or_default() {
-            if window != self.focus.window {
-                self.focus.rect_windows.insert(name.clone(), window);
+            if window != self.window.window {
+                self.window.rect_windows.insert(name.clone(), window);
             }
-            self.focus.rects.insert(name, rect);
+            self.window.rects.insert(name, rect);
         }
         self.overlay_rects();
         self.take_pictures(&ctx);
 
-        if self.focus.recording.is_some() {
-            self.focus.shots.push_back(Shot::Frame);
+        if self.window.recording.is_some() {
+            self.window.shots.push_back(Shot::Frame);
             self.request_screenshot(&ctx);
             ctx.request_repaint();
         }
@@ -10105,9 +10118,9 @@ impl Shell {
         let h = self.core.app.handle().clone();
         let refusal = h.drop_hint().and_then(|hint| hint.refusal);
         let held = ctx.input(|i| i.pointer.primary_down());
-        let was = std::mem::replace(&mut self.focus.drag_refusal, refusal);
+        let was = std::mem::replace(&mut self.window.drag_refusal, refusal);
         if let Some(why) = was
-            && self.focus.drag_refusal.is_none()
+            && self.window.drag_refusal.is_none()
             && !held
         {
             self.note(Message::plain(why));
@@ -10115,7 +10128,7 @@ impl Shell {
         let events = h.events_since(self.core.seen);
         self.core.seen = h.last_event();
         // What holds the screen, in the log when it changes.
-        self.focus.screen.follow(&h);
+        self.window.screen.follow(&h);
         for e in events {
             // A fix the health check waits for, done: it runs again.
             self.health_heard(&e);
@@ -10147,14 +10160,14 @@ impl Shell {
                 OverlayKind::Menu => "helios.menu",
                 _ => continue,
             };
-            self.focus.rects.insert(name.into(), o.rect);
+            self.window.rects.insert(name.into(), o.rect);
         }
         // The shell's menu of commands, in the window it belongs to.
         if let Some((rect, window)) = self.core.menus.shown() {
-            if window != self.focus.window {
-                self.focus.rect_windows.insert(menus::RECT.into(), window);
+            if window != self.window.window {
+                self.window.rect_windows.insert(menus::RECT.into(), window);
             }
-            self.focus.rects.insert(menus::RECT.into(), rect);
+            self.window.rects.insert(menus::RECT.into(), rect);
         }
     }
 
@@ -10175,7 +10188,7 @@ impl Shell {
                     crate::pointer_choice::body(ui, &h);
                 });
             });
-        self.focus
+        self.window
             .rects
             .insert(crate::pointer_choice::RECT.into(), shown.response.rect);
     }
@@ -10192,7 +10205,7 @@ impl Shell {
     /// bar (beside the jobs item).
     fn status_bar(&self, ctx: &egui::Context) {
         let mut line = self.core.status.borrow_mut();
-        line.recording = self.focus.recording.is_some();
+        line.recording = self.window.recording.is_some();
         line.note = self.notes.last().cloned();
         line.hint = self
             .focus

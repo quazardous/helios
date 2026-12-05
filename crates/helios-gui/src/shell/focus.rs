@@ -1,67 +1,39 @@
-//! A focus: what belongs to one window.
+//! A focus: the work the main window's studio topologies hold.
 //!
-//! A focus is a work intention given its own OS window (see
-//! docs/design/windows.md and the [`Core`](super::core::Core), what every
-//! window shares). It holds the window's workspace (its layout, its
-//! places and modes, its sub-workspaces), the views and tools the window
-//! shows (the library's grid and selection, the comparison of photos side
-//! by side, the open image's viewport, its parameters, masks, network,
-//! scopes and decisions, the Queue and Workshops panels), and what
-//! pictures of the window need (its named rectangles, scale and
-//! screenshots).
+//! A focus is a topology (`docs/design/ergonomics.md`, principle 11):
+//! the panels serving one work intention and what they work on, apart
+//! from the windows showing them. This holds the work of the topologies
+//! the main window is the home of: the workspace (its layout, its places
+//! and modes, its sub-workspaces), the views and their selection (the
+//! library's grid, the comparison of photos side by side), and the
+//! Darkroom's edit (the open image's viewport, its parameters, masks,
+//! graph, scopes, decisions and history), the Queue and Workshops
+//! panels. What the window itself needs to render (its viewport id,
+//! named rectangles, scale, screenshots, title) is its
+//! [`WindowState`](super::window_state::WindowState).
 //!
-//! The main window is the root viewport: the root window is always the
-//! first focus. The import focus is the second, in an OS window of its own
+//! The import focus is another, in an OS window of its own
 //! (`super::import_window::ImportFocus`, through egui-pop's application
 //! windows). Another focus of this kind (a library or an editing window)
 //! is made with [`Focus::new`] on the same core: its viewport renders on
 //! the core's engine, so no photo is loaded twice.
 
 use std::cell::RefCell;
-use std::collections::{BTreeMap, VecDeque};
+use std::collections::BTreeMap;
 use std::rc::Rc;
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 
-use egui::Rect;
 use egui_pop::model::ids::PanelId;
 use helios_core::Engine;
 
-use super::{Shot, workshop_edit, workspace_edit};
+use super::{workshop_edit, workspace_edit};
 use crate::host::Workspace;
-use crate::snapshot::Recorder;
 use crate::workbench::Contents;
 
-/// What belongs to one window (see the module's docs).
+/// The work of the main window's topologies (see the module's docs).
 pub(super) struct Focus {
-    /// The window this focus is drawn in: `ViewportId::ROOT` for the main
-    /// window. Its display surfaces, title bar and pictures are keyed by
-    /// it.
-    pub(super) window: egui::ViewportId,
     /// What each of the window's panels draws.
     pub(super) contents: Contents,
-    /// Why the tab dragged last frame may not go where it is, as the
-    /// workbench's drop hint said it: said when the tab is let go there.
-    pub(super) drag_refusal: Option<String>,
-    /// What held the screen last frame (the Settings app, its wizard,
-    /// the focus screen): logged when it changes.
-    pub(super) screen: super::trace::Screen,
-    pub(super) rects: BTreeMap<String, Rect>,
-    /// The window of each named rectangle drawn outside this one (a
-    /// detached panel's).
-    pub(super) rect_windows: BTreeMap<String, egui::ViewportId>,
-    pub(super) pixels_per_point: f32,
-    /// The screen's own scale, as of the last frame (none before it).
-    pub(super) native_scale: Option<f32>,
-    pub(super) shots: VecDeque<Shot>,
-    /// The pictures asked by name, waiting for a frame that draws their
-    /// target (see `Shell::take_pictures`).
-    pub(super) pictures: Vec<super::Picture>,
-    /// The screenshots asked for, as the window hands them back, oldest
-    /// first: each answers the oldest of `shots`.
-    pub(super) screenshots: Arc<Mutex<VecDeque<Arc<egui::ColorImage>>>>,
-    pub(super) recording: Option<(String, Recorder)>,
-    /// The workspace's name, which the window's title shows.
-    pub(super) title: String,
     /// The scopes of the image shown.
     pub(super) scopes: Rc<RefCell<crate::scopes::Scopes>>,
     /// The library as this window shows it: its grid, filter and
@@ -112,14 +84,6 @@ pub(super) struct Focus {
     /// The display surfaces: the one focused last
     /// ([`crate::display_surfaces`]).
     pub(super) surfaces: crate::display_surfaces::Surfaces,
-    /// The panel zen mode shows when none is named, as the shell found it
-    /// last frame ([`crate::display_surfaces::zen_choice`]), read by
-    /// Helios's listener of `pop.zen.panel`.
-    pub(super) zen_choice: std::sync::Arc<std::sync::Mutex<Option<String>>>,
-    /// Zen mode's title as the shell found it last frame
-    /// ([`crate::plugins::zen_label`]), read by Helios's listener of
-    /// `pop.command.label`.
-    pub(super) zen_label: std::sync::Arc<std::sync::Mutex<Option<String>>>,
     /// A photo `photo.show` sends to the Image, for the host to open.
     pub(super) show_in_image: Option<String>,
     /// The photo a "Show in" question is about (the `ask` strategy),
@@ -132,9 +96,6 @@ pub(super) struct Focus {
     /// The state last asked of the panels following the photo
     /// (`panel.state`).
     pub(super) photo_panels: crate::photo_panels::PhotoPanels,
-    /// The image's own surface (Wayland), following the Wide-gamut
-    /// preview setting.
-    pub(super) image_surface: crate::display::ImageSurfaceSwitch,
     pub(super) params: Rc<RefCell<crate::params::Params>>,
     /// The Masks panel: the selected module's mask network as a tree.
     pub(super) mask_tree: Rc<RefCell<crate::mask_tree::MaskTree>>,
@@ -177,12 +138,15 @@ pub(super) struct Focus {
     pub(super) workshop_aims: workshop_edit::Aims,
     /// The Workshops panel (experimental).
     pub(super) workshops: Rc<RefCell<crate::workshops::Panel>>,
+    /// The Darkroom place was entered and its topology checked against
+    /// its template since ([`super::darkroom_topology`]): reset once the
+    /// place is left.
+    pub(super) darkroom_laid: bool,
 }
 
 /// What a focus is made with: what the shell wired before egui-pop's
 /// application was built, and what the core shares with it.
 pub(super) struct Seed {
-    pub(super) window: egui::ViewportId,
     pub(super) contents: Contents,
     pub(super) workspace: Workspace,
     pub(super) subworkspaces: crate::contexts::Subworkspaces,
@@ -194,7 +158,7 @@ pub(super) struct Seed {
 }
 
 impl Focus {
-    /// A focus in `seed.window`, on its workspace, its viewport rendering
+    /// A focus on `seed`'s workspace, its viewport rendering
     /// on the core's engine (`seed.viewport`, made with
     /// [`viewport_on`]).
     pub(super) fn new(seed: Seed) -> Focus {
@@ -203,19 +167,7 @@ impl Focus {
             seed.states.clone(),
         ));
         Focus {
-            window: seed.window,
             contents: seed.contents,
-            drag_refusal: None,
-            screen: super::trace::Screen::default(),
-            rects: BTreeMap::new(),
-            rect_windows: BTreeMap::new(),
-            pixels_per_point: 1.0,
-            native_scale: None,
-            shots: VecDeque::new(),
-            pictures: Vec::new(),
-            screenshots: Arc::default(),
-            recording: None,
-            title: String::new(),
             scopes: Rc::default(),
             library: seed.library,
             comparison: Rc::default(),
@@ -234,13 +186,10 @@ impl Focus {
             viewport: seed.viewport,
             opening: None,
             surfaces: crate::display_surfaces::Surfaces::default(),
-            zen_choice: std::sync::Arc::default(),
-            zen_label: std::sync::Arc::default(),
             show_in_image: None,
             show_asked: None,
             preview,
             photo_panels: crate::photo_panels::PhotoPanels::default(),
-            image_surface: crate::display::ImageSurfaceSwitch::default(),
             params: Rc::new(RefCell::new(crate::params::Params::new(seed.controls))),
             mask_tree: Rc::default(),
             graph: Rc::default(),
@@ -257,6 +206,7 @@ impl Focus {
             palettes_to_place: None,
             workshop_aims: workshop_edit::Aims::new(),
             workshops: Rc::default(),
+            darkroom_laid: false,
         }
     }
 }

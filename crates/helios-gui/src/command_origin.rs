@@ -19,11 +19,14 @@
 //!   window showing several topologies, such as the Commander's two
 //!   sides, gives the command to the topology of its focused panel,
 //!   principle 13); otherwise the topology the window is the home of,
-//!   when it is the home of exactly one.
+//!   when it is the home of exactly one; otherwise, for a window that is
+//!   home to none (a detached panel's), the one topology whose panels it
+//!   holds.
 //!
 //! What follows the origin: the gallery Library commands act on (the
 //! origin topology's display), the history Ctrl+Z and the Edit menu walk
-//! (`pop.history.target`, [`library_scope_for`]), and where the
+//! (`pop.history.target`, [`history_scope_for`]: a Library's walks the
+//! library's history, a Darkroom's the edit's), and where the
 //! "linked" double click shows a photo
 //! (`crate::display_surfaces::Strategy`).
 
@@ -69,7 +72,9 @@ pub fn window_name(app: &AppHandle, viewport: ViewportId) -> String {
 }
 
 /// The topology a command from `panel` in `window` belongs to: the
-/// focused panel's, else the one topology whose home `window` is.
+/// focused panel's, else the one topology whose home `window` is, else
+/// (a window home to none, as a detached Modules) the one topology
+/// whose panels `window` holds.
 pub fn topology_of<'a>(
     topologies: &'a StudioTopologies,
     window: &str,
@@ -85,6 +90,14 @@ pub fn topology_of<'a>(
     }
     let mut homed = live.iter().filter(|n| n.home == window);
     match (homed.next(), homed.next()) {
+        (Some(n), None) => return Some(n),
+        (Some(_), Some(_)) => return None,
+        _ => {}
+    }
+    let mut holding = live
+        .iter()
+        .filter(|n| n.members.iter().any(|m| m.window == window));
+    match (holding.next(), holding.next()) {
         (Some(n), None) => Some(n),
         _ => None,
     }
@@ -145,21 +158,23 @@ pub fn current() -> Option<CommandOrigin> {
 
 /// The history scope a command from `origin` walks when its topology
 /// has one of its own: a Library topology walks the library's
-/// ([`crate::library_history::LIBRARY`]). `None`: the focus decides.
-pub fn library_scope_for(origin: &CommandOrigin) -> Option<egui_pop::api::history::ScopeId> {
-    origin
-        .topology
-        .as_deref()
-        .and_then(|id| id.split_once('#'))
-        .filter(|(template, _)| *template == crate::panel_registry::LIBRARY)
-        .map(|_| crate::library_history::LIBRARY)
+/// ([`crate::library_history::LIBRARY`]), a Darkroom the edit's
+/// ([`crate::history::EDIT`]). `None`: the focus decides.
+pub fn history_scope_for(origin: &CommandOrigin) -> Option<egui_pop::api::history::ScopeId> {
+    let (template, _) = origin.topology.as_deref()?.split_once('#')?;
+    match template {
+        crate::panel_registry::LIBRARY => Some(crate::library_history::LIBRARY),
+        crate::panel_registry::DARKROOM => Some(crate::history::EDIT),
+        _ => None,
+    }
 }
 
 /// The plugin that resolves undo through the origin topology: on
 /// egui-pop's `pop.history.target` step, a command asked from another
 /// window than the one whose pass runs it (the Library window's Edit
-/// menu, answered in the main window's pass) walks its topology's
-/// history, not the scope the main window focused last.
+/// menu, a detached Darkroom panel's, answered in the main window's
+/// pass) walks its topology's history, not the scope the main window
+/// focused last.
 pub struct OriginHooks;
 
 /// [`OriginHooks`]' id.
@@ -196,7 +211,7 @@ fn history_target(app: &AppHandle, args: &Json) -> egui_pop::api::steps::Before 
         // Asked in the window drawn: egui-pop's focus there is the origin's.
         return Before::Go;
     }
-    match library_scope_for(&origin) {
+    match history_scope_for(&origin) {
         Some(scope) if args.get("scope").and_then(Json::as_str) != Some(scope.as_str()) => {
             let mut out = args.clone();
             out["scope"] = json!(scope.as_str());
@@ -286,6 +301,43 @@ mod tests {
         assert_eq!(id(None), None);
     }
 
+    /// A Darkroom beside the main window's Library, its Modules detached
+    /// into a window of their own: a command from that window is the
+    /// Darkroom's, and its undo walks the edit's history.
+    #[test]
+    fn a_detached_darkroom_panel_s_commands_are_the_darkroom_s() {
+        use crate::panel_registry::DARKROOM_TEMPLATE;
+        let mut n = StudioTopologies::default();
+        let where_ = |p: &str| {
+            Some(
+                if p == "helios.modules" {
+                    "helios.modules"
+                } else {
+                    MAIN_WINDOW
+                }
+                .to_string(),
+            )
+        };
+        n.update(vec![
+            seen(MAIN_WINDOW, "helios.vault", &[]),
+            crate::studio_topologies::templated(&DARKROOM_TEMPLATE, &where_).unwrap(),
+        ]);
+        let darkroom = topology_of(&n, "helios.modules", None).map(StudioTopology::id);
+        assert_eq!(darkroom.as_deref(), Some("darkroom#1"));
+        let origin = CommandOrigin {
+            window: "helios.modules".into(),
+            topology: darkroom,
+            panel: None,
+        };
+        assert_eq!(history_scope_for(&origin), Some(crate::history::EDIT));
+        // The main window, home to both: its focused panel tells them
+        // apart, the image the Darkroom's.
+        let id = |p: Option<&str>| topology_of(&n, MAIN_WINDOW, p).map(StudioTopology::id);
+        assert_eq!(id(Some("helios.viewport")).as_deref(), Some("darkroom#1"));
+        assert_eq!(id(Some("helios.vault")).as_deref(), Some("library#1"));
+        assert_eq!(id(None), None);
+    }
+
     #[test]
     fn origins_nest_and_leave_with_their_guard() {
         assert_eq!(current(), None);
@@ -303,11 +355,11 @@ mod tests {
             }
             assert_eq!(current().as_ref(), Some(&outer));
             assert_eq!(
-                library_scope_for(&outer),
+                history_scope_for(&outer),
                 Some(crate::library_history::LIBRARY)
             );
         }
         assert_eq!(current(), None);
-        assert_eq!(library_scope_for(&CommandOrigin::default()), None);
+        assert_eq!(history_scope_for(&CommandOrigin::default()), None);
     }
 }
