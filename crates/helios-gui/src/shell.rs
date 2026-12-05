@@ -1604,6 +1604,9 @@ impl Shell {
         if has(&shell, crate::panel_registry::JOB_PANEL) {
             shell.set_job_panel();
         }
+        if has(&shell, crate::panel_registry::CHART_SHOT_PANEL) {
+            shell.set_calibration_panels();
+        }
         if has(&shell, crate::workshops::PANEL) {
             let (panel, params, values) = (
                 shell.focus.workshops.clone(),

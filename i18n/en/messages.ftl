@@ -3705,6 +3705,8 @@ gui-theme-unknown = theme { $name }: no theme `{ $name }`: { $default } is used 
 
 gui-topology-activity = Activity { $index }
 
+gui-topology-calibration = Calibration { $index }
+
 gui-topology-library = Library { $index }
 
 gui-trash-emptied = The Trash was emptied: { $count } photos deleted, every copy

@@ -189,10 +189,22 @@ pub enum PanelHost {
 pub const LIBRARY: &str = "library";
 /// The Activity's topology template ([`ACTIVITY_TEMPLATE`]).
 pub const ACTIVITY: &str = "activity";
+/// The Calibration's topology template ([`CALIBRATION_TEMPLATE`]).
+pub const CALIBRATION: &str = "calibration";
 
 /// The Job detail panel: the selected job's detail and its log, the
 /// Activity's inspector.
 pub const JOB_PANEL: &str = "helios.job";
+
+/// The Calibration's core: the chart shot shown, its corner handles and
+/// the patches' sampling grid.
+pub const CHART_SHOT_PANEL: &str = "helios.calibrate.shot";
+/// The Calibration's measurements: the dry run's report and each patch's
+/// Delta E.
+pub const MEASUREMENTS_PANEL: &str = "helios.calibrate.report";
+/// The Calibration's profiles: the profile made from the shot, and the
+/// saved ones, each with its actions.
+pub const PROFILES_PANEL: &str = "helios.calibrate.profiles";
 
 /// One panel a topology template lays out in its home window.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -256,8 +268,36 @@ pub const ACTIVITY_TEMPLATE: TopologyTemplate = TopologyTemplate {
     ],
 };
 
+/// The Calibration: a camera's colour profile made from a chart shot.
+/// Its core, in the centre, is the shot with its corner handles; the
+/// measurements (the dry run's report, each patch's Delta E) are its
+/// inspector on the end side, the profiles (the one made, the saved
+/// ones) another on the start side. It has no navigator yet: its shots
+/// are files named by their path, until the one item browser lists them.
+pub const CALIBRATION_TEMPLATE: TopologyTemplate = TopologyTemplate {
+    id: CALIBRATION,
+    window: "calibrate",
+    panels: &[
+        TemplatePanel {
+            panel: CHART_SHOT_PANEL,
+            role: PanelRole::Display,
+            area: Area::Center,
+        },
+        TemplatePanel {
+            panel: MEASUREMENTS_PANEL,
+            role: PanelRole::Inspector,
+            area: Area::EndSide,
+        },
+        TemplatePanel {
+            panel: PROFILES_PANEL,
+            role: PanelRole::Inspector,
+            area: Area::StartSide,
+        },
+    ],
+};
+
 /// The topology templates laid out as data.
-pub const TEMPLATES: &[TopologyTemplate] = &[ACTIVITY_TEMPLATE];
+pub const TEMPLATES: &[TopologyTemplate] = &[ACTIVITY_TEMPLATE, CALIBRATION_TEMPLATE];
 
 /// The template `id`.
 pub fn template(id: &str) -> Option<&'static TopologyTemplate> {
@@ -570,6 +610,30 @@ pub const PANELS: &[PanelDecl] = &[
         areas: ANYWHERE,
         ..PanelDecl::new(JOB_PANEL, "Job detail", "phosphor:pulse")
     },
+    // The Calibration's core: the chart shot and its handles. One per
+    // app, as the Calibration; anywhere, its template docks it in its
+    // window's centre.
+    PanelDecl {
+        role: PanelRole::Display,
+        template: Some(CALIBRATION),
+        side: HomeSide::Centre,
+        area: Area::Center,
+        areas: ANYWHERE,
+        ..PanelDecl::new(CHART_SHOT_PANEL, "Chart shot", "phosphor:crosshair")
+    },
+    // Its inspectors: the measurements, and the profiles.
+    PanelDecl {
+        template: Some(CALIBRATION),
+        areas: ANYWHERE,
+        ..PanelDecl::new(MEASUREMENTS_PANEL, "Measurements", "phosphor:ruler")
+    },
+    PanelDecl {
+        template: Some(CALIBRATION),
+        side: HomeSide::Left,
+        area: Area::StartSide,
+        areas: ANYWHERE,
+        ..PanelDecl::new(PROFILES_PANEL, "Colour profiles", "phosphor:swatches")
+    },
 ];
 
 /// The declaration of the panel `id` (an instance, `<panel>#<n>`, is its
@@ -701,6 +765,11 @@ mod tests {
             Some(PanelRole::Navigator)
         );
         assert!(ACTIVITY_TEMPLATE.role_of("helios.vault").is_none());
+        assert_eq!(CALIBRATION_TEMPLATE.core(), CHART_SHOT_PANEL);
+        assert_eq!(
+            CALIBRATION_TEMPLATE.role_of(MEASUREMENTS_PANEL),
+            Some(PanelRole::Inspector)
+        );
     }
 
     #[test]

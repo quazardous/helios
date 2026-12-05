@@ -137,6 +137,9 @@ impl StudioTopology {
             panel_registry::ACTIVITY => {
                 Message::new("gui-topology-activity", "Activity { $index }")
             }
+            panel_registry::CALIBRATION => {
+                Message::new("gui-topology-calibration", "Calibration { $index }")
+            }
             _ => Message::plain(self.template),
         };
         crate::i18n::text(ctx, m.with("index", self.index as u64))

@@ -114,6 +114,18 @@ command-health-fix.title 2ecc29744a3313ea
 command-health-ignore.title 392bdd709e064211
 command-helios-app-reimport-folders.title 8e66dcc019900705
 command-helios-app-reimport.title f00cb3343000dccc
+command-helios-calibrate-profiles-detach.title ccc5c83894544b8c
+command-helios-calibrate-profiles-dock.title 085f06fd06370d21
+command-helios-calibrate-profiles-float.title a88cd6c51af8f3eb
+command-helios-calibrate-profiles-moveTo.title 0da4ff31ed937673
+command-helios-calibrate-report-detach.title 8dee978a99083961
+command-helios-calibrate-report-dock.title ee6ec6ebd8be320e
+command-helios-calibrate-report-float.title a97c7bdf40544f86
+command-helios-calibrate-report-moveTo.title 86f7fc33d637cc16
+command-helios-calibrate-shot-detach.title 3475f8831048c79a
+command-helios-calibrate-shot-dock.title d35690decbd70733
+command-helios-calibrate-shot-float.title dfd5d7468482313f
+command-helios-calibrate-shot-moveTo.title 292c3933de044fb5
 command-helios-compare-detach.title aa7ae7ff58e60317
 command-helios-compare-dock.title ff65736beab0b53c
 command-helios-compare-float.title 1c302b4bf536845a
@@ -2256,6 +2268,7 @@ gui-theme-exported bd511001e8a42de3
 gui-theme-problem 96dfd71611027a04
 gui-theme-unknown 440ee9790a2a4952
 gui-topology-activity 9950d72cb89e4ab6
+gui-topology-calibration c7d8ab39bcfc8b69
 gui-topology-library 58b30756c4c6b322
 gui-trash-emptied 40e469f131eafdcc
 gui-trash-empty-detail 036cdb110ca92105
@@ -2598,6 +2611,9 @@ node-param-refused 77c55143a4f80e4b
 node-path-not-absolute f47d3a231464438a
 node-source-refused 5df66eacf25e8942
 panel-egui-pop-notices.title 221679b021efde7c
+panel-helios-calibrate-profiles.title f7d11fe85f97bda9
+panel-helios-calibrate-report.title f4e216a83adca4f6
+panel-helios-calibrate-shot.title 6296f7beadd924e9
 panel-helios-compare.title 0b2cb0ac030421c2
 panel-helios-decisions.title b5763e317b887036
 panel-helios-duplicates.title 29e870919dd2ab47

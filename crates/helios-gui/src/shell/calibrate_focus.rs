@@ -3,11 +3,23 @@
 //! report, the profile named and saved, and the saved profiles listed,
 //! deleted, exported, imported and set as a camera's default.
 //!
-//! One window is one focus (ROADMAP, "One window is one focus"): the
-//! focus opens in an OS window of its own (`calibrate`), as the import
-//! focus does, with the same bars as every Helios window; where the
-//! backend has no windows of its own (kittest, the web), in a window of
-//! the main one.
+//! A studio topology laid out from its template
+//! ([`crate::panel_registry::CALIBRATION_TEMPLATE`]), in an OS window of
+//! its own (`calibrate`, a centre-dock window: its panels are its
+//! content, [`super::focus_window`]):
+//! - **Chart shot** (its core, in the centre): the shot's path, the
+//!   picture with its four corner handles and each patch's sampling
+//!   square, coloured by the last dry run;
+//! - **Measurements** (an inspector, on the end side): the dry run's
+//!   report and each patch's Delta E;
+//! - **Colour profiles** (an inspector, on the start side): the profile
+//!   named and saved from the shot, and the saved profiles with their
+//!   actions, export and import.
+//!
+//! Each opening lays out the template's panels not shown anywhere yet,
+//! once; the user then moves, closes and docks them as anywhere else.
+//! The panels share the focus's state and draw what it holds; none
+//! reads another.
 //!
 //! Node first: every action is a command of the desktop's node
 //! (`calibrate.chart` for the dry run and the save, `calibrate.profiles.*`
@@ -57,8 +69,11 @@ pub(super) static FRAME: FocusWindow = FocusWindow {
     min_size: egui::vec2(720.0, 440.0),
     max_default_size: egui::vec2(1280.0, 820.0),
     share: 0.85,
-    centre_dock: false,
+    centre_dock: true,
 };
+
+/// Who asks the Calibration's panels open.
+const OWNER: &str = "helios.calibrate";
 
 /// What the window asked of the shell, run at the main window's pass.
 #[derive(Clone, Debug, PartialEq)]
@@ -145,6 +160,8 @@ pub(crate) struct Calibration {
     solves: u64,
     /// The last listing asked, likewise.
     lists: u64,
+    /// The template laid out since the window opened.
+    laid: bool,
 }
 
 /// The focus: its state shared with the window's content.
@@ -249,45 +266,40 @@ impl Calibration {
         }
     }
 
-    /// The window's content.
-    #[expect(
-        clippy::disallowed_methods,
-        reason = "hand-drawn, to replace by egui-pop's widgets::Splitter (widget audit, see docs/design/ui-responsibilities.md)"
-    )]
-    fn window_ui(&mut self, ui: &mut egui::Ui) {
-        let full = ui.available_rect_before_wrap();
-        let left_w = (full.width() * 0.22).clamp(180.0, 280.0);
-        let right_w = (full.width() * 0.3).clamp(240.0, 360.0);
-        let left = Rect::from_min_size(full.min, egui::vec2(left_w, full.height()));
-        let right = Rect::from_min_max(egui::pos2(full.max.x - right_w, full.min.y), full.max);
-        let centre = Rect::from_min_max(
-            egui::pos2(left.max.x + 8.0, full.min.y),
-            egui::pos2(right.min.x - 8.0, full.max.y),
-        );
-        ui.scope_builder(egui::UiBuilder::new().max_rect(left), |ui| {
-            helios_ui::scroll(ui, "helios.calibrate.profiles", Scroll::Region, |ui| {
-                self.profiles_ui(ui);
-            });
+    /// The Chart shot panel's content: the template's core.
+    fn shot_panel_ui(&mut self, ui: &mut egui::Ui) {
+        self.shot_ui(ui);
+    }
+
+    /// The Measurements panel's content, scrolled: whether the node is
+    /// still answering, the report, each patch's Delta E.
+    fn measurements_panel_ui(&mut self, ui: &mut egui::Ui) {
+        helios_ui::scroll(ui, "helios.calibrate.report.scroll", Scroll::Region, |ui| {
+            if !self.in_flight.is_empty() {
+                // Words, not a spinner: no frame drawn for nothing.
+                ui.muted(self.text(Message::new(
+                    "gui-calibrate-working",
+                    "Waiting for the library…",
+                )));
+            }
+            self.report_ui(ui);
+            self.patches_ui(ui);
         });
-        ui.scope_builder(egui::UiBuilder::new().max_rect(centre), |ui| {
-            self.shot_ui(ui);
-        });
-        ui.scope_builder(egui::UiBuilder::new().max_rect(right), |ui| {
-            helios_ui::scroll(ui, "helios.calibrate.report", Scroll::Region, |ui| {
-                if !self.in_flight.is_empty() {
-                    // Words, not a spinner: no frame drawn for nothing.
-                    ui.muted(self.text(Message::new(
-                        "gui-calibrate-working",
-                        "Waiting for the library…",
-                    )));
-                }
-                self.report_ui(ui);
-                ui.divider();
+    }
+
+    /// The Colour profiles panel's content, scrolled: the profile made
+    /// from the shot, then the saved ones.
+    fn profiles_panel_ui(&mut self, ui: &mut egui::Ui) {
+        helios_ui::scroll(
+            ui,
+            "helios.calibrate.profiles.scroll",
+            Scroll::Region,
+            |ui| {
                 self.save_ui(ui);
-                self.patches_ui(ui);
-            });
-        });
-        ui.allocate_rect(full, Sense::hover());
+                ui.divider();
+                self.profiles_ui(ui);
+            },
+        );
     }
 
     /// The chart shot's line, then the picture with its handles and grid.
@@ -780,8 +792,8 @@ impl WindowFocus for Calibration {
         self.text(window_title())
     }
 
-    fn window_ui(&mut self, ui: &mut egui::Ui) {
-        Calibration::window_ui(self, ui);
+    fn window_ui(&mut self, _ui: &mut egui::Ui) {
+        // A centre-dock window: its panels are its content.
     }
 
     fn asks_main_pass(&self) -> bool {
@@ -797,6 +809,8 @@ impl Shell {
         super::focus_window::open(self.core.app.handle(), &self.calibration.state);
         {
             let mut c = self.calibration.state.borrow_mut();
+            // The template's panels closed since open again.
+            c.laid = false;
             c.error = None;
             c.said = None;
             if let Some(camera) = args["camera"].as_str() {
@@ -983,6 +997,53 @@ impl Shell {
         self.calibration_landings();
         let app = self.core.app.handle().clone();
         FRAME.follow(&app, ctx, &self.calibration.state);
+        let (open, laid) = {
+            let c = self.calibration.get();
+            (c.open, c.laid)
+        };
+        let laid = FRAME.lay(
+            &app,
+            &crate::panel_registry::CALIBRATION_TEMPLATE,
+            OWNER,
+            open,
+            laid,
+        );
+        self.calibration.state.borrow_mut().laid = laid;
+    }
+
+    /// The Calibration's panels' contents, wherever each is docked: what
+    /// the focus holds, drawn; drawn in another window than the main
+    /// one, what they asked goes to the main window's pass.
+    pub(super) fn set_calibration_panels(&mut self) {
+        let panels: [(&str, DrawPanel); 3] = [
+            (
+                crate::panel_registry::CHART_SHOT_PANEL,
+                Calibration::shot_panel_ui,
+            ),
+            (
+                crate::panel_registry::MEASUREMENTS_PANEL,
+                Calibration::measurements_panel_ui,
+            ),
+            (
+                crate::panel_registry::PROFILES_PANEL,
+                Calibration::profiles_panel_ui,
+            ),
+        ];
+        for (panel, draw) in panels {
+            let (state, app) = (
+                self.calibration.state.clone(),
+                self.core.app.handle().clone(),
+            );
+            self.set_content(panel, move |ui| {
+                let Ok(mut c) = state.try_borrow_mut() else {
+                    return;
+                };
+                draw(&mut c, ui);
+                if !c.events.is_empty() && ui.ctx().viewport_id() != egui::ViewportId::ROOT {
+                    super::main_pass::ask(&app, WINDOW);
+                }
+            });
+        }
     }
 
     /// Sends what the window asked off the frame.
@@ -1088,6 +1149,9 @@ impl Shell {
         self.refresh_profiles();
     }
 }
+
+/// What draws one of the Calibration's panels.
+type DrawPanel = fn(&mut Calibration, &mut egui::Ui);
 
 /// A command run by the shell as the person's, not toasted on failure.
 struct CommandId<'a>(&'a str);

@@ -48,7 +48,7 @@ use std::rc::Rc;
 
 use egui::Context as Egui;
 use egui_pop::api::AppHandle;
-use egui_pop::api::bus::{JobRowsAsk, OpenPlace, PanelOpenAsk};
+use egui_pop::api::bus::JobRowsAsk;
 use egui_pop::api::windows::WindowId;
 use egui_pop::core::icon::{IconWidget, Source};
 use egui_pop::core::ui::{Space, TextRole, Tone, UiPop as _};
@@ -1120,40 +1120,20 @@ impl Shell {
     }
 
     /// Once the Activity's window shows, after each opening: the
-    /// template's panels shown nowhere open in it, each in its area. One
-    /// shown elsewhere (the jobs list docked under the main window's
-    /// photos) stays at its place, still the Activity's. Laid out already
-    /// and none of them shown any more while the window is (a layout
-    /// applied over the whole workbench, as a place's, took them), they
-    /// open again.
+    /// template's panels laid out ([`FocusWindow::lay`]).
     fn lay_activity(&mut self, app: &AppHandle) {
-        let layout = app.layout();
-        {
-            let mut j = self.activity_focus.state.borrow_mut();
-            if !j.open || app.window_viewport(&FRAME.id()).is_none() {
-                return;
-            }
-            if j.laid {
-                let gone = crate::panel_registry::ACTIVITY_TEMPLATE
-                    .panels
-                    .iter()
-                    .all(|p| crate::studio_topologies::window_of(&layout, p.panel).is_none());
-                if !gone {
-                    return;
-                }
-                j.laid = false;
-            }
-        }
-        for p in crate::panel_registry::ACTIVITY_TEMPLATE.panels {
-            if crate::studio_topologies::window_of(&layout, p.panel).is_some() {
-                continue;
-            }
-            let ask = PanelOpenAsk::new(p.panel, OpenPlace::Area(p.area), OWNER).origin(WINDOW);
-            if let Err(e) = app.open_panel(ask) {
-                log::warn!(target: "helios", "the Activity's {} did not open: {e}", p.panel);
-            }
-        }
-        self.activity_focus.state.borrow_mut().laid = true;
+        let (open, laid) = {
+            let j = self.activity_focus.state.borrow();
+            (j.open, j.laid)
+        };
+        let laid = FRAME.lay(
+            app,
+            &crate::panel_registry::ACTIVITY_TEMPLATE,
+            OWNER,
+            open,
+            laid,
+        );
+        self.activity_focus.state.borrow_mut().laid = laid;
     }
 
     /// The Job detail panel's content: the job the Activity opened, from

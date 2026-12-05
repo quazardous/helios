@@ -244,6 +244,15 @@ windows of its own (kittest, the web). Every action is a node command
 run as the person's: the dry run and the save are `calibrate.chart`, the
 list's actions `calibrate.profiles.*`.
 
+**As built (2026-12-05):** the window is a studio topology from its
+template (`CALIBRATION_TEMPLATE`, `docs/design/ergonomics.md`), its
+panels its content: the **Chart shot** (its core, in the centre: the
+shot's path, the picture, its handles and grid), **Measurements** (the
+report and each patch's Delta E, on the end side) and **Colour
+profiles** (the profile made from the shot and the saved ones, on the
+start side). Each is a panel the person moves, docks elsewhere or
+closes; each opening of the window lays out again those shown nowhere.
+
 ## 4. Measuring
 
 ### Where

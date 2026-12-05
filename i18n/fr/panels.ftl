@@ -59,3 +59,12 @@ panel-helios-library-details =
 
 panel-helios-job =
     .title = Détail de la tâche
+
+panel-helios-calibrate-shot =
+    .title = Photo de la mire
+
+panel-helios-calibrate-report =
+    .title = Mesures
+
+panel-helios-calibrate-profiles =
+    .title = Profils de couleur

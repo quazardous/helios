@@ -1069,3 +1069,39 @@ command-helios-job-float =
 
 command-helios-job-moveTo =
     .title = Déplacer Détail de la tâche vers une zone (`area`)
+
+command-helios-calibrate-shot-detach =
+    .title = Déplacer Photo de la mire dans une nouvelle fenêtre
+
+command-helios-calibrate-shot-dock =
+    .title = Remettre Photo de la mire dans sa zone
+
+command-helios-calibrate-shot-float =
+    .title = Faire flotter Photo de la mire au-dessus de l’interface (`pos` : [x, y])
+
+command-helios-calibrate-shot-moveTo =
+    .title = Déplacer Photo de la mire vers une zone (`area`)
+
+command-helios-calibrate-report-detach =
+    .title = Déplacer Mesures dans une nouvelle fenêtre
+
+command-helios-calibrate-report-dock =
+    .title = Remettre Mesures dans sa zone
+
+command-helios-calibrate-report-float =
+    .title = Faire flotter Mesures au-dessus de l’interface (`pos` : [x, y])
+
+command-helios-calibrate-report-moveTo =
+    .title = Déplacer Mesures vers une zone (`area`)
+
+command-helios-calibrate-profiles-detach =
+    .title = Déplacer Profils de couleur dans une nouvelle fenêtre
+
+command-helios-calibrate-profiles-dock =
+    .title = Remettre Profils de couleur dans sa zone
+
+command-helios-calibrate-profiles-float =
+    .title = Faire flotter Profils de couleur au-dessus de l’interface (`pos` : [x, y])
+
+command-helios-calibrate-profiles-moveTo =
+    .title = Déplacer Profils de couleur vers une zone (`area`)
