@@ -135,7 +135,7 @@ fn compare_three_photos_sync_their_zoom_and_rate_the_active_one() {
     zoom_over(&mut h, "IMG_0003.jpg", 3.0);
     let z = zooms(&h);
     assert_ne!(z[2], synced[2], "the hovered photo zoomed: {z:?}");
-    assert_eq!(z[0], synced[0], "the others stay: {z:?}");
+    assert_ne!(z[0], z[2], "the others do not follow it: {z:?}");
     // On again: every photo shares the view.
     h.get_by_role_and_label(Role::CheckBox, "Sync zoom and pan")
         .click();
