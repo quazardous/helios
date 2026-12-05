@@ -9,12 +9,19 @@
 //!   large thumbnail and the original of a photo opened full size,
 //!   [`crate::remote_original::NodeSource`]). A display never guesses
 //!   what is coming: it reads it here ([`pending`]).
+//! - **And at the develop:** an original already on this machine asks
+//!   the layer nothing while its raw is decoded and developed, so the
+//!   jobs doing it record the original as pending the same way, from
+//!   their start to their end whatever it is: the viewer's open
+//!   ([`crate::warm::open`]) and Compare's render of a head version
+//!   ([`crate::head_render::spawn`]).
 //! - **Drawn by the display:** each one knows the rendition it draws (the
-//!   viewport its stand-in, Compare a pane's thumbnail, large thumbnail or
-//!   render) and asks [`loader`] to draw egui-pop's busy pip in the
-//!   picture's corner when a sharper rendition is pending. It is a symbol:
-//!   no text on screen, its plain reason in the tooltip and accessible
-//!   name ("Loading the full-resolution picture…").
+//!   viewport its stand-in, a raw's embedded preview or the developed
+//!   picture; Compare a pane's thumbnail, large thumbnail or render) and
+//!   asks [`loader`] to draw egui-pop's busy pip in the picture's corner
+//!   when a sharper rendition is pending. It is a symbol: no text on
+//!   screen, its plain reason in the tooltip and accessible name
+//!   ("Loading the full-resolution picture…").
 //! - **Gone on the answer:** the ask ends with its answer, whatever it is;
 //!   a failure is then said by the display's warning (the layer's reason
 //!   over the picture, `crate::no_picture`), never under a loader.
@@ -66,6 +73,14 @@ impl Pending {
             photos: photos.to_vec(),
             want,
         }
+    }
+
+    /// Records that `photo`'s original is being decoded and developed
+    /// here (no ask of the layer: its file is on this machine): pending
+    /// as an ask of it ([`Pending::ask`]) until the returned [`Asking`]
+    /// is dropped, at the develop's end whatever its outcome.
+    pub fn develop<'a>(&'a self, photo: &str) -> Asking<'a> {
+        self.ask(&[photo.to_string()], Rendition::Original)
     }
 
     /// The sharpest rendition of `photo` still pending, if any.

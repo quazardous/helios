@@ -51,6 +51,7 @@ use egui_pop::viewport::tiles::{exact_scale, scaled_size};
 use egui_pop::viewport::view::{MAX_ZOOM, MIN_ZOOM};
 use egui_pop::viewport::{Compare, Phase, Signal, View, ViewportState, Zoom};
 use helios_core::{Engine, Graph, Image, NodeId, Region, Value};
+use helios_node_core::photo_access::Rendition;
 use helios_shell::commands::Origin;
 use helios_values::{Change, Descriptor, GestureId, Set, Store};
 
@@ -346,6 +347,10 @@ pub struct Viewport {
     /// asked of the photo-access layer the loader follows
     /// ([`crate::renditions`]).
     photo: Option<String>,
+    /// The rendition its source is ([`Viewport::set_source`]): the photo
+    /// developed, or a raw's embedded preview drawn while it is
+    /// ([`Viewport::set_first_paint`]).
+    drawn: Rendition,
     pub stats: Arc<Stats>,
 }
 
@@ -442,6 +447,7 @@ impl Viewport {
             stand_in: None,
             notice: None,
             photo: None,
+            drawn: Rendition::Original,
             stats,
         }
     }
@@ -461,6 +467,7 @@ impl Viewport {
             s.sourced = true;
         }
         self.notice = None;
+        self.drawn = Rendition::Original;
         self.edited = Some(Edited {
             graph,
             node,
@@ -1012,6 +1019,13 @@ impl Viewport {
         self.photo = photo.map(str::to_string);
     }
 
+    /// The source given last ([`Viewport::set_source`]) is a raw's
+    /// embedded preview, drawn while the raw is developed: a sharper
+    /// picture of it pending, its loader shows ([`crate::renditions`]).
+    pub fn set_first_paint(&mut self) {
+        self.drawn = Rendition::Preview;
+    }
+
     /// The notice drawn over the image being opened, if any.
     pub fn notice(&self) -> Option<&Notice> {
         self.notice.as_ref()
@@ -1287,27 +1301,32 @@ impl Viewport {
     }
 
     /// Draws the loader in the corner of the image being opened (its
-    /// large thumbnail, or the display while none is drawn) while a
-    /// sharper rendition of it is asked of the photo-access layer
-    /// ([`crate::renditions::loader`]). A photo that cannot open says its
-    /// reason instead (the greyed notice).
+    /// large thumbnail, its source once its stand-in is gone, or the
+    /// display while nothing is drawn) while a sharper rendition of it is
+    /// pending: asked of the photo-access layer, or its raw developed
+    /// here ([`crate::renditions::loader`]). A photo that cannot open
+    /// says its reason instead (the greyed notice).
     fn draw_loader(&self, ui: &mut Ui, rect: egui::Rect) {
-        use helios_node_core::photo_access::Rendition;
-        let (Some(photo), Some(s)) = (&self.photo, &self.stand_in) else {
+        let Some(photo) = &self.photo else {
             return;
         };
         if self.notice.as_ref().is_some_and(|n| n.greyed) {
             return;
         }
-        let drawn = s.texture.as_ref().and_then(|t| {
-            let [w, h] = t.size().map(|v| v as f32);
-            (w > 0.0 && h > 0.0).then(|| {
-                let scale = (rect.width() / w).min(rect.height() / h);
-                egui::Rect::from_center_size(rect.center(), egui::vec2(w, h) * scale)
-            })
-        });
-        let shown = drawn.map(|_| Rendition::Thumb1024);
-        crate::renditions::loader(ui, drawn.unwrap_or(rect), photo, shown, LOADER_ID);
+        let (picture, shown) = match &self.stand_in {
+            Some(s) => {
+                let drawn = s.texture.as_ref().and_then(|t| {
+                    let [w, h] = t.size().map(|v| v as f32);
+                    (w > 0.0 && h > 0.0).then(|| {
+                        let scale = (rect.width() / w).min(rect.height() / h);
+                        egui::Rect::from_center_size(rect.center(), egui::vec2(w, h) * scale)
+                    })
+                });
+                (drawn.unwrap_or(rect), drawn.map(|_| Rendition::Thumb1024))
+            }
+            None => (rect, self.edited.as_ref().map(|_| self.drawn)),
+        };
+        crate::renditions::loader(ui, picture, photo, shown, LOADER_ID);
     }
 
     /// Draws the notice of the image being opened, centred over `rect`:

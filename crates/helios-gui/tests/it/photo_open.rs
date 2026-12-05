@@ -11,6 +11,9 @@
 //! - A photo whose 1024 px thumbnail is slow to come: a loader in the
 //!   picture's corner while it is pending, gone once it is drawn or
 //!   refused.
+//! - A local raw whose develop is slow: the loader shows while it is
+//!   developed, nothing asked of the layer, and goes once it ends,
+//!   failed or not.
 //! - The warm-up: one batched ask; a photo at hand is warmed from the
 //!   file the layer gives, a node-only one has its original fetched.
 
@@ -557,6 +560,130 @@ fn the_loader_gives_way_when_the_large_thumbnail_fails() {
     frames_until(&mut h, "the reason recorded", |h| {
         h.state().library().no_picture(&id).is_some()
     });
+    drop(h);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A local raw being developed for the viewer, its develop held by the
+/// test: a warm-up of its `decoded` state in flight in the image-state
+/// router, which the open (`warm::open`, the open thread's work) joins.
+/// Nothing is asked of the photo-access layer. The word sent ends the
+/// develop: `true` with a picture, `false` with a failure.
+fn developing(
+    h: &Harness<'static, Shell>,
+    dir: &Path,
+    id: &str,
+) -> (Sender<bool>, std::thread::JoinHandle<Result<(), String>>) {
+    use helios_node_core::image_states::{Compute, Ready, StateError};
+    let states = h.state().image_states().clone();
+    let bundle = helios_gui::templates::find("helios.develop").expect("built in");
+    let path = dir.join("photos/local.nef");
+    let key = helios_gui::warm::key(id, &path, &bundle);
+    let (started, has_started) = channel();
+    let (release, held) = channel::<bool>();
+    let (started, held) = (Mutex::new(started), Mutex::new(held));
+    let compute: Compute = Arc::new(move || {
+        let _ = started.lock().unwrap().send(());
+        let developed = held
+            .lock()
+            .unwrap()
+            .recv_timeout(Duration::from_secs(30))
+            .unwrap_or(false);
+        if !developed {
+            return Err(StateError::Failed("the raw could not be decoded".into()));
+        }
+        let image = helios_core::Image::new(helios_core::Region::sized(4, 4), 3, vec![0.5; 48]);
+        let mut graph = helios_core::Graph::new();
+        let node = graph.add_source("source", image);
+        Ok(Ready::new(helios_gui::warm::Decoded { graph, node }, 0))
+    });
+    let warming = states.clone();
+    let warm_key = key.clone();
+    std::thread::spawn(move || {
+        let _ = warming.get_here(
+            warm_key,
+            helios_core::Priority::Prefetch,
+            compute,
+            Duration::from_mins(1),
+        );
+    });
+    has_started
+        .recv_timeout(Duration::from_secs(30))
+        .expect("the develop started");
+    let photo = id.to_string();
+    let open = std::thread::spawn(move || {
+        helios_gui::warm::open(&states, &photo, &path, &bundle).map(|_| ())
+    });
+    (release, open)
+}
+
+/// A local raw opened full size: its original is on this machine, so
+/// nothing is asked of the photo-access layer, but its develop takes
+/// long. The loader shows while the develop runs, over the raw's
+/// embedded preview drawn meanwhile too, and goes once it ends.
+#[test]
+fn the_loader_shows_while_a_local_raw_is_developed() {
+    let dir = temp("develop");
+    let id = image("a local raw").hex();
+    let mut h = window(&dir);
+    darkroom(&mut h, &dir, &id);
+    let pending = || helios_gui::renditions::pending().sharpest(&id);
+    assert_eq!(pending(), None, "nothing asked of the layer");
+    let (release, open) = developing(&h, &dir, &id);
+    frames_until(&mut h, "the loader", |h| loader(h).is_some());
+    assert_eq!(pending(), Some(Rendition::Original), "its develop");
+    let shown = loader(&h).unwrap();
+    assert_eq!(shown.state, "busy");
+    assert_eq!(
+        shown.name.as_deref(),
+        Some("Loading the full-resolution picture…")
+    );
+    // The raw's embedded preview drawn meanwhile: not the developed
+    // picture, the loader stays over it.
+    let preview = helios_core::Image::new(helios_core::Region::sized(8, 6), 3, vec![0.4; 144]);
+    let mut graph = helios_core::Graph::new();
+    let node = graph.add_source("source", preview);
+    h.state_mut().set_first_paint(graph, node).unwrap();
+    frames_until(&mut h, "the embedded preview drawn", |h| {
+        h.state().viewport().stand_in().is_none() && h.state().viewport().state().tiles_complete()
+    });
+    h.step();
+    assert!(loader(&h).is_some(), "the loader over the embedded preview");
+    release.send(true).unwrap();
+    open.join().unwrap().expect("developed");
+    assert_eq!(pending(), None, "the develop is over");
+    frames_until(&mut h, "the loader gone", |h| loader(h).is_none());
+    drop(h);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A local raw whose develop fails: the loader goes with it, and the
+/// failure is said as the desktop says it (the open's error).
+#[test]
+fn the_loader_gives_way_when_a_local_develop_fails() {
+    let dir = temp("develop-fails");
+    let id = image("a broken local raw").hex();
+    let mut h = window(&dir);
+    darkroom(&mut h, &dir, &id);
+    let (release, open) = developing(&h, &dir, &id);
+    frames_until(&mut h, "the loader", |h| loader(h).is_some());
+    release.send(false).unwrap();
+    let error = open.join().unwrap().expect_err("the develop fails");
+    assert!(error.contains("the raw could not be decoded"), "{error}");
+    assert_eq!(helios_gui::renditions::pending().sharpest(&id), None);
+    frames_until(&mut h, "the loader gone", |h| loader(h).is_none());
+    // What the desktop does with the open's error.
+    h.state_mut().library_open_failed(&id, &error);
+    h.step();
+    assert!(
+        h.state()
+            .notices()
+            .iter()
+            .any(|n| { n.level == helios_gui::dialogs::Level::Error && n.text.contains(&error) }),
+        "the failure said: {:?}",
+        h.state().notices()
+    );
+    assert!(loader(&h).is_none());
     drop(h);
     let _ = std::fs::remove_dir_all(&dir);
 }

@@ -98,7 +98,9 @@ pub fn render(
 }
 
 /// Renders on a thread of its own and hands the result to `send`; an
-/// error when no thread could be started.
+/// error when no thread could be started. The image's original is
+/// pending while it renders ([`crate::renditions`]): Compare draws its
+/// loader over the pane meanwhile.
 pub fn spawn(
     reader: Reader,
     engine: Arc<Engine>,
@@ -111,7 +113,11 @@ pub fn spawn(
     std::thread::Builder::new()
         .name("helios-head-render".into())
         .spawn(move || {
+            let developing = crate::renditions::pending().develop(&id);
             let rendered = render(&reader, &engine, &bundle, &path, &id, None, size);
+            // Over before the render is handed over: the pane drawing it
+            // then shows no loader.
+            drop(developing);
             let (version, image) = match rendered {
                 Ok((version, image)) => (version, Ok(image)),
                 Err(e) => (None, Err(e)),

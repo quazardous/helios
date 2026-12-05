@@ -1094,16 +1094,6 @@ fn opening_notice(path: &Path) -> Message {
     Message::new("gui-image-opening", "Opening { $name }…").with("name", file_name(path))
 }
 
-/// What the status bar says when the image a workspace was left on
-/// cannot be opened again.
-fn not_reopened(error: &str) -> Message {
-    Message::new(
-        "gui-image-not-reopened",
-        "The image left open could not be opened again: { $error }",
-    )
-    .with("error", error)
-}
-
 /// What the status bar says once it is open.
 fn opened_notice(path: &Path) -> Message {
     Message::new("gui-image-opened", "{ $name } is open").with("name", file_name(path))
@@ -1423,8 +1413,10 @@ impl App {
                 self.shell.app().handle(),
                 &egui_pop::model::commands::Origin::User,
             );
-            self.shell
-                .notify(helios_gui::dialogs::Level::Warning, not_reopened(&e));
+            self.shell.notify(
+                helios_gui::dialogs::Level::Warning,
+                contexts::not_reopened(&e),
+            );
         }
     }
 
@@ -1586,7 +1578,7 @@ impl App {
                         self.shell.notify(helios_gui::dialogs::Level::Warning, e);
                         continue;
                     }
-                    if let Err(e) = self.shell.set_view_source(graph, node, "image") {
+                    if let Err(e) = self.shell.set_first_paint(graph, node) {
                         warn(&format!("no first paint: {e}"));
                     }
                     i += 1;
@@ -1632,8 +1624,10 @@ impl App {
                     let handle = self.shell.app().handle();
                     if contexts::darkroom(handle) == Some(Opened::File(path)) {
                         contexts::leave_darkroom(handle, &egui_pop::model::commands::Origin::User);
-                        self.shell
-                            .notify(helios_gui::dialogs::Level::Warning, not_reopened(&e));
+                        self.shell.notify(
+                            helios_gui::dialogs::Level::Warning,
+                            contexts::not_reopened(&e),
+                        );
                     } else {
                         self.shell.notify(helios_gui::dialogs::Level::Error, e);
                     }
@@ -1646,26 +1640,16 @@ impl App {
     /// An image of the library made ready: shown in the darkroom, or the
     /// error said (a darkroom restored on it is left).
     fn library_opened(&mut self, id: &str, done: Result<(), String>) {
-        if done.is_err() {
-            // Its large thumbnail is no longer drawn.
-            self.shell.open_from_library(None);
-        }
-        let handle = self.shell.app().handle();
-        let opened = Opened::Image(id.to_string());
         match done {
             Ok(()) => {
                 self.shown = Some(Shown::Library(id.to_string()));
-                contexts::open(handle, &opened, &egui_pop::model::commands::Origin::User);
+                contexts::open(
+                    self.shell.app().handle(),
+                    &Opened::Image(id.to_string()),
+                    &egui_pop::model::commands::Origin::User,
+                );
             }
-            Err(e) => {
-                if contexts::darkroom(handle) == Some(opened) {
-                    contexts::leave_darkroom(handle, &egui_pop::model::commands::Origin::User);
-                    self.shell
-                        .notify(helios_gui::dialogs::Level::Warning, not_reopened(&e));
-                } else {
-                    self.shell.notify(helios_gui::dialogs::Level::Error, e);
-                }
-            }
+            Err(e) => self.shell.library_open_failed(id, &e),
         }
     }
 

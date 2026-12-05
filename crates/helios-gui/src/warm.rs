@@ -101,6 +101,8 @@ const OPEN_WAIT: Duration = Duration::from_mins(10);
 /// `photo`'s file at `path` through `bundle`'s network, for the darkroom:
 /// the router's `decoded` state, ready (warmed), joined (a warm-up in
 /// flight, raised to interactive) or computed on the calling thread.
+/// Its original is pending while it waits ([`crate::renditions`]): the
+/// viewer draws its loader over the picture it shows meanwhile.
 ///
 /// # Errors
 /// Why the file cannot be opened through the network.
@@ -110,6 +112,7 @@ pub fn open(
     path: &Path,
     bundle: &Bundle,
 ) -> Result<(Graph, NodeId), String> {
+    let _developing = crate::renditions::pending().develop(photo);
     let value = states
         .get_here(
             key(photo, path, bundle),
