@@ -228,7 +228,7 @@ command-init-apply.title b5d8e2de17f580f1
 command-init-libraryFolder.title 28a9f48aafc689ff
 command-keymap-package-remove.title 09c89d2776f3a70e
 command-keymap-package.title dafef66dd3b9bf88
-command-library-browse.title e96f3fd66d2037a9
+command-library-browse.title 3c1d130b11fa1095
 command-library-chooseFolder.title 3f79579939a31f09
 command-library-collection-add.title bc2b88d961d3487b
 command-library-collection-create.title 715fcdd4f4b1b07a
@@ -259,7 +259,7 @@ command-library-filter-set.title 600247e5983efc04
 command-library-filter-switch.title 1609e681d277603d
 command-library-findMissingFolder.title 130ec6d997f074c6
 command-library-fitCameraLook.title d44b8305bbedeaeb
-command-library-folder.title 10c8be71d9dd90a9
+command-library-folder.title ac44f922c4861c75
 command-library-importAutomatic-pause.title 28b2808bc7f059d3
 command-library-importFiles.title 6ec67e45346c8e41
 command-library-importSession.title 11b96190b7917ddd
