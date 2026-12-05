@@ -1,5 +1,5 @@
 // The first-user journey, step 4: a click on the import session in the
-// Library (`$session`, its line as the tree names it) scopes the grid to
+// Library (`$session`, its row as the tree names it) scopes the grid to
 // that session's photos; the owner once got "the rules must be a group"
 // there; the card holds four photos. Run live by tools/bench/journey.py,
 // which sets `$session`.

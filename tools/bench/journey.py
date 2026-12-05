@@ -21,7 +21,8 @@ its own, nothing answered beforehand) and fixtures only:
    JPEG fixtures) is imported through the import window; the Library
    holds one photo per pair.
 3. `imports-list`: the Library's Imports section opened on that import.
-4. `import-session`: a click on the import's line (read from the tree)
+4. `import-session`: a click on the import's row (read from the tree:
+   its source, its day, its time)
    scopes the Library to its photos, without an error.
 5. `health`: the health check opened and run now; its findings read.
 6. `health-fix-<finding>`: each fix offered applied (none offered on a
@@ -96,8 +97,13 @@ RAWS = (
     "panasonic-dmc-gf1-rw2-16-9",
 )
 
-# The import's line in the Library's Imports section: "<when> · <source> · <count>".
-SESSION_LINE = re.compile(r"^\d{4}-\d\d-\d\d \d\d:\d\d · (.+) · (\d+)$")
+# A row of the Library's Imports tree, as its button names it: its levels
+# joined by " / " (a compacted chain, `card / 2026-12-05 / 01:43`), then its
+# count. The tree holds a source, its days, each day's sessions by time.
+TREE_ROW = re.compile(r"^(.+), (\d+)$")
+LEVELS = " / "
+DAY = re.compile(r"^\d{4}-\d\d-\d\d$")
+TIME = re.compile(r"^\d\d:\d\d$")
 
 # Fixes that leave Helios (a browser, the file manager): not applied.
 OUTSIDE = ("links.open", "library.openFolder")
@@ -337,6 +343,41 @@ def labels(tree) -> list[str]:
     elif isinstance(tree, list):
         for v in tree:
             found += labels(v)
+    return found
+
+
+def tree_rows(tree) -> list[str]:
+    """The buttons' labels of a `ui` tree answer, top to bottom (a tree's
+    rows in the order they are drawn)."""
+    nodes = tree.get("nodes", []) if isinstance(tree, dict) else []
+    buttons = [n for n in nodes if n.get("role") == "Button" and isinstance(n.get("label"), str)]
+    buttons.sort(key=lambda n: tuple((n.get("rect") or [0.0, 0.0])[1::-1]))
+    return [n["label"] for n in buttons]
+
+
+def import_sessions(tree) -> list[tuple[str, str, int]]:
+    """The import sessions of the Imports tree: each session row's label,
+    its source and its count. A row names its levels, one or a compacted
+    chain: a source starts a path, a day goes under the source above it,
+    a time (a session) under the day above it."""
+    found = []
+    source = day = None
+    for label in tree_rows(tree):
+        row = TREE_ROW.match(label)
+        if not row:
+            continue
+        levels = row.group(1).split(LEVELS)
+        if TIME.match(levels[0]):
+            path = [source, day, *levels]
+        elif DAY.match(levels[0]):
+            path = [source, *levels]
+        else:
+            path = levels
+        source = path[0]
+        if len(path) >= 2:
+            day = path[1]
+        if len(path) == 3 and path[0] and path[1] and DAY.match(path[1]) and TIME.match(path[2]):
+            found.append((label, path[0], int(row.group(2))))
     return found
 
 
@@ -590,29 +631,32 @@ class Journey:
         print("\n".join(lines), file=sys.stderr)
 
     def find_session(self, entry: dict) -> None:
-        """The import's line in the Imports section, for `import-session`."""
+        """The import's row in the Imports tree, for `import-session`."""
         try:
             tree = self.rpc("ui", {"action": "tree", "window": "main"})
         except (OSError, RuntimeError, ValueError) as exc:
             entry["why"] = f"the tree could not be read: {exc}"
             return
-        lines = [x for x in labels(tree) if SESSION_LINE.match(x)]
-        entry["sessions"] = lines
-        if len(lines) != 1:
-            entry["why"] = f"one import line expected in the Imports section, found {lines}"
+        found = import_sessions(tree)
+        entry["sessions"] = [f[0] for f in found]
+        if len(found) != 1:
+            rows = [r for r in tree_rows(tree) if TREE_ROW.match(r)]
+            entry["why"] = (
+                f"one import session expected in the Imports tree, found {found}; rows: {rows}"
+            )
             return
         # It counts photos as the Library does (a pair is one) and names
         # the card as the user picked it, not its first file.
-        source, count = SESSION_LINE.match(lines[0]).groups()
-        entry["session_count"] = int(count)
-        self.session = lines[0]
+        label, source, count = found[0]
+        entry["session_count"] = count
+        self.session = label
         card = (self.work / "card").name
-        if int(count) != self.card["photos"]:
+        if count != self.card["photos"]:
             entry["why"] = (
-                f"the import's line counts {count} photos, not {self.card['photos']}: {lines[0]}"
+                f"the import's row counts {count} photos, not {self.card['photos']}: {label}"
             )
         elif source != card:
-            entry["why"] = f"the import's line names {source!r}, not the card {card!r}: {lines[0]}"
+            entry["why"] = f"the import's row names {source!r}, not the card {card!r}: {label}"
 
     def health_fixes(self) -> bool:
         """Each fix the health check offers applied, a step each."""
