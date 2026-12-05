@@ -1216,8 +1216,13 @@ slice 3: the list mode, the Browse and Compare panes templates):
   (`helios.library.explore.focus`). The user's moves are kept with the
   place, as any layout's.
 - The Library window and the Library views opened as panel instances
-  draw their own gallery, its sources and marks in its column, as
-  before.
+  draw their own gallery. The Library window's home view has its own
+  Explore, Filters and Photo details instances, the Explore above the
+  Filters at the main window's share (2026-12-05: drawn inside the
+  Filters, under the facets, the tree jumped as they changed; a window
+  saved before gets its Explore once). A Library view's and a
+  commander pane's Filters still draw their sources until each has an
+  Explore of its own.
 - **The list** (slice 3): the Results' view menu ("View as") offers
   the thumbnails at their sizes, a plain list, and **Details**, the
   commander's list: egui-pop's data table with a small thumbnail, the

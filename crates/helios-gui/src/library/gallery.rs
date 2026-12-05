@@ -197,12 +197,12 @@ pub enum SearchMode {
 pub enum SourcesPlace {
     /// None: the gallery shows what its host or its link gives it.
     None,
-    /// Above the grid, in the gallery's own column (today's sections;
-    /// a header menu once the bar is regrouped).
+    /// In the gallery's own Filters: under the facets in a column, a
+    /// "Sources" drop-down in a bar. Left only to a Library view's and a
+    /// commander pane's Filters, until each has an Explore instance of
+    /// its own: elsewhere the sources are an Explore panel of their own,
+    /// so the facets' height never moves the tree.
     Header,
-    /// A panel of their own beside the grid (the Library window's
-    /// commander layout, once it lands; drawn as `Header` until then).
-    Panel,
 }
 
 /// What a host asks of the gallery it draws.
@@ -273,14 +273,15 @@ impl GalleryOptions {
 
     /// The home view's Filters, a Filters instance
     /// ([`crate::library_views::CompanionState`]) docked on the Library
-    /// window's start side: the full search and the sources. The marks
-    /// are the Photo details' (the Metadata panel), another instance
-    /// paired with the home view.
+    /// window's start side: the full search, no sources. The sources are
+    /// an Explore instance paired with the home view, above the Filters
+    /// as in the main window; the marks the Photo details' (the Metadata
+    /// panel), another instance paired with it.
     pub const HOME_FILTERS: GalleryOptions = GalleryOptions {
         id: "home",
         parts: Parts::Filters,
         search: SearchMode::Full,
-        sources: SourcesPlace::Panel,
+        sources: SourcesPlace::None,
         sort_count: false,
         view_options: false,
     };
@@ -601,6 +602,30 @@ mod tests {
         }
         assert!(!GalleryOptions::BARE.has_search());
         assert!(!GalleryOptions::BARE.has_sources());
+    }
+
+    /// The sources are an Explore panel of their own wherever one is
+    /// paired: a Filters part drawing them under its facets moves the
+    /// tree each time the facets' height changes. Only the Filters with
+    /// no Explore instance yet (a Library view's, a commander pane's)
+    /// keep them, and no new Filters may join that list.
+    #[test]
+    fn no_filters_with_an_explore_panel_draws_the_sources() {
+        let filters = [
+            ("main", GalleryOptions::FILTERS_PANEL),
+            ("home", GalleryOptions::HOME_FILTERS),
+            ("view", GalleryOptions::VIEW_FILTERS),
+            ("pane", GalleryOptions::PANE_FILTERS),
+        ];
+        let without_explore = ["view", "pane"];
+        for (name, options) in filters {
+            assert_eq!(options.parts, Parts::Filters, "{name}");
+            if without_explore.contains(&name) {
+                assert_eq!(options.sources, SourcesPlace::Header, "{name}");
+            } else {
+                assert!(!options.has_sources(), "{name}'s Filters draw the sources");
+            }
+        }
     }
 
     #[test]
