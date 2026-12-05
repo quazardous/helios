@@ -11,7 +11,7 @@
 [text_tone_danger]
 "crates/helios-controls-gallery/src/presets.rs" = 1
 "crates/helios-gui/src/rule_editor_ui.rs" = 1
-"crates/helios-gui/src/shell/activity_focus.rs" = 2
+"crates/helios-gui/src/shell/activity_focus.rs" = 1
 "crates/helios-gui/src/shell/calibrate_focus.rs" = 1
 "crates/helios-gui/src/shell/import_choices.rs" = 1
 
