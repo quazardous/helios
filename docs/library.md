@@ -856,7 +856,28 @@ and dates, and in its text Helios's own keys:
   exact, served by the vault's index on text fields; a value with a
   space is quoted (`camera:"Z 8"`); several of one key take any;
 - `folder:<path>`: a photo with a copy in that folder or below, present
-  or not;
+  or not. The folder is written in any of these forms, all naming the
+  same folder:
+  - a node's name and a path on it: `folder:cloudy:/red_leader/nas/photo`,
+    or `folder:cloudy:…/Japon/DCIM` (`...` too) for the folder of
+    `cloudy` whose path ends so;
+  - the end of a path, `folder:Japon/DCIM/112_PANA`, matched against the
+    folders the library knows; when several end so, the term takes them
+    all, and the completion list offers each, named with its node or
+    disk;
+  - a path on this computer, `folder:/media/card/DCIM` or
+    `folder:"~/My photos"` (quoted when it holds a space);
+  - the stored key, `helios-node:<vault id>/<volume>/<path>` for another
+    node's folder, as saved scopes and agents may hold it.
+
+  Explore and the completion list write the shortest readable form that
+  names one folder, and the chip says the folder by its node and its
+  last levels (`cloudy › Japon › DCIM › 112_PANA`), never by a node's
+  key; saved scopes keep the stored key, so a node renamed keeps its
+  folders. Typing `folder:` offers the other nodes and this computer's
+  top folders; each `/` then offers the folders one level below, with
+  their photos, as a shell completes a path, from the folders tree the
+  node's tree service keeps (no vault read per key typed);
 - `presence:present`, `presence:offline`, `presence:missing`;
 - `backup:met` (or `ok`), `backup:short` (short, unverified or with no
   backup), `backup:unverified`, `backup:none`, measured in the query

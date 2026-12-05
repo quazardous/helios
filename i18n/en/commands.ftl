@@ -458,7 +458,7 @@ command-keymap-package-remove =
     .title = Take a keymap package's keys away (`name`)
 
 command-library-browse =
-    .title = Scope a Library view to a virtual folder (`vfolder`: its path from the root; null: every photo), a folder on a disk of any node (`folder`: an absolute folder, another node's folder key, or an object of `node`, `volume` and `path`; null: none) or a capture date (`date`: 2024, 2024-05 or 2024-05-17; null: every date), as a click in the Explore panel does (`gallery`: the view, the one in force without). Without them, says the scope
+    .title = Scope a Library view to a virtual folder (`vfolder`: its path from the root; null: every photo), a folder on a disk of any node (`folder`: an absolute folder, a node's name and a path on it as `cloudy:/photo/2024` or `cloudy:…/2024`, the end of a known folder's path as `Japan/2024`, another node's folder key, or an object of `node`, `volume` and `path`; null: none) or a capture date (`date`: 2024, 2024-05 or 2024-05-17; null: every date), as a click in the Explore panel does (`gallery`: the view, the one in force without). Without them, says the scope
 
 command-library-chooseFolder =
     .title = Choose the library folder imports copy photos into (`path`; asked through the folder chooser when absent)
@@ -551,7 +551,7 @@ command-library-fitCameraLook =
     .title = Fit a camera look from the selection: one look from photos of one camera, fitted to their embedded JPEGs and written into each (`images`: ids, else the selection; `default`: keep it as the camera's default too)
 
 command-library-folder =
-    .title = Scope the library to a folder and those below it (`path`: an absolute folder of this computer, a folder key of another node, or an object of `node`, `volume` and `path`; null: the whole library); kept with the workspace. Without `path`, says the folder
+    .title = Scope the library to a folder and those below it (`path`: an absolute folder of this computer, a node's name and a path on it as `cloudy:/photo/2024` or `cloudy:…/2024`, the end of a known folder's path as `Japan/2024`, a folder key of another node, or an object of `node`, `volume` and `path`; null: the whole library); kept with the workspace. Without `path`, says the folder
 
 command-library-importAutomatic-pause =
     .title = Pause automatic imports, or resume them (`on`: true pauses, false resumes; without it, toggles)

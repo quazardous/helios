@@ -88,6 +88,7 @@ pub mod commander;
 mod details;
 pub mod explorer;
 pub(crate) mod file_ops;
+pub mod folder_terms;
 mod gallery;
 mod grouping;
 mod keywords;
@@ -166,6 +167,35 @@ pub const LIBRARY: &str = "helios.library";
 /// What the search field's box holds beside its text (its icon, its "+"
 /// and their spacing), so the bar can give the text what is left.
 const SEARCH_BESIDE: f32 = 72.0;
+
+/// What the search field's box holds beside its text when the text may
+/// be cleared: the × button and its spacing.
+const SEARCH_CLEAR: f32 = 28.0;
+
+/// The width the search field's text takes in a column: the line's,
+/// less its box's icon, +, × and the Advanced button (`advanced`, its
+/// words) beside it; in a column too narrow for that, the field's
+/// narrow width (220 points at most), the button going under it.
+fn search_width(ui: &Ui, advanced: &str) -> f32 {
+    let spacing = ui.spacing();
+    let words = egui::WidgetText::from(advanced)
+        .into_galley(
+            ui,
+            Some(egui::TextWrapMode::Extend),
+            f32::INFINITY,
+            egui::TextStyle::Button,
+        )
+        .size()
+        .x;
+    let button = words + 2.0 * spacing.button_padding.x + spacing.item_spacing.x;
+    // A narrow column keeps the field as wide as before, the Advanced
+    // button wrapping under it.
+    let narrow = (ui.available_width() - SEARCH_BESIDE).clamp(80.0, 220.0);
+    (ui.available_width() - SEARCH_BESIDE - SEARCH_CLEAR - button).max(narrow)
+}
+
+/// The most rows the completion list offers for a `folder:` value.
+const FOLDER_OFFERS: usize = 12;
 
 /// How long a new selection's empty grid waits before its loader
 /// shows, in seconds: a quick source (this computer) shows none.
@@ -833,7 +863,14 @@ impl Entry {
 /// searches its words. A `backup:` term is measured against no volume
 /// until the library sets its rule ([`Library::set_backup_rule`]).
 pub fn query_of(filter: &Filter) -> Query {
-    let text = filter.to_text();
+    query_in(filter, &folder_terms::FolderPlaces::default())
+}
+
+/// [`query_of`], each `folder:` term's readable form made the stored keys
+/// it stands for among the folders `places` knows
+/// ([`folder_terms::FolderPlaces::canonical_text`]).
+pub fn query_in(filter: &Filter, places: &folder_terms::FolderPlaces) -> Query {
+    let text = places.canonical_text(&filter.to_text());
     match helios_vault::rules::parse_text(&text) {
         Ok(rules) => Query {
             rules: (!matches!(&rules, helios_vault::rules::Rule::Group { rules, .. } if rules.is_empty()))
@@ -2451,6 +2488,9 @@ pub struct Library {
     /// The other nodes this one knows, by vault id: what the folders
     /// tree names them.
     nodes: HashMap<String, NodeNote>,
+    /// The folders of the tree and the nodes' names, as the `folder:`
+    /// key's readable forms read them ([`folder_terms`]).
+    folder_places: folder_terms::FolderPlaces,
     /// Each photo's backups, by id, as last read.
     backups: HashMap<String, BackupMark>,
     /// Whether the grid shows the backup badges: the library has a
@@ -2687,6 +2727,7 @@ impl Default for Library {
             files: HashMap::new(),
             volumes: HashMap::new(),
             nodes: HashMap::new(),
+            folder_places: folder_terms::FolderPlaces::default(),
             backups: HashMap::new(),
             backup_badges: Shown::No,
             map_feed: None,
@@ -3420,9 +3461,12 @@ impl Library {
     /// and the nodes' names as known now.
     fn map_physical(&mut self) {
         if self.physical.seen.is_empty() {
+            self.folder_places = folder_terms::FolderPlaces::of(&[], &self.nodes);
             return;
         }
-        self.physical.tree = Some(node_tree(&self.physical.counts, &self.volumes, &self.nodes));
+        let tree = node_tree(&self.physical.counts, &self.volumes, &self.nodes);
+        self.folder_places = folder_terms::FolderPlaces::of(&tree, &self.nodes);
+        self.physical.tree = Some(tree);
         self.shown_changed();
         if let Some(ctx) = &self.physical.ctx {
             ctx.request_repaint();
@@ -3477,21 +3521,45 @@ impl Library {
         }
     }
 
-    /// The folder the filter is scoped to (its `folder:` term).
+    /// The folder the filter is scoped to: the stored key its `folder:`
+    /// term stands for, whatever form it is written in
+    /// ([`folder_terms`]).
     pub fn folder(&self) -> Option<String> {
-        helios_terms(&self.view.filter.text).folder
+        helios_terms(&self.view.filter.text)
+            .folder
+            .map(|f| self.folder_key(f))
+    }
+
+    /// The stored key a `folder:` value stands for: itself when no
+    /// folder known answers it.
+    fn folder_key(&self, value: String) -> String {
+        self.folder_places.key_of(&value).unwrap_or(value)
+    }
+
+    /// The folders known and the nodes' names, as the `folder:` key's
+    /// readable forms read them.
+    pub fn folder_places(&self) -> &folder_terms::FolderPlaces {
+        &self.folder_places
     }
 
     /// Scopes the library to a folder and below (its `folder:` term in
     /// the filter, in place of any other), or to no folder; the rest of
-    /// the filter is kept.
+    /// the filter is kept. The term is written in its shortest readable
+    /// form (`folder:cloudy:…/Japon/DCIM`), never with a node's key.
     pub fn set_folder(&mut self, folder: Option<&str>) {
         let mut words: Vec<String> = tokens(&self.view.filter.text)
             .into_iter()
             .filter(|t| !t.to_lowercase().starts_with("folder:"))
             .collect();
         if let Some(folder) = folder {
-            words.push(format!("folder:{}", quoted(folder)));
+            let key = self
+                .folder_places
+                .key_of(folder)
+                .unwrap_or_else(|| folder.to_string());
+            words.push(format!(
+                "folder:{}",
+                quoted(&self.folder_places.readable(&key))
+            ));
         }
         let filter = Filter {
             text: words.join(" "),
@@ -3804,7 +3872,7 @@ impl Library {
     fn query_for(&self, filter: &Filter) -> Query {
         Query {
             backup_rule: Some(self.backup_rule.clone()),
-            ..query_of(filter)
+            ..query_in(filter, &self.folder_places)
         }
     }
 
@@ -4456,7 +4524,8 @@ impl Library {
             .parked
             .iter()
             .find(|(g, _)| g == gallery)
-            .and_then(|(_, g)| helios_terms(&g.filter.text).folder)?;
+            .and_then(|(_, g)| helios_terms(&g.filter.text).folder)
+            .map(|f| self.folder_key(f))?;
         let node = helios_node_core::shared::node_of(Path::new(&folder))?;
         Some(self.nodes.get(&node).map_or(node, |n| n.name.clone()))
     }
@@ -5887,7 +5956,7 @@ impl Library {
         // Wrapped, the field no wider than what is left of the line: a
         // narrow panel takes the bar on several lines rather than widen
         // its content past its edge (and cut what comes under it).
-        ui.horizontal_wrapped(|ui| self.search_field(ui));
+        ui.horizontal_wrapped(|ui| self.search_field(ui, true));
         self.advanced_rows(ui);
     }
 
@@ -5902,6 +5971,13 @@ impl Library {
             .filter(|t| !t.is_empty())
             .collect::<Vec<_>>()
             .join(" ")
+    }
+
+    /// The search's whole text as the Advanced rows read it: each
+    /// `folder:` term's readable form made its stored key, which the
+    /// rows' grammar takes.
+    fn advanced_search(&self) -> String {
+        self.folder_places.canonical_text(&self.whole_search())
     }
 
     /// Writes `text` in the search: its key terms as chips, its words
@@ -5924,7 +6000,7 @@ impl Library {
         if !open {
             self.view.advanced = None;
         } else if self.view.advanced.is_none() {
-            let mut rows = advanced::Advanced::of(&self.whole_search());
+            let mut rows = advanced::Advanced::of(&self.advanced_search());
             rows.focus = true;
             self.view.advanced = Some(rows);
         }
@@ -5950,7 +6026,7 @@ impl Library {
             self.view.advanced = if open {
                 None
             } else {
-                Some(advanced::Advanced::of(&self.whole_search()))
+                Some(advanced::Advanced::of(&self.advanced_search()))
             };
         }
     }
@@ -5959,7 +6035,7 @@ impl Library {
     /// rule, kept in step with the field both ways
     /// ([`advanced::Advanced`]).
     fn advanced_rows(&mut self, ui: &mut Ui) {
-        let whole = self.whole_search();
+        let whole = self.advanced_search();
         let Some(rows) = self.view.advanced.as_mut() else {
             return;
         };
@@ -5976,26 +6052,73 @@ impl Library {
             return;
         };
         self.write_search(&text);
-        let whole = self.whole_search();
+        let whole = self.advanced_search();
         if let Some(rows) = self.view.advanced.as_mut() {
             rows.written(whole);
         }
         ctx.request_repaint();
     }
 
+    /// What the completion list offers for a `folder:` value being typed
+    /// at the end of `typed`, by path level from the folders tree
+    /// ([`folder_terms::FolderPlaces::complete`]): each row its place's
+    /// levels and its photos.
+    fn folder_suggestions(&self, typed: &str, t: &dyn Fn(Message) -> String) -> Vec<Suggestion> {
+        let Some((at, value)) = folder_terms::typed_value(typed) else {
+            return Vec::new();
+        };
+        let unnamed = t(Message::new("gui-library-node-unnamed", "Unnamed node"));
+        self.folder_places
+            .complete(value, &unnamed, FOLDER_OFFERS)
+            .iter()
+            .map(|o| {
+                Suggestion::new(
+                    o.levels.join(" › "),
+                    format!("{}{}", &typed[..at], folder_terms::written(o)),
+                )
+                .kind(o.count.to_string())
+            })
+            .collect()
+    }
+
+    /// A chip's words for its term: the rule in words, a `folder:` value
+    /// said as its node and its last levels
+    /// (`cloudy › Japon › DCIM › 112_PANA`), never a node's key.
+    pub fn chip_words(&self, term: &str, t: &dyn Fn(Message) -> String) -> String {
+        let (masked, aside) = folder_terms::mask(term);
+        let Ok(mut rule) = helios_vault::rules::parse_text(&masked) else {
+            return term.to_string();
+        };
+        let unnamed = t(Message::new("gui-library-node-unnamed", "Unnamed node"));
+        folder_terms::show_folders(&mut rule, &|v| {
+            let v = folder_terms::masked_value(v, &aside).unwrap_or(v);
+            self.folder_places.chip(v, &unnamed).join(" › ")
+        });
+        suggest::chip_words(&rule, t)
+    }
+
     /// The search field, in the line `ui` lays out, no wider than what is
-    /// left of it: what is typed filters the gallery.
-    fn search_field(&mut self, ui: &mut Ui) {
+    /// left of it: what is typed filters the gallery. In a column
+    /// (`fill`), it takes the line's width but for its +, × and the
+    /// Advanced button, and widens with the column; the chips wrap above
+    /// the text. In a bar it stays narrow, the facets beside it.
+    fn search_field(&mut self, ui: &mut Ui, fill: bool) {
         let ctx = ui.ctx().clone();
         let search = crate::i18n::text(&ctx, Message::new("gui-library-search", "Search images"));
-        // The field's box holds its icon and its "+" beside the text.
-        let width = (ui.available_width() - SEARCH_BESIDE).clamp(80.0, 220.0);
+        let width = if fill {
+            let advanced =
+                crate::i18n::text(&ctx, Message::new("gui-library-advanced", "Advanced"));
+            search_width(ui, &advanced)
+        } else {
+            // The field's box holds its icon and its "+" beside the text.
+            (ui.available_width() - SEARCH_BESIDE).clamp(80.0, 220.0)
+        };
         // Helios reads the whole text with the vault's grammar: the key
         // terms typed in full show as chips (its rules), the words stay
         // text, and the keys the word typed starts are suggested (G4).
         let t = |m: Message| crate::i18n::text(&ctx, m);
         let typed = self.view.search.text().to_string();
-        let offered: Vec<Suggestion> = suggest::key_suggestions(&self.search_keys, &typed)
+        let mut offered: Vec<Suggestion> = suggest::key_suggestions(&self.search_keys, &typed)
             .into_iter()
             .map(|k| {
                 Suggestion::new(
@@ -6004,14 +6127,14 @@ impl Library {
                 )
             })
             .collect();
+        offered.extend(self.folder_suggestions(&typed, &t));
         let chips: Vec<AppChip> = self
             .view
             .rules
             .iter()
             .enumerate()
             .map(|(k, rule)| {
-                let words = helios_vault::rules::parse_text(rule)
-                    .map_or_else(|_| rule.clone(), |r| suggest::chip_words(&r, &t));
+                let words = self.chip_words(rule, &t);
                 // Its rule is part of the field's filter: the
                 // `library.filter` step sees the whole search.
                 AppChip::new(k.to_string(), words).term(rule.clone())
@@ -6758,7 +6881,7 @@ impl Library {
                 self.sources_menu(ui);
             }
             if options.has_search() {
-                self.search_field(ui);
+                self.search_field(ui, false);
                 let restrictions = self.restrictions(ui.ctx());
                 if !restrictions.is_empty() || !self.view.filter.is_empty() {
                     self.restriction_chips(ui, restrictions);
@@ -7035,7 +7158,14 @@ impl Library {
                 Message::new("gui-library-scope-album", "Album: { $name }").with("name", name);
             out.push((crate::i18n::text(ctx, text), Restriction::Album));
         }
-        if let Some(path) = self.folder() {
+        if let Some(key) = self.folder() {
+            // Its node and its last levels (`cloudy › Japon › DCIM`),
+            // never a node's key.
+            let unnamed = crate::i18n::text(
+                ctx,
+                Message::new("gui-library-node-unnamed", "Unnamed node"),
+            );
+            let path = self.folder_places.chip(&key, &unnamed).join(" › ");
             let text =
                 Message::new("gui-library-scope-folder", "Folder: { $path }").with("path", path);
             out.push((crate::i18n::text(ctx, text), Restriction::Folder));

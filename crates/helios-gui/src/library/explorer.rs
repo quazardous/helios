@@ -123,7 +123,7 @@ pub fn browse_command(
     args: &serde_json::Value,
 ) -> Result<serde_json::Value, String> {
     let (vfolder, date) = browse_args(args)?;
-    let folder = browse_folder(args)?;
+    let folder = browse_folder(&readable_folder(library, args, "folder")?)?;
     let gallery = match args.get("gallery").filter(|v| !v.is_null()) {
         Some(serde_json::Value::String(g)) if library.has_gallery(g) => g.clone(),
         Some(other) => return Err(format!("`gallery`: {other} is no gallery shown")),
@@ -170,6 +170,32 @@ pub fn browse_args(args: &serde_json::Value) -> Result<BrowseArgs, String> {
         }
     };
     Ok((one("vfolder")?, one("date")?))
+}
+
+/// A scope command's arguments, its folder (`field`) given in a readable form
+/// (`cloudy:…/Japon/DCIM`, `Japon/DCIM`, as the search's `folder:` key
+/// takes it) made the stored key of the folder it names
+/// ([`super::folder_terms`]).
+///
+/// # Errors
+/// The form names no folder known.
+pub fn readable_folder(
+    library: &super::Library,
+    args: &serde_json::Value,
+    field: &str,
+) -> Result<serde_json::Value, String> {
+    let mut args = args.clone();
+    if let Some(serde_json::Value::String(value)) = args.get(field)
+        && !helios_vault::Place::parse(value).is_folder()
+        && !value.starts_with(helios_core::place::REMOTE)
+    {
+        let key = library
+            .folder_places()
+            .key_of(value)
+            .ok_or_else(|| format!("`{field}`: {value:?} names no folder known"))?;
+        args[field] = serde_json::Value::String(key);
+    }
+    Ok(args)
 }
 
 /// What [`BROWSE_COMMAND`]'s `folder` asks: none when not given,

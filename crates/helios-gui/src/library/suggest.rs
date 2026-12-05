@@ -274,6 +274,11 @@ fn words(rule: &Rule, t: &dyn Fn(Message) -> String) -> String {
 /// text holds no key term, or the grammar refuses it (a `(` not closed).
 pub fn commit(text: &str) -> Option<(Vec<String>, String)> {
     use helios_vault::rules::{parse_text, to_text};
+    // A `folder:` value in a readable form (`cloudy:…/Japon`) is set
+    // aside while the grammar reads the text, and kept as typed.
+    let (masked, aside) = super::folder_terms::mask(text);
+    let to_text = |r: &Rule| super::folder_terms::unmask(&to_text(r), &aside);
+    let text = masked.as_str();
     let rule = parse_text(text.trim()).ok()?;
     let terms = match rule {
         Rule::Group {
@@ -287,7 +292,7 @@ pub fn commit(text: &str) -> Option<(Vec<String>, String)> {
         return None;
     }
     let (words, keys): (Vec<Rule>, Vec<Rule>) = terms.into_iter().partition(is_word);
-    let mut rest = words.iter().map(to_text).collect::<Vec<_>>().join(" ");
+    let mut rest = words.iter().map(&to_text).collect::<Vec<_>>().join(" ");
     if !rest.is_empty() && text.ends_with(char::is_whitespace) {
         rest.push(' ');
     }

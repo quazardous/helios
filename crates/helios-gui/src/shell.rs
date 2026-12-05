@@ -4338,7 +4338,7 @@ impl Shell {
         add(
             CommandSpec::new(
                 crate::library::BROWSE_COMMAND,
-                "Scope a Library view to a virtual folder (`vfolder`: its path from the root; null: every photo), a folder on a disk of any node (`folder`: an absolute folder, another node's folder key, or an object of `node`, `volume` and `path`; null: none) or a capture date (`date`: 2024, 2024-05 or 2024-05-17; null: every date), as a click in the Explore panel does (`gallery`: the view, the one in force without). Without them, says the scope",
+                "Scope a Library view to a virtual folder (`vfolder`: its path from the root; null: every photo), a folder on a disk of any node (`folder`: an absolute folder, a node's name and a path on it as `cloudy:/photo/2024` or `cloudy:…/2024`, the end of a known folder's path as `Japan/2024`, another node's folder key, or an object of `node`, `volume` and `path`; null: none) or a capture date (`date`: 2024, 2024-05 or 2024-05-17; null: every date), as a click in the Explore panel does (`gallery`: the view, the one in force without). Without them, says the scope",
                 "Library",
             ),
             Box::new(|a, _| {
@@ -4382,7 +4382,7 @@ impl Shell {
         add(
             CommandSpec::new(
                 crate::library::FOLDER_COMMAND,
-                "Scope the library to a folder and those below it (`path`: an absolute folder of this computer, a folder key of another node, or an object of `node`, `volume` and `path`; null: the whole library); kept with the workspace. Without `path`, says the folder",
+                "Scope the library to a folder and those below it (`path`: an absolute folder of this computer, a node's name and a path on it as `cloudy:/photo/2024` or `cloudy:…/2024`, the end of a known folder's path as `Japan/2024`, a folder key of another node, or an object of `node`, `volume` and `path`; null: the whole library); kept with the workspace. Without `path`, says the folder",
                 "Library",
             ),
             Box::new(|a, origin| Ok(Action::Folder(a.clone(), origin.clone()))),
@@ -6725,6 +6725,8 @@ impl Shell {
     /// never an undo step) when one is open;
     /// answers the folder in force.
     fn folder_library(&mut self, args: &Value, origin: &Origin) -> Result<Value, String> {
+        let args =
+            &crate::library::explorer::readable_folder(&self.focus.library.borrow(), args, "path")?;
         if let Some(path) = args.get("path") {
             let folder = crate::library::explorer::folder_of(path)
                 .map_err(|e| format!("`path`: {e}"))?

@@ -821,7 +821,7 @@ command-library-compare =
     .title = Comparer des photos côte à côte (`images` : identifiants, sinon la sélection ; de deux à quatre)
 
 command-library-browse =
-    .title = Limiter une vue de la bibliothèque à un dossier virtuel (`vfolder` : son chemin depuis la racine ; null : toutes les photos), à un dossier sur un disque de n’importe quel nœud (`folder` : un dossier absolu, la clé d’un dossier d’un autre nœud, ou un objet de `node`, `volume` et `path` ; null : aucun) ou à une date de prise de vue (`date` : 2024, 2024-05 ou 2024-05-17 ; null : toutes les dates), comme un clic dans le panneau Explorer (`gallery` : la vue, celle en vigueur sinon). Sans eux, dit la portée
+    .title = Limiter une vue de la bibliothèque à un dossier virtuel (`vfolder` : son chemin depuis la racine ; null : toutes les photos), à un dossier sur un disque de n’importe quel nœud (`folder` : un dossier absolu, le nom d’un nœud et un chemin sur lui comme `cloudy:/photo/2024` ou `cloudy:…/2024`, la fin du chemin d’un dossier connu comme `Japan/2024`, la clé d’un dossier d’un autre nœud, ou un objet de `node`, `volume` et `path` ; null : aucun) ou à une date de prise de vue (`date` : 2024, 2024-05 ou 2024-05-17 ; null : toutes les dates), comme un clic dans le panneau Explorer (`gallery` : la vue, celle en vigueur sinon). Sans eux, dit la portée
 
 command-library-explorer =
     .title = Montrer un mode dans l’explorateur de la bibliothèque, le panneau de gauche (`mode` : folders, physical, albums, keywords, dates ou imports). Sans `mode`, dit celui qui est montré
@@ -830,7 +830,7 @@ command-library-sort =
     .title = Trier la bibliothèque (`by` : captured, imported, name, rating, edited, size ou focus ; `descending`) ; gardé avec l’espace de travail. Sans `by`, dit comment elle est triée
 
 command-library-folder =
-    .title = Limiter la bibliothèque à un dossier et à ceux qu’il contient (`path` : un dossier absolu de cet ordinateur, la clé d’un dossier d’un autre nœud, ou un objet de `node`, `volume` et `path` ; null : toute la bibliothèque) ; gardé avec l’espace de travail. Sans `path`, dit le dossier
+    .title = Limiter la bibliothèque à un dossier et à ceux qu’il contient (`path` : un dossier absolu de cet ordinateur, le nom d’un nœud et un chemin sur lui comme `cloudy:/photo/2024` ou `cloudy:…/2024`, la fin du chemin d’un dossier connu comme `Japan/2024`, la clé d’un dossier d’un autre nœud, ou un objet de `node`, `volume` et `path` ; null : toute la bibliothèque) ; gardé avec l’espace de travail. Sans `path`, dit le dossier
 
 command-library-collection =
     .title = Limiter la bibliothèque à un album (`id` ; null : toute la bibliothèque) ; gardé avec l’espace de travail. Sans `id`, dit l’album
