@@ -175,6 +175,7 @@ mod workspace_history;
 mod workspace_keys;
 mod workspace_live;
 mod workspaces;
+mod write_lanes;
 mod zero_copy;
 
 /// A fresh application bus for a [`helios_gui::persist::Persist`]'s
