@@ -346,10 +346,10 @@ pub fn status_block(status: Status) -> impl FnMut(&mut egui::Ui, &AppHandle) + '
 /// The id of the status bar's data profile badge.
 pub const DATA_PROFILE_MARK: &str = "helios.status.data-profile";
 
-/// The data profile badge: a symbol and the profile's name, in the
-/// warning tone, its meaning in the tooltip. Shown only for a profile
-/// other than the default, so a test profile is never taken for the
-/// real one.
+/// The data profile badge: a symbol in the warning tone, the profile's
+/// name and meaning in its tooltip and accessible name (the window's
+/// title names it too). Shown only for a profile other than the default,
+/// so a test profile is never taken for the real one.
 fn data_profile_badge(ui: &mut egui::Ui, name: &str) {
     use egui_pop::core::indicator::{Indicator, Tone};
     let meaning = crate::i18n::text(
@@ -361,7 +361,7 @@ fn data_profile_badge(ui: &mut egui::Ui, name: &str) {
         .with("name", name),
     );
     ui.add(
-        Indicator::text(format!("◈ {name}"))
+        Indicator::text("◈")
             .tone(Tone::Warning)
             .id(DATA_PROFILE_MARK)
             .name(meaning.clone())

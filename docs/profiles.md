@@ -65,8 +65,9 @@ variable set for the real library never leaks into a test profile.
 ## Seeing the profile
 
 A profile other than `default` shows its name in the window's title
-(`Helios [test]`) and, with a symbol, at the start of the status bar; the
-tooltip says it has its own settings, layout, caches, logs and library.
+(`Helios [test]`) and a symbol (◈, in the warning colour) at the start of
+the status bar, whose tooltip names the profile and says it has its own
+settings, layout, caches, logs and library.
 
 ## One Helios per profile
 
