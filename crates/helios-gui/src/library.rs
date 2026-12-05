@@ -2396,6 +2396,13 @@ pub struct Library {
     large_textures: HashMap<String, Turnable>,
     /// The large thumbnails asked for, not arrived yet.
     large_asked: HashSet<String>,
+    /// The large thumbnails each Compare drew at its last pass, by
+    /// (window, surface): every window shares this Library, so an entry
+    /// is freed only once no Compare still drawn shows it.
+    large_drawn: HashMap<(egui::ViewportId, String), LargeDrawn>,
+    /// The large thumbnails the viewer waits for ([`Library::ask_large`]),
+    /// kept until it takes them ([`Library::take_large`]).
+    large_awaited: HashSet<String>,
     /// Asked an image's large thumbnail.
     on_large: Option<Box<OnLarge>>,
     /// Why an image shows no picture, for every display that draws it
@@ -2645,6 +2652,8 @@ impl Default for Library {
             textures: Resident::default(),
             large_textures: HashMap::new(),
             large_asked: HashSet::new(),
+            large_drawn: HashMap::new(),
+            large_awaited: HashSet::new(),
             on_large: None,
             no_pictures: HashMap::new(),
             unavailable: HashSet::new(),
@@ -2973,6 +2982,13 @@ impl LibraryItems<String> for Items<'_> {
     fn revision(&self) -> u64 {
         self.revision
     }
+}
+
+/// The large thumbnails a Compare drew ([`Library::ask_compare_large`]).
+struct LargeDrawn {
+    /// Its window's pass (`cumulative_pass_nr`).
+    pass: u64,
+    keys: Vec<String>,
 }
 
 /// What the Compare panel draws: an image's head version rendered once
@@ -4395,14 +4411,25 @@ impl Library {
             return Some(h.texture.texture().clone());
         }
         if let Some(t) = self.large_textures.remove(id) {
+            self.large_awaited.remove(id);
             return Some(t.texture().clone());
         }
         self.ask_large(id);
         None
     }
 
-    /// Asks the pool an image's large thumbnail, once (until it arrives).
+    /// The viewer no longer waits for image `id`'s large thumbnail (its
+    /// render came first, or another photo is opened): Compare frees it
+    /// when it does not draw it.
+    pub fn stop_awaiting_large(&mut self, id: &str) {
+        self.large_awaited.remove(id);
+    }
+
+    /// Asks the pool an image's large thumbnail, once (until it arrives),
+    /// for the viewer: kept until it takes it ([`Library::take_large`]),
+    /// whatever Compare draws meanwhile.
     pub fn ask_large(&mut self, id: &str) {
+        self.large_awaited.insert(id.to_string());
         if let Some(on_large) = &self.on_large
             && self.large_asked.insert(id.to_string())
         {
@@ -7087,7 +7114,7 @@ impl Library {
             let side = pane.x / keys.len() as f32;
             self.ask_heads(&keys, side.max(pane.y).ceil() as u32);
         }
-        self.ask_compare_large(&keys);
+        self.ask_compare_large(ui, surface, &keys);
         let out = {
             let thumbs = CompareThumbs {
                 heads: &self.heads.renders,
@@ -7288,11 +7315,34 @@ impl Library {
 
     /// Compare's first paint: the cache's large entry of each image shown
     /// with no render of its head version yet, asked once. The large
-    /// entries of images no longer shown, or rendered, are freed.
-    fn ask_compare_large(&mut self, keys: &[String]) {
+    /// entries no Compare shows any more (in any window: they share this
+    /// Library), none the viewer waits for, or rendered, are freed.
+    /// Each Compare keeping its own photos' entries alone, two of them
+    /// (two windows, or `helios.compare#<n>`), or Compare and the viewer,
+    /// would free each other's entry and ask it again, in a loop.
+    fn ask_compare_large(&mut self, ui: &Ui, surface: &str, keys: &[String]) {
+        let ctx = ui.ctx();
+        let window = ctx.viewport_id();
+        self.large_drawn.insert(
+            (window, surface.to_string()),
+            LargeDrawn {
+                pass: ctx.cumulative_pass_nr(),
+                keys: keys.to_vec(),
+            },
+        );
+        // A Compare not drawn at its window's last pass (closed, hidden,
+        // or its window gone) shows nothing any more.
+        self.large_drawn.retain(|(window, _), drawn| {
+            let now = ctx.cumulative_pass_nr_for(*window);
+            drawn.pass <= now && now <= drawn.pass + 1
+        });
+        let drawn = &self.large_drawn;
+        let awaited = &self.large_awaited;
         let renders = &self.heads.renders;
-        self.large_textures
-            .retain(|k, _| keys.contains(k) && !renders.contains_key(k));
+        self.large_textures.retain(|k, _| {
+            !renders.contains_key(k)
+                && (awaited.contains(k) || drawn.values().any(|d| d.keys.contains(k)))
+        });
         let Some(on_large) = &self.on_large else {
             return;
         };
