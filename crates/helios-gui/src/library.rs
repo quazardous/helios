@@ -3448,6 +3448,17 @@ impl Library {
         }
     }
 
+    /// The other nodes this one knows, by vault id: what the folders tree
+    /// names them and whether each is reached. The tree service's
+    /// snapshots set them; a host without it (a test) sets them here.
+    pub fn set_nodes(&mut self, nodes: HashMap<String, NodeNote>) {
+        if self.nodes != nodes {
+            self.nodes = nodes;
+            self.map_physical();
+            self.shown_changed();
+        }
+    }
+
     /// The folder the filter is scoped to (its `folder:` term).
     pub fn folder(&self) -> Option<String> {
         helios_terms(&self.view.filter.text).folder
