@@ -15,7 +15,7 @@
 )]
 
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 use helios_core::{Bus, Engine, Graph, Image, NodeId, Region};
 use helios_gui::templates;
@@ -119,9 +119,14 @@ fn node_render(raw: &Path, region: Region) -> Image {
 
 /// Opens `raw` in "Develop one image" as the desktop does and renders the
 /// middle of the image: real light, in colour, and the node's pixels.
+/// Its two stages said as they end: the sensor data decoded, the
+/// network built.
 fn develops(raw: &Path) {
     let name = raw.display();
-    let (graph, node) = templates::open_file(raw, &develop()).unwrap();
+    let said = Mutex::new(Vec::new());
+    let steps = |done, total| said.lock().unwrap().push((done, total));
+    let (graph, node) = templates::open_file_stepped(raw, &develop(), &steps).unwrap();
+    assert_eq!(*said.lock().unwrap(), [(0, 2), (1, 2), (2, 2)], "{name}");
     let extent = graph.extent(node).unwrap().expect("a source feeds it");
     // The sensor's data, not a preview: as large as the loader's crop.
     let loaded = helios_load::load(raw).unwrap();
@@ -333,7 +338,11 @@ fn a_picture_goes_straight_through_an_image_network() {
     image::RgbImage::from_pixel(16, 8, image::Rgb([120, 120, 120]))
         .save(&png)
         .unwrap();
-    let (graph, node) = templates::open_file(&png, &image_network()).unwrap();
+    // One stage: its decode.
+    let said = Mutex::new(Vec::new());
+    let steps = |done, total| said.lock().unwrap().push((done, total));
+    let (graph, node) = templates::open_file_stepped(&png, &image_network(), &steps).unwrap();
+    assert_eq!(*said.lock().unwrap(), [(0, 1), (1, 1)]);
     assert_eq!(graph.extent(node).unwrap(), Some(Region::sized(16, 8)));
     assert!(graph.find("rawprepare").is_none());
     std::fs::remove_dir_all(&dir).unwrap();

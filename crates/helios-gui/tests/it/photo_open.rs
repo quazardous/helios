@@ -14,6 +14,10 @@
 //! - A local raw whose develop is slow: the loader shows while it is
 //!   developed, nothing asked of the layer, and goes once it ends,
 //!   failed or not.
+//! - The loader as a ring: it fills as the bytes of the 1024 px
+//!   thumbnail come (the layer's `coming` facts), the busy pip while
+//!   their size is not known; then, for a develop, it fills again from
+//!   empty, in another tone, as its stages end.
 //! - The warm-up: one batched ask; a photo at hand is warmed from the
 //!   file the layer gives, a node-only one has its original fetched.
 
@@ -684,6 +688,253 @@ fn the_loader_gives_way_when_a_local_develop_fails() {
         h.state().notices()
     );
     assert!(loader(&h).is_none());
+    drop(h);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// The words a [`Trickle`] driver is told: bytes done and total (0: not
+/// known), or `None` to serve.
+type Word = Option<(u64, u64)>;
+
+/// A node-link driver stub whose 1024 px thumbnail trickles in: each
+/// word the test sends is reported as the serve's progress (`done`,
+/// `total`, 0 when not known), until `None` serves it.
+struct Trickle {
+    large: PathBuf,
+    words: Mutex<Receiver<Word>>,
+}
+
+impl Driver for Trickle {
+    fn id(&self) -> &'static str {
+        "node"
+    }
+
+    fn offers(&self, photo: &ImageId, copies: &[Location]) -> Vec<Offer> {
+        Slow::offers(
+            &Slow {
+                large: PathBuf::new(),
+                go: Mutex::new(None),
+                fails: false,
+            },
+            photo,
+            copies,
+        )
+    }
+
+    fn serve(&self, _: &Offer, want: Rendition, job: &Serving) -> Result<Handle, ServeError> {
+        let words = self.words.lock().unwrap();
+        while let Ok(Some((done, total))) = words.recv_timeout(Duration::from_secs(30)) {
+            job.progress(done, total);
+        }
+        match want {
+            Rendition::Thumb1024 => Ok(Handle::Path {
+                path: self.large.clone(),
+            }),
+            _ => Err(ServeError::Failed(Reason::NoCopy)),
+        }
+    }
+
+    fn source(&self, _: &Offer) -> String {
+        "cloudy".into()
+    }
+
+    fn limits(&self) -> Limits {
+        Limits { per_target: 2 }
+    }
+}
+
+/// The darkroom opening a photo held only on `cloudy` whose 1024 px
+/// thumbnail trickles in ([`Trickle`]), on the desktop's journaled bus:
+/// the layer says its facts on the fact bus behind it, as the desktop's
+/// own node does. The harness, the pool, the words for the driver.
+fn opening_trickle(
+    dir: &Path,
+) -> (
+    Harness<'static, Shell>,
+    helios_gui::thumbnails::Loader,
+    Sender<Word>,
+    String,
+) {
+    let large = dir.join("nas.1024.jpg");
+    image::RgbImage::from_fn(1024, 683, |x, y| {
+        image::Rgb([(x / 5) as u8, (y / 4) as u8, 90])
+    })
+    .save_with_format(&large, image::ImageFormat::Jpeg)
+    .unwrap();
+    let (say, words) = channel();
+    let driver = Arc::new(Trickle {
+        large,
+        words: Mutex::new(words),
+    });
+    let id = image("a trickling NAS photo").hex();
+    let copies = BTreeMap::from([(
+        id.clone(),
+        vec![copy(
+            "helios-node:nas/uuid:p/2026/trickle.cr3",
+            None,
+            Presence::Present,
+        )],
+    )]);
+    let (bus, facts) = crate::conformance::journaled();
+    let hooks: Arc<dyn egui_pop::api::bus::bus_contract::Bus> =
+        Arc::new(egui_pop::api::bus::egui_pop_hooks::Kernel::new());
+    let service = Service::new(
+        Arc::new(move |id: &ImageId| {
+            Ok::<_, String>(copies.get(&id.hex()).cloned().unwrap_or_default())
+        }),
+        hooks,
+        facts,
+    );
+    service.listen().unwrap();
+    service.add_driver(driver).unwrap();
+    let ask: Arc<helios_gui::thumbnails::Ask> =
+        Arc::new(move |params| command::run(&service, command::GET, &params, "test"));
+    let shell = Shell::builder(helios_panels(), Some(dir.join("ui")))
+        .workspace(&dir.join("photos"))
+        .bus(bus)
+        .build();
+    let cache = Arc::new(helios_thumbs::ThumbCache::open(&dir.join("thumbs"), 1 << 30).unwrap());
+    let loader = helios_gui::thumbnails::start(
+        &shell,
+        Some(cache),
+        Arc::new(helios_gui::thumbnails::LayerSource::new(ask, None)),
+    );
+    let mut h = headless::harness(shell, vec2(1280.0, 800.0));
+    h.state_mut().load_layout().unwrap();
+    h.settle();
+    darkroom(&mut h, dir, &id);
+    (h, loader, say, id)
+}
+
+/// Says `word` to the trickling driver, past the layer's coalescing of
+/// its `coming` facts so that none is dropped.
+fn trickle(say: &Sender<Word>, word: Word) {
+    std::thread::sleep(
+        helios_node_core::photo_access::service::COMING_EVERY + Duration::from_millis(50),
+    );
+    say.send(word).unwrap();
+}
+
+/// A photo whose 1024 px thumbnail comes slowly from its node: while its
+/// size is not known, the busy pip; once it is, a ring in the download's
+/// tone whose fraction is the bytes come over the total, named with it,
+/// growing to full; gone once the thumbnail is drawn.
+#[test]
+fn the_loader_ring_fills_as_the_bytes_come() {
+    use egui_pop::core::indicator::Tone;
+    let dir = temp("trickle");
+    let (mut h, _pool, say, id) = opening_trickle(&dir);
+    frames_until(&mut h, "the 1024 px thumbnail asked", |_| {
+        helios_gui::renditions::pending().sharpest(&id) == Some(Rendition::Thumb1024)
+    });
+    // Its size not known: the busy pip, never a guessed fraction.
+    trickle(&say, Some((5_000, 0)));
+    frames_until(&mut h, "the loader", |h| loader(h).is_some());
+    std::thread::sleep(Duration::from_millis(100));
+    h.step();
+    let shown = loader(&h).unwrap();
+    assert_eq!(shown.state, "busy", "{shown:?}");
+    assert_eq!(shown.value, None);
+    assert_eq!(
+        shown.name.as_deref(),
+        Some("Loading the full-resolution picture…")
+    );
+    // Its size known: the ring, the bytes come over the total.
+    let fraction = |h: &Harness<'static, Shell>| loader(h).and_then(|r| r.value);
+    trickle(&say, Some((50_000, 200_000)));
+    frames_until(&mut h, "a quarter", |h| fraction(h) == Some(0.25));
+    let shown = loader(&h).unwrap();
+    assert_eq!(shown.state, "progress");
+    assert_eq!(shown.tone, Tone::Info, "the download's tone");
+    assert_eq!(
+        shown.name.as_deref(),
+        Some("Loading the full-resolution picture: downloading 25%")
+    );
+    trickle(&say, Some((150_000, 200_000)));
+    frames_until(&mut h, "three quarters", |h| fraction(h) == Some(0.75));
+    trickle(&say, Some((200_000, 200_000)));
+    frames_until(&mut h, "full", |h| fraction(h) == Some(1.0));
+    trickle(&say, None);
+    frames_until(&mut h, "the 1024 px thumbnail drawn", |h| {
+        h.state().viewport().stand_in().is_some()
+    });
+    frames_until(&mut h, "the loader gone", |h| loader(h).is_none());
+    assert_eq!(helios_gui::renditions::pending().stage(&id), None);
+    drop(h);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A local raw developed for the viewer, its develop saying its stages:
+/// the busy pip until the first is said, then the ring in the develop's
+/// tone, its stages done over their number, named with them.
+#[test]
+fn the_loader_ring_advances_with_the_develop_stages() {
+    use egui_pop::core::indicator::Tone;
+    use helios_node_core::image_states::{Compute, Ready};
+    let dir = temp("develop-stages");
+    let id = image("a staged local raw").hex();
+    let mut h = window(&dir);
+    darkroom(&mut h, &dir, &id);
+    let states = h.state().image_states().clone();
+    let bundle = helios_gui::templates::find("helios.develop").expect("built in");
+    let path = dir.join("photos/staged.nef");
+    let key = helios_gui::warm::key(&id, &path, &bundle);
+    // The develop's stages, said by the test: `Some(done)` of 2, `None`
+    // ends it.
+    let (say, words) = channel::<Option<u32>>();
+    let words = Mutex::new(words);
+    let (started, has_started) = channel();
+    let started = Mutex::new(started);
+    let photo = id.clone();
+    let compute: Compute = Arc::new(move || {
+        let _ = started.lock().unwrap().send(());
+        while let Ok(Some(done)) = words.lock().unwrap().recv_timeout(Duration::from_secs(30)) {
+            helios_gui::renditions::pending().step(&photo, done, 2);
+        }
+        let image = helios_core::Image::new(helios_core::Region::sized(4, 4), 3, vec![0.5; 48]);
+        let mut graph = helios_core::Graph::new();
+        let node = graph.add_source("source", image);
+        Ok(Ready::new(helios_gui::warm::Decoded { graph, node }, 0))
+    });
+    let warming = states.clone();
+    let warm_key = key.clone();
+    std::thread::spawn(move || {
+        let _ = warming.get_here(
+            warm_key,
+            helios_core::Priority::Prefetch,
+            compute,
+            Duration::from_mins(1),
+        );
+    });
+    // The open joins the develop in flight, as in `developing`.
+    has_started
+        .recv_timeout(Duration::from_secs(30))
+        .expect("the develop started");
+    let opened = id.clone();
+    let open = std::thread::spawn(move || {
+        helios_gui::warm::open(&states, &opened, &path, &bundle).map(|_| ())
+    });
+    frames_until(&mut h, "the loader", |h| loader(h).is_some());
+    assert_eq!(loader(&h).unwrap().state, "busy", "no stage said yet");
+    let fraction = |h: &Harness<'static, Shell>| loader(h).and_then(|r| r.value);
+    say.send(Some(0)).unwrap();
+    frames_until(&mut h, "the ring, empty", |h| fraction(h) == Some(0.0));
+    let shown = loader(&h).unwrap();
+    assert_eq!(shown.state, "progress");
+    assert_eq!(shown.tone, Tone::Accent, "the develop's tone");
+    assert_eq!(
+        shown.name.as_deref(),
+        Some("Loading the full-resolution picture: developing 0/2")
+    );
+    say.send(Some(1)).unwrap();
+    frames_until(&mut h, "half", |h| fraction(h) == Some(0.5));
+    assert_eq!(
+        loader(&h).unwrap().name.as_deref(),
+        Some("Loading the full-resolution picture: developing 1/2")
+    );
+    say.send(None).unwrap();
+    open.join().unwrap().expect("developed");
+    frames_until(&mut h, "the loader gone", |h| loader(h).is_none());
     drop(h);
     let _ = std::fs::remove_dir_all(&dir);
 }

@@ -459,7 +459,7 @@ impl Service {
             .and_then(|o| self.driver(&o.driver).map(|d| d.source(o)))
             .unwrap_or_default();
         let from = Arc::new(Mutex::new(first));
-        let job = Serving::new(self.progress(&ticket, photo, &from));
+        let job = Serving::new(self.progress(&ticket, photo, want, &from));
         state
             .fetching
             .insert((photo.to_string(), want), ticket.clone());
@@ -490,6 +490,7 @@ impl Service {
         &self,
         ticket: &Ticket,
         photo: &str,
+        want: Rendition,
         from: &Arc<Mutex<String>>,
     ) -> super::driver::Progress {
         let (facts, ticket, photo, from) = (
@@ -512,6 +513,7 @@ impl Service {
                 &Coming {
                     ticket: ticket.clone(),
                     photo: photo.clone(),
+                    rendition: Some(want),
                     from,
                     done,
                     total,

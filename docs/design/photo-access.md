@@ -175,7 +175,7 @@ crate.
 | Point | When | Payload |
 |---|---|---|
 | `helios.photo.rendition.ready` | a `coming` ticket ends with its bytes | `{ ticket, photo, rendition, handle }` |
-| `helios.photo.rendition.coming` | progress, coalesced (at most a few a second) | `{ ticket, photo, from: driver or node name, done, total }` |
+| `helios.photo.rendition.coming` | progress, coalesced (at most a few a second) | `{ ticket, photo, rendition, from: driver or node name, done, total }` |
 | `helios.photo.rendition.unavailable` | a ticket ends without bytes, or a ready photo becomes unavailable | `{ ticket?, photo, rendition, reason }` |
 
 - **Cache hits make no fact.** They are answered in the ask's value: an
