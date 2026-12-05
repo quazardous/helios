@@ -24,7 +24,7 @@ const ALLOWED: &[(&str, &str)] = &[
         "stays: pixels (the large thumbnail's texture arriving for the stand-in)",
     ),
     (
-        "focus.preview.follow",
+        "focus.darkroom.preview.follow",
         "stays: pixels (the shown graph's render asked once it changes)",
     ),
     (
