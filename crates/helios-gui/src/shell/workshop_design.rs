@@ -126,7 +126,7 @@ impl Shell {
                 }
             }
         };
-        let viewport = self.focus.viewport.borrow();
+        let viewport = self.focus.darkroom.viewport.borrow();
         let Some(graph) = viewport.graph() else {
             return Ok((at, None));
         };
@@ -149,7 +149,7 @@ impl Shell {
         let measures = match &input {
             None => Value::Null,
             Some(image) => {
-                let engine = self.focus.viewport.borrow().engine().clone();
+                let engine = self.focus.darkroom.viewport.borrow().engine().clone();
                 let zones = candidate_zones();
                 let masks = zone_masks(&engine, &cat, &zones, image)?;
                 let measure = |zone: Option<&Image>| {
@@ -276,7 +276,7 @@ impl Shell {
                     input.ok_or("no image is open: open one, the draft is checked on it")?;
                 let state = self.workspace_state().ok_or("no workspace is open")?;
                 let cat = state.bundle.catalogue(&self.workspace_catalogue());
-                let engine = self.focus.viewport.borrow().engine().clone();
+                let engine = self.focus.darkroom.viewport.borrow().engine().clone();
                 let check = check_draft(&draft, &cat, &engine, &input);
                 (check, Some((input, cat, engine)))
             }

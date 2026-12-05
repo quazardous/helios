@@ -121,7 +121,7 @@ impl Shell {
                 })
                 .collect::<Result<_, String>>()?
         };
-        let engine = self.focus.viewport.borrow().engine().clone();
+        let engine = self.focus.darkroom.viewport.borrow().engine().clone();
         let masks = photos
             .iter()
             .map(|p| {

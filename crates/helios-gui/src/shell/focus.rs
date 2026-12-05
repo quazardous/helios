@@ -5,10 +5,11 @@
 //! from the windows showing them. This holds the work of the topologies
 //! the main window is the home of: the workspace (its layout, its places
 //! and modes, its sub-workspaces), the views and their selection (the
-//! library's grid, the comparison of photos side by side), and the
-//! Darkroom's edit (the open image's viewport, its parameters, masks,
-//! graph, scopes, decisions and history), the Queue and Workshops
-//! panels. What the window itself needs to render (its viewport id,
+//! library's grid, the comparison of photos side by side), the
+//! workspace's graph, the Queue and Workshops panels, and the Darkroom
+//! topology's work ([`DarkroomWork`](super::darkroom_work::DarkroomWork):
+//! the open image's viewport, its parameters, masks, scopes, decisions
+//! and edit marks). What the window itself needs to render (its viewport id,
 //! named rectangles, scale, screenshots, title) is its
 //! [`WindowState`](super::window_state::WindowState).
 //!
@@ -34,8 +35,6 @@ use crate::workbench::Contents;
 pub(super) struct Focus {
     /// What each of the window's panels draws.
     pub(super) contents: Contents,
-    /// The scopes of the image shown.
-    pub(super) scopes: Rc<RefCell<crate::scopes::Scopes>>,
     /// The library as this window shows it: its grid, filter and
     /// selection, over the catalogue the host gives.
     pub(super) library: Rc<RefCell<crate::library::Library>>,
@@ -68,8 +67,6 @@ pub(super) struct Focus {
     /// The rule editor open on a smart album's rules ("Edit the
     /// rules…"), drawn over this window.
     pub(super) rule_editor: Option<crate::rule_editor::RuleEditor>,
-    /// The open image's decisions, and the Decisions panel's cards.
-    pub(super) decisions: Rc<RefCell<crate::decisions::Decisions>>,
     /// Where the workspace imports from, and how (its template's): shared
     /// with `library.changed`'s listener `library.stacks`, which proposes
     /// stacks after an import when it says so.
@@ -77,10 +74,9 @@ pub(super) struct Focus {
     /// What the imports leave the Library, shared with the shell's
     /// listeners of their ends.
     pub(super) imports: Rc<RefCell<super::import::Imports>>,
-    pub(super) viewport: Rc<RefCell<crate::viewport::Viewport>>,
-    /// The library's image being opened in the viewport, while its large
-    /// thumbnail is awaited (the loupe's first frame).
-    pub(super) opening: Option<String>,
+    /// The Darkroom's work: the open image's viewport, its parameters,
+    /// masks, scopes, decisions and edit marks.
+    pub(super) darkroom: super::darkroom_work::DarkroomWork,
     /// The display surfaces: the one focused last
     /// ([`crate::display_surfaces`]).
     pub(super) surfaces: crate::display_surfaces::Surfaces,
@@ -90,15 +86,9 @@ pub(super) struct Focus {
     /// and the photos it carries (the Image shows the first, Compare
     /// them all).
     pub(super) show_asked: Option<(String, Vec<String>)>,
-    /// A small render of what the viewport shows, for the scopes and the
-    /// navigator.
-    pub(super) preview: Rc<crate::preview::Preview>,
     /// The state last asked of the panels following the photo
     /// (`panel.state`).
     pub(super) photo_panels: crate::photo_panels::PhotoPanels,
-    pub(super) params: Rc<RefCell<crate::params::Params>>,
-    /// The Masks panel: the selected module's mask network as a tree.
-    pub(super) mask_tree: Rc<RefCell<crate::mask_tree::MaskTree>>,
     /// The Graph panel: the workspace's network in egui-pop's editor.
     pub(super) graph: Rc<RefCell<crate::graph::GraphPanel>>,
     /// The workspace open, whose layout egui-pop keeps.
@@ -123,10 +113,6 @@ pub(super) struct Focus {
     pub(super) keys_loaded: Rc<RefCell<Vec<(String, String, String)>>>,
     /// Helios's status bar items, published when what they say changes.
     pub(super) status_items: crate::status_items::Items,
-    /// What the open photo's edit changed from its defaults, as last
-    /// passed through `edit.changed` (`crate::edit_marks`): the Modules
-    /// and Parameters panels and the status bar show it.
-    pub(super) edit_marks: Rc<RefCell<crate::edit_marks::Marks>>,
     /// What the listeners of `values.changed` left to the shell
     /// ([`super::Shell::values_heard`]).
     pub(super) values_due: Rc<crate::values_changed::Due>,
@@ -162,13 +148,8 @@ impl Focus {
     /// on the core's engine (`seed.viewport`, made with
     /// [`viewport_on`]).
     pub(super) fn new(seed: Seed) -> Focus {
-        let preview = Rc::new(crate::preview::Preview::new(
-            seed.viewport.borrow().engine().clone(),
-            seed.states.clone(),
-        ));
         Focus {
             contents: seed.contents,
-            scopes: Rc::default(),
             library: seed.library,
             comparison: Rc::default(),
             compares: Rc::default(),
@@ -180,18 +161,17 @@ impl Focus {
             quick_saved: None,
             album_ruled: None,
             rule_editor: None,
-            decisions: Rc::default(),
             import_source: Rc::default(),
             imports: Rc::default(),
-            viewport: seed.viewport,
-            opening: None,
+            darkroom: super::darkroom_work::DarkroomWork::new(
+                seed.viewport,
+                seed.controls,
+                seed.states,
+            ),
             surfaces: crate::display_surfaces::Surfaces::default(),
             show_in_image: None,
             show_asked: None,
-            preview,
             photo_panels: crate::photo_panels::PhotoPanels::default(),
-            params: Rc::new(RefCell::new(crate::params::Params::new(seed.controls))),
-            mask_tree: Rc::default(),
             graph: Rc::default(),
             workspace: seed.workspace,
             layout_copy_due: Rc::default(),
@@ -201,7 +181,6 @@ impl Focus {
             subworkspaces: seed.subworkspaces,
             keys_loaded: Rc::default(),
             status_items: crate::status_items::Items::default(),
-            edit_marks: Rc::default(),
             values_due: Rc::default(),
             palettes_to_place: None,
             workshop_aims: workshop_edit::Aims::new(),

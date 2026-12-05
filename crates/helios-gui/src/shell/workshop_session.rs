@@ -206,7 +206,7 @@ impl Shell {
             .map(|w| w.zones.clone())
             .unwrap_or_default();
         let input = self.session_input(record)?;
-        let engine = self.focus.viewport.borrow().engine().clone();
+        let engine = self.focus.darkroom.viewport.borrow().engine().clone();
         if input_only {
             let masks = helios_template::workshop::zone_masks(&engine, &catalogue, &zones, &input)?;
             return Ok(helios_template::session::measures(&input, &masks));
@@ -238,7 +238,7 @@ impl Shell {
     /// What enters the session's workshop on the open image, at the
     /// preview's proxy size.
     pub(super) fn session_input(&self, record: &Session) -> Result<helios_core::Image, String> {
-        let viewport = self.focus.viewport.borrow();
+        let viewport = self.focus.darkroom.viewport.borrow();
         let graph = viewport.graph().ok_or("no image is open")?;
         let id = graph
             .find(&record.node)

@@ -75,6 +75,7 @@ pub use workspace_edit::STATE as WORKSPACE_STATE;
 mod accounts_admin;
 mod core;
 mod darkroom_topology;
+mod darkroom_work;
 mod export;
 mod focus;
 mod window_state;
@@ -1570,14 +1571,15 @@ impl Shell {
         if has(&shell, "helios.params") {
             shell
                 .focus
+                .darkroom
                 .params
                 .borrow_mut()
                 .set_app(shell.core.app.handle().clone());
             let (params, viewport, values, marks) = (
-                shell.focus.params.clone(),
-                shell.focus.viewport.clone(),
+                shell.focus.darkroom.params.clone(),
+                shell.focus.darkroom.viewport.clone(),
                 shell.core.values.clone(),
-                shell.focus.edit_marks.clone(),
+                shell.focus.darkroom.edit_marks.clone(),
             );
             shell.set_content("helios.params", move |ui| {
                 let (selection, members) = {
@@ -1616,7 +1618,7 @@ impl Shell {
         if has(&shell, crate::workshops::PANEL) {
             let (panel, params, values) = (
                 shell.focus.workshops.clone(),
-                shell.focus.params.clone(),
+                shell.focus.darkroom.params.clone(),
                 shell.core.values.clone(),
             );
             shell.set_content(crate::workshops::PANEL, move |ui| {
@@ -1643,7 +1645,7 @@ impl Shell {
         }
         if has(&shell, "helios.viewport") {
             let (viewport, values, app, library) = (
-                shell.focus.viewport.clone(),
+                shell.focus.darkroom.viewport.clone(),
                 shell.core.values.clone(),
                 shell.core.app.handle().clone(),
                 shell.focus.library.clone(),
@@ -1711,7 +1713,7 @@ impl Shell {
                 .set_app(shell.core.app.handle().clone());
             let (graph, viewport, values) = (
                 shell.focus.graph.clone(),
-                shell.focus.viewport.clone(),
+                shell.focus.darkroom.viewport.clone(),
                 shell.core.values.clone(),
             );
             shell.set_content(crate::graph::PANEL, move |ui| {
@@ -1720,9 +1722,9 @@ impl Shell {
         }
         if has(&shell, crate::modules::PANEL) {
             let (viewport, values, marks) = (
-                shell.focus.viewport.clone(),
+                shell.focus.darkroom.viewport.clone(),
                 shell.core.values.clone(),
-                shell.focus.edit_marks.clone(),
+                shell.focus.darkroom.edit_marks.clone(),
             );
             let workshops = has(&shell, crate::workshops::PANEL);
             shell.set_content(crate::modules::PANEL, move |ui| {
@@ -1732,12 +1734,13 @@ impl Shell {
         if has(&shell, crate::mask_tree::PANEL) {
             shell
                 .focus
+                .darkroom
                 .mask_tree
                 .borrow_mut()
                 .set_app(shell.core.app.handle().clone());
             let (tree, viewport, values, app) = (
-                shell.focus.mask_tree.clone(),
-                shell.focus.viewport.clone(),
+                shell.focus.darkroom.mask_tree.clone(),
+                shell.focus.darkroom.viewport.clone(),
                 shell.core.values.clone(),
                 shell.core.app.handle().clone(),
             );
@@ -1754,8 +1757,8 @@ impl Shell {
         if has(&shell, crate::navigator::PANEL) {
             let mut panel = crate::navigator::NavigatorPanel::default();
             let (viewport, preview, values, app) = (
-                shell.focus.viewport.clone(),
-                shell.focus.preview.clone(),
+                shell.focus.darkroom.viewport.clone(),
+                shell.focus.darkroom.preview.clone(),
                 shell.core.values.clone(),
                 shell.core.app.handle().clone(),
             );
@@ -1765,8 +1768,8 @@ impl Shell {
         }
         if has(&shell, "helios.scopes") {
             let (scopes, preview, values, app) = (
-                shell.focus.scopes.clone(),
-                shell.focus.preview.clone(),
+                shell.focus.darkroom.scopes.clone(),
+                shell.focus.darkroom.preview.clone(),
                 shell.core.values.clone(),
                 shell.core.app.handle().clone(),
             );
@@ -1800,14 +1803,14 @@ impl Shell {
             crate::values_changed::listen_darkroom(
                 &bus,
                 crate::values_changed::MAIN_SURFACE,
-                shell.focus.viewport.clone(),
+                shell.focus.darkroom.viewport.clone(),
                 shell.core.values.clone(),
             );
             crate::values_changed::listen_edit_marks(
                 shell.core.app.handle(),
                 crate::values_changed::MAIN_SURFACE,
                 shell.core.values.clone(),
-                shell.focus.edit_marks.clone(),
+                shell.focus.darkroom.edit_marks.clone(),
             );
             crate::values_changed::listen_due(
                 &bus,
@@ -1818,8 +1821,8 @@ impl Shell {
             crate::values_changed::listen_decisions(
                 &bus,
                 crate::values_changed::MAIN_SURFACE,
-                shell.focus.viewport.clone(),
-                shell.focus.decisions.clone(),
+                shell.focus.darkroom.viewport.clone(),
+                shell.focus.darkroom.decisions.clone(),
             );
             crate::values_changed::listen_queue(
                 &bus,
@@ -1918,7 +1921,7 @@ impl Shell {
             });
         }
         if has(&shell, crate::decisions::PANEL) {
-            let decisions = shell.focus.decisions.clone();
+            let decisions = shell.focus.darkroom.decisions.clone();
             shell.set_instance_content(crate::decisions::PANEL, move |ui, app, _| {
                 crate::decisions::asks_ui(ui, app);
                 decisions.borrow_mut().ui(ui);
@@ -2170,7 +2173,7 @@ impl Shell {
             return Err("the image is being copied already".into());
         }
         let (engine, shown) = {
-            let v = self.focus.viewport.borrow();
+            let v = self.focus.darkroom.viewport.borrow();
             (v.engine().clone(), v.shown().ok_or("no image is open")?)
         };
         let size = [shown.extent.width, shown.extent.height];
@@ -2301,7 +2304,7 @@ impl Shell {
     /// The image the scopes measure (working data, before the display
     /// transform): set by the viewport once it exists.
     pub fn set_scope_image(&mut self, image: helios_core::Image) {
-        self.focus.scopes.borrow_mut().set_image(image);
+        self.focus.darkroom.scopes.borrow_mut().set_image(image);
     }
 
     /// The images the library shows (the vault's, in its order); the
@@ -2342,15 +2345,15 @@ impl Shell {
     /// the thumbnail pool now.
     pub fn open_from_library(&mut self, id: Option<&str>) {
         {
-            let mut viewport = self.focus.viewport.borrow_mut();
+            let mut viewport = self.focus.darkroom.viewport.borrow_mut();
             viewport.await_stand_in(id.is_some());
             viewport.set_photo(id);
         }
         // Another opening: the last one's large thumbnail is not waited for.
-        if let Some(last) = self.focus.opening.take() {
+        if let Some(last) = self.focus.darkroom.opening.take() {
             self.focus.library.borrow_mut().stop_awaiting_large(&last);
         }
-        self.focus.opening = id.map(str::to_string);
+        self.focus.darkroom.opening = id.map(str::to_string);
         if let Some(id) = id {
             self.focus.library.borrow_mut().ask_large(id);
         }
@@ -2361,8 +2364,8 @@ impl Shell {
     /// Asks `panel.state` of the panels following the photo when their
     /// state changed ([`crate::photo_panels`]).
     fn follow_photo_panels(&mut self) {
-        let opening = self.focus.viewport.borrow().opening();
-        let status = self.focus.preview.status();
+        let opening = self.focus.darkroom.viewport.borrow().opening();
+        let status = self.focus.darkroom.preview.status();
         self.focus
             .photo_panels
             .follow(self.core.app.handle(), &status, opening);
@@ -2371,18 +2374,18 @@ impl Shell {
     /// Hands the viewport the large thumbnail of the image being opened,
     /// once it arrived.
     fn follow_opening(&mut self, ctx: &Egui) {
-        let Some(id) = &self.focus.opening else {
+        let Some(id) = &self.focus.darkroom.opening else {
             return;
         };
-        let mut viewport = self.focus.viewport.borrow_mut();
+        let mut viewport = self.focus.darkroom.viewport.borrow_mut();
         if !viewport.wants_stand_in() {
             self.focus.library.borrow_mut().stop_awaiting_large(id);
-            self.focus.opening = None;
+            self.focus.darkroom.opening = None;
             return;
         }
         if let Some(texture) = self.focus.library.borrow_mut().take_large(ctx, id) {
             viewport.set_stand_in(texture);
-            self.focus.opening = None;
+            self.focus.darkroom.opening = None;
         }
     }
 
@@ -2514,11 +2517,11 @@ impl Shell {
             }
             store.take_dirty();
         }
-        let mut viewport = self.focus.viewport.borrow_mut();
+        let mut viewport = self.focus.darkroom.viewport.borrow_mut();
         viewport.set_source(graph, node, port)?;
         // Another image: its own decisions, the decision nodes of its
         // network waiting for a person until an edit's book says more.
-        let mut decisions = self.focus.decisions.borrow_mut();
+        let mut decisions = self.focus.darkroom.decisions.borrow_mut();
         decisions.set_book(helios_decision::Book::new());
         if let Some(g) = viewport.graph() {
             decisions.adopt(g);
@@ -2537,7 +2540,7 @@ impl Shell {
         node: helios_core::NodeId,
     ) -> Result<(), String> {
         self.set_view_source(graph, node, "image")?;
-        self.focus.viewport.borrow_mut().set_first_paint();
+        self.focus.darkroom.viewport.borrow_mut().set_first_paint();
         Ok(())
     }
 
@@ -2560,26 +2563,26 @@ impl Shell {
     /// and asks the nodes linked to it through it
     /// (`crate::decisions::NodeRunner`).
     pub fn set_decision_node(&mut self, node: std::sync::Arc<dyn crate::decisions::NodeRunner>) {
-        self.focus.decisions.borrow_mut().set_node(node);
+        self.focus.darkroom.decisions.borrow_mut().set_node(node);
     }
 
     /// The open image's decisions and their cards, to read.
     pub fn decisions(&self) -> std::cell::Ref<'_, crate::decisions::Decisions> {
-        self.focus.decisions.borrow()
+        self.focus.darkroom.decisions.borrow()
     }
 
     /// The Decisions panel, to act as the user would (its requests are
     /// answered at the next frame).
     pub fn decisions_mut(&self) -> std::cell::RefMut<'_, crate::decisions::Decisions> {
-        self.focus.decisions.borrow_mut()
+        self.focus.darkroom.decisions.borrow_mut()
     }
 
     /// The open image's edit's decisions (a loaded edit's book): their
     /// answers are applied to the graph shown, which renders again; the
     /// decision nodes the book does not know wait for a person.
     pub fn set_decisions(&mut self, book: helios_decision::Book) -> Result<(), String> {
-        let mut viewport = self.focus.viewport.borrow_mut();
-        let mut decisions = self.focus.decisions.borrow_mut();
+        let mut viewport = self.focus.darkroom.viewport.borrow_mut();
+        let mut decisions = self.focus.darkroom.decisions.borrow_mut();
         decisions.set_book(book);
         if let Some(replayed) = viewport.edit_graph(|graph| {
             decisions.adopt(graph);
@@ -2605,7 +2608,12 @@ impl Shell {
             Origin::Agent(id) | Origin::Script(id) | Origin::Remote(id) => id.clone(),
             Origin::Midi => "midi".to_string(),
         };
-        answer_decision_on(&self.focus.viewport, &self.focus.decisions, request, &who)
+        answer_decision_on(
+            &self.focus.darkroom.viewport,
+            &self.focus.darkroom.decisions,
+            request,
+            &who,
+        )
     }
 
     /// Registers `decisions.answer`'s listener (`shell.decision`) on the
@@ -2617,13 +2625,16 @@ impl Shell {
         use crate::decisions::{ANSWER, AnswerDecision, Request};
         let bus = self.core.app.handle().bus();
         {
-            let mut decisions = self.focus.decisions.borrow_mut();
+            let mut decisions = self.focus.darkroom.decisions.borrow_mut();
             decisions.set_bus(bus.clone());
             // The other nodes' decisions: crossed to the desktop's node,
             // or heard through a followed node.
             decisions.listen_remote(&*bus, &self.core.node_events, self.core.relays.clone());
         }
-        let (viewport, decisions) = (self.focus.viewport.clone(), self.focus.decisions.clone());
+        let (viewport, decisions) = (
+            self.focus.darkroom.viewport.clone(),
+            self.focus.darkroom.decisions.clone(),
+        );
         bus.unlisten(ANSWER, crate::decisions::ANSWERED_BY);
         let listened = bus.listen_local::<AnswerDecision>(
             crate::decisions::ANSWERED_BY,
@@ -2718,7 +2729,7 @@ impl Shell {
         self.core.gpu = Some(rs.clone());
         match helios_gpu::shared::opened() {
             Some((_, gpu)) if gpu.handles().device == rs.device => {
-                self.focus.viewport.borrow().attach_gpu(gpu);
+                self.focus.darkroom.viewport.borrow().attach_gpu(gpu);
             }
             _ => log::warn!(
                 "the window draws on another device than the process's GPU: \
@@ -2766,7 +2777,7 @@ impl Shell {
 
     /// What the viewport's render threads did.
     pub fn viewport_stats(&self) -> Arc<crate::engine_source::Stats> {
-        self.focus.viewport.borrow().stats.clone()
+        self.focus.darkroom.viewport.borrow().stats.clone()
     }
 
     /// Every value widgets and agents edit (`param.*` commands): the
@@ -2782,33 +2793,33 @@ impl Shell {
 
     /// The viewport: its egui-pop state, its readout, its scene.
     pub fn viewport(&self) -> std::cell::Ref<'_, crate::viewport::Viewport> {
-        self.focus.viewport.borrow()
+        self.focus.darkroom.viewport.borrow()
     }
 
     /// The Masks panel: its tree's state, the network it shows.
     pub fn mask_tree(&self) -> std::cell::Ref<'_, crate::mask_tree::MaskTree> {
-        self.focus.mask_tree.borrow()
+        self.focus.darkroom.mask_tree.borrow()
     }
 
     /// The viewport, to set its hooks.
     pub fn viewport_mut(&self) -> std::cell::RefMut<'_, crate::viewport::Viewport> {
-        self.focus.viewport.borrow_mut()
+        self.focus.darkroom.viewport.borrow_mut()
     }
 
     /// The preview of what the viewport shows (the pipeline's output,
     /// small), which the scopes measure and the navigator draws.
     pub fn preview(&self) -> &crate::preview::Preview {
-        &self.focus.preview
+        &self.focus.darkroom.preview
     }
 
     /// The image the scopes measure now.
     pub fn scope_image(&self) -> Option<helios_core::Image> {
-        self.focus.scopes.borrow().image.clone()
+        self.focus.darkroom.scopes.borrow().image.clone()
     }
 
     /// The float data the viewport shows, before the display transform.
     pub fn viewport_scene(&self) -> Option<helios_core::Image> {
-        self.focus.viewport.borrow().scene()
+        self.focus.darkroom.viewport.borrow().scene()
     }
 
     /// The layout as it stands, to be saved with the workspace.
@@ -3119,7 +3130,7 @@ impl Shell {
     /// What the open photo's edit changed from its defaults, as last
     /// said on `edit.changed`.
     pub fn edit_marks(&self) -> crate::edit_marks::Marks {
-        self.focus.edit_marks.borrow().clone()
+        self.focus.darkroom.edit_marks.borrow().clone()
     }
 
     /// Measures what Helios's status bar items say, and publishes what
@@ -3128,13 +3139,14 @@ impl Shell {
         let (images, picked, rejected) = self.focus.library.borrow().counts();
         let zoom = self
             .focus
+            .darkroom
             .viewport
             .borrow()
             .state()
             .mapping()
             .map(|m| m.zoom);
         let history = lock(&self.core.values).undo_steps().len();
-        let edited = self.focus.edit_marks.borrow().edited();
+        let edited = self.focus.darkroom.edit_marks.borrow().edited();
         let measure = crate::status_items::Measure {
             images,
             picked,
@@ -6139,6 +6151,7 @@ impl Shell {
     fn quick_open(&mut self) {
         let modules = self
             .focus
+            .darkroom
             .viewport
             .borrow()
             .graph()
@@ -6199,6 +6212,7 @@ impl Shell {
             Item::Module(node) => {
                 let known = self
                     .focus
+                    .darkroom
                     .viewport
                     .borrow()
                     .graph()
@@ -9261,13 +9275,13 @@ impl Shell {
             Action::ProfileUse(name) => self
                 .use_profile(&name)
                 .map_err(|e| format!("profile {name}: {e}"))?,
-            Action::ScopeMode(mode) => self.focus.scopes.borrow_mut().set_mode(mode),
-            Action::ScopeStops(on) => self.focus.scopes.borrow_mut().set_stops(on),
+            Action::ScopeMode(mode) => self.focus.darkroom.scopes.borrow_mut().set_mode(mode),
+            Action::ScopeStops(on) => self.focus.darkroom.scopes.borrow_mut().set_stops(on),
             Action::Decision(request, origin) => return self.answer_decision(request, &origin),
             Action::DecisionDecide(node, values, origin) => {
                 let values = {
-                    let viewport = self.focus.viewport.borrow();
-                    let mut decisions = self.focus.decisions.borrow_mut();
+                    let viewport = self.focus.darkroom.viewport.borrow();
+                    let mut decisions = self.focus.darkroom.decisions.borrow_mut();
                     decisions.refresh(viewport.graph());
                     decisions.values_of(&node, &values)?
                 };
@@ -9275,8 +9289,8 @@ impl Shell {
                     .answer_decision(crate::decisions::Request::Decide { node, values }, &origin);
             }
             Action::DecisionList => {
-                let viewport = self.focus.viewport.borrow();
-                let mut decisions = self.focus.decisions.borrow_mut();
+                let viewport = self.focus.darkroom.viewport.borrow();
+                let mut decisions = self.focus.darkroom.decisions.borrow_mut();
                 decisions.refresh(viewport.graph());
                 return Ok(decisions.describe());
             }
@@ -9460,7 +9474,12 @@ impl Shell {
                     .library_batch(id, &args)
                     .map_err(|e| format!("{id}: {e}"));
             }
-            Action::Zoom(z) => self.focus.viewport.borrow_mut().zoom(z, &self.core.values),
+            Action::Zoom(z) => self
+                .focus
+                .darkroom
+                .viewport
+                .borrow_mut()
+                .zoom(z, &self.core.values),
             Action::Mask(command, origin) => {
                 // A person taking out a group that holds members (the
                 // row's menu, the palette, a key) is asked first; agents
@@ -9473,7 +9492,7 @@ impl Shell {
                 {
                     let ask = {
                         let store = lock(&self.core.values);
-                        let viewport = self.focus.viewport.borrow();
+                        let viewport = self.focus.darkroom.viewport.borrow();
                         viewport.graph().and_then(|g| {
                             let net = crate::mask_tree::network(g, &store, member.as_deref());
                             let key = crate::mask_tree::member_or_selected(
@@ -9493,12 +9512,17 @@ impl Shell {
                 let mut store = lock(&self.core.values);
                 return self
                     .focus
+                    .darkroom
                     .viewport
                     .borrow_mut()
                     .mask(command, origin, &mut store);
             }
             Action::RenameInTree(member) => {
-                self.focus.mask_tree.borrow_mut().start_rename(member)?;
+                self.focus
+                    .darkroom
+                    .mask_tree
+                    .borrow_mut()
+                    .start_rename(member)?;
             }
             Action::MaskDisplay(mode, origin) => {
                 let mut store = lock(&self.core.values);
@@ -9510,6 +9534,7 @@ impl Shell {
                 // selected module has a mask.
                 let target = self
                     .focus
+                    .darkroom
                     .viewport
                     .borrow()
                     .graph()
@@ -9970,8 +9995,9 @@ impl Shell {
             );
         }
         self.focus
+            .darkroom
             .preview
-            .follow(self.focus.viewport.borrow().shown(), &ctx);
+            .follow(self.focus.darkroom.viewport.borrow().shown(), &ctx);
         self.follow_photo_panels();
         self.core.app.show(ui);
         crate::start::mark_in_first_frame("panels drawn");
@@ -10211,6 +10237,7 @@ impl Shell {
         line.note = self.notes.last().cloned();
         line.hint = self
             .focus
+            .darkroom
             .viewport
             .borrow()
             .masks()
@@ -10218,7 +10245,7 @@ impl Shell {
             .or_else(|| self.library_walking());
         line.decisions = self.core.stack_review.borrow().decisions().len();
         {
-            let mut decisions = self.focus.decisions.borrow_mut();
+            let mut decisions = self.focus.darkroom.decisions.borrow_mut();
             decisions.wake_with(ctx);
             decisions.poll();
             // The questions background work asks wait there too, for a

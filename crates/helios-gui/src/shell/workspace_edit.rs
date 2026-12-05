@@ -399,7 +399,7 @@ impl Shell {
         let Some(bundle) = self.workspace_bundle() else {
             return Ok(false);
         };
-        let Some(before) = self.focus.viewport.borrow().graph().cloned() else {
+        let Some(before) = self.focus.darkroom.viewport.borrow().graph().cloned() else {
             return Ok(false);
         };
         let e = |e: helios_core::Error| e.to_string();
@@ -464,11 +464,11 @@ impl Shell {
             self.notes
                 .push(format!("a value does not fit the new network: {refused}"));
         }
-        let mut viewport = self.focus.viewport.borrow_mut();
+        let mut viewport = self.focus.darkroom.viewport.borrow_mut();
         viewport.set_source(graph, node, &port)?;
         // Its decisions stay; the new network's decision nodes take the
         // book's answers.
-        let mut decisions = self.focus.decisions.borrow_mut();
+        let mut decisions = self.focus.darkroom.decisions.borrow_mut();
         if let Some(replayed) = viewport.edit_graph(|graph| {
             decisions.adopt(graph);
             decisions.book().replay(graph).map(|_| ())
