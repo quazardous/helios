@@ -442,6 +442,9 @@ fn writes_amending_one_step_are_marked_and_rebuilt_as_one() {
         .open_image(&mut shell, id(1), graph, exp, "output")
         .unwrap();
     assert!((shown(&shell) - 1.4).abs() < 1e-9, "{}", shown(&shell));
+    // The history is rebuilt off the frame: installed once the node
+    // answered.
+    persist.settle(&mut shell);
     assert_eq!(shell.values().lock().unwrap().undo_steps().len(), 1);
     shell.values().lock().unwrap().undo(&Origin::User).unwrap();
     assert!(shell.values().lock().unwrap().undo_steps().is_empty());
