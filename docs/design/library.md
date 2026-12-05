@@ -1243,11 +1243,18 @@ slice 3: the list mode, the Browse and Compare panes templates):
   `name`, `-name` or `{ by, descending }`).
 - **Templates** (Window › Studio): the **Commander** (`Library`),
   **Browse** (the grid and the Photo details alone) and **Compare
-  panes**: the Commander with two grids side by side in the centre, the
-  main one and a second Library view made a *pane* (`helios.vault#2`,
-  its payload `pane: true`: its photos and bar alone, its own scope and
-  mode). Explore, the Filters and the Photo details drive the **pane in
-  use**, the last of the two the user worked in (a click, a key). Photos
+  panes**: two Library networks side by side, as a two-pane file
+  manager's sides (2026-12-05, ergonomics S6). The first is the
+  Commander's: Explore and the Filters on the start side, the main grid
+  in the centre's left half. The second is a Library view made a *pane*
+  (`helios.vault#2`, its payload `pane: true`: its photos and bar alone,
+  its own scope and mode) in the centre's right half, with Filters of
+  its own (`helios.filters#2`, its search and sources) on the end side
+  above the Photo details. Each network's navigator drives its own grid;
+  the **pane in use** is the side the user last worked in (a press in a
+  grid or its Filters, Tab), which the Photo details follow. A *Compare
+  panes* layout saved before the pane had its own Filters gets them at
+  its first draw, on the end side, as a 0.95 view does. Photos
   dragged from one pane onto an album, a quick collection, a virtual
   folder or a keyword of Explore (or of a view's sources) are added
   there by that target's command (`library.collection.add`,
@@ -1255,8 +1262,9 @@ slice 3: the list mode, the Browse and Compare panes templates):
   Switching templates is egui-pop's `arrangement.switch` step. Not
   `Compare`: that name is the photos side by side.
 - **The commander's keys** between the panes, as Total Commander and
-  Midnight Commander have them: **F5** copies the selection to the
-  other pane's target, the album, quick collection or virtual folder it
+  Midnight Commander have them, from the network the user works in
+  (the focused panel's, a grid or its Filters) to the other one: **F5**
+  copies the selection to the other pane's target, the album, quick collection or virtual folder it
   shows (`library.pane.copy`); **F6** moves it there, out of this
   pane's (`library.pane.move`, one step of the library's history for an
   album or a quick collection); **Tab** hands the keyboard to the other

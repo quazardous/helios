@@ -180,7 +180,7 @@ impl Library {
     /// The sources: the mode switch, then the mode's tree, one panel.
     pub(super) fn sources_panel(&mut self, ui: &mut Ui) {
         if !self.explorable() {
-            self.drop_hover.set(None);
+            self.clear_drop_hover(ui.ctx().cumulative_pass_nr());
             return;
         }
         self.explorer_switch(ui);
@@ -190,7 +190,7 @@ impl Library {
     /// The mode's tree, under the mode switch (the sources' column, or
     /// the Explore panel's scroll).
     pub(super) fn sources_tree(&mut self, ui: &mut Ui) {
-        self.drop_hover.set(None);
+        self.clear_drop_hover(ui.ctx().cumulative_pass_nr());
         if !self.explorable() {
             return;
         }

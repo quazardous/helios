@@ -312,9 +312,10 @@ impl GalleryOptions {
 
     /// A commander's pane ([`crate::library_views`], the Compare panes
     /// template's second grid): its photos and their bar alone, as the
-    /// main Results; the Explore, Filters and Photo details panels drive
-    /// it while it is the pane in use ([`super::Library::pane`]). Drawn
-    /// with the instance's own gallery.
+    /// main Results, the core of a network of its own. Its Filters are a
+    /// Filters instance of their own ([`GalleryOptions::PANE_FILTERS`]);
+    /// the Photo details follow it while it is the pane in use
+    /// ([`super::Library::pane`]). Drawn with the instance's own gallery.
     pub const PANE: GalleryOptions = GalleryOptions {
         // Told apart from a quick-collection panel's by its id alone.
         id: "pane",
@@ -324,6 +325,35 @@ impl GalleryOptions {
         sort_count: true,
         view_options: true,
     };
+
+    /// A commander's pane's Filters, a Filters instance paired with it
+    /// ([`crate::library_views::CompanionState`]): its search and
+    /// sources, its network's navigator. Worked in, it makes its pane
+    /// the pane in use, as a press in the pane's grid does.
+    pub const PANE_FILTERS: GalleryOptions = GalleryOptions {
+        // Told apart from a plain view's Filters by its id alone.
+        id: "pane",
+        parts: Parts::Filters,
+        search: SearchMode::Compact,
+        sources: SourcesPlace::Header,
+        sort_count: false,
+        view_options: false,
+    };
+
+    /// Whether a press in a host drawn with these options makes its
+    /// gallery the pane in use ([`super::Library::pane`]): the main
+    /// Results and Filters, a commander's pane and its Filters, the
+    /// display and navigator of the Compare panes template's two
+    /// networks.
+    pub fn drives_pane(&self) -> bool {
+        [
+            GalleryOptions::RESULTS_PANEL,
+            GalleryOptions::FILTERS_PANEL,
+            GalleryOptions::PANE,
+            GalleryOptions::PANE_FILTERS,
+        ]
+        .contains(self)
+    }
 
     /// A quick-collection panel ([`crate::library_views`]): its photos
     /// and their bar, no search or sources (its source is the

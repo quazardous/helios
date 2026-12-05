@@ -2250,10 +2250,11 @@ pub struct Library {
     /// window drawn over the main one (an embedded Library window),
     /// which beats a host of the main window's.
     focus_claim: (u64, u8),
-    /// The pane in use: the last of the main Results and the commander's
-    /// panes ([`GalleryOptions::PANE`]) the pointer pressed in. The
-    /// Explore, Filters and Photo details panels drive it (the Compare
-    /// panes template: Explore drives the pane the user works in).
+    /// The pane in use: the gallery of the last of the Compare panes
+    /// template's two networks the pointer pressed in (a grid or its
+    /// Filters, [`GalleryOptions::drives_pane`]; the main window's
+    /// Explore for the main grid). F5 and F6 copy and move from it, the
+    /// Photo details follow it.
     pane: String,
     /// The filter keys, built-in and declared by modules
     /// ([`Library::search_keys_mut`]).
@@ -2278,6 +2279,10 @@ pub struct Library {
     /// The Albums section's row photos are dragged over this pass, and
     /// whether it takes them.
     drop_hover: std::cell::Cell<Option<(DropOn, bool)>>,
+    /// The pass `drop_hover` was last cleared in: cleared once a pass, so
+    /// a tree drawn after the hovered one (two networks' navigators, each
+    /// its sources) does not clear the hover the first one found.
+    drop_hover_pass: std::cell::Cell<u64>,
     /// The workspace has an import source: the Library panel's toolbar
     /// offers it.
     pub import_offered: bool,
@@ -2593,6 +2598,7 @@ impl Default for Library {
             surfaces: crate::display_surfaces::Seen::default(),
             notes: Vec::new(),
             drop_hover: std::cell::Cell::new(None),
+            drop_hover_pass: std::cell::Cell::new(u64::MAX),
             import_offered: false,
             import_asked: false,
             index: HashMap::new(),
@@ -3524,6 +3530,16 @@ impl Library {
         let h = self.drop_hover.take();
         self.drop_hover.set(h.clone());
         h
+    }
+
+    /// Clears the row photos are dragged over, once a pass (`pass`):
+    /// each sources tree drawn this pass adds to it, none clears what
+    /// another found.
+    pub(super) fn clear_drop_hover(&self, pass: u64) {
+        if self.drop_hover_pass.get() != pass {
+            self.drop_hover_pass.set(pass);
+            self.drop_hover.set(None);
+        }
     }
 
     /// How many photos of the Library the quick collection holds.
@@ -6190,9 +6206,7 @@ impl Library {
         if input {
             self.claim_focus(ui, id, pressed_here);
         }
-        if pressed_here
-            && (*options == GalleryOptions::RESULTS_PANEL || *options == GalleryOptions::PANE)
-        {
+        if pressed_here && options.drives_pane() {
             self.pane = id.to_string();
         }
         self.activate(id);
@@ -6200,9 +6214,9 @@ impl Library {
         self.activate_focused();
     }
 
-    /// The pane the Explore, Filters and Photo details panels drive: the
-    /// last pane the user worked in, while it is there, else the main
-    /// gallery.
+    /// The pane the user works in, whose network F5 and F6 copy and move
+    /// from and the Photo details follow: the last pane worked in, while
+    /// it is there, else the main gallery.
     pub fn pane(&self) -> &str {
         if self.pane != MAIN_GALLERY && self.has_gallery(&self.pane) {
             &self.pane
@@ -6212,8 +6226,8 @@ impl Library {
     }
 
     /// Makes the pane `id` the one in use, as a press in it does (Tab,
-    /// [`commander::SWITCH_COMMAND`]): the panels driving a pane drive it,
-    /// and commands without a gallery act on it.
+    /// [`commander::SWITCH_COMMAND`]): the Photo details follow it, and
+    /// commands without a gallery act on it.
     pub fn set_pane(&mut self, id: &str) {
         if self.has_gallery(id) {
             self.pane = id.to_string();
@@ -6230,7 +6244,13 @@ impl Library {
     /// whether the Filters panel is open or not: what Explore draws
     /// depends on its photo set alone, never on the other panels.
     pub fn explore(&mut self, ui: &mut Ui) {
-        self.show_part(ui, |library, ui| {
+        // The main grid's navigator: a press in it makes the main grid
+        // the pane in use (the Compare panes template's first network),
+        // as a press in the main Filters does.
+        if ui.input(|i| i.pointer.any_pressed()) && ui.rect_contains_pointer(ui.max_rect()) {
+            self.pane = MAIN_GALLERY.to_string();
+        }
+        self.show_part_of(ui, MAIN_GALLERY, |library, ui| {
             if !library.explorable() {
                 let text = crate::i18n::text(
                     ui.ctx(),
@@ -6298,17 +6318,9 @@ impl Library {
         }
     }
 
-    /// Draws one part of the pane in use ([`Library::pane`], the main
-    /// gallery unless a commander's pane was worked in) in a panel of its
-    /// own, as [`Library::show_as`] draws the Filters and the Results:
-    /// that gallery in force while it draws, the one with the input
-    /// focused.
-    fn show_part(&mut self, ui: &mut Ui, part: impl FnOnce(&mut Self, &mut Ui)) {
-        let pane = self.pane().to_string();
-        self.show_part_of(ui, &pane, part);
-    }
-
-    /// [`Library::show_part`] for the gallery `pane`.
+    /// Draws one part of the gallery `pane` in a panel of its own, as
+    /// [`Library::show_as`] draws the Filters and the Results: that
+    /// gallery in force while it draws, the one with the input focused.
     fn show_part_of(&mut self, ui: &mut Ui, pane: &str, part: impl FnOnce(&mut Self, &mut Ui)) {
         let input = ui
             .ctx()

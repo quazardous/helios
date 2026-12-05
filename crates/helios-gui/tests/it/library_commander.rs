@@ -4,7 +4,7 @@
 //! type, the size, the camera, the path), sorted from a header that says
 //! its order, set over the bus (`library.view.set`), the selection the
 //! grid's; the Compare panes template, two grids side by side each with
-//! its own scope, Explore driving the pane in use, photos dragged from a
+//! its own scope, Explore driving the main one, photos dragged from a
 //! pane onto an album added through the album's command; and the
 //! Browse template.
 
@@ -211,7 +211,7 @@ fn the_commander_browse_and_compare_panes_templates_are_listed() {
 }
 
 #[test]
-fn compare_panes_opens_two_grids_each_with_its_scope_explore_driving_the_one_in_use() {
+fn compare_panes_opens_two_grids_each_with_its_scope_explore_driving_the_main_one() {
     let mut h = harness();
     switch(&mut h, helios_gui::PANES);
     let app = h.state().app().handle().clone();
@@ -233,7 +233,7 @@ fn compare_panes_opens_two_grids_each_with_its_scope_explore_driving_the_one_in_
     assert_eq!(shown(&h, SECOND_PANE), ["b"]);
     assert_eq!(shown(&h, MAIN_GALLERY).len(), 3);
 
-    // Explore drives the main pane until the second is worked in.
+    // The main pane is in use until the second is worked in.
     assert_eq!(h.state().library().pane(), MAIN_GALLERY);
     h.query_all_by_label_contains("b.jpg")
         .filter(|n| n.accesskit_node().role() == egui::accesskit::Role::Button)
@@ -249,8 +249,9 @@ fn compare_panes_opens_two_grids_each_with_its_scope_explore_driving_the_one_in_
             .with_gallery(g, |l| l.set_explorer(Explorer::Dates));
     }
     h.run_steps(3);
-    // A click on Explore's year browses that pane, the main grid
-    // untouched.
+    // A click on Explore's year browses the main grid, Explore being
+    // its network's navigator: the second pane, its own network, keeps
+    // its scope, and the main grid becomes the pane in use.
     let explore = h
         .state()
         .target_rect(helios_gui::library::EXPLORE_PANEL)
@@ -292,9 +293,11 @@ fn compare_panes_opens_two_grids_each_with_its_scope_explore_driving_the_one_in_
         .rev()
         .find(|r| r.id == helios_gui::library::BROWSE_COMMAND)
         .unwrap_or_else(|| panic!("Explore's click on {} ran library.browse", year.1));
-    assert_eq!(browsed.args["gallery"], SECOND_PANE, "{:?}", browsed.args);
+    assert_eq!(browsed.args["gallery"], MAIN_GALLERY, "{:?}", browsed.args);
     assert_eq!(shown(&h, MAIN_GALLERY).len(), 3);
-    // The main pane worked in again: Explore drives it.
+    assert_eq!(shown(&h, SECOND_PANE), ["b"]);
+    assert_eq!(h.state().library().pane(), MAIN_GALLERY);
+    // The main pane worked in again: in use.
     let main = h
         .state()
         .target_rect("helios.vault")

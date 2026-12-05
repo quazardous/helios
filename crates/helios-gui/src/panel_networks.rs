@@ -11,7 +11,11 @@
 //!
 //! Today the Library is the one template: the main window's Library
 //! panels form one network, the Library window another (its home view,
-//! a Results instance, its core). A network keeps
+//! a Results instance, its core), and each commander's pane (the
+//! Compare panes template's second grid) one more, with the Filters
+//! paired with it: the two sides of the Commander are two networks, F5
+//! and F6 copying and moving from the one the user works in to the
+//! other ([`crate::library::commander`]). A network keeps
 //! its number while it lives; a new one takes the lowest number its
 //! template has free. The focus code is unchanged: this names the
 //! networks and says them, nothing follows them yet.
@@ -142,25 +146,52 @@ pub struct Networks {
 }
 
 impl Networks {
-    /// Takes the networks seen this frame: one already live (same
-    /// template and home) keeps its number, a new one takes the lowest
-    /// its template has free, one no longer seen is gone.
+    /// Takes the networks seen this frame: one already live keeps its
+    /// number (same template, home and core; else same template and
+    /// home, its core changed, as the main window's Library whose grid
+    /// closed), a new one takes the lowest its template has free, one no
+    /// longer seen is gone. Two networks may share a home window (the
+    /// Commander's two sides): their cores tell them apart.
     pub fn update(&mut self, seen: Vec<Seen>) {
         let mut next: Vec<Network> = Vec::with_capacity(seen.len());
-        let mut fresh = Vec::new();
+        let mut taken = vec![false; self.live.len()];
+        let mut unmatched = Vec::new();
         for s in seen {
-            match self
+            let same = self.live.iter().enumerate().position(|(i, n)| {
+                !taken[i] && n.template == s.template && n.home == s.home && n.core == s.core
+            });
+            match same {
+                Some(i) => {
+                    taken[i] = true;
+                    next.push(Network {
+                        template: s.template,
+                        index: self.live[i].index,
+                        home: s.home,
+                        core: s.core,
+                        members: s.members,
+                    });
+                }
+                None => unmatched.push(s),
+            }
+        }
+        let mut fresh = Vec::new();
+        for s in unmatched {
+            let moved = self
                 .live
                 .iter()
-                .find(|n| n.template == s.template && n.home == s.home)
-            {
-                Some(n) => next.push(Network {
-                    template: s.template,
-                    index: n.index,
-                    home: s.home,
-                    core: s.core,
-                    members: s.members,
-                }),
+                .enumerate()
+                .position(|(i, n)| !taken[i] && n.template == s.template && n.home == s.home);
+            match moved {
+                Some(i) => {
+                    taken[i] = true;
+                    next.push(Network {
+                        template: s.template,
+                        index: self.live[i].index,
+                        home: s.home,
+                        core: s.core,
+                        members: s.members,
+                    });
+                }
                 None => fresh.push(s),
             }
         }
@@ -214,6 +245,29 @@ impl Networks {
             return None;
         }
         self.live.iter().find(|n| n.holds(panel, window))
+    }
+
+    /// The network holding the panel instance `panel` (a Filters
+    /// instance paired with a view), wherever it is docked, while more
+    /// than one lives.
+    pub fn chip_for_instance(&self, panel: &str) -> Option<&Network> {
+        if self.live.len() < 2 {
+            return None;
+        }
+        self.live
+            .iter()
+            .find(|n| n.members.iter().any(|m| m.panel == panel))
+    }
+
+    /// The network of the panel `panel` as a source of the user's work:
+    /// the one holding it as a display or a navigator (an inspector
+    /// follows the focus and says nothing of where the user works).
+    pub fn working_in(&self, panel: &str) -> Option<&Network> {
+        self.live.iter().find(|n| {
+            n.members
+                .iter()
+                .any(|m| m.panel == panel && m.role != PanelRole::Inspector)
+        })
     }
 
     /// The network whose core is `panel` (the Library window's home
@@ -289,7 +343,11 @@ pub fn seen(app: &AppHandle, library_window: Option<&str>) -> Vec<Seen> {
         members.extend(
             crate::library_views::open_views(app)
                 .into_iter()
-                .filter(|v| !homes.contains(v) && window_of(v).as_deref() == Some(window))
+                .filter(|v| {
+                    !homes.contains(v)
+                        && !crate::library_views::is_pane(app, v)
+                        && window_of(v).as_deref() == Some(window)
+                })
                 .map(|v| Member {
                     panel: v,
                     window: window.to_string(),
@@ -329,7 +387,57 @@ pub fn seen(app: &AppHandle, library_window: Option<&str>) -> Vec<Seen> {
             });
         }
     }
+    // Each commander's pane (the Compare panes template's second grid):
+    // a network of its own, the pane its core, with the Filters paired
+    // with it, wherever they are docked.
+    for pane in crate::library_views::open_views(app)
+        .into_iter()
+        .filter(|v| crate::library_views::is_pane(app, v))
+    {
+        let home = window_of(&pane).unwrap_or_else(|| MAIN_WINDOW.to_string());
+        let mut members = vec![Member {
+            panel: pane.clone(),
+            window: home.clone(),
+            role: PanelRole::Display,
+        }];
+        members.extend(paired_with(app, &pane, &window_of));
+        seen.push(Seen {
+            template: panel_registry::LIBRARY,
+            home,
+            core: pane,
+            members,
+        });
+    }
     seen
+}
+
+/// The open Filters and Photo details instances paired with the view
+/// `view`, each where it is docked.
+fn paired_with(
+    app: &AppHandle,
+    view: &str,
+    window_of: &dyn Fn(&str) -> Option<String>,
+) -> Vec<Member> {
+    let mut out = Vec::new();
+    for panel in [crate::library::FILTERS_PANEL, crate::library::DETAILS_PANEL] {
+        let Ok(kind) = egui_pop::model::ids::PanelId::new(panel) else {
+            continue;
+        };
+        for instance in app.panel_instances(&kind) {
+            let paired = matches!(
+                crate::library_views::companion_view(app, &instance),
+                Some(crate::library_views::Serves::View(v)) if v == view
+            );
+            if paired {
+                out.push(Member {
+                    panel: instance.to_string(),
+                    window: window_of(instance.as_str()).unwrap_or_else(|| MAIN_WINDOW.to_string()),
+                    role: panel_registry::decl(panel).map_or(PanelRole::Inspector, |d| d.role),
+                });
+            }
+        }
+    }
+    out
 }
 
 /// The indicator id of the network chip on `host` (a panel id, or a
@@ -490,6 +598,54 @@ mod tests {
         assert_eq!(networks.live()[0].home, "main");
         assert_eq!(ids(&networks), ["library#1", "library#2"]);
         assert_ne!(networks.live()[0].colour(), networks.live()[1].colour());
+    }
+
+    /// The Commander's two sides share the main window: their cores tell
+    /// them apart, each keeping its number; the main window's network
+    /// keeps its own when its core changes.
+    #[test]
+    fn two_networks_in_one_window_keep_their_numbers() {
+        let pane = |core: &str| Seen {
+            core: core.to_string(),
+            members: vec![Member {
+                panel: core.to_string(),
+                window: MAIN_WINDOW.to_string(),
+                role: PanelRole::Display,
+            }],
+            ..library(MAIN_WINDOW)
+        };
+        let mut networks = Networks::default();
+        networks.update(vec![library(MAIN_WINDOW), pane("helios.vault#2")]);
+        let id_of = |n: &Networks, core: &str| {
+            n.live()
+                .iter()
+                .find(|x| x.core == core)
+                .map(Network::id)
+                .unwrap()
+        };
+        assert_eq!(id_of(&networks, crate::library::RESULTS_PANEL), "library#1");
+        assert_eq!(id_of(&networks, "helios.vault#2"), "library#2");
+        // Seen in the other order: the same numbers.
+        networks.update(vec![pane("helios.vault#2"), library(MAIN_WINDOW)]);
+        assert_eq!(id_of(&networks, crate::library::RESULTS_PANEL), "library#1");
+        assert_eq!(id_of(&networks, "helios.vault#2"), "library#2");
+        // The main grid closed, its Filters the core: still number 1.
+        networks.update(vec![
+            pane(crate::library::FILTERS_PANEL),
+            pane("helios.vault#2"),
+        ]);
+        assert_eq!(id_of(&networks, crate::library::FILTERS_PANEL), "library#1");
+        assert_eq!(id_of(&networks, "helios.vault#2"), "library#2");
+        // Where the user works: a display or a navigator, never an
+        // inspector.
+        assert_eq!(
+            networks
+                .working_in("helios.vault#2")
+                .map(Network::id)
+                .as_deref(),
+            Some("library#2")
+        );
+        assert!(networks.working_in("helios.scopes").is_none());
     }
 
     #[test]

@@ -1923,29 +1923,38 @@ impl Shell {
                             &mut contracts.borrow_mut(),
                         );
                         // The Library window's home view: what the
-                        // window's wake follows, its network's chip.
-                        if views.is_home(drawn.as_str()) {
-                            if let Ok(mut w) = window.try_borrow_mut() {
-                                w.home_drawn(app, ui, content, &library);
-                            }
-                            let chip = networks.borrow().chip_for_core(drawn.as_str()).cloned();
-                            if let Some(network) = chip {
-                                crate::panel_networks::chip(ui, content, drawn.as_str(), &network);
-                            }
+                        // window's wake follows.
+                        if views.is_home(drawn.as_str())
+                            && let Ok(mut w) = window.try_borrow_mut()
+                        {
+                            w.home_drawn(app, ui, content, &library);
+                        }
+                        // The core of a network (the home view, a
+                        // commander's pane): its chip.
+                        let chip = networks.borrow().chip_for_core(drawn.as_str()).cloned();
+                        if let Some(network) = chip {
+                            crate::panel_networks::chip(ui, content, drawn.as_str(), &network);
                         }
                         return;
                     }
                     let mut library = library.borrow_mut();
                     // The network chip, on the main window's Library
                     // panels (their base instances).
-                    let chip = (matches!(view, 0 | 3 | 4 | 5) && !drawn.is_instance())
-                        .then(|| {
-                            networks
-                                .borrow()
-                                .chip_for(panel, crate::panel_networks::MAIN_WINDOW)
-                                .cloned()
-                        })
-                        .flatten();
+                    let chip = if !drawn.is_instance() {
+                        matches!(view, 0 | 3 | 4 | 5)
+                            .then(|| {
+                                networks
+                                    .borrow()
+                                    .chip_for(panel, crate::panel_networks::MAIN_WINDOW)
+                                    .cloned()
+                            })
+                            .flatten()
+                    } else if matches!(view, 3 | 5) && serves_a_pane(app, drawn) {
+                        // A commander's pane's Filters: its network's.
+                        networks.borrow().chip_for_instance(drawn.as_str()).cloned()
+                    } else {
+                        None
+                    };
                     match view {
                         // The main explorer: its Filters feed its Results,
                         // both drawing the main gallery.
@@ -1968,11 +1977,9 @@ impl Shell {
                             // It only filters, whatever else is open: the
                             // sources are Explore's, the marks the Photo
                             // details' (principle 2).
-                            let options = crate::library::GalleryOptions::FILTERS_PANEL;
-                            // The pane in use's: the main gallery's, or a
-                            // commander pane's once the user works there.
-                            let pane = library.pane().to_string();
-                            library.show_as(ui, &options, &pane);
+                            // The main grid's, its network's navigator:
+                            // a commander's pane has Filters of its own.
+                            library.show(ui, &crate::library::GalleryOptions::FILTERS_PANEL);
                         }
                         4 => library.explore(ui),
                         5 => library.details(ui),
@@ -1987,7 +1994,7 @@ impl Shell {
                         _ => library.compare_ui(ui, &mut comparison.borrow_mut(), None),
                     }
                     if let Some(network) = chip {
-                        crate::panel_networks::chip(ui, content, panel, &network);
+                        crate::panel_networks::chip(ui, content, drawn.as_str(), &network);
                     }
                 });
             }
@@ -6691,7 +6698,7 @@ impl Shell {
         let app = self.core.app.handle().clone();
         let panes = commander::panes(&app);
         let from = match args.get("pane") {
-            None | Some(Value::Null) => self.focus.library.borrow().pane().to_string(),
+            None | Some(Value::Null) => self.source_pane(&app, &panes),
             Some(Value::String(p)) if p == "main" || p == crate::library::RESULTS_PANEL => {
                 crate::library::MAIN_GALLERY.to_string()
             }
@@ -6761,6 +6768,24 @@ impl Shell {
             "to": target.to_json(),
             "from": source.as_ref().map(Target::to_json),
         }))
+    }
+
+    /// The pane F5 and F6 copy and move from, none named: the display of
+    /// the network the user works in, the focused panel's (a grid or the
+    /// Filters paired with it, as a two-pane file manager's active side),
+    /// else the pane last pressed in ([`crate::library::Library::pane`]).
+    fn source_pane(&self, app: &AppHandle, panes: &[String]) -> String {
+        let focused = app.focused_panel();
+        let network = focused.as_ref().and_then(|p| {
+            self.networks
+                .borrow()
+                .working_in(p.as_str())
+                .map(|n| crate::library_views::gallery_of(&n.core).to_string())
+        });
+        match network {
+            Some(gallery) if panes.contains(&gallery) => gallery,
+            _ => self.focus.library.borrow().pane().to_string(),
+        }
     }
 
     /// A pane command that does nothing: why, in a notice and the answer.
@@ -10654,6 +10679,15 @@ pub(crate) fn surface_name(surface: &str) -> Message {
         }
         _ => Message::new("gui-surface-image", "Image"),
     }
+}
+
+/// Whether the panel instance `id` is paired with a commander's pane
+/// (its Filters, the navigator of the pane's network).
+fn serves_a_pane(app: &AppHandle, id: &PanelId) -> bool {
+    matches!(
+        crate::library_views::companion_view(app, id),
+        Some(crate::library_views::Serves::View(v)) if crate::library_views::is_pane(app, &v)
+    )
 }
 
 /// Another Compare's comparison as its instance's payload kept it
