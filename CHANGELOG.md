@@ -24,6 +24,12 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.99.1] - 2026-12-04
+
+### Fixed
+
+- Photos held on another node show their thumbnails again after that node moves to this version. Moving its caches into `.cache/helios` left the thumbnails it had published still recorded at their old place, so it answered that it knew no copy of them, and the Library showed a placeholder with a warning badge instead.
+
 ## [0.99.0] - 2026-12-04
 
 ### Added
