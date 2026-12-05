@@ -209,6 +209,44 @@ fn labels(h: &Harness<'_, Shell>) -> Vec<String> {
     out
 }
 
+/// The Physical tab only shows the tree the node's tree service built:
+/// switched to, it shows it on its first frame, and no drawing asks the
+/// node to count the folders (`library.folders`) or list its nodes.
+#[test]
+fn the_physical_tab_shows_the_tree_service_s_tree_and_counts_nothing() {
+    let root = temp("service");
+    let path = vault_file(&root, true);
+    let (mut h, mut persist) = window(&root, &path);
+    // The host's turns since the start: the trees are read before any
+    // tab asks.
+    settle(&mut h, &mut persist, 0.5);
+    let calls = persist
+        .bus()
+        .subscribe_kinds(&["helios.control.command"], None);
+
+    h.state_mut()
+        .run(
+            "library.explorer",
+            json!({ "mode": "physical" }),
+            Origin::User,
+        )
+        .unwrap();
+    h.settle();
+    h.get_by_label("cloudy");
+    h.get_by_label("photo-pool, 2");
+    settle(&mut h, &mut persist, 1.0);
+    let nodes = h.state().library().node_tree().expect("built").to_vec();
+    assert_eq!(nodes.len(), 2, "this computer and the NAS");
+    let asked: Vec<String> = calls
+        .try_iter()
+        .filter_map(|e| e.payload["id"].as_str().map(str::to_string))
+        .filter(|id| id == "library.folders" || id == "nodes.list")
+        .collect();
+    assert!(asked.is_empty(), "the drawing asked {asked:?}");
+    drop((h, persist));
+    let _ = std::fs::remove_dir_all(&root);
+}
+
 #[test]
 fn the_physical_tree_names_a_remote_node_and_its_volume_never_their_ids() {
     let root = temp("names");
@@ -216,7 +254,7 @@ fn the_physical_tree_names_a_remote_node_and_its_volume_never_their_ids() {
     let (mut h, mut persist) = window(&root, &path);
     physical(&mut h, &mut persist);
 
-    let nodes = h.state().library().node_tree().expect("counted");
+    let nodes = h.state().library().node_tree().expect("counted").to_vec();
     let tops: Vec<_> = nodes
         .iter()
         .map(|n| (n.node.as_deref(), n.name.as_str(), n.online))
@@ -357,7 +395,7 @@ fn an_offline_node_is_struck_and_dimmed_its_folders_still_listed() {
     let (mut h, mut persist) = window(&root, &path);
     physical(&mut h, &mut persist);
 
-    let nodes = h.state().library().node_tree().unwrap();
+    let nodes = h.state().library().node_tree().unwrap().to_vec();
     assert!(!nodes[1].online);
     assert!(nodes[1].volumes.iter().all(|v| !v.online));
     let cloudy = h.get_by_label("cloudy");
@@ -483,7 +521,7 @@ fn the_owner_dcim_spelt_three_ways_is_one_folder_with_its_five_children() {
     let root = temp("owner-dcim");
     let (h, persist) = owner_window(&root);
 
-    let nodes = h.state().library().node_tree().expect("counted");
+    let nodes = h.state().library().node_tree().expect("counted").to_vec();
     let nas = &nodes[1];
     let vols: Vec<_> = nas
         .volumes

@@ -3381,6 +3381,9 @@ fn boot(from: BootFrom) -> Booted {
             .with_photo_access(file, hooks.clone()),
         None => n.library(),
     });
+    // The trees the explorer shows, built once by the node for every
+    // view and answered to the CLI and agents too (`trees.get`).
+    let library = library.map(helios_node_core::desktop::Library::with_trees);
     // The node watches the machine's cards and disks, with or without a
     // window; without a library, a watch of the desktop's own still lists
     // the cards.

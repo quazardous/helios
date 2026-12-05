@@ -1367,16 +1367,145 @@ fn facets_sql(query: &Query, backups: Option<&Backups>) -> Result<(String, Vec<S
     ))
 }
 
-/// The folders tree's statement (`docs/design/library.md`, L5): each
-/// matched photo's copies give their volume and folder (the path cut
-/// after its last separator), then each folder above it, recursively;
-/// `UNION` keeps one row per photo, volume and folder, so a count is the
-/// photos on that volume there or below.
-fn folders_sql(query: &Query) -> Result<(String, Vec<Sql>), String> {
-    folders_sql_with(query, std::path::MAIN_SEPARATOR)
+/// The folders tree's flat scan (`docs/design/library.md`, L5): each
+/// matched photo's copies, `(image, volume, path)`, one row a copy.
+/// [`roll_up`] counts them up their folders in Rust: a recursive
+/// statement doing the same in SQL ([`folders_sql_with`], kept for the
+/// tests) took 2 s on a library of 10k photos, this scan 15 ms.
+fn sightings_sql(query: &Query) -> Result<(String, Vec<Sql>), String> {
+    let (ctes, from, args) = matched_sql(query, None)?;
+    let matched = format!("m AS (SELECT i.id AS id {from})");
+    let ctes = if ctes.is_empty() {
+        matched
+    } else {
+        format!("{ctes},\n{matched}")
+    };
+    Ok((
+        format!(
+            "WITH {ctes}
+             SELECT s.image, s.volume, s.path FROM m JOIN sightings s ON s.image = m.id"
+        ),
+        args,
+    ))
 }
 
-/// [`folders_sql`] for paths whose separator is `sep`.
+/// The folder `path` is in, its separator kept (`/a/b/` for
+/// `/a/b/c.jpg`); empty when it has no separator.
+fn dir_of(path: &str, sep: char) -> &str {
+    path.rfind(sep).map_or("", |i| &path[..i + sep.len_utf8()])
+}
+
+/// Whether `dir` (ending with its separator) is a root, with nothing
+/// above it: `/`; on Windows also a drive's (`C:\`) and a network
+/// share's (`\\server\share\`), as `Path::parent` sees them.
+fn is_root(dir: &str, sep: char) -> bool {
+    if dir.len() == sep.len_utf8() {
+        return true;
+    }
+    if sep != '\\' {
+        return false;
+    }
+    let b = dir.as_bytes();
+    (b.len() == 3 && b[0].is_ascii_alphabetic() && b[1] == b':' && b[2] == b'\\')
+        || (dir.starts_with("\\\\") && dir.bytes().filter(|&c| c == b'\\').count() == 4)
+}
+
+/// The folders of `path` from its own up to its root, each with its
+/// separator kept (`/a/b/`, `/a/`, `/`).
+fn folders_up<'a>(path: &'a str, sep: char, mut each: impl FnMut(&'a str)) {
+    let mut dir = dir_of(path, sep);
+    while !dir.is_empty() {
+        each(dir);
+        if is_root(dir, sep) {
+            break;
+        }
+        dir = dir_of(&dir[..dir.len() - sep.len_utf8()], sep);
+    }
+}
+
+/// A folder's key as the tree shows it: a root keeps its separator
+/// (`/`, `C:\`), any other folder loses it (`/a/b`).
+fn folder_key(dir: &str, sep: char) -> &str {
+    if is_root(dir, sep) {
+        dir
+    } else {
+        &dir[..dir.len() - sep.len_utf8()]
+    }
+}
+
+/// The folders tree's counts from the flat scan's rows `(image, volume,
+/// path)`, paths separated by `sep`: each folder holding a copy and each
+/// folder above it, apart for each volume, with how many photos have a
+/// copy there or below (a photo with two copies in one folder counts
+/// once).
+fn roll_up(
+    mut rows: Vec<(String, Option<String>, String)>,
+    sep: char,
+) -> helios_vault::VolumeFolders {
+    // By photo: only a photo with several copies needs a dedupe.
+    rows.sort_unstable_by(|a, b| a.0.cmp(&b.0));
+    let mut counts: BTreeMap<Option<String>, HashMap<String, u64>> = BTreeMap::new();
+    let mut add = |volume: &Option<String>, dir: &str| {
+        let on = match counts.get_mut(volume) {
+            Some(on) => on,
+            None => counts.entry(volume.clone()).or_default(),
+        };
+        match on.get_mut(dir) {
+            Some(n) => *n += 1,
+            None => {
+                on.insert(dir.to_string(), 1);
+            }
+        }
+    };
+    let mut start = 0;
+    while start < rows.len() {
+        let image = &rows[start].0;
+        let end = start
+            + rows[start..]
+                .iter()
+                .position(|r| &r.0 != image)
+                .unwrap_or(rows.len() - start);
+        if end - start == 1 {
+            // One copy: its folders differ from each other.
+            let (_, volume, path) = &rows[start];
+            folders_up(path, sep, |dir| add(volume, dir));
+        } else {
+            let mut seen: Vec<(&Option<String>, &str)> = Vec::new();
+            for (_, volume, path) in &rows[start..end] {
+                folders_up(path, sep, |dir| seen.push((volume, dir)));
+            }
+            seen.sort_unstable();
+            seen.dedup();
+            for (volume, dir) in seen {
+                add(volume, dir);
+            }
+        }
+        start = end;
+    }
+    counts
+        .into_iter()
+        .map(|(volume, on)| {
+            // In the order of the folders with their separator, as SQL
+            // grouped them: two spellings of one key (`//` and `/`), the
+            // last wins.
+            let mut dirs: Vec<(String, u64)> = on.into_iter().collect();
+            dirs.sort_unstable();
+            let folders = dirs
+                .into_iter()
+                .map(|(dir, n)| (folder_key(&dir, sep).to_string(), n))
+                .collect();
+            (volume.map(VolumeId), folders)
+        })
+        .collect()
+}
+
+/// The folders tree's counts in one recursive statement: each matched
+/// photo's copies give their volume and folder (the path cut after its
+/// last separator), then each folder above it, recursively; `UNION`
+/// keeps one row per photo, volume and folder, so a count is the photos
+/// on that volume there or below. Replaced by [`roll_up`], 50 times
+/// faster; kept as the reference the roll-up is tested against.
+#[cfg(test)]
 fn folders_sql_with(query: &Query, sep: char) -> Result<(String, Vec<Sql>), String> {
     let (ctes, from, args) = matched_sql(query, None)?;
     // The path up to its last separator, kept: what `rtrim` leaves once
@@ -2240,27 +2369,20 @@ impl Store for SqliteStore {
 
     fn folders(&self, query: &Query) -> Result<helios_vault::VolumeFolders, String> {
         let query = &*self.resolved(query)?;
-        let (sql, args) = folders_sql(query)?;
+        let (sql, args) = sightings_sql(query)?;
         let mut statement = self.db.prepare(&sql).map_err(err)?;
         let rows = statement
             .query_map(rusqlite::params_from_iter(args.iter()), |r| {
                 Ok((
-                    r.get::<_, Option<String>>(0)?,
-                    r.get::<_, String>(1)?,
-                    r.get::<_, i64>(2)?,
+                    r.get::<_, String>(0)?,
+                    r.get::<_, Option<String>>(1)?,
+                    r.get::<_, String>(2)?,
                 ))
             })
             .map_err(err)?
             .collect::<Result<Vec<_>, _>>()
             .map_err(err)?;
-        let mut folders = helios_vault::VolumeFolders::new();
-        for (volume, dir, n) in rows {
-            folders
-                .entry(volume.map(VolumeId))
-                .or_default()
-                .insert(dir, u64::try_from(n).unwrap_or(0));
-        }
-        Ok(folders)
+        Ok(roll_up(rows, std::path::MAIN_SEPARATOR))
     }
 
     fn select(&self, query: &Query) -> Result<Vec<ImageId>, String> {
@@ -2655,6 +2777,182 @@ impl Drop for SqliteStore {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The folders' counts as the recursive statement gave them, with
+    /// separator `sep`: the reference the roll-up must equal.
+    fn folders_by_statement(store: &SqliteStore, sep: char) -> helios_vault::VolumeFolders {
+        let (sql, args) = folders_sql_with(&Query::default(), sep).unwrap();
+        let mut statement = store.db.prepare(&sql).unwrap();
+        let rows = statement
+            .query_map(rusqlite::params_from_iter(args.iter()), |r| {
+                Ok((
+                    r.get::<_, Option<String>>(0)?,
+                    r.get::<_, String>(1)?,
+                    r.get::<_, i64>(2)?,
+                ))
+            })
+            .unwrap()
+            .collect::<Result<Vec<_>, _>>()
+            .unwrap();
+        let mut folders = helios_vault::VolumeFolders::new();
+        for (volume, dir, n) in rows {
+            folders
+                .entry(volume.map(VolumeId))
+                .or_default()
+                .insert(dir, u64::try_from(n).unwrap());
+        }
+        folders
+    }
+
+    /// The folders' counts by the flat scan and the roll-up, with
+    /// separator `sep`.
+    fn folders_by_roll_up(store: &SqliteStore, sep: char) -> helios_vault::VolumeFolders {
+        let (sql, args) = sightings_sql(&Query::default()).unwrap();
+        let mut statement = store.db.prepare(&sql).unwrap();
+        let rows = statement
+            .query_map(rusqlite::params_from_iter(args.iter()), |r| {
+                Ok((r.get(0)?, r.get(1)?, r.get(2)?))
+            })
+            .unwrap()
+            .collect::<Result<Vec<_>, _>>()
+            .unwrap();
+        roll_up(rows, sep)
+    }
+
+    /// A photo `n` in the library with a copy at each of `paths`, on
+    /// `volume`.
+    fn photo_at(store: &mut SqliteStore, n: u32, volume: Option<&str>, paths: &[&str]) {
+        let mut hash = [0u8; 32];
+        hash[..4].copy_from_slice(&n.to_be_bytes());
+        let image = Image {
+            id: ImageId(ContentHash(hash)),
+            size: 100,
+            partial: ContentHash(hash),
+        };
+        store.add_to_library(&image).unwrap();
+        for path in paths {
+            let mut s = Sighting::seen(PathBuf::from(path), 100, 1, 1, "import");
+            s.image = Some(image.id);
+            s.volume = volume.map(|v| VolumeId(v.into()));
+            s.rel_path = volume.map(|_| PathBuf::from(path.trim_start_matches(['/', '\\'])));
+            store.put_sighting(&s).unwrap();
+        }
+    }
+
+    /// A library of `photos` photos over `folders` leaf folders, nested
+    /// three to six deep under two volumes and no volume, about one in
+    /// twenty with a second copy, and nine in ten on another node
+    /// (`helios-node:<vault id>/<support>/<path>`), as the desktop's.
+    fn generated(photos: u32, folders: u32) -> SqliteStore {
+        let mut store = SqliteStore::in_memory().unwrap();
+        let leaf = |f: u32| {
+            let depth = 1 + f % 4;
+            let mut path = String::new();
+            for level in 0..depth {
+                let _ = write!(path, "/d{}", (f >> level) % 7 + level * 10);
+            }
+            let _ = write!(path, "/f{f}");
+            path
+        };
+        for n in 0..photos {
+            let f = n % folders;
+            let here = format!("/home/ann/Pictures{}/p{n}.nef", leaf(f));
+            let (volume, path) = match n % 10 {
+                0 => (Some("uuid:lib"), here),
+                1..=4 => (
+                    Some("uuid:zfs"),
+                    format!("helios-node:26c3ae0d/uuid:zfs/M20{}/p{n}.nef", leaf(f)),
+                ),
+                5..=7 => (
+                    None,
+                    format!(
+                        "helios-node:26c3ae0d/node:26c3ae0d/red_leader/nas{}/p{n}.nef",
+                        leaf(f)
+                    ),
+                ),
+                _ => (
+                    None,
+                    format!("helios-node:9f00aa11/uuid:card/DCIM{}/p{n}.jpg", leaf(f)),
+                ),
+            };
+            let mut paths = vec![path];
+            if n % 20 == 3 {
+                // A second copy: in the same folder, and in another.
+                paths.push(paths[0].replace(".nef", "-copy.nef"));
+                paths.push(format!("/media/backup{}/p{n}.nef", leaf(f + 1)));
+            }
+            let paths: Vec<&str> = paths.iter().map(String::as_str).collect();
+            photo_at(&mut store, n, volume, &paths);
+        }
+        store
+    }
+
+    /// The roll-up counts as the recursive statement did, on nested
+    /// folders, copies in two folders or twice in one, other nodes'
+    /// places, odd spellings (no separator, a doubled one) and Windows
+    /// paths read with Windows' separator.
+    #[test]
+    fn the_roll_up_counts_as_the_recursive_statement() {
+        let mut store = generated(600, 40);
+        photo_at(&mut store, 10_000, None, &["loose.jpg", "rel/a.jpg"]);
+        photo_at(
+            &mut store,
+            10_001,
+            Some("uuid:lib"),
+            &["/a//b/c.jpg", "/a/b/d.jpg"],
+        );
+        photo_at(
+            &mut store,
+            10_002,
+            None,
+            &["helios-node:26c3ae0d/x.jpg", "/"],
+        );
+        photo_at(
+            &mut store,
+            10_003,
+            Some("uuid:win"),
+            &[
+                r"C:\Users\ann\Pictures\a.jpg",
+                r"C:\Users\ann\Pictures\raw\b.cr3",
+                r"\\nas\photos\2026\c.jpg",
+                r"\x.jpg",
+            ],
+        );
+        for sep in ['/', '\\'] {
+            let want = folders_by_statement(&store, sep);
+            let rows = want.values().map(BTreeMap::len).sum::<usize>();
+            assert!(rows > if sep == '/' { 100 } else { 5 }, "{sep}: {rows}");
+            assert_eq!(folders_by_roll_up(&store, sep), want, "separator {sep:?}");
+        }
+        assert_eq!(
+            store.folders(&Query::default()).unwrap(),
+            folders_by_statement(&store, std::path::MAIN_SEPARATOR)
+        );
+    }
+
+    /// The folders' counts on a library the desktop's size (10k photos,
+    /// about 385 folders): the recursive statement and the roll-up, timed
+    /// (`cargo test --config 'profile.dev.package.helios-vault-sqlite.opt-level=3'
+    /// -p helios-vault-sqlite folders_timed -- --ignored --nocapture`).
+    #[test]
+    #[ignore = "a timing, run by hand"]
+    fn folders_timed() {
+        let store = generated(10_300, 160);
+        let started = std::time::Instant::now();
+        let want = folders_by_statement(&store, '/');
+        let statement = started.elapsed();
+        let started = std::time::Instant::now();
+        let got = store.folders(&Query::default()).unwrap();
+        let rolled = started.elapsed();
+        assert_eq!(got, want);
+        let started = std::time::Instant::now();
+        folders_by_roll_up(&store, '/');
+        let again = started.elapsed();
+        let rows: usize = got.values().map(BTreeMap::len).sum();
+        println!(
+            "folders: {rows} rows; recursive statement {statement:?}, scan and roll-up {rolled:?} (again {again:?})"
+        );
+    }
 
     /// The folders of Windows paths, read the way a Windows build reads
     /// them: a drive's root and a share's are tops, `C:\` not `C:`.

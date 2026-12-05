@@ -186,6 +186,7 @@ fn adds_a_node_core_command(path: &str, line: &str) -> bool {
         "workshops.rs",
         "enrol.rs",
         "calibrate.rs",
+        "trees.rs",
     ]
     .contains(&file)
         || file.starts_with("calibrate/");

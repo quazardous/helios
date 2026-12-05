@@ -546,7 +546,22 @@ recent filters; `library.documents.set` (`ns`, `key`, `document`) keeps
 one, a null `document` removing it. `library.folders` (`query`, the
 whole Library when none) counts the photos by folder: `folders`, one
 entry per volume (`volume`, null for files on no known volume) with its
-`folders` (each folder's path and how many photos it holds).
+`folders` (each folder's path and how many photos it holds), counted
+from one flat read of the copies rolled up their folders.
+`trees.sources` (`kind`: `physical`) and `trees.get` (`kind`,
+`source`) read the node's tree service, the trees the explorer shows,
+built once for every view and kept in memory: the sources in their
+fixed order (`local`, then `node:<vault id>` for each other node whose
+places the library holds), each with its `name`, `state` (`pending`,
+`fresh`, `refreshing`), `online` and `last_seen`; one source's tree as
+`{kind, source, state, online, last_seen, as_of, mark, version, root,
+nodes, counts}`, its `nodes` flat and parent-indexed (`parent`,
+`level`: `source`, `volume` or `folder`, `key`, `label`, `count`,
+`volume`). The service builds them again a moment after the library
+changed (its contents, its copies' places, an import) and says each
+tree built anew, or whose source went online or offline, as
+`helios.trees.changed` (`kind`, `source`, `version`, `state`,
+`online`). Read-only, answered from memory.
 `library.folders.anomalies` (`disk`, true by default; `limit`, 1000)
 reads what is wrong with the folders holding copies directly:
 `anomalies`, each with its `kind` (`unbound`: counted under no volume

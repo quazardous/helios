@@ -42,9 +42,13 @@ impl<S: Store + 'static> Persist<S> {
     }
 
     /// The link to a vault opened by its owner, whose changes are
-    /// announced on `bus`.
-    pub fn on(vault: Arc<Vault<S>>, bus: Arc<Bus>) -> Self {
-        Self::on_library(Library::on(vault, bus))
+    /// announced on `bus`, its node running the tree service as the
+    /// desktop's does.
+    pub fn on(vault: Arc<Vault<S>>, bus: Arc<Bus>) -> Self
+    where
+        Vault<S>: Send + Sync,
+    {
+        Self::on_library(Library::on(vault, bus).with_trees())
     }
 
     /// [`Persist::on`] with the node's photo-access layer started, its
@@ -62,7 +66,11 @@ impl<S: Store + 'static> Persist<S> {
     where
         Vault<S>: Send + Sync,
     {
-        Self::on_library(Library::on(vault, bus).with_photo_access(file, hooks))
+        Self::on_library(
+            Library::on(vault, bus)
+                .with_photo_access(file, hooks)
+                .with_trees(),
+        )
     }
 
     /// The vault under the node's library.

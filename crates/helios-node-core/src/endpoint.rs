@@ -153,6 +153,7 @@ pub fn specs() -> Vec<CommandSpec> {
         .chain(nodes::specs())
         .chain(crate::shared::original_specs())
         .chain(crate::photo_access::command::specs())
+        .chain(crate::trees::specs())
         .collect()
 }
 
@@ -179,6 +180,7 @@ pub fn command<S: Store>(
             && s.id != library::AGAIN
             && s.id != crate::shared::THUMBS_FETCH
             && !crate::photo_access::command::handles(s.id.as_str())
+            && !crate::trees::handles(s.id.as_str())
             && !cursor::handles(s.id.as_str())
             && !promises::handles(s.id.as_str())
     }) else {
@@ -272,6 +274,8 @@ pub struct VaultService<S: Store> {
     caches: Option<Arc<crate::photo_access::cache::Caches>>,
     /// The node's photo-access layer (`photo.get`), when it runs one.
     photos: Option<Arc<crate::photo_access::Service>>,
+    /// The node's tree service (`trees.*`), when it runs one.
+    trees: Option<Arc<crate::trees::Trees>>,
 }
 
 impl<S: Store + 'static> VaultService<S> {
@@ -292,7 +296,16 @@ impl<S: Store + 'static> VaultService<S> {
             cursors: cursor::Cursors::default(),
             caches: None,
             photos: None,
+            trees: None,
         }
+    }
+
+    /// Answers the tree service's commands (`trees.sources`,
+    /// `trees.get`) with `trees`, the node's.
+    #[must_use]
+    pub fn with_trees(mut self, trees: Arc<crate::trees::Trees>) -> Self {
+        self.trees = Some(trees);
+        self
     }
 
     /// Answers the photo-access layer's commands (`photo.get`,
@@ -574,6 +587,19 @@ impl<S: Store + Send + 'static> Service for VaultService<S> {
         }
         validate(&spec.params, &checked)
             .map_err(|e| Error::invalid_params(format!("`{method}` refused its params: {e}")))?;
+        if crate::trees::handles(method) {
+            // Reads from memory, announced on no bus.
+            let trees = self
+                .trees
+                .as_ref()
+                .ok_or_else(|| Error::new(rpc::code::REFUSED, "this node runs no tree service"))?;
+            let mut answer = trees
+                .run(method, &checked)
+                .map_err(|e| Error::new(rpc::code::REFUSED, e))?;
+            answer["command"] = json!(method);
+            answer["seq"] = json!(self.bus.last_seq());
+            return Ok(answer);
+        }
         if cursor::handles(method) {
             // Reads, announced on no bus: a page turned is not a change.
             let mut answer = self.cursors.run(

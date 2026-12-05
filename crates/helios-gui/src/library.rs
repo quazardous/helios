@@ -1063,17 +1063,31 @@ pub fn facet_term(facet: &str, value: &str) -> String {
     }
 }
 
-/// The folders tree's counts, as far as they are read.
-#[derive(Clone, Debug, Default)]
-enum FolderCounts {
-    /// Not read since the photos last changed.
-    #[default]
-    Unread,
-    /// The Folders section is open: the host is to count them.
-    Wanted,
-    /// The host took the ask ([`Library::take_folders_wanted`]).
-    Asked,
-    Read(helios_vault::VolumeFolders),
+/// The Physical tree as the node's tree service built it
+/// (`helios.trees`, `trees.get` per source), read through the read
+/// kernel ([`Library::follow_trees`]) and mapped to [`NodeTree`]s once
+/// per new snapshot, never per frame.
+#[derive(Default)]
+struct PhysicalTree {
+    /// The kernel the trees are read through (the desktop's node's).
+    reads: Option<Arc<egui_pop::api::reads::ReadKernel>>,
+    /// What the tree was mapped from: each source's id, version, and
+    /// whether it was reached and when.
+    seen: Vec<(String, u64, bool, Option<u64>)>,
+    /// The folders' counts of every source, as the snapshots hold them.
+    counts: helios_vault::VolumeFolders,
+    /// The tree mapped, once a snapshot came.
+    tree: Option<Vec<NodeTree>>,
+    /// The context repainted when a new tree is mapped.
+    ctx: Option<egui::Context>,
+}
+
+impl std::fmt::Debug for PhysicalTree {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("PhysicalTree")
+            .field("seen", &self.seen)
+            .finish_non_exhaustive()
+    }
 }
 
 /// A volume of the folders tree (`docs/design/library.md`, L5): a disk or
@@ -2289,13 +2303,11 @@ pub struct Library {
     /// What a backup state is measured against (`backup:` terms, the
     /// backup facet): the library's strategy and backup volumes.
     backup_rule: helios_vault::Backups,
-    /// The folders tree's counts (`docs/design/library.md`, L5): photos
-    /// with a copy in each folder or below, for the whole Library, as the
-    /// vault last counted them; none until the Folders section is open.
-    folders: FolderCounts,
-    /// The folders' counts read last, shown while they are counted again
-    /// (photos came or went): the tree never empties meanwhile.
-    folders_stale: Option<helios_vault::VolumeFolders>,
+    /// The folders tree (`docs/design/library.md`, L5): photos with a
+    /// copy in each folder or below, for the whole Library, as the node's
+    /// tree service last built it; the last one kept while it is built
+    /// again.
+    physical: PhysicalTree,
     /// The virtual folders with their counts (`library.vfolder.list`,
     /// every folder), as far as they are read: asked once the Folders
     /// mode shows.
@@ -2608,8 +2620,7 @@ impl Default for Library {
             revision: 0,
             shown: 0,
             backup_rule: helios_vault::Backups::default(),
-            folders: FolderCounts::Unread,
-            folders_stale: None,
+            physical: PhysicalTree::default(),
             vfolders: explorer::VFolderCounts::Unread,
             vfolders_seen: 0,
             vfolders_stale: None,
@@ -3120,6 +3131,8 @@ impl Library {
         if self.volumes != volumes {
             self.volumes = volumes;
             self.shown_changed();
+            // The folders tree names its volumes from them.
+            self.map_physical();
         }
     }
 
@@ -3306,30 +3319,103 @@ impl Library {
         self.view.facets.as_ref()
     }
 
-    /// Whether the host must count the folders ([`Library::set_folders`]),
-    /// once: asked while the Folders section is open and its counts are
-    /// not read since the photos last changed.
-    pub fn take_folders_wanted(&mut self) -> bool {
-        let wanted = matches!(self.folders, FolderCounts::Wanted);
-        if wanted {
-            self.folders = FolderCounts::Asked;
+    /// Reads the folders tree through `reads`, the kernel over the
+    /// node's tree service (`trees.sources`, `trees.get`), from now on.
+    pub fn attach_trees(&mut self, reads: Arc<egui_pop::api::reads::ReadKernel>) {
+        self.physical.reads = Some(reads);
+    }
+
+    /// The host's turn: the folders tree's snapshots read (never
+    /// waiting: what the kernel holds now), and mapped to the tree shown
+    /// when one is new. The drawing only shows the tree mapped.
+    pub fn follow_trees(&mut self) {
+        use helios_node_core::trees::{GET, LOCAL, NODE, PHYSICAL, SOURCES};
+        use serde_json::json;
+        let Some(reads) = self.physical.reads.clone() else {
+            return;
+        };
+        let Some(listed) = reads.read(SOURCES, &json!({ "kind": PHYSICAL })).value else {
+            return;
+        };
+        let mut seen = Vec::new();
+        let mut trees = Vec::new();
+        for row in listed["sources"].as_array().into_iter().flatten() {
+            let source = row["source"].as_str().unwrap_or(LOCAL).to_string();
+            let read = reads.read(GET, &json!({ "kind": PHYSICAL, "source": source }));
+            let Some(tree) = read.value.filter(|t| t["nodes"].is_array()) else {
+                continue;
+            };
+            seen.push((
+                source.clone(),
+                tree["version"].as_u64().unwrap_or(0),
+                tree["online"].as_bool().unwrap_or(true),
+                tree["last_seen"].as_u64(),
+            ));
+            trees.push((
+                source,
+                row["name"].as_str().unwrap_or_default().to_string(),
+                tree,
+            ));
         }
-        wanted
+        if trees.is_empty() || (self.physical.tree.is_some() && seen == self.physical.seen) {
+            return;
+        }
+        let mut counts = helios_vault::VolumeFolders::new();
+        let mut nodes = HashMap::new();
+        for ((source, name, tree), (_, _, online, last_seen)) in trees.into_iter().zip(&seen) {
+            if let Some(node) = source.strip_prefix(NODE) {
+                if !name.is_empty() {
+                    crate::host::name_node(node, &name);
+                }
+                nodes.insert(
+                    node.to_string(),
+                    NodeNote {
+                        name,
+                        last_seen: *last_seen,
+                        online: *online,
+                    },
+                );
+            }
+            for n in tree["nodes"].as_array().into_iter().flatten() {
+                if n["level"] != "folder" {
+                    continue;
+                }
+                let (Some(key), Some(count)) = (n["key"].as_str(), n["count"].as_u64()) else {
+                    continue;
+                };
+                let volume = n["volume"]
+                    .as_str()
+                    .map(|v| helios_vault::storage::VolumeId(v.to_string()));
+                counts
+                    .entry(volume)
+                    .or_default()
+                    .insert(key.to_string(), count);
+            }
+        }
+        self.physical.seen = seen;
+        self.physical.counts = counts;
+        self.nodes = nodes;
+        self.map_physical();
     }
 
-    /// The folders tree's counts, as the vault counted them
-    /// ([`helios_vault::Vault::folders`] for the whole Library).
-    pub fn set_folders(&mut self, folders: helios_vault::VolumeFolders) {
+    /// Maps the snapshots' counts to the tree shown, with the volumes'
+    /// and the nodes' names as known now.
+    fn map_physical(&mut self) {
+        if self.physical.seen.is_empty() {
+            return;
+        }
+        self.physical.tree = Some(node_tree(&self.physical.counts, &self.volumes, &self.nodes));
         self.shown_changed();
-        self.folders_stale = None;
-        self.folders = FolderCounts::Read(folders);
+        if let Some(ctx) = &self.physical.ctx {
+            ctx.request_repaint();
+        }
     }
 
-    /// Whether a read the drawing asked (the folders' counts, the
-    /// virtual folders) waits for the host's pass: a window drawn apart
-    /// asks the main window's pass for it, input or not.
+    /// Whether a read the drawing asked (the virtual folders) waits for
+    /// the host's pass: a window drawn apart asks the main window's pass
+    /// for it, input or not.
     pub fn wants_host_read(&self) -> bool {
-        matches!(self.folders, FolderCounts::Wanted) || self.vfolders_wanted()
+        self.vfolders_wanted()
     }
 
     /// The folders tree of this computer, once counted: its volumes,
@@ -3338,29 +3424,27 @@ impl Library {
         let nodes = self.node_tree()?;
         Some(
             nodes
-                .into_iter()
+                .iter()
                 .find(|n| n.node.is_none())
-                .map(|n| n.volumes)
+                .map(|n| n.volumes.clone())
                 .unwrap_or_default(),
         )
     }
 
-    /// The whole folders tree, once counted: this computer, then each
-    /// other node of the library, each with its volumes and folders.
-    pub fn node_tree(&self) -> Option<Vec<NodeTree>> {
-        let counts = match &self.folders {
-            FolderCounts::Read(counts) => counts,
-            _ => self.folders_stale.as_ref()?,
-        };
-        Some(node_tree(counts, &self.volumes, &self.nodes))
+    /// The whole folders tree, once the tree service built it: this
+    /// computer, then each other node of the library, each with its
+    /// volumes and folders.
+    pub fn node_tree(&self) -> Option<&[NodeTree]> {
+        self.physical.tree.as_deref()
     }
 
-    /// The other nodes this one knows, by vault id (`nodes.list`): what
-    /// the folders tree names them and whether each is reached.
-    pub fn set_nodes(&mut self, nodes: HashMap<String, NodeNote>) {
-        if self.nodes != nodes {
-            self.nodes = nodes;
-            self.shown_changed();
+    /// The context repainted when a new folders tree is mapped.
+    pub(crate) fn trees_context(&mut self, ctx: &egui::Context) {
+        if self.physical.ctx.is_none() {
+            self.physical.ctx = Some(ctx.clone());
+        }
+        if let Some(reads) = &self.physical.reads {
+            reads.set_context(ctx);
         }
     }
 
@@ -3883,11 +3967,6 @@ impl Library {
         self.reindex();
         for id in turned {
             self.turn_pictures(&id);
-        }
-        // Photos came or went: the folders are counted again when shown,
-        // the last counts shown until then.
-        if let FolderCounts::Read(counts) = std::mem::take(&mut self.folders) {
-            self.folders_stale = Some(counts);
         }
         self.forget_vfolders();
         // Photos came or went: the vault answers the filter again.

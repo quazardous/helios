@@ -30,6 +30,7 @@ pub struct Library<S: Store> {
     promises: Option<Arc<Promises<S>>>,
     caches: Option<Arc<crate::photo_access::cache::Caches>>,
     photos: Option<Arc<crate::photo_access::Service>>,
+    trees: Option<Arc<crate::trees::Trees>>,
 }
 
 impl<S: Store> Clone for Library<S> {
@@ -40,6 +41,7 @@ impl<S: Store> Clone for Library<S> {
             promises: self.promises.clone(),
             caches: self.caches.clone(),
             photos: self.photos.clone(),
+            trees: self.trees.clone(),
         }
     }
 }
@@ -60,6 +62,7 @@ impl<S: Store + 'static> Library<S> {
             promises: None,
             caches: None,
             photos: None,
+            trees: None,
         }
     }
 
@@ -93,6 +96,28 @@ impl<S: Store + 'static> Library<S> {
             Err(e) => log::warn!(target: "helios::node", "photo access: {e}"),
         }
         self
+    }
+
+    /// Starts the tree service on this library (`crate::trees`): its
+    /// service answers `trees.sources` and `trees.get`, the trees built
+    /// once for every panel. Without it, those commands are refused.
+    #[must_use]
+    pub fn with_trees(mut self) -> Self
+    where
+        Vault<S>: Send + Sync,
+    {
+        if self.trees.is_none() {
+            self.trees = Some(crate::trees::Trees::start(
+                self.vault.clone(),
+                self.bus.clone(),
+            ));
+        }
+        self
+    }
+
+    /// The tree service it runs, once started.
+    pub fn trees(&self) -> Option<&Arc<crate::trees::Trees>> {
+        self.trees.as_ref()
     }
 
     /// The photo-access layer it runs, once started.
@@ -135,6 +160,10 @@ impl<S: Store + 'static> Library<S> {
         };
         let service = match &self.photos {
             Some(photos) => service.with_photos(photos.clone()),
+            None => service,
+        };
+        let service = match &self.trees {
+            Some(trees) => service.with_trees(trees.clone()),
             None => service,
         };
         match &self.promises {
