@@ -73,7 +73,15 @@ pub fn render(
     version: Option<&str>,
     size: u32,
 ) -> Result<(Option<String>, Image), String> {
-    let (mut graph, node) = crate::templates::develop_file(path, bundle)?;
+    // The head's develop stages, then the render: one more. Said to the
+    // pending renditions, for the pane's loader ([`spawn`]); a version's
+    // render (the versions strip) says none.
+    let steps = |done, total| {
+        if version.is_none() {
+            crate::renditions::pending().step(image, done, total + 1);
+        }
+    };
+    let (mut graph, node) = crate::templates::develop_file_stepped(path, bundle, &steps)?;
     let params = match version {
         Some(version) => json!({ "image": image, "version": version }),
         None => json!({ "image": image }),

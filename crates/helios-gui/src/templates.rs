@@ -86,20 +86,55 @@ pub fn modules() -> Catalogue {
 /// embedded preview: exports go through [`develop_file`], which never
 /// takes it.
 pub fn open_file(path: &Path, bundle: &Bundle) -> Result<(Graph, NodeId), String> {
-    through(path, bundle, true)
+    through(path, bundle, true, &|_, _| {})
+}
+
+/// The stages of an open said as they end: `(done, total)`, first
+/// `(0, total)`. A picture is one stage (its decode); a raw developed
+/// two (its sensor data decoded, then its network built); a raw shown
+/// from its embedded preview one.
+pub type Steps<'a> = &'a dyn Fn(u32, u32);
+
+/// As [`open_file`], its stages said to `steps`.
+///
+/// # Errors
+/// As [`open_file`].
+pub fn open_file_stepped(
+    path: &Path,
+    bundle: &Bundle,
+    steps: Steps<'_>,
+) -> Result<(Graph, NodeId), String> {
+    through(path, bundle, true, steps)
 }
 
 /// As [`open_file`], for an export: a raw goes through the raw chain or
 /// is refused with the reason, never through its embedded preview.
 pub fn develop_file(path: &Path, bundle: &Bundle) -> Result<(Graph, NodeId), String> {
-    through(path, bundle, false)
+    through(path, bundle, false, &|_, _| {})
+}
+
+/// As [`develop_file`], its stages said to `steps` ([`Steps`]).
+///
+/// # Errors
+/// As [`develop_file`].
+pub fn develop_file_stepped(
+    path: &Path,
+    bundle: &Bundle,
+    steps: Steps<'_>,
+) -> Result<(Graph, NodeId), String> {
+    through(path, bundle, false, steps)
 }
 
 #[expect(
     clippy::disallowed_methods,
     reason = "photo access: decodes the file the layer handed over"
 )]
-fn through(path: &Path, bundle: &Bundle, preview: bool) -> Result<(Graph, NodeId), String> {
+fn through(
+    path: &Path,
+    bundle: &Bundle,
+    preview: bool,
+    steps: Steps<'_>,
+) -> Result<(Graph, NodeId), String> {
     let catalogue = modules();
     let network = &bundle.template.network;
     let name = &bundle.template.meta.name;
@@ -111,10 +146,12 @@ fn through(path: &Path, bundle: &Bundle, preview: bool) -> Result<(Graph, NodeId
         ));
     }
     let built = if raw && network.takes_raw() {
+        steps(0, 2);
         let decoded = {
             let _span = helios_core::trace::span("photo.decode", || path.display().to_string());
             helios_load::load(path)
         };
+        steps(1, 2);
         let developed = decoded.and_then(|loaded| {
             let _span = helios_core::trace::span("photo.graph", || path.display().to_string());
             let camera = loaded
@@ -131,7 +168,10 @@ fn through(path: &Path, bundle: &Bundle, preview: bool) -> Result<(Graph, NodeId
             )
         });
         match developed {
-            Ok(built) => built,
+            Ok(built) => {
+                steps(2, 2);
+                built
+            }
             // A raw that is not a mosaic (sRAW, a linear DNG) is shown from
             // its preview where the network takes a picture too.
             Err(_) if preview && !network.reads_raw() => embedded(path, bundle)?,
@@ -145,17 +185,23 @@ fn through(path: &Path, bundle: &Bundle, preview: bool) -> Result<(Graph, NodeId
                 path.display(),
             ));
         }
-        embedded(path, bundle)?
+        steps(0, 1);
+        let built = embedded(path, bundle)?;
+        steps(1, 1);
+        built
     } else {
+        steps(0, 1);
         let loaded = helios_load::load(path)?;
-        bundle.build_with(
+        let built = bundle.build_with(
             &catalogue,
             Source::Picture {
                 image: &loaded.image,
                 orientation: loaded.orientation,
             },
             None,
-        )?
+        )?;
+        steps(1, 1);
+        built
     };
     Ok((built.graph, built.view.0))
 }

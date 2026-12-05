@@ -206,6 +206,9 @@ impl Event for Ready {
 pub struct Coming {
     pub ticket: Ticket,
     pub photo: String,
+    /// The rendition fetched (none from a node that did not say it).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rendition: Option<Rendition>,
     /// The driver's or the node's name.
     pub from: String,
     pub done: u64,

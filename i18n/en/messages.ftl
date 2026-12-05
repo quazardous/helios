@@ -2853,6 +2853,10 @@ gui-params-values = { $count } values
 
 gui-pick-choose-folder = Choose the library folder
 
+gui-picture-loading-develop = Loading the full-resolution picture: developing { $done }/{ $total }
+
+gui-picture-loading-download = Loading the full-resolution picture: downloading { $percent }%
+
 gui-picture-loading-full = Loading the full-resolution picture…
 
 gui-plugin-setting-file-dialog = Choose the file for { $setting }

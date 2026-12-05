@@ -430,7 +430,7 @@ fn warmed_neighbour(
     // once the darkroom's viewport size is known.
     let decoded = (
         helios_gui::warm::key(&name(near), near, bundle),
-        helios_gui::warm::compute(near.to_path_buf(), bundle.clone()),
+        helios_gui::warm::compute(&name(near), near.to_path_buf(), bundle.clone()),
     );
     let developed_key = helios_gui::warm::developed_key(&decoded.0, None);
     // When its developed state lands: the frames' own warm cost follows.

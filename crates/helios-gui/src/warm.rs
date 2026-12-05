@@ -59,12 +59,17 @@ pub fn key(photo: &str, path: &Path, bundle: &Bundle) -> StateKey {
     }
 }
 
-/// How the `decoded` state is computed: the file opened through the
-/// network ([`crate::templates::open_file`]), weighing its sources.
-pub fn compute(path: PathBuf, bundle: Bundle) -> Compute {
+/// How the `decoded` state of photo `photo` (its id in hex) is computed:
+/// its file opened through the network
+/// ([`crate::templates::open_file_stepped`]), weighing its sources. Its
+/// stages are said to the pending renditions ([`crate::renditions`]),
+/// for an open waiting on it to show how far its develop is.
+pub fn compute(photo: &str, path: PathBuf, bundle: Bundle) -> Compute {
+    let photo = photo.to_string();
     Arc::new(move || {
-        let (graph, node) =
-            crate::templates::open_file(&path, &bundle).map_err(StateError::Failed)?;
+        let steps = |done, total| crate::renditions::pending().step(&photo, done, total);
+        let (graph, node) = crate::templates::open_file_stepped(&path, &bundle, &steps)
+            .map_err(StateError::Failed)?;
         let bytes = graph
             .ids()
             .filter_map(|id| graph.source_image(id).ok().flatten())
@@ -117,7 +122,7 @@ pub fn open(
         .get_here(
             key(photo, path, bundle),
             Priority::Interactive,
-            compute(path.to_path_buf(), bundle.clone()),
+            compute(photo, path.to_path_buf(), bundle.clone()),
             OPEN_WAIT,
         )
         .map_err(|e| e.to_string())?;
@@ -449,7 +454,7 @@ impl Book {
             let Some((path, bundle)) = found else {
                 return Vec::new();
             };
-            let decoded = (key(photo, &path, &bundle), compute(path, bundle));
+            let decoded = (key(photo, &path, &bundle), compute(photo, path, bundle));
             let render = render
                 .lock()
                 .unwrap_or_else(PoisonError::into_inner)

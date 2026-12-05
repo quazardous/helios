@@ -1826,6 +1826,8 @@ gui-params-port-member 6b3de0179d0cc50e
 gui-params-show-values 1ca86a61fcd25ceb
 gui-params-values 0e265cf773d72c36
 gui-pick-choose-folder 6578df48c0ea7a86
+gui-picture-loading-develop 6f60f1b640b1e8d8
+gui-picture-loading-download eeb48e3cc4d460b8
 gui-picture-loading-full b7d8ed8b09a5fe92
 gui-plugin-setting-file-dialog 980c2986ffec6712
 gui-plugin-setting-folder-dialog 81b148a3188447dc

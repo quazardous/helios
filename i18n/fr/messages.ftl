@@ -1079,6 +1079,10 @@ gui-params-values = { $count } valeurs
 
 gui-pick-choose-folder = Choisir le dossier de la bibliothèque
 
+gui-picture-loading-develop = Chargement de l’image en pleine résolution : développement { $done }/{ $total }
+
+gui-picture-loading-download = Chargement de l’image en pleine résolution : téléchargement { $percent } %
+
 gui-picture-loading-full = Chargement de l’image en pleine résolution…
 
 gui-pointer-choice-close = Fermer l’avis du profil de pointeur

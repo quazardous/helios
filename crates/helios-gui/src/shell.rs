@@ -1327,6 +1327,10 @@ impl Shell {
         // window's viewport renders on it.
         let engine = crate::viewport::engine();
         let (engine_notices, engine_wake) = listen_engine_notices(&engine, &app.handle().bus());
+        // The layer's fetches' progress, for the pictures' loaders.
+        if let Err(refused) = crate::renditions::follow(&*app.handle().bus()) {
+            log::error!(target: "helios", "{}: {refused}", crate::renditions::LISTENER);
+        }
         // The image-state router on it: the preview is one of its states.
         let states = helios_node_core::image_states::ImageStates::new(
             engine.bus().clone(),
