@@ -2915,10 +2915,8 @@ fn ctrl_brackets_rotate_the_selection_and_undo_turns_it_back() {
         history.line().undo.last().unwrap().label.text,
         "Rotate 2 photos right"
     );
-    // Its thumbnail is read again, and shown turned.
-    assert_eq!(h.state().library().thumb_size(&id(1).hex()), None);
-    thumb(&h);
-    settle(&mut h, &mut persist, 8.0);
+    // Its thumbnail turns in place, nothing read again (the pictures
+    // held turn with the photo).
     assert_eq!(
         h.state().library().thumb_size(&id(1).hex()),
         Some([wide[1], wide[0]])
