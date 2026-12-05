@@ -254,10 +254,15 @@ pub fn job_failed(failure: &JobFailure, headline: String, show: String) -> Notic
     )
     .details(crate::report::redact(&details, &system))
     .subject(job_subject(&failure.id))
+    // Sent to the Activity, its Job detail selecting it ("Show in
+    // Activity", `send.to`).
     .action_with(
-        crate::activity::COMMAND,
+        crate::send_to::COMMAND,
         show,
-        serde_json::json!({ "job": failure.id }),
+        crate::send_to::args(
+            crate::panel_registry::ACTIVITY,
+            crate::send_to::job(&failure.id),
+        ),
     );
     match &failure.error {
         Some(e) => notice.reason(crate::report::redact(e, &system)),
@@ -358,8 +363,12 @@ mod tests {
                 .as_deref()
                 .is_some_and(|d| d.contains("job: export-3"))
         );
-        assert_eq!(n.actions[0].id, crate::activity::COMMAND);
-        assert_eq!(n.actions[0].args["job"], "export-3");
+        assert_eq!(n.actions[0].id, crate::send_to::COMMAND);
+        assert_eq!(
+            n.actions[0].args["template"],
+            crate::panel_registry::ACTIVITY
+        );
+        assert_eq!(n.actions[0].args["item"]["job"], "export-3");
         assert!(!route(&n, &RouteCx::default()).has(&Surface::Toast));
         let mine = JobFailure {
             by_user: true,

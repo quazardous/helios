@@ -131,6 +131,7 @@ pub mod library_root;
 mod library_storage;
 mod lifetime;
 pub mod photo_history;
+mod send_to;
 pub use import_detail::CAMERA_PHOTOS_SETTING;
 pub use import_history::{Reader as ImportHistoryReader, reader_of as import_history_of};
 pub use import_merge::MergeLibrary as MergeImportLibrary;
@@ -389,6 +390,7 @@ enum Action {
     ImportAgain(Value, Origin),
     /// Open the Activity focus (`activity.show`'s arguments).
     Activity(Value),
+    SendTo(Value),
     /// Let a held promise go on now (`activity.resume`'s arguments).
     ActivityResume(Value),
     /// Cancel a running promise (`activity.cancel`'s arguments).
@@ -930,6 +932,13 @@ fn step_result(o: Option<egui_pop::api::steps::Outcome>) -> Result<Value, String
     }
 }
 
+/// What a button sending a job to the Activity says: its Job detail's
+/// verb ("Show in Activity").
+fn activity_verb() -> Message {
+    crate::send_to::label(crate::panel_registry::ACTIVITY)
+        .unwrap_or_else(|| Message::plain("Activity"))
+}
+
 fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
     m.lock().unwrap_or_else(PoisonError::into_inner)
 }
@@ -964,6 +973,9 @@ pub struct Shell {
     darkroom_window: darkroom_window::DarkroomFocus,
     /// The live studio topologies, said on the bus as they change.
     topologies: Rc<RefCell<crate::studio_topologies::StudioTopologies>>,
+    /// Items sent to a Studio opened for them, waiting for it to show
+    /// (`send.to`).
+    sends: Vec<send_to::Pending>,
     /// The main window's Library topology's contracts: what its displays
     /// publish and whom each consumer follows.
     contracts: Rc<RefCell<crate::panel_contracts::Board>>,
@@ -1475,6 +1487,7 @@ impl Shell {
             library_focus: library_focus::LibraryFocus::default(),
             darkroom_window: darkroom_window::DarkroomFocus::default(),
             topologies: Rc::default(),
+            sends: Vec::new(),
             contracts: Rc::default(),
             focus_windows_kept: None,
             lifetime: lifetime::Lifetime::new(quit),
@@ -5018,6 +5031,10 @@ impl Shell {
                 "View",
             ),
             Box::new(|a, _| Ok(Action::Activity(a.clone()))),
+        );
+        add(
+            CommandSpec::new(crate::send_to::COMMAND, crate::send_to::TITLE, "Window"),
+            Box::new(|a, _| Ok(Action::SendTo(a.clone()))),
         );
         add(
             CommandSpec::new(
@@ -9559,6 +9576,7 @@ impl Shell {
                 self.open_activity(&args);
                 return Ok(Value::Null);
             }
+            Action::SendTo(args) => return self.send_to(&args),
             Action::ActivityResume(args) => return self.resume_activity(&args),
             Action::ActivityCancel(args) => return self.cancel_activity(&args),
             Action::ActivityPause(args) => return self.pause_activity(&args),
@@ -10461,7 +10479,7 @@ impl Shell {
         let level = Level::Error;
         self.core.log.borrow_mut().push(level, message.clone());
         let text = self.text(message.clone());
-        let show = self.text(Message::new("gui-notice-job-show", "Show in Activity"));
+        let show = self.text(activity_verb());
         let notice = crate::notices::job_failed(failure, text.clone(), show.clone());
         self.report_notice(
             level,

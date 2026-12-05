@@ -8,9 +8,10 @@
 //! 2") holds a comparison of its own, kept with the layout. Showing a
 //! photo is one bus request, [`SHOW_COMMAND`] (`photo.show {photo,
 //! photos?, surface?, origin?, from?}`): a double click or Enter in a
-//! gallery, the photo menu's "Show in ▸" and an agent all go through it,
-//! so they do the same. `photos` carries a selection ("Show in ▸" opened
-//! on one of its photos, as a drag of it does): a Compare compares them
+//! gallery, the photo menu's "Send to ›" (through `send.to`) and an
+//! agent all go through it, so they do the same. `photos` carries a
+//! selection ("Send to ›" opened on one of its photos, as a drag of it
+//! does): a Compare compares them
 //! all, the Image shows `photo`. The Image is shown first when no window
 //! on screen holds it, opened again where the studio topologies put it.
 //!

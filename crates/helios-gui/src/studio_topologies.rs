@@ -158,6 +158,9 @@ pub struct StudioTopologies {
     live: Vec<StudioTopology>,
     /// What the bus was last told.
     said: Option<Json>,
+    /// The topologies the user worked in, by id, the most recent last
+    /// ([`StudioTopologies::touch`]).
+    recent: Vec<String>,
 }
 
 impl StudioTopologies {
@@ -234,6 +237,45 @@ impl StudioTopologies {
     /// The live topologies, by template then number.
     pub fn live(&self) -> &[StudioTopology] {
         &self.live
+    }
+
+    /// The user works in `panel` (it has the focus): its topology becomes
+    /// the most recent one.
+    pub fn touch(&mut self, panel: &str) {
+        let Some(id) = self
+            .live
+            .iter()
+            .find(|n| n.members.iter().any(|m| m.panel == panel))
+            .map(StudioTopology::id)
+        else {
+            return;
+        };
+        if self.recent.last() == Some(&id) {
+            return;
+        }
+        self.recent.retain(|r| *r != id);
+        self.recent.push(id);
+    }
+
+    /// The topology of template `template` an item sent to it goes to
+    /// (`send.to`): the origin's own (`origin`, a topology id) when it is
+    /// of that template, else the one the user worked in last, else the
+    /// first live one.
+    pub fn nearest(&self, template: &str, origin: Option<&str>) -> Option<&StudioTopology> {
+        let of = |n: &&StudioTopology| n.template == template;
+        if let Some(own) = origin.and_then(|o| self.live.iter().filter(of).find(|n| n.id() == o)) {
+            return Some(own);
+        }
+        let recency = |n: &StudioTopology| {
+            let id = n.id();
+            self.recent.iter().position(|r| *r == id)
+        };
+        // The most recent; ties (none touched) keep the first listed.
+        self.live
+            .iter()
+            .filter(of)
+            .rev()
+            .max_by_key(|n| recency(n).map_or(0, |p| p + 1))
     }
 
     /// As the bus says them.
@@ -775,6 +817,46 @@ mod tests {
         let ids: Vec<String> = topologies.live().iter().map(StudioTopology::id).collect();
         assert_eq!(ids, ["activity#1", "library#1"]);
         assert_eq!(validate(&schema(), &topologies.to_json()), Ok(()));
+    }
+
+    /// An item goes to the origin's own topology of its template, else
+    /// to the one the user worked in last, else to the first.
+    #[test]
+    fn the_nearest_topology_is_the_origins_then_the_most_recent() {
+        let mut topologies = StudioTopologies::default();
+        let activity = templated(&panel_registry::ACTIVITY_TEMPLATE, &|_| {
+            Some("activity".to_string())
+        });
+        let view = format!("{}#7", crate::library::RESULTS_PANEL);
+        let window = Seen {
+            core: view.clone(),
+            members: vec![Member {
+                panel: view.clone(),
+                window: "library".to_string(),
+                role: PanelRole::Display,
+            }],
+            ..library("library")
+        };
+        topologies.update(vec![library(MAIN_WINDOW), window, activity.unwrap()]);
+        let nearest = |t: &StudioTopologies, origin: Option<&str>| {
+            t.nearest(panel_registry::LIBRARY, origin)
+                .map(StudioTopology::id)
+        };
+        assert_eq!(nearest(&topologies, None).as_deref(), Some("library#1"));
+        // Worked in the Library window's: the most recent.
+        topologies.touch(&view);
+        topologies.touch("egui_pop.jobs");
+        assert_eq!(nearest(&topologies, None).as_deref(), Some("library#2"));
+        // The origin's own wins; an origin of another template does not.
+        assert_eq!(
+            nearest(&topologies, Some("library#1")).as_deref(),
+            Some("library#1")
+        );
+        assert_eq!(
+            nearest(&topologies, Some("activity#1")).as_deref(),
+            Some("library#2")
+        );
+        assert!(topologies.nearest("darkroom", None).is_none());
     }
 
     #[test]

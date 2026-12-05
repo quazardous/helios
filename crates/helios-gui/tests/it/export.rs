@@ -313,10 +313,9 @@ fn a_users_failed_export_shows_a_toast_and_its_notice_carries_the_job() {
     let notice = &about[0];
     assert_eq!(notice.origin, egui_pop::model::notice::Origin::User);
     assert!(
-        notice
-            .actions
-            .iter()
-            .any(|a| a.id == "activity.show" && a.args["job"] == ids[0].as_str()),
+        notice.actions.iter().any(|a| a.id == "send.to"
+            && a.args["template"] == "activity"
+            && a.args["item"]["job"] == ids[0].as_str()),
         "{notice:?}"
     );
     let toasts = app.service(&egui_pop::api::toasts::TOASTS).unwrap();
