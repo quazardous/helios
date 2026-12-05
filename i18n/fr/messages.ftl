@@ -4145,3 +4145,7 @@ gui-library-select-similar-stack = Dans la même pile
 gui-library-marks-copy = Copier les marques
 gui-library-marks-paste = Coller les marques
 gui-library-marks-paste-overwrite = Coller les marques en remplaçant
+gui-darkroom-window = Chambre noire
+gui-darkroom-inactive = Une autre chambre noire retouche
+gui-darkroom-take-turn = Retoucher cette photo
+gui-darkroom-none = Aucune chambre noire pour ce panneau

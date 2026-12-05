@@ -86,6 +86,7 @@ pub const COMMAND_ICONS: &[(&str, &str)] = &[
     ("controls.reveal", "visible"),
     ("controls.reveal_all", "phosphor:eye"),
     ("controls.set", "phosphor:sliders"),
+    ("darkroom.open_in_new_window", "phosphor:app-window"),
     ("decision.accept", "check"),
     ("decision.acceptAbove", "phosphor:checks"),
     ("decision.decide", "phosphor:seal-question"),

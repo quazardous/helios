@@ -175,7 +175,8 @@ pub fn hook(store: &mut helios_values::Store, bus: Arc<dyn Bus>, surface: u64) {
 }
 
 /// The darkroom's listener ([`DARKROOM`]) on `surface`'s changes: the
-/// graph `viewport` shows follows `values`, and renders again when they
+/// graph the viewport `viewport` gives shows (the active Darkroom's,
+/// [`crate::darkrooms`]) follows `values`, and renders again when they
 /// moved it. A drag asks once per frame; the first change of a drain
 /// brings the graph up to every value written, the next find nothing to
 /// do, so one render is asked per drain. The viewport busy (a drain made
@@ -183,7 +184,7 @@ pub fn hook(store: &mut helios_values::Store, bus: Arc<dyn Bus>, surface: u64) {
 pub fn listen_darkroom(
     bus: &Arc<dyn Bus>,
     surface: u64,
-    viewport: Rc<RefCell<Viewport>>,
+    viewport: impl Fn() -> Rc<RefCell<Viewport>> + 'static,
     values: Arc<Mutex<helios_values::Store>>,
 ) {
     declare(&**bus);
@@ -196,6 +197,7 @@ pub fn listen_darkroom(
             if change.surface != surface {
                 return Ok(());
             }
+            let viewport = viewport();
             let Ok(mut viewport) = viewport.try_borrow_mut() else {
                 if let Some(defer) = again.defer() {
                     defer.ask::<ValuesChanged>(change.clone(), ());
@@ -215,13 +217,14 @@ pub fn listen_darkroom(
 /// `surface`'s changes: the marks `values` hold, read again, and when
 /// they moved, passed through `edit.changed` (each of its listeners'
 /// parts, then said on the journal with those that ran). `marks` holds
-/// them as last passed; busy (a drain made while a panel reads them),
+/// them as last passed (the active Darkroom's, `marks` gives them);
+/// busy (a drain made while a panel reads them),
 /// the change is asked again for the next drain.
 pub fn listen_edit_marks(
     app: &AppHandle,
     surface: u64,
     values: Arc<Mutex<helios_values::Store>>,
-    marks: Rc<RefCell<Marks>>,
+    marks: impl Fn() -> Rc<RefCell<Marks>> + 'static,
 ) {
     let bus = app.bus();
     declare(&*bus);
@@ -240,6 +243,7 @@ pub fn listen_edit_marks(
                 return Ok(());
             }
             let read = Marks::read(&values.lock().unwrap_or_else(PoisonError::into_inner));
+            let marks = marks();
             let Ok(shown) = marks.try_borrow() else {
                 if let Some(defer) = app.bus().defer() {
                     defer.ask::<ValuesChanged>(change.clone(), ());
@@ -333,8 +337,10 @@ fn note_due(
 pub fn listen_decisions(
     bus: &Arc<dyn Bus>,
     surface: u64,
-    viewport: Rc<RefCell<Viewport>>,
-    decisions: Rc<RefCell<crate::decisions::Decisions>>,
+    work: impl Fn() -> (
+        Rc<RefCell<Viewport>>,
+        Rc<RefCell<crate::decisions::Decisions>>,
+    ) + 'static,
 ) {
     declare(&**bus);
     bus.unlisten(CHANGED, DECISIONS);
@@ -346,6 +352,7 @@ pub fn listen_decisions(
             if change.surface != surface {
                 return Ok(());
             }
+            let (viewport, decisions) = work();
             let (Ok(viewport), Ok(mut decisions)) =
                 (viewport.try_borrow(), decisions.try_borrow_mut())
             else {

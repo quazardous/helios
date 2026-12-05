@@ -3334,6 +3334,8 @@ impl<S: Store + 'static> Persist<S> {
         crate::templates::turn(&mut graph, turns)?;
         let modules = modules_of(&graph);
         shell.set_view_source(graph, node, port)?;
+        // The active Darkroom's photo from now on (`crate::darkrooms`).
+        shell.darkroom_photo_opened(&image.hex());
         let snapshots = self.read_snapshots(shell, image, &unedited);
         // `image.opened`: what follows the image open, once, in order.
         let bus = self.listen_darkroom(shell);

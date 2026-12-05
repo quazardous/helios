@@ -77,6 +77,13 @@ pub(super) struct Focus {
     /// The Darkroom's work: the open image's viewport, its parameters,
     /// masks, scopes, decisions and edit marks.
     pub(super) darkroom: super::darkroom_work::DarkroomWork,
+    /// Every Darkroom topology's work by its home window, the active
+    /// one's included (the same handles as [`Focus::darkroom`]): what
+    /// each Darkroom's panels draw ([`crate::darkrooms`]).
+    pub(super) darkroom_works: super::DarkroomWorks,
+    /// A Darkroom took the turn: its photo, for the host to open again
+    /// ([`super::Shell::take_darkroom_open`]).
+    pub(super) darkroom_open_due: Option<String>,
     /// The display surfaces: the one focused last
     /// ([`crate::display_surfaces`]).
     pub(super) surfaces: crate::display_surfaces::Surfaces,
@@ -148,6 +155,9 @@ impl Focus {
     /// on the core's engine (`seed.viewport`, made with
     /// [`viewport_on`]).
     pub(super) fn new(seed: Seed) -> Focus {
+        let darkroom =
+            super::darkroom_work::DarkroomWork::new(seed.viewport, seed.controls, seed.states);
+        crate::darkrooms::reset();
         Focus {
             contents: seed.contents,
             library: seed.library,
@@ -163,11 +173,12 @@ impl Focus {
             rule_editor: None,
             import_source: Rc::default(),
             imports: Rc::default(),
-            darkroom: super::darkroom_work::DarkroomWork::new(
-                seed.viewport,
-                seed.controls,
-                seed.states,
-            ),
+            darkroom: darkroom.clone(),
+            darkroom_works: Rc::new(RefCell::new(BTreeMap::from([(
+                crate::studio_topologies::MAIN_WINDOW.to_string(),
+                darkroom,
+            )]))),
+            darkroom_open_due: None,
             surfaces: crate::display_surfaces::Surfaces::default(),
             show_in_image: None,
             show_asked: None,
