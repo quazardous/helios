@@ -65,6 +65,7 @@ helios-controls = { path = "crates/helios-controls" }
 helios-modules = { path = "crates/helios-modules" }
 helios-ui = { path = "crates/helios-ui" }
 helios-rack = { path = "crates/helios-rack" }
+helios-update = { path = "crates/helios-update" }
 # MIT: the UI library and application framework Helios is built on.
 # Its eframe support (the window's place) runs on the same eframe as
 # Helios; its icon font stays off. Its bundled font pair (Inter

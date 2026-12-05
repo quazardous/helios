@@ -45,6 +45,10 @@ trap 'rm -rf "$work"' EXIT
 # The setup helper, stamped with this release (its --version).
 sed -e "s|@VERSION@|$version|g" "$here/helios-node-setup.sh" >"$work/helios-node-setup.sh"
 chmod 755 "$work/helios-node-setup.sh"
+# The format markers (/usr/lib/helios-node/PACKAGE, nfpm.yaml), one per
+# packager.
+printf 'deb\n' >"$work/PACKAGE-deb"
+printf 'rpm\n' >"$work/PACKAGE-rpm"
 sed -e "s|@VERSION@|$version|g" -e "s|@WORK@|$work|g" -e "s|@BIN@|$bin|g" -e "s|@HERE@|$here|g" -e "s|@ROOT@|$root|g" \
   -e "s|@GLIBC@|$floor|g" -e "s|@PKGVERSION@|$pkgversion|g" "$here/nfpm.yaml" >"$work/nfpm.yaml"
 

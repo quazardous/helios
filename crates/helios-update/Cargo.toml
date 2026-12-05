@@ -1,0 +1,17 @@
+[package]
+name = "helios-update"
+description = "Is a newer Helios out, and how is this copy updated: the package it runs from, GitHub releases read, versions compared, the update instruction per package and what is new"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+serde.workspace = true
+serde_json.workspace = true
+# MIT OR Apache-2.0 (already in the tree through other crates): the
+# running version and the release tags compared by SemVer precedence.
+semver = "1"
+
+[lints]
+workspace = true

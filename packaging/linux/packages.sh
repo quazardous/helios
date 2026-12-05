@@ -46,7 +46,10 @@ echo "glibc: the programs need $used, the packages declare $floor"
 }
 nfpm="${NFPM:-$("$here/nfpm.sh" "$work/nfpm")}"
 
-sed -e "s|@VERSION@|$version|g" -e "s|@TREE@|$tree|g" -e "s|@GLIBC@|$floor|g" \
+# The format markers (/opt/helios/PACKAGE, nfpm.yaml), one per packager.
+printf 'deb\n' >"$work/PACKAGE-deb"
+printf 'rpm\n' >"$work/PACKAGE-rpm"
+sed -e "s|@VERSION@|$version|g" -e "s|@TREE@|$tree|g" -e "s|@GLIBC@|$floor|g" -e "s|@WORK@|$work|g" \
   -e "s|@PKGVERSION@|$(sh "$here/pkg-version.sh" "$version")|g" \
   "$here/nfpm.yaml" >"$work/nfpm.yaml"
 

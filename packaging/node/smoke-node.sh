@@ -24,6 +24,11 @@ for f in /usr/bin/helios-node /usr/bin/helios-node-setup /usr/lib/systemd/system
   /usr/share/licenses/helios-node/LICENSE; do
   [ -e "$f" ] || fail "$f is missing"
 done
+# The format marker the update check reads (crates/helios-update).
+format=rpm
+if command -v dpkg-query >/dev/null && dpkg-query -W helios-node >/dev/null 2>&1; then format=deb; fi
+[ "$(cat /usr/lib/helios-node/PACKAGE 2>/dev/null)" = "$format" ] ||
+  fail "/usr/lib/helios-node/PACKAGE does not say $format"
 getent passwd helios >/dev/null || fail "no helios user"
 [ "$(stat -c '%U:%G %a' /etc/helios/node.toml)" = "root:helios 640" ] ||
   fail "/etc/helios/node.toml is $(stat -c '%U:%G %a' /etc/helios/node.toml), not root:helios 640"

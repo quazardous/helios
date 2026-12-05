@@ -35,6 +35,10 @@ for f in /opt/helios/bin/helios /opt/helios/bin/helios-gui /opt/helios/bin/helio
   "/usr/share/icons/hicolor/256x256/apps/$id.png"; do
   [ -e "$f" ] || fail "$f is missing"
 done
+# The format marker the update check reads (crates/helios-update).
+format=rpm
+if command -v dpkg-query >/dev/null && dpkg-query -W helios >/dev/null 2>&1; then format=deb; fi
+[ "$(cat /opt/helios/PACKAGE 2>/dev/null)" = "$format" ] || fail "/opt/helios/PACKAGE does not say $format"
 [ "$(readlink /usr/bin/helios-gui)" = /opt/helios/bin/helios-gui ] ||
   fail "/usr/bin/helios-gui is not a link to /opt/helios/bin/helios-gui"
 exec_line="$(sed -n 's/^Exec=//p' "/usr/share/applications/$id.desktop")"
