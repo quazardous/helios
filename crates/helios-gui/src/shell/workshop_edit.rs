@@ -210,7 +210,7 @@ impl Shell {
         targets: &[helios_template::format::Target],
     ) -> Result<Option<(Vec<Aimed>, Params)>, String> {
         let input = {
-            let viewport = self.focus.viewport.borrow();
+            let viewport = self.focus.darkroom.viewport.borrow();
             let Some(graph) = viewport.graph() else {
                 return Ok(None);
             };
@@ -245,7 +245,7 @@ impl Shell {
         }
         let catalogue = state.bundle.catalogue(&self.workspace_catalogue());
         let built = catalogue.build_composite(r, 0)?;
-        let engine = self.focus.viewport.borrow().engine().clone();
+        let engine = self.focus.darkroom.viewport.borrow().engine().clone();
         // The workshop's zones, drawn once on the input.
         let zones = catalogue
             .get_composite(r)
@@ -313,7 +313,7 @@ impl Shell {
             return Err(format!("`{node}` has no target to aim"));
         }
         let (input, current) = {
-            let viewport = self.focus.viewport.borrow();
+            let viewport = self.focus.darkroom.viewport.borrow();
             let graph = viewport
                 .graph()
                 .ok_or("no image is open: open one to aim on it")?;
@@ -472,7 +472,7 @@ impl Shell {
     /// What the macro `node`'s output measures on the open image now, by
     /// measure; `None` without an image open.
     fn measures_now(&self, node: &str, port: &str) -> Option<Vec<(Measure, f64)>> {
-        let viewport = self.focus.viewport.borrow();
+        let viewport = self.focus.darkroom.viewport.borrow();
         let graph = viewport.graph()?;
         let id = graph.find(node)?;
         let image = proxy(&viewport, graph, id, port).ok()?;

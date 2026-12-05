@@ -70,7 +70,7 @@ impl Shell {
     /// None without an image open.
     pub(super) fn image_values(&self, state: &State) -> Result<Values, String> {
         let mut values = Values::new();
-        if self.focus.viewport.borrow().graph().is_none() {
+        if self.focus.darkroom.viewport.borrow().graph().is_none() {
             return Ok(values);
         }
         let built = state.bundle.build(&self.workspace_catalogue())?;
