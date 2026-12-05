@@ -7,9 +7,9 @@
 //! - [`release`]: a GitHub release as the REST API returns it
 //!   (`releases/latest`, `releases`), its assets and their SHA-256, and
 //!   the `SHA256SUMS` file as a fallback for the checksums;
-//! - [`check`]: the running version against a release (`SemVer` precedence),
+//! - [`check`](mod@check): the running version against a release (`SemVer` precedence),
 //!   and whether this package's files are attached yet;
-//! - [`instruction`]: how to update, per package, as data (command lines,
+//! - [`instruction`](mod@instruction): how to update, per package, as data (command lines,
 //!   a link, or the in-app download marker); Helios never runs them;
 //! - [`whats_new`]: the release notes between the running version and the
 //!   latest, without their "Still coming" list.
