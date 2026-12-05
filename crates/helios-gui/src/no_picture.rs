@@ -49,6 +49,19 @@ pub fn log(reason: &Reason, id: &str) {
     reason = "over the image: a display's no-picture symbol, centred on the picture it stands for"
 )]
 pub fn symbol(ui: &mut egui::Ui, area: egui::Rect, reason: &Reason) {
+    let room = egui::Rect::from_center_size(area.center(), egui::vec2(96.0, 96.0));
+    ui.scope_builder(
+        egui::UiBuilder::new()
+            .max_rect(room)
+            .layout(egui::Layout::top_down(egui::Align::Center)),
+        |ui| symbol_here(ui, reason),
+    );
+}
+
+/// Draws `reason`'s symbol where the layout puts it (centred by a
+/// centred layout: an empty grid's), named by its words (accessible
+/// name and tooltip).
+pub fn symbol_here(ui: &mut egui::Ui, reason: &Reason) {
     use egui_pop::core::icon::{Icon, IconWidget, Size, Tone};
     let icon = egui_pop::core::icon::registry::resolve(reason.icon(), "no picture")
         .unwrap_or(Icon::Warning);
@@ -58,19 +71,11 @@ pub fn symbol(ui: &mut egui::Ui, area: egui::Rect, reason: &Reason) {
     } else {
         Tone::Warning
     };
-    let room = egui::Rect::from_center_size(area.center(), egui::vec2(96.0, 96.0));
-    ui.scope_builder(
-        egui::UiBuilder::new()
-            .max_rect(room)
-            .layout(egui::Layout::top_down(egui::Align::Center)),
-        |ui| {
-            ui.add(
-                IconWidget::new(icon)
-                    .size(Size::Panel)
-                    .tone(tone)
-                    .label(&said),
-            );
-        },
+    ui.add(
+        IconWidget::new(icon)
+            .size(Size::Panel)
+            .tone(tone)
+            .label(&said),
     );
 }
 

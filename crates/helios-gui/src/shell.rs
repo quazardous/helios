@@ -2864,7 +2864,24 @@ impl Shell {
                 answer.ids.iter().cloned(),
             )
         });
-        for (point, listened) in [(lc::FILL, asked), (lc::FILLED, answered)] {
+        let library = self.focus.library.clone();
+        let progressed = lc::listen_progress_local(&*bus, lc::GRID, move |progress| {
+            let Ok(mut library) = library.try_borrow_mut() else {
+                return true;
+            };
+            !library.set_progress(
+                &progress.gallery,
+                progress.query,
+                progress.expected,
+                progress.received,
+                &progress.came,
+            )
+        });
+        for (point, listened) in [
+            (lc::FILL, asked),
+            (lc::FILLED, answered),
+            (lc::PROGRESS, progressed),
+        ] {
             if let Err(e) = listened {
                 self.notes.push(format!("{point}: {e}"));
             }
@@ -2887,6 +2904,40 @@ impl Shell {
         let mut data = fill.to_json();
         data["ran"] = json!(lc::pass_fill(&*handle.bus(), fill));
         handle.publish("helios", None, lc::FILL, data);
+    }
+
+    /// A Library view's query on its way: how many photos the node
+    /// counted (once its cursor is open), how many ids came and those
+    /// come since the last (`came`, in the query's order), passed
+    /// through `library.progress` with the node it waits on, whose
+    /// listeners keep it for the view waiting for that query (an older
+    /// query's is dropped); then said on the journal. Whether it was kept.
+    pub fn library_progress(
+        &mut self,
+        gallery: &str,
+        query: u64,
+        expected: Option<usize>,
+        received: usize,
+        came: Vec<String>,
+    ) -> bool {
+        use crate::library_changed as lc;
+        let handle = self.core.app.handle().clone();
+        let waiting_on = self.focus.library.borrow().waiting_on(gallery);
+        let progress = lc::Progress {
+            gallery: gallery.to_string(),
+            query,
+            expected,
+            received,
+            came,
+            waiting_on,
+        };
+        let mut data = progress.to_json();
+        let reactions = lc::pass_progress(&*handle.bus(), progress);
+        let dropped = reactions.dropped || reactions.ran.is_empty();
+        data["dropped"] = json!(dropped);
+        data["ran"] = json!(reactions.ran);
+        handle.publish("helios", None, lc::PROGRESS, data);
+        !dropped
     }
 
     /// A Library view's query answered by the vault: passed through

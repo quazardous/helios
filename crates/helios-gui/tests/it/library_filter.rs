@@ -466,6 +466,198 @@ fn a_folder_chosen_empties_the_grid_at_once_and_a_late_answer_is_dropped() {
     let _ = std::fs::remove_dir_all(&root);
 }
 
+/// The progress of the query `id` of the gallery in force, as the
+/// source says it: through `library.progress`. Whether it was kept.
+fn progress(h: &mut Harness<'static, Shell>, id: u64, expected: Option<usize>, got: usize) -> bool {
+    let main = h.state().library().focused_gallery().to_string();
+    h.state_mut()
+        .library_progress(&main, id, expected, got, Vec::new())
+}
+
+/// What the grid of the gallery in force waits for: its query, the
+/// photos expected and received.
+fn waits(h: &Harness<'static, Shell>) -> Option<(u64, Option<usize>, usize)> {
+    let library = h.state().library();
+    let main = library.focused_gallery().to_string();
+    library
+        .waiting(&main)
+        .map(|w| (w.query, w.expected, w.received))
+}
+
+/// A new selection's empty grid waits visibly, the same way for this
+/// computer's folders and another node's: nothing in the first moment
+/// (a quick source shows no loader), then a loader named by what it
+/// waits on, until the node counted the photos; the count and each
+/// window of ids received are said on the bus (`library.progress`,
+/// `{query, expected, received, waiting_on}`), an older query's
+/// dropped. A folder on a node not reached shows the offline-node
+/// symbol instead of the loader.
+#[test]
+fn a_new_selection_waits_with_a_delayed_loader_until_its_count() {
+    use egui_pop::model::clock::ManualClock;
+    let root = temp("waiting");
+    let path = vault_file(&root);
+    let (mut h, mut persist) = window(&root, &path);
+    let clock = ManualClock::new(100.0);
+    egui_pop::core::motion::set_clock(&h.ctx, Some(clock.shared()));
+    let cloudy_id = "0123456789abcdef";
+    let cloudy = |online: bool| {
+        std::collections::HashMap::from([(
+            cloudy_id.to_string(),
+            helios_gui::library::NodeNote {
+                name: "cloudy".into(),
+                last_seen: None,
+                online,
+            },
+        )])
+    };
+    h.state_mut().library_mut().set_nodes(cloudy(true));
+    let top = root.to_string_lossy().into_owned();
+    let node = |path: &str| format!("helios-node:{cloudy_id}/photos/{path}");
+    let mut now = 100.0;
+    for (source, folder, said, waiting_on) in [
+        (
+            "this computer",
+            top.clone(),
+            "Waiting on this computer",
+            Value::Null,
+        ),
+        ("a node", node("2024"), "Waiting on cloudy", json!("cloudy")),
+    ] {
+        h.state_mut().library_mut().set_folder(Some(&folder));
+        let since = h.state().app().handle().last_event();
+        let [(older, true)] = ask_slowly(&mut h)[..] else {
+            panic!("{source}: one fresh query");
+        };
+        // Chosen again before it answered: the first query is older.
+        h.state_mut().library_mut().set_folder(None);
+        h.state_mut().library_mut().set_folder(Some(&folder));
+        let [(query, true)] = ask_slowly(&mut h)[..] else {
+            panic!("{source}: one fresh query again");
+        };
+        h.settle();
+        assert!(grid(&h).is_empty(), "{source}: nothing shown yet");
+        assert_eq!(waits(&h), Some((query, None, 0)), "{source}");
+        assert!(
+            h.query_by_label(said).is_none(),
+            "{source}: no loader before the delay"
+        );
+        assert!(
+            h.query_by_label_contains("No photo matches").is_none(),
+            "{source}: no empty state while it waits"
+        );
+        // Past the delay, the count not in: the loader, named.
+        now += 0.2;
+        clock.set(now);
+        h.settle();
+        h.get_by_label(said);
+        // The count in: the loader goes; ids come window by window.
+        assert!(progress(&mut h, query, Some(1), 0), "{source}");
+        h.settle();
+        assert!(
+            h.query_by_label(said).is_none(),
+            "{source}: no loader once the count is in"
+        );
+        assert_eq!(waits(&h), Some((query, Some(1), 0)), "{source}");
+        assert!(progress(&mut h, query, Some(1), 1), "{source}");
+        assert_eq!(waits(&h), Some((query, Some(1), 1)), "{source}");
+        // The older query's progress, come late: dropped.
+        assert!(!progress(&mut h, older, Some(3), 3), "{source}");
+        assert_eq!(waits(&h), Some((query, Some(1), 1)), "{source}");
+        // Its answer: shown, the wait over; an older answer changes nothing.
+        let shown = if folder == top {
+            ["a.jpg", "b.jpg", "c.nef"].as_slice()
+        } else {
+            ["c.nef"].as_slice()
+        };
+        assert!(answer_late(&mut h, query, shown));
+        assert!(!answer_late(&mut h, older, &["a.jpg"]));
+        h.settle();
+        assert_eq!(grid(&h), shown, "{source}");
+        assert_eq!(waits(&h), None, "{source}");
+        assert!(!progress(&mut h, query, Some(1), 1), "{source}: answered");
+        // The bus said each progress with the node waited on.
+        let events = h.state().app().handle().events_since(since);
+        let said: Vec<&Value> = events
+            .iter()
+            .filter(|e| e.name == helios_gui::library_changed::PROGRESS)
+            .map(|e| &e.data)
+            .collect();
+        assert_eq!(said.len(), 4, "{source}: {said:?}");
+        assert_eq!(
+            (
+                &said[0]["query"],
+                &said[0]["expected"],
+                &said[0]["received"],
+                &said[0]["waiting_on"],
+                &said[0]["dropped"]
+            ),
+            (
+                &json!(query),
+                &json!(1),
+                &json!(0),
+                &waiting_on,
+                &json!(false)
+            ),
+            "{source}"
+        );
+        assert_eq!(said[2]["dropped"], json!(true), "{source}: the older");
+        assert_eq!(said[3]["dropped"], json!(true), "{source}: answered");
+        h.state_mut().library_mut().set_folder(None);
+        assert!(ask_slowly(&mut h).is_empty());
+        h.settle();
+    }
+
+    // A folder on a node not reached: its symbol, never the loader.
+    h.state_mut().library_mut().set_nodes(cloudy(false));
+    h.state_mut()
+        .library_mut()
+        .set_folder(Some(&node("2024/raw")));
+    let [(_, true)] = ask_slowly(&mut h)[..] else {
+        panic!("one fresh query");
+    };
+    now += 1.0;
+    clock.set(now);
+    h.settle();
+    h.get_by_label("On cloudy, offline");
+    assert!(h.query_by_label("Waiting on cloudy").is_none());
+    h.state_mut().library_mut().set_folder(None);
+    assert!(ask_slowly(&mut h).is_empty());
+    h.state_mut().library_mut().set_nodes(cloudy(true));
+
+    // Through the host: the node's count said before the answer.
+    let raw = root.join("raw").to_string_lossy().into_owned();
+    let since = h.state().app().handle().last_event();
+    h.state_mut().library_mut().set_folder(Some(&raw));
+    settle(&mut h, &mut persist, 1.0);
+    assert_eq!(grid(&h), ["c.nef"]);
+    let events = h.state().app().handle().events_since(since);
+    let fill = events
+        .iter()
+        .find(|e| e.name == helios_gui::library_changed::FILL)
+        .expect("the fill said");
+    let told = events
+        .iter()
+        .find(|e| {
+            e.name == helios_gui::library_changed::PROGRESS && e.data["query"] == fill.data["query"]
+        })
+        .expect("its progress said");
+    assert_eq!(told.data["expected"], json!(1));
+    assert_eq!(told.data["waiting_on"], Value::Null);
+    // The ids came with the progress, before the answer: every one of
+    // them, for the grid's pending cells.
+    let came: u64 = events
+        .iter()
+        .filter(|e| {
+            e.name == helios_gui::library_changed::PROGRESS && e.data["query"] == fill.data["query"]
+        })
+        .filter_map(|e| e.data["came"].as_u64())
+        .sum();
+    assert_eq!(came, 1, "the folder's one photo came with its progress");
+    drop((h, persist));
+    let _ = std::fs::remove_dir_all(&root);
+}
+
 /// The Library's Filters docked above its Results across the window: a
 /// bar's shape, the search and the scope's chip on one line inside it.
 /// The sources are the Explore panel's (the commander): a folder chosen

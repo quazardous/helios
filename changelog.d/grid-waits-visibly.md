@@ -1,0 +1,3 @@
+kind: changed
+
+A folder, collection or filter chosen in the Library now shows why its grid is empty while the photos are on their way: after a short moment, a loader appears in the middle of the grid, and its tooltip names the node it waits on. A folder on a node that cannot be reached shows the offline-node symbol instead. The loader goes as soon as the node has counted the photos. The query's progress (photos expected, received, the node waited on) is published on the bus as `helios.library.progress`, for plugins and agents. Local folders behave the same way, and a quick source shows no loader at all.

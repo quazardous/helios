@@ -33,6 +33,16 @@
 //! waits for a newer query. The photos of a selection are never shown
 //! under another, whatever the source's latency (this computer, a
 //! node). Both are said on the journal, the answer with `dropped`.
+//!
+//! While it runs, the query's progress passes [`LibraryProgress`]
+//! (`helios.library.progress`): how many photos the node counted
+//! (`expected`, once its cursor is open), how many ids came
+//! (`received`, those just come in `came`), and the node it waits on
+//! (`waiting_on`). [`GRID`] keeps it for the view waiting for that
+//! query (an older query's is dropped): before the count, the empty
+//! grid shows a delayed loader, or the offline-node symbol; once it is
+//! in, the grid lays out a pending cell per photo expected, which the
+//! ids that came fill in order, until the answer leaves none.
 
 use std::collections::BTreeSet;
 use std::sync::mpsc::{Receiver, Sender};
@@ -90,6 +100,13 @@ pub const FILLED_ORDER: &[(&str, Option<&str>)] = &[(SELECT, None), (GRID, Some(
 
 /// The listeners of [`LibraryFill`], in order.
 pub const FILL_ORDER: &[(&str, Option<&str>)] = &[(GRID, None)];
+
+/// The hook point a Library view's query's progress passes through, and
+/// the journal's event once it did.
+pub const PROGRESS: &str = "helios.library.progress";
+
+/// The listeners of [`LibraryProgress`], in order.
+pub const PROGRESS_ORDER: &[(&str, Option<&str>)] = &[(GRID, None)];
 
 /// What changed in the library.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -230,13 +247,49 @@ impl Fill {
     }
 }
 
+/// A Library view's query on its way, as [`LibraryProgress`]'s
+/// listeners read it.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Progress {
+    /// The view (as [`Answer::gallery`]).
+    pub gallery: String,
+    /// The query it is the progress of ([`Fill::query`]).
+    pub query: u64,
+    /// How many photos it takes, once the node counted them (its cursor
+    /// open); `None` before.
+    pub expected: Option<usize>,
+    /// How many of their ids came so far.
+    pub received: usize,
+    /// The ids that came since the progress before, in the query's
+    /// order: the grid shows them in its pending cells before the
+    /// answer. The journal says how many (`came`), not which.
+    pub came: Vec<String>,
+    /// The node it waits on, by name: another node's folder; `None`:
+    /// this computer's.
+    pub waiting_on: Option<String>,
+}
+
+impl Progress {
+    /// As the journal says it.
+    pub fn to_json(&self) -> Value {
+        json!({
+            "gallery": self.gallery,
+            "query": self.query,
+            "expected": self.expected,
+            "received": self.received,
+            "came": self.came.len(),
+            "waiting_on": self.waiting_on,
+        })
+    }
+}
+
 /// What the points' listeners did, in order.
 #[derive(Clone, Debug, Default)]
 pub struct Reactions {
     /// The listeners that ran, in their order.
     pub ran: Vec<String>,
-    /// [`LibraryFilled`] only: the answer was dropped (its view waits
-    /// for a newer query).
+    /// [`LibraryFilled`] and [`LibraryProgress`] only: the answer or the
+    /// progress was dropped (its view waits for a newer query).
     pub dropped: bool,
 }
 
@@ -277,6 +330,15 @@ impl Point for LibraryFill {
     type Value = Reactions;
 }
 
+/// The hook point a Library view's query's progress passes through.
+pub struct LibraryProgress;
+
+impl Point for LibraryProgress {
+    const ID: PointId = PointId::new(PROGRESS);
+    type Input = Progress;
+    type Value = Reactions;
+}
+
 /// The library's points, this crate's contract with the application's
 /// bus: declared by [`declare`].
 pub const POINTS: &[PointDecl] = &[
@@ -287,6 +349,9 @@ pub const POINTS: &[PointDecl] = &[
     ),
     PointDecl::of::<LibraryFilled>(
         "The Library read again is shown, or a view's query answered: what follows it",
+    ),
+    PointDecl::of::<LibraryProgress>(
+        "A Library view's query on its way: the photos expected, received, the node waited on",
     ),
 ];
 
@@ -411,6 +476,42 @@ pub fn listen_fill_local(
     .map_err(|e| e.to_string())
 }
 
+/// Registers the listener `id` of [`LibraryProgress`] (one of
+/// [`PROGRESS_ORDER`]'s) on `bus`, bound to the calling thread (the
+/// interface's), doing its part (`run`) inside each pass; `run` says
+/// whether it dropped the progress (its view waits for another query).
+/// One there already under `id` is replaced.
+///
+/// # Errors
+/// `id` is not in [`PROGRESS_ORDER`], or the bus refused it.
+pub fn listen_progress_local(
+    bus: &dyn Bus,
+    id: &'static str,
+    run: impl Fn(&Progress) -> bool + 'static,
+) -> Result<(), String> {
+    let Some((_, after)) = PROGRESS_ORDER.iter().find(|(listener, _)| *listener == id) else {
+        return Err(format!("`{id}` is not a listener of {PROGRESS}"));
+    };
+    declare(bus);
+    bus.unlisten(PROGRESS, id);
+    bus.listen_local::<LibraryProgress>(id, opts(*after), move |progress, reactions| {
+        reactions.dropped |= run(progress);
+        reactions.ran.push(id.to_owned());
+        Ok::<(), HookError>(())
+    })
+    .map_err(|e| e.to_string())
+}
+
+/// Passes `progress` through [`LibraryProgress`] on `bus`: what its
+/// listeners did (those that ran; whether it was dropped).
+pub fn pass_progress(bus: &dyn Bus, progress: Progress) -> Reactions {
+    let altered = bus.alter::<LibraryProgress>(progress, Reactions::default());
+    for failure in &altered.failures {
+        log::warn!(target: "helios", "{PROGRESS}: {failure}");
+    }
+    altered.value
+}
+
 /// Passes `change` through [`LibraryChanged`] on `bus`: the listeners
 /// that ran, in order.
 pub fn pass_changed(bus: &dyn Bus, change: Change) -> Vec<String> {
@@ -444,7 +545,7 @@ pub fn pass_fill(bus: &dyn Bus, fill: Fill) -> Vec<String> {
 
 /// The order the library points' listeners run in on `bus`.
 pub fn order(bus: &dyn Bus) -> String {
-    bus_contract::order_dump(bus, &[CHANGED, FILL, FILLED])
+    bus_contract::order_dump(bus, &[CHANGED, FILL, FILLED, PROGRESS])
 }
 
 /// Where the desktop says the library changed, from any thread: heard

@@ -806,3 +806,178 @@ fn a_click_that_moves_a_few_pixels_selects_the_cell() {
         }
     }
 }
+
+/// A folder on another node, as a new selection of the Library names it.
+const NODE_FOLDER: &str = "helios-node:0123456789abcdef/photos/2024";
+
+/// A Library of `n` photos, `p000.jpg` on.
+fn many(n: usize) -> Rc<RefCell<Library>> {
+    let mut lib = Library::default();
+    lib.set_entries(
+        (0..n)
+            .map(|i| Entry {
+                id: format!("p{i:03}"),
+                name: format!("p{i:03}.jpg"),
+                ..Entry::default()
+            })
+            .collect(),
+    );
+    Rc::new(RefCell::new(lib))
+}
+
+/// The ids `range` of [`many`]'s photos.
+fn ids(range: std::ops::Range<usize>) -> Vec<String> {
+    range.map(|i| format!("p{i:03}")).collect()
+}
+
+/// The node folder chosen in the gallery in force: its fresh query
+/// asked (its fill said), the grid emptied until it answers. The query.
+fn choose_node_folder(lib: &Rc<RefCell<Library>>) -> u64 {
+    let mut lib = lib.borrow_mut();
+    lib.set_folder(Some(NODE_FOLDER));
+    let main = lib.focused_gallery().to_string();
+    let asked = lib.take_queries();
+    let asked = asked
+        .iter()
+        .find(|a| a.gallery == main)
+        .expect("the folder's query");
+    assert!(asked.fresh, "a new selection");
+    lib.fill_asked(&main, asked.id, true);
+    asked.id
+}
+
+/// The query `query`'s progress: `expected` counted, the ids `came`
+/// come since the last, `received` in all. Whether it was kept.
+fn progress_of(
+    lib: &Rc<RefCell<Library>>,
+    query: u64,
+    expected: usize,
+    received: usize,
+    came: &[String],
+) -> bool {
+    let mut lib = lib.borrow_mut();
+    let main = lib.focused_gallery().to_string();
+    lib.set_progress(&main, query, Some(expected), received, came)
+}
+
+/// A grid harness with frames a sixtieth of a second apart.
+fn grid_harness(lib: &Rc<RefCell<Library>>) -> Harness<'static> {
+    let shown = lib.clone();
+    let mut h = Harness::builder()
+        .allow_missing_glyphs()
+        .with_step_dt(1.0 / 60.0)
+        .with_size(egui::vec2(480.0, 640.0))
+        .build_ui(move |ui| shown.borrow_mut().show(ui, &GalleryOptions::RESULTS_PANEL));
+    h.run();
+    h
+}
+
+/// Scrolls the grid to its end.
+fn scroll_to_end(h: &mut Harness) {
+    h.hover_at(egui::pos2(240.0, 400.0));
+    h.event(egui::Event::MouseWheel {
+        unit: egui::MouseWheelUnit::Line,
+        delta: egui::vec2(0.0, -10_000.0),
+        modifiers: egui::Modifiers::NONE,
+        phase: egui::TouchPhase::Move,
+        source: egui::MouseWheelSource::Wheel,
+    });
+    // The scroll animates over a few passes.
+    h.run_steps(60);
+}
+
+fn loading(number: usize, total: usize) -> String {
+    format!("Loading image {number} of {total}")
+}
+
+/// A node folder counted at 290 photos, 20 of them come: the grid lays
+/// out all 290 at once (its content as tall as 290 photos'), the 20 in
+/// its first cells and pending cells for the rest, which Ctrl+A leaves
+/// out.
+#[test]
+fn a_counted_selection_lays_out_its_pending_cells() {
+    // 290 photos shown: the height the grid takes once answered.
+    let full = many(290);
+    let mut whole = grid_harness(&full);
+    scroll_to_end(&mut whole);
+    let last_real = rect_of(&whole, "p289.jpg");
+    drop(whole);
+
+    let lib = many(290);
+    let query = choose_node_folder(&lib);
+    assert!(progress_of(&lib, query, 290, 20, &ids(0..20)));
+    assert_eq!(lib.borrow().shown(), ids(0..20), "the 20 come, in order");
+    assert_eq!(lib.borrow().pending_len(), 290);
+    let mut h = grid_harness(&lib);
+    assert!(has(&h, &loading(21, 290)), "a pending cell after the 20");
+    assert!(!has(&h, &loading(20, 290)), "the 20th cell is a photo");
+    scroll_to_end(&mut h);
+    assert_eq!(
+        rect_of(&h, &loading(290, 290)),
+        last_real,
+        "as tall as 290 photos, scrolled to the same end"
+    );
+    drop(h);
+
+    // Ctrl+A selects the photos come, never a pending cell.
+    let mut h = grid_harness(&lib);
+    wobbly_click(&mut h, "p000.jpg", egui::Vec2::ZERO);
+    h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
+    h.run();
+    drop(h);
+    assert_eq!(lib.borrow().selection(), ids(0..20));
+}
+
+/// Each window of ids come takes the next pending cells in order; an
+/// older query's progress sets nothing; the answer leaves no pending
+/// cell.
+#[test]
+fn rows_fill_the_pending_cells_until_the_answer_leaves_none() {
+    let lib = many(30);
+    let older = choose_node_folder(&lib);
+    lib.borrow_mut().set_folder(None);
+    let query = choose_node_folder(&lib);
+    assert_ne!(older, query);
+    let mut h = grid_harness(&lib);
+    // Counted, none come yet: every cell pending.
+    assert!(progress_of(&lib, query, 30, 0, &[]));
+    h.run();
+    assert!(has(&h, &loading(1, 30)), "the first cell pending");
+    assert!(lib.borrow().shown().is_empty());
+    for (from, to) in [(0, 4), (4, 7), (7, 12)] {
+        assert!(progress_of(&lib, query, 30, to, &ids(from..to)));
+        h.run();
+        assert_eq!(lib.borrow().shown(), ids(0..to), "{to} come, in order");
+        assert!(
+            has(&h, &format!("p{:03}.jpg", to - 1)),
+            "{to}: the last come shown"
+        );
+        assert!(
+            !has(&h, &loading(to, 30)),
+            "{to}: its cell is no longer pending"
+        );
+        assert!(has(&h, &loading(to + 1, 30)), "{to}: the next one is");
+    }
+    // The older query's progress, come late: neither its count nor its
+    // ids.
+    assert!(!progress_of(&lib, older, 500, 30, &ids(12..30)));
+    h.run();
+    assert_eq!(lib.borrow().pending_len(), 30);
+    assert_eq!(lib.borrow().shown(), ids(0..12));
+    assert!(!has(&h, &loading(13, 500)));
+    // The answer: every photo, no pending cell.
+    let main = lib.borrow().focused_gallery().to_string();
+    assert!(
+        lib.borrow_mut()
+            .set_answer(&main, query, helios_vault::Facets::default(), ids(0..30))
+    );
+    h.run();
+    assert_eq!(lib.borrow().pending_len(), 0);
+    assert_eq!(lib.borrow().shown(), ids(0..30));
+    assert!(
+        h.query_all_by_label_contains("Loading image")
+            .next()
+            .is_none(),
+        "no pending cell once answered"
+    );
+}

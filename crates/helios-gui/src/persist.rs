@@ -795,6 +795,17 @@ fn read_cursor(reader: &Reader, cursor: u64, count: usize) -> Result<(Vec<Entry>
 
 /// The ids a cursor holds from `offset`, `len` of them, in its order.
 fn cursor_ids(reader: &Reader, cursor: u64, len: usize) -> Result<Vec<String>, String> {
+    cursor_ids_told(reader, cursor, len, &|_, _| {})
+}
+
+/// [`cursor_ids`], `told` after each window read how many came so far
+/// and the window's own ids, in the cursor's order.
+fn cursor_ids_told(
+    reader: &Reader,
+    cursor: u64,
+    len: usize,
+    told: &dyn Fn(usize, &[String]),
+) -> Result<Vec<String>, String> {
     let window = helios_node_core::cursor::MAX_WINDOW;
     let mut ids = Vec::with_capacity(len);
     for offset in (0..len).step_by(window) {
@@ -802,6 +813,7 @@ fn cursor_ids(reader: &Reader, cursor: u64, len: usize) -> Result<Vec<String>, S
             "cursor.window",
             json!({ "cursor": cursor, "offset": offset, "len": window, "fields": [] }),
         )?;
+        let before = ids.len();
         ids.extend(
             read["rows"]
                 .as_array()
@@ -809,6 +821,7 @@ fn cursor_ids(reader: &Reader, cursor: u64, len: usize) -> Result<Vec<String>, S
                 .flatten()
                 .filter_map(|r| r["id"].as_str().map(String::from)),
         );
+        told(ids.len(), &ids[before..]);
     }
     Ok(ids)
 }
@@ -1074,15 +1087,46 @@ fn refresh(
     }))
 }
 
+/// How far a query read through the node is: the photos it takes once
+/// the node counted them (its cursor open), how many ids came, and the
+/// ids of the window just read (in the query's order), which fill the
+/// grid's pending cells before the answer.
+type Told = (Option<usize>, usize, Vec<String>);
+
 /// The photos a query takes, in its order, and how many of them carry
-/// each value of each facet: `library.facets`, then a cursor opened on
-/// the query and read for its ids. Waits for the node.
+/// each value of each facet: a cursor opened on the query (its count
+/// `told` at once, so the grid knows what comes), `library.facets`, then
+/// the cursor read for its ids, each window `told`. Waits for the node.
 fn search(
     reader: &Reader,
     query: &Query,
     rule: Option<&helios_vault::fields::Backups>,
+    told: &dyn Fn(Told),
 ) -> Result<(Vec<String>, helios_vault::Facets), String> {
     let query = query_json(query);
+    let opened = reader.read("cursor.open", json!({ "query": query.clone() }))?;
+    let cursor = opened["cursor"]
+        .as_u64()
+        .ok_or("the node opened no cursor")?;
+    let count = to_usize(&opened["count"]);
+    told((Some(count), 0, Vec::new()));
+    let read = facets_of(reader, &query, rule).and_then(|facets| {
+        let ids = cursor_ids_told(reader, cursor, count, &|n, came| {
+            told((Some(count), n, came.to_vec()));
+        })?;
+        Ok((ids, facets))
+    });
+    reader.close(cursor);
+    read
+}
+
+/// How many photos of a query (its JSON) carry each value of each facet
+/// (`library.facets`). Waits for the node.
+fn facets_of(
+    reader: &Reader,
+    query: &Value,
+    rule: Option<&helios_vault::fields::Backups>,
+) -> Result<helios_vault::Facets, String> {
     // No rule, no `rule` term: the node's schema takes an object, never
     // null, and refuses the whole call otherwise.
     let mut params = json!({ "query": query.clone() });
@@ -1090,10 +1134,9 @@ fn search(
         params["rule"] = helios_node_core::cursor::backups_json(rule);
     }
     let counted = reader.read("library.facets", params)?;
-    let facets = serde_json::from_value(counted["facets"].clone())
+    serde_json::from_value(counted["facets"].clone())
         .map(helios_vault::Facets)
-        .map_err(|e| format!("the node's facet counts: {e}"))?;
-    Ok((ids_of(reader, &query)?, facets))
+        .map_err(|e| format!("the node's facet counts: {e}"))
 }
 
 /// The ids of the photos a query (its JSON) selects, in its order, read
@@ -1123,6 +1166,8 @@ struct Searching {
     /// Its id, as `library.fill` said it: its answer names it.
     query: u64,
     answer: Receiver<Result<Searched, String>>,
+    /// Its progress, as the search reads it ([`Told`]).
+    told: Receiver<Told>,
 }
 
 /// A read of the library going on, on a thread of its own.
@@ -2033,6 +2078,26 @@ impl<S: Store + 'static> Persist<S> {
             let again = held(&self.reads.fill_again).take();
             if let Some(host) = again {
                 self.ask_fill(shell, host);
+            }
+        }
+        // Each search's progress, the last count said with every id
+        // that came since: through `library.progress`, kept by the
+        // gallery waiting for it.
+        for searching in &self.searching {
+            let mut last = None;
+            let mut came = Vec::new();
+            for (expected, received, ids) in searching.told.try_iter() {
+                came.extend(ids);
+                last = Some((expected, received));
+            }
+            if let Some((expected, received)) = last {
+                shell.library_progress(
+                    &searching.gallery,
+                    searching.query,
+                    expected,
+                    received,
+                    came,
+                );
             }
         }
         let mut i = 0;
@@ -3541,14 +3606,19 @@ impl<S: Store + 'static> Persist<S> {
             // answer is not shown.
             let rule = shell.library().facet_rule().cloned();
             let reader = self.reader.clone();
+            let (tell, told) = std::sync::mpsc::channel();
             let running = spawn("helios-library-search", move || {
-                search(&reader, &query, rule.as_ref())
+                // The host gone, its progress goes unread.
+                search(&reader, &query, rule.as_ref(), &|t| {
+                    let _ = tell.send(t);
+                })
             });
             self.searching.retain(|s| s.gallery != gallery);
             self.searching.push(Searching {
                 gallery,
                 query: id,
                 answer: running,
+                told,
             });
         }
         self.hear(shell);

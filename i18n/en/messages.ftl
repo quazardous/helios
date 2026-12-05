@@ -2225,6 +2225,10 @@ gui-library-volume-offline-line = Offline, last seen { $date }
 
 gui-library-volume-unnamed = Unnamed disk
 
+gui-library-waiting-here = Waiting on this computer
+
+gui-library-waiting-on-node = Waiting on { $node }
+
 gui-library-where = Where is your library?
 
 gui-library-where-about = The library folder holds Helios's catalogue, previews and settings for your photos.

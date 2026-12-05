@@ -444,6 +444,20 @@ brings the previous selection's photos back. `library.select-imported`
 runs only on the whole Library read again. Both are said on the journal,
 the answer with `dropped`.
 
+While such a query runs it passes `library.progress`
+(`{gallery, query, expected, received, came, waiting_on}`): the node's
+count once its cursor is open, the ids received window by window (those
+of the last window travel with the point; the journal says how many,
+`came`), and the node it waits on (`null` for this computer).
+`library.grid` keeps it for the view waiting for that query and drops an
+older one's (`dropped` on the journal). Before the count, the empty grid
+shows a loader after 150 ms, named by the node it waits on, or the
+offline-node symbol when that node is not reached. Once the count is in,
+the grid lays out a pending cell per photo expected (egui-pop's
+`ThumbGrid::expected_len`: a skeleton that cannot be selected, focused,
+opened or dragged); the ids that come take those cells in order, and the
+answer leaves none.
+
 Since 2026-11-17 the node's `helios.library.imported` (an import through it
 ended, its record in the import history; any client's) is a fifth kind,
 `imports`, and `library.imports` (the shell's) reads the Library's
