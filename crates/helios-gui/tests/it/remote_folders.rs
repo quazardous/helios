@@ -744,3 +744,123 @@ fn the_library_window_s_physical_tree_stays_when_photos_come_or_go() {
     drop((h, persist));
     let _ = std::fs::remove_dir_all(&root);
 }
+
+/// The search's text, as the field holds it.
+fn search_text(h: &Harness<'_, Shell>) -> String {
+    h.state().library().filter().text.clone()
+}
+
+/// Types `text` in the Filters' search field, as a hand does.
+fn type_in_search(h: &mut Harness<'static, Shell>, text: &str) {
+    h.get_by_label("Search images").click();
+    h.run();
+    // The caret at the text's end, wherever the click put it.
+    h.key_press(egui::Key::End);
+    h.run();
+    h.event(egui::Event::Text(text.into()));
+    for _ in 0..3 {
+        h.run();
+    }
+}
+
+/// The `folder:` key takes a node's name and a path, a path's end and
+/// the stored key: each scopes the grid to the same folder, its count
+/// the same, with no error.
+#[test]
+fn every_folder_form_scopes_the_grid_to_the_same_folder() {
+    let root = temp("forms");
+    let (mut h, mut persist) = owner_window(&root);
+    let key = format!("helios-node:{NAS}/uuid:root/red_leader/nas/photo/Japon/DCIM/112_PANA");
+    let mut at = 8.0;
+    for form in [
+        key.as_str(),
+        "cloudy:/red_leader/nas/photo/Japon/DCIM/112_PANA",
+        "cloudy:…/DCIM/112_PANA",
+        "cloudy:.../112_PANA",
+        "Japon/DCIM/112_PANA",
+        "112_PANA",
+    ] {
+        let text = format!("folder:{}", helios_gui::library::quoted(form));
+        h.state_mut()
+            .library_mut()
+            .set_filter(egui_pop::views::library::filter::Filter {
+                text: text.clone(),
+                ..Default::default()
+            });
+        settle(&mut h, &mut persist, at);
+        at += 4.0;
+        assert_eq!(errors(&h), Vec::<String>::new(), "{form}");
+        assert_eq!(grid(&h), [id(10).hex()], "{form}: the same photo");
+        assert_eq!(
+            h.state().library().folder().as_deref(),
+            Some(key.as_str()),
+            "{form}: the same folder"
+        );
+    }
+    drop((h, persist));
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+/// A click in Explore writes the folder's shortest readable form in the
+/// search, and nothing the window shows (the field, a chip) holds a
+/// node's key; the chip says the node and the folder's last levels.
+#[test]
+fn explore_writes_the_readable_form_and_no_chip_shows_a_node_key() {
+    let root = temp("readable");
+    let (mut h, mut persist) = owner_window(&root);
+    h.get_by_label("112_PANA, 1").click_accesskit();
+    settle(&mut h, &mut persist, 8.0);
+    assert_eq!(grid(&h), [id(10).hex()]);
+    assert_eq!(search_text(&h), "folder:cloudy:…/112_PANA");
+    let english = |m: helios_core::Message| helios_i18n::message(&helios_i18n::I18n::new("en"), &m);
+    let key = format!("helios-node:{NAS}/uuid:root/red_leader/nas/photo/Japon/DCIM/112_PANA");
+    for term in [format!("folder:{key}"), search_text(&h)] {
+        let chip = h.state().library().chip_words(&term, &english);
+        assert!(!chip.contains("helios-node:"), "{chip}");
+        assert!(chip.contains("cloudy › 112_PANA"), "{chip}");
+    }
+    // The field's text made a chip, as a space after it does.
+    type_in_search(&mut h, " ");
+    settle(&mut h, &mut persist, 12.0);
+    assert_eq!(grid(&h), [id(10).hex()], "the chip keeps the scope");
+    for text in labels(&h) {
+        assert!(!text.contains("helios-node:"), "a node key shown: {text:?}");
+    }
+    drop((h, persist));
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+/// Typing `folder:` offers the nodes; each `/` offers the folders one
+/// level below, from the tree service's tree.
+#[test]
+fn each_slash_typed_after_folder_offers_the_level_below() {
+    let root = temp("complete");
+    let (mut h, mut persist) = owner_window(&root);
+    let calls = persist
+        .bus()
+        .subscribe_kinds(&["helios.control.command"], None);
+    let cloudy = |h: &Harness<'_, Shell>| h.query_all_by_label("cloudy").count();
+    let before = cloudy(&h);
+    type_in_search(&mut h, "folder:");
+    assert_eq!(
+        cloudy(&h),
+        before + 1,
+        "the NAS offered beside its tree row"
+    );
+    type_in_search(&mut h, "cloudy:/");
+    h.get_by_label("red_leader");
+    h.get_by_label("M20");
+    type_in_search(&mut h, "red_leader/nas/photo/Japon/DCIM/");
+    for pana in ["112_PANA", "113_PANA", "116_PANA"] {
+        h.get_by_label(pana);
+    }
+    settle(&mut h, &mut persist, 8.0);
+    let asked: Vec<String> = calls
+        .try_iter()
+        .filter_map(|e| e.payload["id"].as_str().map(str::to_string))
+        .filter(|id| id == "library.folders" || id == "nodes.list")
+        .collect();
+    assert!(asked.is_empty(), "the completion asked {asked:?}");
+    drop((h, persist));
+    let _ = std::fs::remove_dir_all(&root);
+}

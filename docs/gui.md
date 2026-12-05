@@ -1583,7 +1583,13 @@ data, `<private>` otherwise. Its `query` (2026-11-29), a Library search
 text read by the vault's grammar (`helios_vault::rules::parse_text`),
 lists the photos the text selects in the vault instead, in the library's
 order, leaving the user's filter alone; a text the grammar refuses is
-refused with its error. A query whose terms name people or places
+refused with its error. Its `folder:` key takes every form the search
+field takes (2026-12-05; [library.md](library.md), "Search"): a node's
+name and a path (`folder:cloudy:/red_leader/nas/photo`,
+`folder:cloudy:…/Japon/DCIM`), a path's end (`folder:Japon/DCIM`, every
+folder ending so), a path on this computer, or the stored key
+(`helios-node:<vault id>/<volume>/<path>`); `library.browse`'s `folder`
+takes them too, the first folder a path's end names. A query whose terms name people or places
 (words, `tag`, `keyword`, `title`, `description`, `folder`, `album`,
 `import`, and any term not known public) needs private data too: an
 agent withheld it is refused, the refusal naming the terms. Rating,

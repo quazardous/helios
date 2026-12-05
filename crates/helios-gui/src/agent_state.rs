@@ -261,7 +261,10 @@ pub fn query_matches(
     private: bool,
     search: &dyn Fn(&helios_vault::fields::Query) -> Result<Vec<String>, String>,
 ) -> Result<Vec<String>, String> {
-    let rules = helios_vault::rules::parse_text(text)
+    // A `folder:` term in a readable form (`cloudy:…/Japon`) is read as
+    // the folders it names, as the search field reads it.
+    let text = lib.folder_places().canonical_text(text);
+    let rules = helios_vault::rules::parse_text(&text)
         .map_err(|e| format!("`query` is not a search text: {e}"))?;
     let terms = crate::privacy::private_terms(&rules);
     if !private && !terms.is_empty() {

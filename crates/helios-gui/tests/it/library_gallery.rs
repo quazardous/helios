@@ -981,3 +981,35 @@ fn rows_fill_the_pending_cells_until_the_answer_leaves_none() {
         "no pending cell once answered"
     );
 }
+
+/// The Filters' search field takes its column's width, less its +, ×
+/// and the Advanced button beside it: widening the column widens it.
+#[test]
+fn the_search_field_widens_with_its_column() {
+    let field_width = |width: f32| {
+        let lib = library();
+        let lib2 = lib.clone();
+        let mut h = Harness::builder()
+            .allow_missing_glyphs()
+            .with_size(egui::vec2(width, 1200.0))
+            .build_ui(move |ui| lib2.borrow_mut().show(ui, &GalleryOptions::FILTERS_PANEL));
+        h.run();
+        let field = h.get_by_label("Search images").rect();
+        let advanced = h.get_by_label("Advanced").rect();
+        assert!(
+            advanced.min.y < field.max.y,
+            "Advanced on the field's line at {width}"
+        );
+        assert!(
+            advanced.max.x <= width,
+            "nothing past the column at {width}"
+        );
+        field.width()
+    };
+    let narrow = field_width(640.0);
+    let wide = field_width(960.0);
+    assert!(
+        wide - narrow >= 300.0,
+        "the field widens with its column: {narrow} then {wide}"
+    );
+}
