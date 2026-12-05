@@ -1749,6 +1749,10 @@ gui-library-duplicate-original = Duplicate Original
 
 gui-library-empty = No photos yet: import a card or a folder, or drop photos on the window
 
+gui-library-waiting-here = Waiting on this computer
+
+gui-library-waiting-on-node = Waiting on { $node }
+
 gui-library-explore-empty = No photos to explore yet
 
 gui-library-explore-filtered = Filtered: { $filters }

@@ -390,6 +390,10 @@ pub struct Gallery {
     /// The query whose answer the grid waits for, by id, as its fill
     /// said it (`helios.library.fill`): an answer to another is dropped.
     pub(super) awaiting: Option<u64>,
+    /// A new selection's query on its way, its grid emptied: what its
+    /// progress said (`helios.library.progress`), what the empty grid
+    /// shows until it is answered.
+    pub(super) waiting: Option<Waiting>,
     /// The photos passing the filters alone, whatever the scope, as the
     /// vault last answered them (Explore's counts after the filters).
     pub(super) passing: Option<HashSet<String>>,
@@ -445,6 +449,20 @@ pub struct Gallery {
     pub(super) explorer: super::explorer::Explorer,
 }
 
+/// A new selection's query on its way, as its grid waits for it.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Waiting {
+    /// The query, by id.
+    pub query: u64,
+    /// How many photos it takes, once the node counted them.
+    pub expected: Option<usize>,
+    /// How many of their ids came so far.
+    pub received: usize,
+    /// When its empty grid was first drawn (the motion clock's seconds):
+    /// where its loader's delay counts from.
+    pub since: Option<f64>,
+}
+
 impl Gallery {
     /// A gallery showing everything, in the default sort.
     pub fn new(id: &str) -> Self {
@@ -460,6 +478,7 @@ impl Gallery {
             query: None,
             query_fresh: false,
             awaiting: None,
+            waiting: None,
             passing: None,
             passing_query: None,
             passing_awaiting: None,
