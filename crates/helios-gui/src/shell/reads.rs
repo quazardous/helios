@@ -47,6 +47,13 @@ pub const POLICIES: &[(&str, Option<Duration>, &[&str])] = &[
     // The health check's findings change only when a run starts or ends
     // or a finding is ignored, each said as `health.*`.
     (super::health::FINDINGS, None, &["health.*"]),
+    // The update check's state changes when a check starts or ends, said
+    // as `update.*`; "checked 5 minutes ago" moves on by itself.
+    (
+        super::updates::STATE,
+        Some(Duration::from_mins(1)),
+        &["update.*"],
+    ),
     // The accounts: removed or signed out here, said as `account.*`; a
     // sign-in's progress (connecting, connected) is read again now and
     // then while shown.

@@ -834,6 +834,84 @@ gui-library-badge-edited = modifiée
 gui-library-badge-no-backup = sans sauvegarde
 
 gui-library-culling-strip = Bandeau de tri
+gui-settings-updates = Mises à jour
+
+gui-status-update = Helios { $latest } est sorti (celui-ci est en { $running }) : Aide > Rechercher des mises à jour
+
+gui-status-update-show = Voir comment mettre à jour
+
+gui-update-ago-days = il y a { $count } jours
+
+gui-update-ago-hours = il y a { $count } heures
+
+gui-update-ago-minutes = il y a { $count } minutes
+
+gui-update-ago-now = à l’instant
+
+gui-update-ahead = Cette version est plus récente que la dernière publiée
+
+gui-update-ask = Mettre à jour en { $version }
+
+gui-update-ask-how = Comment mettre à jour
+
+gui-update-ask-reason = Helios { $version } est sorti ; celui-ci est en { $running }.
+
+gui-update-available = Helios { $version } est sorti
+
+gui-update-checking = Vérification…
+
+gui-update-could-not-check = Vérification impossible : { $why }
+
+gui-update-file = le fichier à télécharger
+
+gui-update-how-appimage = Téléchargez { $file }, vérifiez son SHA-256 et mettez-le à la place de cette AppImage.
+
+gui-update-how-commands = Lancez ces lignes dans un terminal, dans l’ordre. Helios ne les lance jamais lui-même.
+
+gui-update-how-link = Téléchargez ce fichier, vérifiez son SHA-256 et utilisez-le à la place de cette copie.
+
+gui-update-never = jamais
+
+gui-update-not-yet = Pas encore vérifié
+
+gui-update-nothing-to-do = Rien à faire
+
+gui-update-page = la page de la version
+
+gui-update-pending = Helios { $version } est sorti ; ses fichiers pour ce paquet sont encore en cours de publication
+
+gui-update-recreate = Recréez ensuite le conteneur à partir de la nouvelle image.
+
+gui-update-sha256 = son SHA-256
+
+gui-update-sums = les sommes de contrôle de la version, pour vérifier les fichiers
+
+gui-update-unreadable = Vérification impossible : la dernière version publiée n’a pas de numéro
+
+gui-update-up-to-date = À jour
+
+gui-updates-about = Helios peut demander à GitHub si une version plus récente est sortie. Il n’envoie rien sur vous ni sur cet ordinateur, et ne télécharge ni n’installe jamais rien : il dit comment mettre à jour cette copie.
+
+gui-updates-check-now = Vérifier maintenant
+
+gui-updates-checked = Dernière vérification
+
+gui-updates-copy = Copier
+
+gui-updates-how = Comment mettre à jour
+
+gui-updates-how-this = Pour cette copie
+
+gui-updates-latest = Dernière version
+
+gui-updates-notes = Dernière version
+
+gui-updates-running = Cette version
+
+gui-updates-state = État
+
+gui-updates-whats-new = Nouveautés
+
 gui-view-culling-strip = Bandeau de tri
 
 gui-library-not-removed = Les photos n’ont pas été retirées de la bibliothèque : { $error }

@@ -3453,6 +3453,8 @@ gui-settings-strategy-destinations = On
 
 gui-settings-strategy-online = Disks plugged in
 
+gui-settings-updates = Updates
+
 gui-settings-volume-backup = Backup
 
 gui-settings-volume-forget = Forget…
@@ -3609,6 +3611,10 @@ gui-status-original = Original
 
 gui-status-original-detail = This photo is as it came: no module changed
 
+gui-status-update = Helios { $latest } is out (this is { $running }): Help > Check for updates
+
+gui-status-update-show = Show how to update
+
 gui-status-zoom = Zoom
 
 gui-status-zoom-fill = Fill
@@ -3744,6 +3750,78 @@ gui-trash-restored = { $count } photos put back in the Library
 gui-trash-title = Move { $count } photos to the Trash?
 
 gui-trash-verb = Move to Trash
+
+gui-update-ago-days = { $count } days ago
+
+gui-update-ago-hours = { $count } hours ago
+
+gui-update-ago-minutes = { $count } minutes ago
+
+gui-update-ago-now = just now
+
+gui-update-ahead = This version is newer than the latest release
+
+gui-update-ask = Update to { $version }
+
+gui-update-ask-how = How to update
+
+gui-update-ask-reason = Helios { $version } is out; this is { $running }.
+
+gui-update-available = Helios { $version } is out
+
+gui-update-checking = Checking…
+
+gui-update-could-not-check = Could not check: { $why }
+
+gui-update-file = the file to download
+
+gui-update-how-appimage = Download { $file }, check its SHA-256, and put it in place of this AppImage.
+
+gui-update-how-commands = Run these lines in a terminal, in order. Helios never runs them itself.
+
+gui-update-how-link = Download this file, check its SHA-256, and use it in place of this copy.
+
+gui-update-never = never
+
+gui-update-not-yet = Not checked yet
+
+gui-update-nothing-to-do = Nothing to do
+
+gui-update-page = the release's page
+
+gui-update-pending = Helios { $version } is out; its files for this package are still being published
+
+gui-update-recreate = Then recreate the container from the new image.
+
+gui-update-sha256 = its SHA-256
+
+gui-update-sums = the release's checksums, to check the files
+
+gui-update-unreadable = Could not check: the latest release has no version
+
+gui-update-up-to-date = Up to date
+
+gui-updates-about = Helios can ask GitHub whether a newer version is out. It sends nothing about you or this computer, and never downloads or installs anything: it says how to update this copy.
+
+gui-updates-check-now = Check now
+
+gui-updates-checked = Last checked
+
+gui-updates-copy = Copy
+
+gui-updates-how = How to update
+
+gui-updates-how-this = For this copy
+
+gui-updates-latest = Latest release
+
+gui-updates-notes = Latest release
+
+gui-updates-running = This version
+
+gui-updates-state = Status
+
+gui-updates-whats-new = What's new
 
 gui-vault-unreadable = Cannot read the library: { $error }
 

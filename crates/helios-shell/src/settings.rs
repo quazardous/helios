@@ -110,4 +110,14 @@ pub const SETTINGS: &[Setting] = &[
             default: "primary",
         },
     },
+    Setting {
+        key: "updates.check",
+        concern: Concern::User,
+        label: "Check for new versions",
+        about: "Asks GitHub for the latest Helios release this often, in the background; off, Helios asks only when you choose Help > Check for updates. The request carries nothing about you or this computer (GitHub sees its address, as for any page). Nothing is downloaded or installed.",
+        kind: Kind::Choice {
+            options: &["off", "weekly", "daily"],
+            default: "off",
+        },
+    },
 ];

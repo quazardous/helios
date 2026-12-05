@@ -376,6 +376,9 @@ command-helios-workshops-moveTo =
 command-help-health =
     .title = Health check…
 
+command-help-updates =
+    .title = Check for updates…
+
 command-import-addSource =
     .title = Add a source that needs connecting: opens the import window and runs the connector's connection steps (`connector`)
 
@@ -909,6 +912,12 @@ command-theme-helios-light =
 
 command-theme-select =
     .title = Use a theme by name
+
+command-update-checkNow =
+    .title = Check for a newer Helios now (Help > Check for updates)
+
+command-update-copy =
+    .title = Copy a line of the update instruction to the clipboard (`line`)
 
 command-vault-autoAdvance =
     .title = Culling: move to the next image after each mark, in the Library view in use (`on`; toggled when absent)

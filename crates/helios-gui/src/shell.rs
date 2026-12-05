@@ -94,6 +94,12 @@ mod calibrate_focus;
 mod camera_look;
 pub use calibrate_focus::{COMMAND as CALIBRATE_COMMAND, WINDOW as CALIBRATE_WINDOW};
 mod health;
+mod updates;
+pub use updates::{
+    BADGE as UPDATE_BADGE, CHECK_NOW as UPDATE_CHECK_NOW, COMMAND as UPDATE_COMMAND,
+    COPY as UPDATE_COPY, PAGE as UPDATE_PAGE, STATE as UPDATE_STATE,
+    STATUS_POINT as UPDATE_STATUS_POINT,
+};
 mod import;
 mod import_accounts;
 mod import_albums;
@@ -360,6 +366,13 @@ enum Action {
     Health,
     /// Run the health checks now (`health.checkNow`).
     HealthCheckNow,
+    /// Check for updates and open the Updates page (`help.updates`'s
+    /// arguments).
+    Updates(Value),
+    /// Check for updates now (`update.checkNow`).
+    UpdateCheckNow,
+    /// Copy a line of the update instruction (`update.copy`'s arguments).
+    UpdateCopy(Value),
     /// Run a finding's fix (`health.fix`'s arguments).
     HealthFix(Value),
     /// Ignore a finding or show it again (`health.ignore`'s arguments).
@@ -1401,6 +1414,7 @@ impl Shell {
             activity,
             no_library: None,
             health: health::HealthPage::new(plugin_settings),
+            updates: updates::UpdatesPage::default(),
             init: init_wizard::InitState::default(),
             library_root: library_root::LibraryRootState::default(),
             storage: helios_storage_ui::StoragePage::default(),
@@ -4801,6 +4815,26 @@ impl Shell {
             Box::new(|_, _| Ok(Action::HealthCheckNow)),
         );
         add(
+            CommandSpec::new(updates::COMMAND, "Check for updates…", "Help"),
+            Box::new(|a, _| Ok(Action::Updates(a.clone()))),
+        );
+        add(
+            CommandSpec::new(
+                updates::CHECK_NOW,
+                "Check for a newer Helios now (Help > Check for updates)",
+                "Help",
+            ),
+            Box::new(|_, _| Ok(Action::UpdateCheckNow)),
+        );
+        add(
+            CommandSpec::new(
+                updates::COPY,
+                "Copy a line of the update instruction to the clipboard (`line`)",
+                "Help",
+            ),
+            Box::new(|a, _| Ok(Action::UpdateCopy(a.clone()))),
+        );
+        add(
             CommandSpec::new(
                 health::FIX,
                 "Run a health finding's fix, then the checks again (`id`)",
@@ -5692,6 +5726,8 @@ impl Shell {
             command(MENU_FILE, "1_import", 4, storage::ADD_NODE),
             // Help > Health check.
             command(MENU_HELP, "1_health", 0, health::COMMAND),
+            // Help > Check for updates…
+            command(MENU_HELP, "1_health", 1, updates::COMMAND),
             // An entry per importer plugin, the submenu shown only when
             // one is installed (`crate::importers`).
             PopItem::submenu(
@@ -9411,6 +9447,12 @@ impl Shell {
                 let started = self.health_check_now();
                 return Ok(serde_json::json!({ "started": started }));
             }
+            Action::Updates(args) => return self.open_updates(&args),
+            Action::UpdateCheckNow => {
+                let started = self.update_check_now();
+                return Ok(serde_json::json!({ "started": started }));
+            }
+            Action::UpdateCopy(args) => return self.update_copy(&args),
             Action::Storage(args) => return self.open_storage(&args),
             Action::AddNode(args) => return self.open_add_node(&args),
             Action::ImportFiles(args, origin) => return self.import_files(&args, &origin),
@@ -9933,6 +9975,7 @@ impl Shell {
         self.status_bar(&ctx);
         self.status_items(&ctx);
         self.health_tick(&ctx);
+        self.updates_tick(&ctx);
         self.library_root_tick();
         self.init_tick();
         // Duplicates an import asks about: said once, answered in the

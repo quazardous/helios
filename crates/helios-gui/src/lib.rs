@@ -132,6 +132,7 @@ pub mod theme_editor;
 pub mod thumb_textures;
 pub mod thumbnails;
 pub mod tips;
+pub mod updates;
 pub mod values_changed;
 pub mod viewport;
 pub mod warm;

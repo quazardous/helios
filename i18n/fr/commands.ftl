@@ -249,6 +249,9 @@ command-helios-viewport-float =
 command-helios-viewport-moveTo =
     .title = Déplacer Image vers une zone (`area`)
 
+command-help-updates =
+    .title = Rechercher des mises à jour…
+
 command-keymap-package =
     .title = Ajouter les touches d'un paquet de raccourcis par-dessus celles par défaut (`name` : darktable-classic)
 
@@ -492,6 +495,12 @@ command-theme-helios-light =
 
 command-theme-select =
     .title = Utiliser un thème, par son nom
+
+command-update-checkNow =
+    .title = Rechercher maintenant une version plus récente d’Helios (Aide > Rechercher des mises à jour)
+
+command-update-copy =
+    .title = Copier une ligne des instructions de mise à jour dans le presse-papiers (`line`)
 
 command-vault-autoAdvance =
     .title = Tri : passer à l’image suivante après chaque marque, dans la vue de la Bibliothèque utilisée (`on` ; basculé en son absence)

@@ -61,6 +61,15 @@ helios-storage.workspace = true
 # backup's end and the cards safe to format, mounted by the shell.
 helios-storage-ui.workspace = true
 helios-health.workspace = true
+# Is a newer Helios out: the package this copy runs from, the latest
+# release read, how to update it (the check's pure core).
+helios-update.workspace = true
+# MIT OR Apache-2.0 (already in the tree): the update check's one GET of
+# the latest release, off the interface thread.
+ureq = "3"
+# MIT OR Apache-2.0 (already in the tree): the running version and the
+# latest release's, compared.
+semver = "1"
 # The local node the desktop embeds (the vault, its volume watch, the
 # backups and the health check), shared with the headless helios-node.
 helios-node-core.workspace = true

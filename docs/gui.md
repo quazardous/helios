@@ -1354,6 +1354,35 @@ warning sign and how many findings need attention, red for a problem.
 It opens the page; nothing shows while all is well, and nothing is
 ever modal.
 
+## Updates
+
+Help > Check for updates… (`help.updates`) asks GitHub's
+`releases/latest` once, then opens Settings at Health › Updates, a page
+declared like the others and read through `update.state`: this version,
+the latest release, how it stands ("Up to date", "Helios X.Y.Z is out",
+"Could not check: …"), when it was last checked, "Check now"
+(`update.checkNow`), how to update this copy and the latest release's
+notes. The package this copy runs from (`helios-update`: AppImage,
+Flatpak, .deb, .rpm, tarball, dev build) picks the instruction: lines to
+run, each with Copy (`update.copy`), or a file to download with its
+SHA-256. Helios never downloads, installs or runs anything.
+
+The setting `updates.check` (off by default, `weekly`, `daily`) runs the
+same check in the background, a minute after start and then as often as
+it says; a failure waits 1, then 6, then 24 hours. The request carries
+`User-Agent: Helios` and the last answer's ETag, nothing else; the
+answer is kept in `update-check.json` in the user's cache folder. A debug
+build reads the API's base from `HELIOS_UPDATE_URL` (a local stub).
+
+A check's result passes through the hook point `helios.update.status`:
+`helios.update.status-bar` shows the status bar's symbol
+(`phosphor:arrow-circle-up`, the versions in its tooltip) only when a
+newer version is available for this package, and
+`helios.update.decisions` raises one Decisions entry, "Update to X.Y.Z",
+whose action opens the page; it is resolved once that version is no
+longer the one to update to. Offline, nothing shows: no notice, no
+popup.
+
 ## Platform services
 
 **On egui-pop's platform services (2026-10-13).** The desktop window adds
