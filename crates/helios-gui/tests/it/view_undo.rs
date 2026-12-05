@@ -59,7 +59,11 @@ pub(crate) fn window(root: &Path) -> (Harness<'static, Shell>, Persist<SqliteSto
     (h, persist)
 }
 
-fn open(h: &mut Harness<'static, Shell>, persist: &mut Persist<SqliteStore>, photo: ImageId) {
+pub(crate) fn open(
+    h: &mut Harness<'static, Shell>,
+    persist: &mut Persist<SqliteStore>,
+    photo: ImageId,
+) {
     let picture = Image::from_fn(
         Region::sized(16, 12),
         4,
