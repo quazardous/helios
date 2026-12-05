@@ -6700,21 +6700,22 @@ impl Library {
         // The delay counts from the first pass that waited.
         let since = *waiting.since.get_or_insert_with(|| motion::now(&ctx));
         let (query, counted) = (waiting.query, waiting.expected.is_some());
-        let area = ui.available_rect_before_wrap();
-        crate::name_rect(&ctx, "helios.library.waiting", area);
+        crate::name_rect(
+            &ctx,
+            "helios.library.waiting",
+            ui.available_rect_before_wrap(),
+        );
         if counted {
             return;
         }
         let node = self.waited_node();
         if let Some(n) = node.as_ref().filter(|n| !n.online) {
-            crate::no_picture::symbol(
-                ui,
-                area,
-                &Reason::NodeOffline {
-                    node: n.name.clone(),
-                    since: n.last_seen.map(|ms| ms / 1000),
-                },
-            );
+            let offline = Reason::NodeOffline {
+                node: n.name.clone(),
+                since: n.last_seen.map(|ms| ms / 1000),
+            };
+            // Centred in the empty results by their layout.
+            ui.centered_and_justified(|ui| crate::no_picture::symbol_here(ui, &offline));
             return;
         }
         let id = egui::Id::unique(("helios.library.waiting", &self.view_id, query));
@@ -6726,15 +6727,11 @@ impl Library {
             return;
         }
         let said = crate::i18n::text(&ctx, waiting_words(node.as_ref()));
-        let room = egui::Rect::from_center_size(area.center(), egui::vec2(48.0, 48.0));
-        ui.scope_builder(
-            egui::UiBuilder::new()
-                .max_rect(room)
-                .layout(egui::Layout::top_down(egui::Align::Center)),
-            |ui| {
-                ui.add(Spinner::new().name(&said).size(32.0)).tip(&said);
-            },
-        );
+        // Centred in the empty results by their layout: the spinner keeps
+        // its own size inside it.
+        ui.centered_and_justified(|ui| {
+            ui.add(Spinner::new().name(&said).size(32.0)).tip(&said);
+        });
     }
 
     /// Whether what is shown is final: no filter, or the vault answered
