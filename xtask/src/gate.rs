@@ -404,6 +404,28 @@ pub fn failed_tests(log: &str) -> Vec<(String, String)> {
     out
 }
 
+/// Whether a nextest log says its filters selected no test: nextest
+/// prints `error: no tests to run` and exits 4. Cargo ran nothing, so the
+/// red is the manifest's (a filter that matches no test), never a flake:
+/// rerunning the target whole would pass and hide it.
+pub fn no_tests_ran(log: &str) -> bool {
+    log.contains("no tests to run")
+}
+
+/// The pull requests whose filters made the `test-crate` run `run` select
+/// no test ([`no_tests_ran`]): every one that asked something of it (one
+/// whose filter matched would have made it run that test). Empty for a run
+/// that ran tests, or for another job.
+pub fn matched_no_test(run: &Run, log: &str) -> Vec<u64> {
+    if run.args.first().map(String::as_str) != Some("test-crate")
+        || !failed_tests(log).is_empty()
+        || !no_tests_ran(log)
+    {
+        return Vec::new();
+    }
+    run.prs().into_iter().collect()
+}
+
 /// Whether `ask` (on `krate`) selects the test `name` of `binary`.
 fn asked_for(ask: &Ask, krate: &str, binary: &str, name: &str) -> bool {
     let target_ok = match ask.target.as_deref() {
@@ -449,6 +471,27 @@ pub fn culprits(run: &Run, log: &str) -> (BTreeSet<u64>, String) {
         lines.push(format!("{binary} {name} → {}", list(&who)));
         prs.extend(who);
     }
+    let empty = matched_no_test(run, log);
+    if !empty.is_empty() {
+        let mut asked: Vec<String> = Vec::new();
+        for a in &run.asks {
+            let what = match (&a.target, &a.filter) {
+                (Some(t), Some(f)) => format!("test={t} filter={f}"),
+                (None, Some(f)) => format!("filter={f}"),
+                (Some(t), None) => format!("test={t}"),
+                (None, None) => "the whole crate".into(),
+            };
+            asked.push(format!("{what} ({})", list(&a.prs)));
+        }
+        return (
+            empty.iter().copied().collect(),
+            format!(
+                "no tests to run: `{}` matches no test ({}): fix the manifest's filter, a red, not a flake",
+                request_of(&run.args).join(" "),
+                asked.join("; ")
+            ),
+        );
+    }
     if failed.is_empty() || unmatched {
         let all = run.prs();
         let why = if failed.is_empty() {
@@ -491,7 +534,7 @@ pub fn failed_of(run: &Run, log: &str) -> Vec<FailedTest> {
 /// The folder of the workspace crate named `krate` in the checkout
 /// `work`, from its root: the `crates/`, `modules/` and `plugins/`
 /// members whose `Cargo.toml` names it.
-fn crate_dir(work: &Path, krate: &str) -> Option<String> {
+pub fn crate_dir(work: &Path, krate: &str) -> Option<String> {
     let wanted = format!("name = \"{krate}\"");
     let mut dirs = Vec::new();
     for top in ["crates", "modules", "plugins"] {
@@ -587,7 +630,9 @@ pub fn rechecks_of(run: &Run, log: &str) -> Vec<Recheck> {
             out.push(r);
         }
     }
-    if out.is_empty() {
+    // a run that selected no test: running its targets whole would pass
+    // and call the manifest's dead filter a flake
+    if out.is_empty() && !no_tests_ran(log) {
         out.push(Recheck {
             job: manifest::Job {
                 name: "test-crate".into(),
@@ -1302,6 +1347,7 @@ fn execute(
                 why,
                 rechecks: rechecks_of(r, &text),
                 tests: failed_of(r, &text),
+                matched_no_test: matched_no_test(r, &text),
             });
         }
     }
@@ -1339,6 +1385,7 @@ fn execute(
             why: "it failed: every pull request of the round is a suspect".into(),
             rechecks: Vec::new(),
             tests: Vec::new(),
+            matched_no_test: Vec::new(),
         });
     }
     Ok(Executed {
@@ -2369,6 +2416,46 @@ mod tests {
                 prs: BTreeSet::from([1]),
             }],
         }
+    }
+
+    #[test]
+    fn a_run_whose_filter_matches_no_test_blames_its_manifest_and_is_not_rerun_whole() {
+        // the 2026-12-05 red: `filter=settings` on helios-shell, which has
+        // no such test; nextest exits 4
+        let run = Run {
+            ext_job_id: "x".into(),
+            args: "test-crate crate=helios-shell filter=settings branch=gate/1 ext_job_id=g-1"
+                .split_whitespace()
+                .map(str::to_string)
+                .collect(),
+            asks: vec![Ask {
+                target: None,
+                filter: Some("settings".into()),
+                prs: BTreeSet::from([950]),
+            }],
+        };
+        let log = "    Starting 0 tests across 2 binaries (8 tests skipped)\n\
+                   error: no tests to run\n\
+                   (hint: use `--no-tests` to customize)\n\
+                   bench: job g-1 exit 4\n";
+        assert!(no_tests_ran(log));
+        assert_eq!(matched_no_test(&run, log), [950]);
+        let (who, why) = culprits(&run, log);
+        assert_eq!(who, BTreeSet::from([950]));
+        assert!(
+            why.contains("`test-crate crate=helios-shell filter=settings` matches no test")
+                && why.contains("filter=settings (#950)")
+                && why.contains("not a flake"),
+            "{why}"
+        );
+        // no rerun of the crate whole: it would pass and hide the red
+        assert!(rechecks_of(&run, log).is_empty());
+        // a run that ran tests, or a build error, is not one
+        let ran = "        FAIL [   0.10s] helios-shell handback::tests::x\n";
+        assert!(matched_no_test(&run, ran).is_empty());
+        assert!(matched_no_test(&run, "error[E0425]: cannot find value").is_empty());
+        let lint = run_of("lint branch=gate/1 ext_job_id=g-2");
+        assert!(matched_no_test(&lint, log).is_empty());
     }
 
     #[test]

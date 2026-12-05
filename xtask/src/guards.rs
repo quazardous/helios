@@ -606,6 +606,30 @@ mod tests {
     }
 
     #[test]
+    fn every_guard_filter_matches_a_test() {
+        // a guard whose filter matches nothing makes the box run no test
+        // (nextest exits 4): it guards nothing
+        let root = crate::root();
+        for g in GUARDS {
+            let job = parse_line(g.job);
+            let param = |k: &str| {
+                job.params
+                    .iter()
+                    .find(|(key, _)| key == k)
+                    .map(|(_, v)| v.clone())
+            };
+            let krate = param("crate").expect("a guard names its crate");
+            let Some(filter) = param("filter") else {
+                continue;
+            };
+            let dir = crate::gate::crate_dir(&root, &krate).expect("the guard's crate");
+            let dead =
+                crate::test_scan::dead_filters(&root.join(dir), param("test").as_deref(), &filter);
+            assert!(dead.is_empty(), "{}: {dead:?} match no test", g.job);
+        }
+    }
+
+    #[test]
     fn a_named_desktop_thread_triggers_the_handback_guard() {
         // #848's line: a new render thread in helios-gui
         let d = diff(

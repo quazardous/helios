@@ -49,6 +49,10 @@
 //!   `UPDATE_SNAPSHOTS=1` unless `update=0`: it rewrites the pictures and
 //!   passes) gets a warning ([`snapshot_warning`]), not a refusal: a
 //!   refresh proves nothing, the suites it touches must run too.
+//! - Each filter of a `test-crate` job matches a test its targets declare
+//!   (`test_scan.rs` reads the sources, no build): a filter that matches
+//!   none makes cargo run nothing (nextest exits 4), so the job proves
+//!   nothing and a gate takes it for a red.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::Read as _;
@@ -544,6 +548,45 @@ pub fn target_problems(manifest: &Manifest, targets: &Targets) -> Vec<String> {
     problems
 }
 
+/// The problems of a valid manifest's `test-crate` filters against the
+/// tests the workspace at `root` declares ([`crate::test_scan`]): one per
+/// filter that matches no test of the targets the job runs. Cargo would
+/// run nothing and nextest exit 4 ("no tests to run"): the job proves
+/// nothing, and the gate cannot tell it from a red. A job on another
+/// checkout (`src=` other than helios) or a crate not found is not checked.
+pub fn filter_problems(manifest: &Manifest, root: &Path) -> Vec<String> {
+    let Manifest::Jobs { jobs, .. } = manifest else {
+        return Vec::new();
+    };
+    let mut problems = Vec::new();
+    for job in jobs.iter().filter(|j| j.name == "test-crate") {
+        let param = |key: &str| {
+            job.params
+                .iter()
+                .find(|(k, _)| k == key)
+                .map(|(_, v)| v.as_str())
+        };
+        if param("src").is_some_and(|s| s != "helios") {
+            continue;
+        }
+        let (Some(krate), Some(filter)) = (param("crate"), param("filter")) else {
+            continue;
+        };
+        let Some(dir) = crate::gate::crate_dir(root, krate) else {
+            continue;
+        };
+        let dead = crate::test_scan::dead_filters(&root.join(dir), param("test"), filter);
+        for f in dead {
+            problems.push(format!(
+                "`{}`: the filter `{f}` matches no test of {krate}{}: cargo would run none (nextest exits 4, \"no tests to run\"); name a test path it holds (`cargo test -p {krate} -- --list`)",
+                crate::guards::line(job),
+                param("test").map(|t| format!(" (test={t})")).unwrap_or_default(),
+            ));
+        }
+    }
+    problems
+}
+
 /// The longest `about` the box takes for a job: one line of at most 120
 /// characters (the box's `docs benchfile`). Over it, the box refuses the
 /// whole Benchfile, but only when one is uploaded: a gate or a train whose
@@ -663,6 +706,7 @@ pub fn run(root: &Path, args: &[&str]) -> Option<ExitCode> {
             Vec::new()
         }
     };
+    guards.extend(filter_problems(&manifest, root));
     match metadata(root) {
         Ok(json) => {
             match targets_from_metadata(&json, read_modules) {
@@ -1007,5 +1051,35 @@ mod tests {
         assert!(targets["helios-node"].tests.contains("workflow"));
         let modules = targets["helios-gui"].it_modules.as_ref().unwrap();
         assert!(modules.contains("activity_focus"), "{modules:?}");
+    }
+
+    #[test]
+    fn a_filter_that_matches_no_test_of_its_crate_is_refused() {
+        let root = crate::root();
+        let manifest = |line: &str| Manifest::Jobs {
+            jobs: vec![crate::guards::parse_line(line)],
+            coverage: "x".into(),
+        };
+        // a 2026-12-05 manifest's line: helios-shell's settings module holds
+        // no test, so the box ran none and exited 4
+        let problems = filter_problems(
+            &manifest("test-crate crate=helios-shell filter=settings"),
+            &root,
+        );
+        assert_eq!(problems.len(), 1, "{problems:?}");
+        assert!(
+            problems[0].contains("the filter `settings` matches no test of helios-shell"),
+            "{}",
+            problems[0]
+        );
+        for ok in [
+            "test-crate crate=helios-shell test=lib filter=handback",
+            "test-crate crate=helios-node-core test=lib filter=settings",
+            "test-crate crate=helios-shell",
+            "test-crate crate=xtask filter=test_scan::",
+        ] {
+            let p = filter_problems(&manifest(ok), &root);
+            assert!(p.is_empty(), "{ok}: {p:?}");
+        }
     }
 }

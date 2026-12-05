@@ -316,12 +316,23 @@ impl Bisect {
     /// ([`owner_of`]): `n` is the culprit without a rerun, and the rest of
     /// the round is gated again as one part.
     pub fn blame(&mut self, n: u64) -> Event {
+        self.blame_all(&[n]);
+        Event::Culprit(n)
+    }
+
+    /// The open round was red and `culprits` are known without a rerun
+    /// (a filter of theirs matched no test): the rest of the round is gated
+    /// again as one part.
+    pub fn blame_all(&mut self, culprits: &[u64]) {
         let seg = self.current.take().expect("no round open");
-        let rest: Vec<u64> = seg.prs.into_iter().filter(|m| *m != n).collect();
+        let rest: Vec<u64> = seg
+            .prs
+            .into_iter()
+            .filter(|m| !culprits.contains(m))
+            .collect();
         if !rest.is_empty() {
             self.stack.push(Segment::new(rest));
         }
-        Event::Culprit(n)
     }
 
     /// Takes `n` out of the train (it did not merge on the branch).
@@ -390,6 +401,10 @@ pub struct RedRun {
     /// error, a timeout, a job other than `test-crate`): then the red
     /// cannot be blamed by file ([`owner_of`]).
     pub tests: Vec<FailedTest>,
+    /// The pull requests whose filters made this `test-crate` run select
+    /// no test (`gate::matched_no_test`): culprits at once, never rerun
+    /// whole and called flaky.
+    pub matched_no_test: Vec<u64>,
 }
 
 /// A failing test a red log names, as nextest does.
@@ -693,6 +708,36 @@ pub fn drive(rig: &mut impl Rig, train: &[u64], max_reruns: u32, by_file: bool) 
         ));
         for line in round.report.lines() {
             out.log.push(format!("    {line}"));
+        }
+        // a filter that matched no test: its pull requests are the
+        // culprits, with no rerun (a rerun of the target whole would pass
+        // and call the dead filter a flake)
+        let empty: Vec<u64> = round
+            .red
+            .iter()
+            .flat_map(|r| r.matched_no_test.iter().copied())
+            .filter(|n| round.merged.contains(n))
+            .fold(Vec::new(), |mut v, n| {
+                if !v.contains(&n) {
+                    v.push(n);
+                }
+                v
+            });
+        if !empty.is_empty() {
+            for run in round.red.iter().filter(|r| !r.matched_no_test.is_empty()) {
+                out.log.push(format!("    {}: {}", run.job, run.why));
+            }
+            bisect.blame_all(&empty);
+            for n in empty {
+                let runs: Vec<RedRun> = round
+                    .red
+                    .iter()
+                    .filter(|r| r.matched_no_test.contains(&n))
+                    .cloned()
+                    .collect();
+                out.fates.insert(n, Fate::Culprit(runs));
+            }
+            continue;
         }
         if !green
             && let Some((job, at)) = red_on_next(rig, &round.red, &mut baselines, &mut out.log)
@@ -1137,6 +1182,9 @@ mod tests {
         /// Each pull request's changed files; a red of `n` fails the test
         /// `t{n}::broken`, whose source is `src/t{n}.rs`.
         files: Vec<(u64, Vec<String>)>,
+        /// Pull requests whose filter matches no test: their run selects
+        /// none, on every attempt.
+        empty: Vec<u64>,
     }
 
     impl Rig for MockRig {
@@ -1156,6 +1204,20 @@ mod tests {
             }
             self.rounds.push(merged.clone());
             let mut red = Vec::new();
+            for n in merged.iter().filter(|n| self.empty.contains(n)) {
+                red.push(RedRun {
+                    job: format!("test-crate crate=shell filter=settings ({label})"),
+                    request: vec![
+                        "test-crate".into(),
+                        "crate=shell".into(),
+                        "filter=settings".into(),
+                    ],
+                    why: format!("no tests to run: matches no test (filter=settings (#{n}))"),
+                    rechecks: Vec::new(),
+                    tests: Vec::new(),
+                    matched_no_test: vec![*n],
+                });
+            }
             for n in &merged {
                 let once = self.flaky.contains(n);
                 if self.bad.contains(n) || once {
@@ -1172,6 +1234,7 @@ mod tests {
                             binary: "gui".into(),
                             name: format!("t{n}::broken"),
                         }],
+                        matched_no_test: Vec::new(),
                     });
                 }
             }
@@ -1284,6 +1347,37 @@ mod tests {
             "{:?}",
             out.log
         );
+    }
+
+    #[test]
+    fn a_filter_that_matches_no_test_is_the_culprit_at_once_not_a_flake() {
+        let mut rig = MockRig {
+            empty: vec![2],
+            ..MockRig::default()
+        };
+        let out = drive(&mut rig, &[1, 2, 3, 4], 1, true);
+        // no bisect, no rerun of #2: the rest is gated again and merges
+        assert_eq!(rig.rounds, [vec![1, 2, 3, 4], vec![1, 3, 4]]);
+        assert_eq!(rig.landed, [vec![1, 3, 4]]);
+        let Fate::Culprit(runs) = &out.fates[&2] else {
+            panic!("{:?}", out.fates)
+        };
+        assert!(runs[0].why.contains("matches no test"), "{}", runs[0].why);
+        assert!(
+            out.fates
+                .iter()
+                .filter(|(n, _)| **n != 2)
+                .all(|(_, f)| matches!(f, Fate::Merged { flaky: false, .. })),
+            "{:?}",
+            out.fates
+        );
+        assert!(
+            !out.log.iter().any(|l| l.contains("flaky")),
+            "{:?}",
+            out.log
+        );
+        // next's own result is not asked: the red is the manifest's
+        assert_eq!(rig.baselines_asked, 0);
     }
 
     #[test]
@@ -1438,6 +1532,7 @@ mod tests {
                         why: crate::gate::culprits(&run, &log).1,
                         rechecks: crate::gate::rechecks_of(&run, &log),
                         tests: crate::gate::failed_of(&run, &log),
+                        matched_no_test: crate::gate::matched_no_test(&run, &log),
                     });
                 }
             }
@@ -1564,6 +1659,7 @@ mod tests {
                 test: Some(("gui::it".into(), "gallery::t".into())),
             }],
             tests: Vec::new(),
+            matched_no_test: Vec::new(),
         };
         let mut log = Vec::new();
         let mut rechecks = Vec::new();
