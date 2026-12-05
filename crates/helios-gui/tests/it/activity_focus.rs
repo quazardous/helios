@@ -2,8 +2,8 @@
 //! fed the node's promises as a row source) and the Job detail, laid out
 //! from its template in a window of its own. A running import shows in
 //! the list with its bar and in the detail with its counts and current
-//! file; a job that does not say how far it is shows no bar; a row's
-//! Details opens it in the detail; Cancel works from both panels and
+//! file; a job that does not say how far it is shows no bar; a click
+//! on a row selects it and the detail follows; Cancel works from both panels and
 //! Retry from the detail; the status bar's indicator opens the Activity
 //! on the job clicked; with real viewports it has an OS window of its
 //! own, brought forward when asked again. The snapshots (`tests/snapshots/activity-*.png`) are
@@ -244,6 +244,13 @@ fn row_action<'a>(h: &'a Harness<'_, Shell>, name: &'a str) -> egui_kittest::Nod
         .unwrap_or_else(|| panic!("no {name}"))
 }
 
+/// The leftmost node labelled `label`: the jobs list's.
+fn in_list<'a>(h: &'a Harness<'_, Shell>, label: &'a str) -> egui_kittest::Node<'a> {
+    h.get_all_by_label(label)
+        .min_by(|a, b| a.rect().min.x.total_cmp(&b.rect().min.x))
+        .unwrap_or_else(|| panic!("no {label}"))
+}
+
 /// The rightmost node labelled `label`: the Job detail's.
 fn in_detail<'a>(h: &'a Harness<'_, Shell>, label: &'a str) -> egui_kittest::Node<'a> {
     h.get_all_by_label(label)
@@ -275,8 +282,10 @@ fn a_running_import_shows_with_its_bar_and_counts_and_a_job_without_progress_has
     // The file at hand, in the detail's current step and its log.
     assert_eq!(h.get_all_by_label("IMG_0120.JPG").count(), 2);
     assert!(h.query_by_label("An agent").is_some());
-    // The trash's Details in the list: the detail follows.
-    row_action(&h, "Details: Empty the trash").click_accesskit();
+    // No Details button: a click on the trash's row, on its title's
+    // text, selects it, and the detail follows.
+    assert!(h.query_by_label("Details: Empty the trash").is_none());
+    in_list(&h, "Empty the trash").click();
     until(&mut h, "the trash opened", |h| {
         focus(h)["selected"] == json!(trash.id)
     });
@@ -336,7 +345,7 @@ fn the_activity_opens_as_its_topology_with_the_templates_panels() {
     );
     // The list holds the job, as one of Helios's rows.
     until(&mut h, "the import's row", |h| {
-        h.query_by_label("Details: Import 412 photos").is_some()
+        h.query_by_label_contains("Import 412 photos, ").is_some()
     });
     assert!(h.query_all_by_label("Job detail").count() > 0, "its tab");
     gate.end.store(true, Ordering::SeqCst);

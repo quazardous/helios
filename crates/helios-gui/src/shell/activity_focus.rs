@@ -6,11 +6,12 @@
 //!   promises there as a row source ([`ROW_SOURCE`], `pop.jobs.rows`), a
 //!   connected node's jobs grouped under that node. Each row has the
 //!   kind's symbol, its state, its bar when the job says how far it is,
-//!   its source and, held or failed, why; its actions run Helios's
-//!   commands: Details (`activity.show`, the job opened in the
-//!   inspector), Cancel (`activity.cancel`) and Retry or Resume
-//!   (`activity.resume`). egui-pop's filter bar filters by source and
-//!   state.
+//!   its source and, held or failed, why, when it started and ended, and
+//!   the key its repeated runs fold under; its actions run Helios's
+//!   commands: Cancel (`activity.cancel`) and Retry or Resume
+//!   (`activity.resume`), and Enter or a double click opens it
+//!   (`activity.show`). egui-pop's filter bar filters by source and
+//!   state. A click anywhere on a row selects its job.
 //! - **Job detail** (its core, in the window's centre): the job opened's
 //!   label, kind, source and who started it (the person, an agent, the
 //!   command line, the node on its own); its start, elapsed time and
@@ -28,9 +29,10 @@
 //!   "Import history" (the import window, whose History lists the
 //!   record).
 //!
-//! The two panels know the bus, not each other: the list's Details runs
-//! `activity.show` with the job's id, and the detail shows the job the
-//! shell opened. Both read the node's promises (`promises.list`, followed
+//! The two panels know the bus, not each other: the list's selection is
+//! its current item (egui-pop's `JobsService::selected`, said on the
+//! journal as `jobs.selected`), and the detail follows it as the job in
+//! view; `activity.show` selects a job in the list the same way. Both read the node's promises (`promises.list`, followed
 //! by [`crate::activity::Activity`]), so a job an agent or the command
 //! line started shows the same way as one started here. The status bar's
 //! indicator opens the Activity on the job clicked (`activity.show` with
@@ -243,6 +245,12 @@ pub(crate) struct Jobs {
     selected: Option<String>,
     /// The rows the jobs list was last given ([`ROW_SOURCE`]).
     said: Option<Vec<JobRow>>,
+    /// The jobs list's selection as last read (egui-pop's
+    /// `JobsService::selected`): the detail follows a row of
+    /// [`ROW_SOURCE`] selected there.
+    listed: Option<egui_pop::api::jobs::JobRef>,
+    /// The job the detail showed when the list last heard of it.
+    told: Option<String>,
     /// The template laid out since the window opened.
     laid: bool,
     /// The result links run, oldest first (for tests and agents).
@@ -411,6 +419,40 @@ impl Jobs {
         }
     }
 
+    /// The jobs list's selection, followed: a row of [`ROW_SOURCE`]
+    /// selected there (a click, the arrows) is the job the detail shows.
+    fn follow_list(&mut self, app: &AppHandle) {
+        let Some(jobs) = app.service(&egui_pop::api::jobs::JOBS) else {
+            return;
+        };
+        let listed = jobs.selected();
+        if listed == self.listed {
+            return;
+        }
+        self.listed.clone_from(&listed);
+        if let Some(at) = listed.filter(|at| at.source == ROW_SOURCE) {
+            self.selected = Some(at.id);
+            self.told.clone_from(&self.selected);
+        }
+    }
+
+    /// The job the detail shows, when the shell chose it (`activity.show`,
+    /// the first one when none was), selected in the jobs list too.
+    fn tell_list(&mut self, app: &AppHandle) {
+        if self.selected == self.told {
+            return;
+        }
+        let Some(jobs) = app.service(&egui_pop::api::jobs::JOBS) else {
+            return;
+        };
+        self.told.clone_from(&self.selected);
+        if let Some(id) = &self.selected {
+            let at = egui_pop::api::jobs::JobRef::new(ROW_SOURCE, id.clone());
+            jobs.select(Some(at.clone()));
+            self.listed = Some(at);
+        }
+    }
+
     fn selected(&self) -> Option<&Promise> {
         let id = self.selected.as_ref()?;
         self.promises.iter().find(|p| &p.id == id)
@@ -479,11 +521,19 @@ impl Jobs {
                         Message::new("gui-jobs-on-node", "On { $node }").with("node", node.0)
                     ));
                 }
+                // When it started and ended, and what its repeated runs
+                // fold under: the same kind of work on the same thing.
+                row = row
+                    .started(p.created as f64)
+                    .fold(format!("{}:{}", p.kind, p.label));
+                if p.state.is_settled() {
+                    row = row.ended(p.updated as f64);
+                }
                 let id = json!({ "id": p.id });
+                // Enter or a double click on the row: no button, the
+                // selection already shows it in the detail.
                 row = row.action(
-                    RowAction::new(RowActionKind::Open, crate::activity::COMMAND)
-                        .args(id.clone())
-                        .title(tr(Message::new("gui-jobs-details", "Details"))),
+                    RowAction::new(RowActionKind::Open, crate::activity::COMMAND).args(id.clone()),
                 );
                 if cancellable(p) {
                     row = row.action(
@@ -1076,6 +1126,7 @@ impl Shell {
             let mut j = self.activity_focus.state.borrow_mut();
             j.hear_consoles(&app);
             j.promises = self.core.activity.promises();
+            j.follow_list(&app);
             if j.open {
                 j.now = j.frozen.unwrap_or_else(now);
                 j.fix_selection();
@@ -1097,6 +1148,7 @@ impl Shell {
                     ctx.request_repaint_after(std::time::Duration::from_millis(500));
                 }
             }
+            j.tell_list(&app);
             let rows = j.job_rows(ctx);
             let rows = (j.said.as_ref() != Some(&rows)).then(|| {
                 j.said = Some(rows.clone());
