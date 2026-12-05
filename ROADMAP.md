@@ -521,6 +521,30 @@ LightCraft. Design, steps and open questions:
   be journaled twice and a newer desktop would hear it twice. The aliases
   are removed in **0.94.0**: from then on a desktop and a node pair from
   0.93 on.
+- (2026-12-05, decided) **Panels display; services decide; bus points
+  have a tier.** A panel or window holds view state (scroll, hover,
+  expanded nodes, its sort and sizes), uncommitted edits and its
+  declarations of interest (cells in view, a section open); it reads
+  read models (egui-pop's read kernel, a service's published model),
+  asks intents on the bus (`AppHandle::ask`) and draws. Reading outside
+  its read model, work over the whole library in a frame, a domain
+  decision, and any talk to a node, a device or a connector belong to a
+  service that outlives the panel, serves every view and warms in idle
+  time. Every bus point has a tier: view, intent, domain or node; a
+  panel emits view and intent points and listens to view points only;
+  services bridge tiers on the one bus, so one journal keeps the cause
+  chain; only domain and node points cross between nodes. Six exceptions
+  are listed with their reasons. The plan, one slice at a time: T1 the
+  vocabulary (`docs/design/bus-tiers.md`, the `TIERS` table and its test
+  over the desktop's bus) and a ratchet in `cargo xtask check` holding
+  panel code to an allow list that only shrinks; T2 a tree service for
+  the Library's Physical tree; T3 the other trees and filter counts in
+  the same service; T4 the Library's `take_*` asks as intents on the
+  bus; T5 the tier as a facet of a small bus-contract crate, checked at
+  listener registration and while a panel draws, the crossing refusing
+  view and intent points; T6 services for Decisions, the job feed and
+  Compare's render asks. Details in
+  [docs/design/bus-tiers.md](docs/design/bus-tiers.md).
 - (2026-10-11, decided) **Data access is a framework prerogative.** Modules
   and services declare what they need and never read or write data
   themselves; the framework batches, projects, caches by content, prefetches

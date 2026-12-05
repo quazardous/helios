@@ -76,3 +76,38 @@ fn every_point_and_listener_of_helios_has_its_prefix() {
         wrong.join("\n")
     );
 }
+
+/// Every point on the desktop's bus has a tier in
+/// `helios_gui::bus_tiers::TIERS` (`docs/design/bus-tiers.md`), and every
+/// point that crosses between nodes is a domain or a node point: a view or
+/// an intent never leaves its node.
+#[test]
+fn every_point_on_the_desktop_bus_has_a_tier() {
+    use helios_gui::bus_tiers::{Tier, tier_of};
+    let h = desktop();
+    let bus = h.state().app().handle().bus();
+    let mut wrong = Vec::new();
+    let mut points = 0;
+    for point in bus.points() {
+        points += 1;
+        match tier_of(point.id) {
+            None => wrong.push(format!("point `{}` has no tier", point.id)),
+            Some(tier @ (Tier::View | Tier::Intent))
+                if helios_core::is_crossable(&point.facets) =>
+            {
+                wrong.push(format!(
+                    "point `{}` crosses between nodes but is a {} point",
+                    point.id,
+                    tier.name()
+                ));
+            }
+            Some(_) => {}
+        }
+    }
+    assert!(points > 20, "{points} points");
+    assert!(
+        wrong.is_empty(),
+        "add them to TIERS (crates/helios-gui/src/bus_tiers.rs):\n{}",
+        wrong.join("\n")
+    );
+}

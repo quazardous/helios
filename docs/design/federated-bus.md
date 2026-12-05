@@ -14,7 +14,8 @@ relay carries jobs only), [node-protocol-research.md](node-protocol-research.md)
 (the node protocol, versioning, auth), [sync.md](sync.md) (replicas,
 change log, merges), [network-backup.md](network-backup.md) (nodes and
 supports, the NAS node, the transport drivers), [hooks.md](hooks.md)
-("not on the bus = does not exist").
+("not on the bus = does not exist"), [bus-tiers.md](bus-tiers.md) (each
+point's tier; only domain and node points cross).
 
 ## 1. In short
 

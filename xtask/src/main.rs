@@ -118,6 +118,7 @@ mod i18n;
 mod install_dev;
 mod lint;
 mod manifest;
+mod panels;
 mod photo_locations;
 mod pins;
 mod promote;
@@ -957,7 +958,7 @@ fn fail(problems: &[String]) -> ExitCode {
     ExitCode::from(1)
 }
 
-const USAGE: &str = "usage: cargo xtask changelog | release [--date YYYY-MM-DD] | check [--base REF] | promote <SHA> [--run full|select] [--remote NAME] | lint [--fix] [--require-all] | deps-worlds | raw-egui [--check | --update] | error-sites [--check | --update] | bus --check | bus --timings FILE | test-times [--profile P] [--top N] [--from-junit FILE [--summary]] | ci-history ingest --history DIR --run ID --commit SHA --date DATE [--source S] [--shadow FILE] JUNIT... | ci-history rebuild --history DIR | ci-history report [--history DIR] [--top N|all] [--min-runs N] | ci-history report --shadow [--history DIR] [--days N] | ci-broker select [--base REF] [--history DIR] [--days N] [--runs N] [--failed-junit FILE]... [--committed] [--list FILE --summary-md FILE] [--explain TEST | --shadow FILE --run ID --commit SHA --junit FILE] | check-commits [--full] [--first-parent] [BASE..HEAD | BASE] | bench masks [--modules N] [--budget MIB] | engine-diffstat <fixture|all> [--module NAME] [--dump-diff DIR] [--json FILE] [--cpu] | bench-remote <job> [key=value...] [--priority high|normal] [--push] | bench-remote --affected [base=REF] [key=value...] [--push] | bench-remote --chain egui-pop|helios [--release] [key=value...] [--priority high|normal] [--push] | bench-remote queue | bench-remote cancel <ext_job_id> | affected [BASE] [--filter | --critical] | i18n extract | i18n check [--new-since REF] | i18n stamp LOCALE [--all] | install-dev [--branch B | --bundle FILE] | install-dev --home [--branch B] [--keep N] | install-dev [--home] --local [--keep N] | install-dev [--home] --from DIR [--keep N] | install-dev --home --use VERSION | install-dev [--home] --list | install-dev --uninstall [--home] | ui-index [--check] | snapshots filter | snapshots report [--since REF] [--out DIR] | snapshots apply DIR [--version V] | pin-bump [egui-pop=REV] [egui_hud=REV] [--pr] | pins [--release] | hud-bench [COMPOSITE...]";
+const USAGE: &str = "usage: cargo xtask changelog | release [--date YYYY-MM-DD] | check [--base REF] | promote <SHA> [--run full|select] [--remote NAME] | lint [--fix] [--require-all] | deps-worlds | raw-egui [--check | --update] | error-sites [--check | --update] | bus --check | bus --timings FILE | panels [--check] | test-times [--profile P] [--top N] [--from-junit FILE [--summary]] | ci-history ingest --history DIR --run ID --commit SHA --date DATE [--source S] [--shadow FILE] JUNIT... | ci-history rebuild --history DIR | ci-history report [--history DIR] [--top N|all] [--min-runs N] | ci-history report --shadow [--history DIR] [--days N] | ci-broker select [--base REF] [--history DIR] [--days N] [--runs N] [--failed-junit FILE]... [--committed] [--list FILE --summary-md FILE] [--explain TEST | --shadow FILE --run ID --commit SHA --junit FILE] | check-commits [--full] [--first-parent] [BASE..HEAD | BASE] | bench masks [--modules N] [--budget MIB] | engine-diffstat <fixture|all> [--module NAME] [--dump-diff DIR] [--json FILE] [--cpu] | bench-remote <job> [key=value...] [--priority high|normal] [--push] | bench-remote --affected [base=REF] [key=value...] [--push] | bench-remote --chain egui-pop|helios [--release] [key=value...] [--priority high|normal] [--push] | bench-remote queue | bench-remote cancel <ext_job_id> | affected [BASE] [--filter | --critical] | i18n extract | i18n check [--new-since REF] | i18n stamp LOCALE [--all] | install-dev [--branch B | --bundle FILE] | install-dev --home [--branch B] [--keep N] | install-dev [--home] --local [--keep N] | install-dev [--home] --from DIR [--keep N] | install-dev --home --use VERSION | install-dev [--home] --list | install-dev --uninstall [--home] | ui-index [--check] | snapshots filter | snapshots report [--since REF] [--out DIR] | snapshots apply DIR [--version V] | pin-bump [egui-pop=REV] [egui_hud=REV] [--pr] | pins [--release] | hud-bench [COMPOSITE...]";
 
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -1052,12 +1053,13 @@ fn main() -> ExitCode {
             problems.extend(vault_access::gui_problems(&root));
             problems.extend(photo_locations::problems(&root));
             problems.extend(raw_egui::clippy_copy_problems(&root));
+            problems.extend(panels::problems(&root));
             if let Ok(benchfile) = std::fs::read_to_string(root.join("tools/bench/Benchfile")) {
                 problems.extend(manifest::benchfile_problems(&benchfile));
             }
             if problems.is_empty() {
                 println!(
-                    "Changelog fragments, plugin ranges, Cargo.lock, vault access, photo locations, the UI crates' Clippy rule and the Benchfile's box limits OK."
+                    "Changelog fragments, plugin ranges, Cargo.lock, vault access, photo locations, the panel ratchet, the UI crates' Clippy rule and the Benchfile's box limits OK."
                 );
                 ExitCode::SUCCESS
             } else {
@@ -1090,6 +1092,10 @@ fn main() -> ExitCode {
         }),
         ["deps-worlds", rest @ ..] => deps_worlds::run(&root, rest).unwrap_or_else(|| {
             eprintln!("usage: cargo xtask {}", deps_worlds::USAGE);
+            ExitCode::from(2)
+        }),
+        ["panels", rest @ ..] => panels::run(&root, rest).unwrap_or_else(|| {
+            eprintln!("usage: cargo xtask {}", panels::USAGE);
             ExitCode::from(2)
         }),
         ["bus", rest @ ..] => bus::run(&root, rest).unwrap_or_else(|| {
