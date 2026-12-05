@@ -172,7 +172,8 @@ pub const POINTS: &[PointDecl] = &[
     .fail_closed(),
     PointDecl::of::<PhotoVisible>(
         "What a view shows (view, the photos in sight in its order, the next screen in the scroll direction, the direction), debounced: the fetches waiting are re-ranked, those that left sight before they started dropped",
-    ),
+    )
+    .fail_closed(),
     PointDecl::of::<PhotoDrivers>(
         "The photo-access drivers' offers for the copies of the photos asked (renditions served at the source, cost, availability), which the layer ranks",
     ),
