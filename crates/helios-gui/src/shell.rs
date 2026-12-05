@@ -2264,6 +2264,10 @@ impl Shell {
             .viewport
             .borrow_mut()
             .await_stand_in(id.is_some());
+        // Another opening: the last one's large thumbnail is not waited for.
+        if let Some(last) = self.focus.opening.take() {
+            self.focus.library.borrow_mut().stop_awaiting_large(&last);
+        }
         self.focus.opening = id.map(str::to_string);
         if let Some(id) = id {
             self.focus.library.borrow_mut().ask_large(id);
@@ -2290,6 +2294,7 @@ impl Shell {
         };
         let mut viewport = self.focus.viewport.borrow_mut();
         if !viewport.wants_stand_in() {
+            self.focus.library.borrow_mut().stop_awaiting_large(id);
             self.focus.opening = None;
             return;
         }
