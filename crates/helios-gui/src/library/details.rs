@@ -587,7 +587,7 @@ impl Library {
             files: &self.files,
             thumbs: super::Thumbs {
                 textures: &self.textures,
-                pass: ctx.cumulative_pass_nr(),
+                pass: crate::thumb_textures::Pass::of(&ctx),
                 in_view: Some(&self.in_view),
                 changed: Some(&self.view_changed),
             },

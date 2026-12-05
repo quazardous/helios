@@ -51,7 +51,7 @@ use egui_pop::core::ui::{TextRole, UiPop as _};
 use egui_pop::core::widgets;
 use helios_ui::{Action, Scroll};
 
-use crate::thumb_textures::{Resident, Turnable};
+use crate::thumb_textures::{Pass, Resident, Turnable};
 use egui_pop::views::library::compare::{CompareView, Intent, Pane};
 use helios_node_core::photo_access::Reason;
 
@@ -3009,8 +3009,8 @@ impl ThumbSource<String> for CompareThumbs<'_> {
 /// The thumbnails received so far.
 struct Thumbs<'a> {
     textures: &'a Resident,
-    /// The pass drawn (what a texture's last use counts).
-    pass: u64,
+    /// The pass drawn, in its window (what a texture's last use counts).
+    pass: Pass,
     /// Where the cells the grid builds are recorded, when it does.
     in_view: Option<&'a RefCell<Vec<String>>>,
     /// Set when the cells in view change.
@@ -4593,7 +4593,8 @@ impl Library {
         {
             on_view(&wanted);
         }
-        self.textures.evict(ctx.cumulative_pass_nr());
+        self.textures
+            .evict(|window| ctx.cumulative_pass_nr_for(window));
     }
 
     /// Reads the cells drawn without a texture from the cache, on a few
@@ -4610,7 +4611,7 @@ impl Library {
             return ids;
         }
         let (found, missed, left) = read_cached(cache, ids, self.warm_budget);
-        let pass = ctx.cumulative_pass_nr();
+        let pass = Pass::of(ctx);
         for (id, rgb) in found {
             let texture = Turnable::load(
                 ctx,
@@ -5534,7 +5535,7 @@ impl Library {
         // drain sets it again and wakes the window.
         wake.pending.store(false, Ordering::SeqCst);
         let mut any = false;
-        let pass = ctx.cumulative_pass_nr();
+        let pass = Pass::of(ctx);
         while let Ok((id, arrival)) = self.receiver.try_recv() {
             // RGBA, as the texture holds it.
             let bytes = |w: u32, h: u32| u64::from(w) * u64::from(h) * 4;
@@ -6602,7 +6603,7 @@ impl Library {
             };
             let thumbs = Thumbs {
                 textures: &self.textures,
-                pass: ui.ctx().cumulative_pass_nr(),
+                pass: Pass::of(ui.ctx()),
                 in_view: Some(&self.in_view),
                 changed: Some(&self.view_changed),
             };
@@ -7143,7 +7144,7 @@ impl Library {
             };
             let thumbs = Thumbs {
                 textures: &self.textures,
-                pass: ui.ctx().cumulative_pass_nr(),
+                pass: Pass::of(ui.ctx()),
                 in_view: None,
                 changed: None,
             };
@@ -7271,7 +7272,7 @@ impl Library {
                 large_textures: &self.large_textures,
                 thumbs: Thumbs {
                     textures: &self.textures,
-                    pass: ui.ctx().cumulative_pass_nr(),
+                    pass: Pass::of(ui.ctx()),
                     in_view: None,
                     changed: None,
                 },
