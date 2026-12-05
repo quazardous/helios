@@ -338,3 +338,13 @@ setting-agents-private-without-grant =
 setting-nodes-private-without-grant =
     .description = Désactivé par défaut : les faits du bus de ce nœud qui portent des données privées (les fichiers d’une importation, le chemin d’un export, qui a répondu à une décision) ne parviennent qu’aux nœuds liés qui en ont reçu l’autorisation (nodes.grant.set). Activé : tout nœud appairé dans les deux sens les reçoit. Lu à chaque fait de ce genre, sans redémarrage.
     .label = Les autres nœuds peuvent recevoir les données privées (personnes, lieux, chemins) sans autorisation
+
+setting-updates-check =
+    .description = Demande à GitHub la dernière version d’Helios à ce rythme, en arrière-plan ; désactivé, Helios ne demande que lorsque vous choisissez Aide > Rechercher des mises à jour. La requête ne contient rien sur vous ni sur cet ordinateur (GitHub voit son adresse, comme pour toute page). Rien n’est téléchargé ni installé.
+    .label = Rechercher les nouvelles versions
+
+setting-updates-check-choice-daily = chaque jour
+
+setting-updates-check-choice-off = jamais
+
+setting-updates-check-choice-weekly = chaque semaine

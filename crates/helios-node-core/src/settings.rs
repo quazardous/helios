@@ -222,6 +222,7 @@ mod tests {
         "library.remote.cache_max",
         "library.trash.quota_gb",
         "nodes.private_without_grant",
+        "updates.check",
     ];
 
     #[test]

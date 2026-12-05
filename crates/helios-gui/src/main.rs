@@ -2745,6 +2745,11 @@ fn main() -> Result<(), String> {
             if let Some(cache) = THUMB_CACHE.get().cloned().flatten() {
                 shell.set_import_thumbnail_cache(cache);
             }
+            // The update check: GitHub's latest release, its last answer
+            // kept in the user cache folder.
+            shell.set_updates(helios_gui::updates::Config::desktop(
+                helios_cache::user_cache_dir().as_deref(),
+            ));
             // The cameras' photos from Wikimedia Commons, kept in the user
             // cache folder, fetched off the interface thread.
             if let Some(root) = helios_cache::user_cache_dir() {

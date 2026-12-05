@@ -162,6 +162,7 @@ mod thumb_budget;
 mod thumbnails;
 mod tips;
 mod undo_routing;
+mod updates;
 mod values_changed;
 mod view_undo;
 mod viewport;

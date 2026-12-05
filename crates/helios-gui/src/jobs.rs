@@ -296,6 +296,9 @@ pub struct StatusLine {
     /// The health check's worst finding needing attention, and how many
     /// need it (`crate::shell::health`); `None` while all is well.
     pub health: Option<(helios_health::Level, usize)>,
+    /// A newer Helios available for this package, and the running
+    /// version (`crate::shell` `updates`); `None` otherwise.
+    pub update: Option<(String, String)>,
     /// The background tasks running and failed unseen
     /// (`crate::activity`); `None` while none runs and none failed.
     pub activity: Option<crate::activity::Summary>,
@@ -322,6 +325,10 @@ pub fn status_block(status: Status) -> impl FnMut(&mut egui::Ui, &AppHandle) + '
             ui.divider();
             if let Some((level, count)) = line.health {
                 health_badge(ui, app, level, count);
+                ui.divider();
+            }
+            if let Some((latest, running)) = &line.update {
+                update_badge(ui, app, latest, running);
                 ui.divider();
             }
             if line.pending_decisions > 0 {
@@ -452,6 +459,41 @@ fn health_badge(ui: &mut egui::Ui, app: &AppHandle, level: helios_health::Level,
         app.run(
             egui_pop::model::ids::CommandId::from_static(crate::shell::HEALTH_COMMAND),
             serde_json::Value::Null,
+        );
+    }
+}
+
+/// The update symbol: a newer Helios is out for this package, the
+/// versions in its tooltip and accessible name. Shown only then; a click
+/// opens the Updates page (no new check).
+fn update_badge(ui: &mut egui::Ui, app: &AppHandle, latest: &str, running: &str) {
+    use egui_pop::core::indicator::{Indicator, Tone};
+    let ctx = ui.ctx().clone();
+    let meaning = crate::i18n::text(
+        &ctx,
+        Message::new(
+            "gui-status-update",
+            "Helios { $latest } is out (this is { $running }): Help > Check for updates",
+        )
+        .with("latest", latest)
+        .with("running", running),
+    );
+    let action = crate::i18n::text(
+        &ctx,
+        Message::new("gui-status-update-show", "Show how to update"),
+    );
+    let r = ui.add(
+        Indicator::icon("phosphor:arrow-circle-up")
+            .tone(Tone::Info)
+            .id(crate::shell::UPDATE_BADGE)
+            .name(meaning.clone())
+            .tooltip(meaning)
+            .interactive(action),
+    );
+    if r.clicked() {
+        app.run(
+            egui_pop::model::ids::CommandId::from_static(crate::shell::UPDATE_COMMAND),
+            serde_json::json!({ "check": false }),
         );
     }
 }

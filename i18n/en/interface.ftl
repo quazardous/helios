@@ -339,3 +339,13 @@ setting-system-scheduler-workers =
 setting-system-workflow-keep-days =
     .description = How long a finished batch (a run of the workflow level) stays in the vault, failures included, before it is removed whole; 0 removes it when the node next starts.
     .label = Finished batches kept
+
+setting-updates-check =
+    .description = Asks GitHub for the latest Helios release this often, in the background; off, Helios asks only when you choose Help > Check for updates. The request carries nothing about you or this computer (GitHub sees its address, as for any page). Nothing is downloaded or installed.
+    .label = Check for new versions
+
+setting-updates-check-choice-daily = daily
+
+setting-updates-check-choice-off = off
+
+setting-updates-check-choice-weekly = weekly
