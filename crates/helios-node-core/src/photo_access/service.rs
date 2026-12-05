@@ -38,8 +38,8 @@ use helios_vault::{ImageId, Location};
 
 use super::driver::rank;
 use super::points::{
-    self, Answers, Ask, Cancelled, Coming, DriversAsk, PhotoCopies, PhotoDrivers, PhotoVisible,
-    Ready, RenditionCancel, RenditionGet, Unavailable,
+    self, Answers, Ask, Cancelled, Coming, DriversAsk, PendingAsk, PhotoCopies, PhotoDrivers,
+    PhotoPending, PhotoVisible, Ready, RenditionCancel, RenditionGet, Unavailable,
 };
 use super::scheduler::{Class, Scheduler, Visible};
 use super::{
@@ -104,18 +104,23 @@ struct State {
     dropped: BTreeSet<Ticket>,
 }
 
-/// A fetch not ended, for a display ([`Service::pending`]).
-#[derive(Clone, Debug, PartialEq, Eq)]
+/// A fetch not ended, for a display ([`Service::pending`],
+/// `helios.photo.pending`).
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Pending {
     /// The photo, its id in hex.
     pub photo: String,
     pub rendition: Rendition,
     pub ticket: Ticket,
+    /// Said flat beside the photo: `"state": "queued"` with its class and
+    /// place, or `"state": "running"`.
+    #[serde(flatten)]
     pub state: PendingState,
 }
 
 /// Where a fetch not ended stands.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(tag = "state", rename_all = "snake_case")]
 pub enum PendingState {
     /// Waiting for a driver's slot: its class, and its place in the queue
     /// of every fetch waiting (0: the next to start).
@@ -222,6 +227,19 @@ impl Service {
                 move |visible, dropped| {
                     if let Some(me) = me.upgrade() {
                         *dropped += me.visible(visible.clone());
+                    }
+                    Ok(())
+                },
+            )
+            .map_err(|e| e.to_string())?;
+        let me: Weak<Self> = Arc::downgrade(self);
+        self.hooks
+            .listen::<PhotoPending>(
+                format!("{}.service", points::PENDING),
+                ListenOpts::new().owner(OWNER),
+                move |ask, pending| {
+                    if let Some(me) = me.upgrade() {
+                        pending.extend(me.pending_for(ask));
                     }
                     Ok(())
                 },
@@ -721,6 +739,16 @@ impl Service {
                         PendingState::Queued { class, place }
                     }),
             })
+            .collect()
+    }
+
+    /// The fetches not ended that `ask` names: its photos' (every photo
+    /// when it names none), of its rendition (any when it names none).
+    pub fn pending_for(&self, ask: &PendingAsk) -> Vec<Pending> {
+        self.pending()
+            .into_iter()
+            .filter(|p| ask.photos.is_empty() || ask.photos.contains(&p.photo))
+            .filter(|p| ask.rendition.is_none_or(|r| r == p.rendition))
             .collect()
     }
 
@@ -1261,6 +1289,53 @@ mod tests {
         want.extend(ids[12..16].iter().filter(|id| **id != running).cloned());
         assert_eq!(served, want, "the running one, the visible, then ahead");
         assert!(service.pending().is_empty());
+    }
+
+    /// `helios.photo.pending` says, on the bus, which of the photos asked
+    /// are queued and which runs: what the grid's cells show, read from
+    /// the layer.
+    #[test]
+    fn the_pending_point_says_queued_and_running_by_photo() {
+        let (service, node, ids) = slow_rig(3);
+        let tickets = grid_ask(&service, &ids, None);
+        until("one served, two queued", || {
+            node.served.lock().unwrap().len() == 1 && service.pending().len() == 3
+        });
+        let running = node.served.lock().unwrap()[0].clone();
+        let ask = |photos: Vec<String>, rendition| {
+            service
+                .hooks()
+                .alter::<PhotoPending>(PendingAsk { photos, rendition }, Vec::new())
+                .value
+        };
+        let all = ask(Vec::new(), Some(Rendition::Thumb256));
+        assert_eq!(all.len(), 3);
+        for p in &all {
+            if p.photo == running {
+                assert_eq!(p.state, PendingState::Running);
+            } else {
+                assert!(matches!(p.state, PendingState::Queued { .. }), "{p:?}");
+            }
+        }
+        let one = ask(vec![running.clone()], None);
+        assert_eq!(one.len(), 1);
+        assert!(ask(Vec::new(), Some(Rendition::Original)).is_empty());
+        // Said flat on the wire: `"state": "queued"`, its class and place.
+        let wire = serde_json::to_value(&all).unwrap();
+        assert!(
+            wire.as_array()
+                .unwrap()
+                .iter()
+                .any(|p| p["state"] == "queued" && p["class"].is_string() && p["place"].is_u64()),
+            "{wire}"
+        );
+        let back: Vec<Pending> = serde_json::from_value(wire).unwrap();
+        assert_eq!(back, all);
+        node.release(3);
+        for ticket in &tickets {
+            service.wait(ticket, Duration::from_secs(10));
+        }
+        assert!(ask(Vec::new(), None).is_empty(), "nothing once they end");
     }
 
     /// The same photo and rendition asked by two views is one fetch, one

@@ -242,6 +242,10 @@ gui-caption-jobs = Afficher les tâches
 
 gui-caption-profile = Profil utilisé : { $name }
 
+gui-cell-fetch-loading = Récupération de sa vignette…
+
+gui-cell-fetch-queued = Attend son tour : sa vignette est récupérée après les photos qui la précèdent
+
 gui-choose-about = { $service } s'ouvre dans votre navigateur. Choisissez vos photos, appuyez sur OK, puis revenez ici.
 
 gui-choose-chosen = Les photos choisies s'affichent au milieu : cochez celles à importer, puis appuyez sur Importer.

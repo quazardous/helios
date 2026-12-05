@@ -137,6 +137,16 @@ fn show_thumbnails(shell: &mut Shell, persist: &Persist, files: &[(String, std::
     *THUMB_LOADER
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(loader);
+    // The cells say which thumbnails wait their turn and which load, as
+    // the layer says it.
+    let sink = shell.library_thumbnails();
+    *CELL_FETCH
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner) =
+        Some(helios_gui::cell_fetch::Poller::start(
+            helios_gui::cell_fetch::ask_of(persist.node().clone()),
+            move || sink.wake(),
+        ));
 }
 
 /// Reads again the thumbnails of the photos `ids`, fetched from other
@@ -157,6 +167,11 @@ static THUMB_CACHE: std::sync::OnceLock<Option<Arc<helios_thumbs::ThumbCache>>> 
 
 /// The pool filling the library's thumbnails.
 static THUMB_LOADER: std::sync::Mutex<Option<helios_gui::thumbnails::Loader>> =
+    std::sync::Mutex::new(None);
+
+/// The poller of the grid's fetches' states (`photo.pending`), replaced
+/// with the pool.
+static CELL_FETCH: std::sync::Mutex<Option<helios_gui::cell_fetch::Poller>> =
     std::sync::Mutex::new(None);
 
 /// The time in seconds since the epoch, as the vault's link counts it.

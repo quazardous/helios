@@ -170,6 +170,7 @@ pub const WORKERS: &[Worker] = &[
     wakes("helios-boot"),
     wakes("helios-calibrate"),
     wakes("helios-camera-look"),
+    wakes("helios-cell-fetch"),
     wakes("helios-conflicts"),
     wakes("helios-copy-image"),
     nothing("helios-ending"),

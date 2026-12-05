@@ -19,6 +19,7 @@ pub mod calibrate;
 pub mod camera_icons;
 pub mod caption;
 pub mod catalogue;
+pub mod cell_fetch;
 pub mod cli;
 pub mod clipboard;
 pub mod command_origin;

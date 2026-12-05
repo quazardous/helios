@@ -164,6 +164,10 @@ impl Source for LayerSource {
         }
         let asked = (self.ask)(params);
         drop(asking);
+        // Answered: their cells no longer say they wait.
+        if rendition == Rendition::Thumb256 {
+            crate::cell_fetch::states().forget(ids);
+        }
         ids.iter()
             .map(|id| {
                 let got = match &asked {
