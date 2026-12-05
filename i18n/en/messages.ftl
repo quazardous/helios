@@ -1749,10 +1749,6 @@ gui-library-duplicate-original = Duplicate Original
 
 gui-library-empty = No photos yet: import a card or a folder, or drop photos on the window
 
-gui-library-waiting-here = Waiting on this computer
-
-gui-library-waiting-on-node = Waiting on { $node }
-
 gui-library-explore-empty = No photos to explore yet
 
 gui-library-explore-filtered = Filtered: { $filters }
@@ -2228,6 +2224,10 @@ gui-library-view-tip = Show the results as thumbnails so many per row, as a list
 gui-library-volume-offline-line = Offline, last seen { $date }
 
 gui-library-volume-unnamed = Unnamed disk
+
+gui-library-waiting-here = Waiting on this computer
+
+gui-library-waiting-on-node = Waiting on { $node }
 
 gui-library-where = Where is your library?
 
