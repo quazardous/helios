@@ -1964,6 +1964,14 @@ impl Shell {
                     } else {
                         None
                     };
+                    // The Photo details' dock never narrower than its
+                    // widest whole action, in the language of the moment.
+                    if view == 5
+                        && let Ok(id) = PanelId::new(panel)
+                    {
+                        let least = crate::library::Library::details_min_width(ui);
+                        app.set_shell_panel_min_size(id, Some(least.into()));
+                    }
                     match view {
                         // The main explorer: its Filters feed its Results,
                         // both drawing the main gallery.
