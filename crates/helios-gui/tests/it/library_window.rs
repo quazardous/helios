@@ -910,3 +910,186 @@ fn a_side_panel_dragged_into_the_library_window_s_centre_docks_there() {
         "the Filters in the window's centre: {names:?}"
     );
 }
+
+/// The home view's Explore and Filters instances, once both are paired
+/// with it and the Explore is laid out above the Filters (within a
+/// deadline of frames: the pairing opens one panel a frame or so).
+fn explore_and_filters(h: &mut Harness<'_, Shell>) -> (String, String) {
+    use egui_pop::model::ids::PanelId;
+    use egui_pop::model::layout::Node;
+    use helios_gui::library::{EXPLORE_PANEL, FILTERS_PANEL};
+    for _ in 0..60 {
+        h.run_steps(1);
+        let Some(home) = h.state().library_home_view() else {
+            continue;
+        };
+        let app = h.state().app().handle().clone();
+        let payload = app.instance_payload(&PanelId::new(&home).unwrap());
+        let paired = |panel: &str| {
+            payload["companions"][panel]
+                .as_str()
+                .filter(|s| !s.is_empty())
+                .map(String::from)
+        };
+        let (Some(explore), Some(filters)) = (paired(EXPLORE_PANEL), paired(FILTERS_PANEL)) else {
+            continue;
+        };
+        let layout = app.layout();
+        let Some(window) = layout.windows.iter().find(|w| w.window == LIBRARY_WINDOW) else {
+            continue;
+        };
+        let placed = window.areas.iter().any(|(_, node)| {
+            matches!(node, Node::Split { vertical: true, a, b, .. }
+                if a.panels().iter().any(|p| p.as_str() == explore)
+                    && b.panels().iter().any(|p| p.as_str() == filters))
+        });
+        if placed {
+            return (explore, filters);
+        }
+    }
+    panic!("the Library window's Explore was not laid out above its Filters in 60 frames");
+}
+
+/// The Library window opens with its Explore and its Filters as two
+/// panels of its start side, the Explore above at the main window's share,
+/// each paired with the window's home view: the tree is never drawn
+/// inside the Filters, under the facets.
+#[test]
+fn the_library_window_shows_its_explore_above_its_filters_as_two_panels() {
+    use egui_pop::model::ids::PanelId;
+    use egui_pop::model::layout::Node;
+    use egui_pop::model::panels::Area;
+    let mut shell = Shell::new(helios_panels(), None);
+    shell.set_library(entries());
+    let mut h = headless::harness(shell, vec2(1600.0, 1000.0));
+    h.run();
+    run(&mut h, LIBRARY_WINDOW_COMMAND, Value::Null);
+    let (explore, filters) = explore_and_filters(&mut h);
+    let home = home(&h);
+    let app = h.state().app().handle().clone();
+    for companion in [&explore, &filters] {
+        assert_eq!(
+            app.instance_payload(&PanelId::new(companion).unwrap())["view"],
+            home.as_str(),
+            "{companion} serves the home view"
+        );
+        assert_eq!(
+            place(&h, companion),
+            Some((LIBRARY_WINDOW.into(), Area::StartSide))
+        );
+    }
+    let layout = app.layout();
+    let window = layout
+        .windows
+        .iter()
+        .find(|w| w.window == LIBRARY_WINDOW)
+        .unwrap();
+    let ratio = window
+        .areas
+        .iter()
+        .find_map(|(area, node)| match node {
+            Node::Split { ratio, .. } if *area == Area::StartSide => Some(*ratio),
+            _ => None,
+        })
+        .expect("the start side split");
+    assert!((ratio - 0.6).abs() < 1e-3, "Explore's share: {ratio}");
+    // Both drawn in the window: the explorer's modes above the search.
+    h.run_steps(3);
+    let folders = in_window(&h, "Folders").rect();
+    let search = in_window(&h, "Search images").rect();
+    assert!(
+        folders.bottom() <= search.top(),
+        "Explore {folders:?} above the Filters {search:?}"
+    );
+}
+
+/// The Library window's explorer stays put while the facets come and go:
+/// its tree's top is at the same height with a facet's line shown in the
+/// Filters and without it (it once sat in the Filters, under the facets,
+/// and jumped with them).
+#[test]
+fn the_library_window_s_explorer_stays_put_as_a_facet_comes_and_goes() {
+    use egui_pop::views::library::filter::Filter;
+    use helios_core::Message;
+    use helios_gui::library::SearchKey;
+    let mut shell = Shell::new(helios_panels(), None);
+    shell.set_library(entries());
+    let mut h = headless::harness(shell, vec2(1600.0, 1000.0));
+    h.run();
+    run(&mut h, LIBRARY_WINDOW_COMMAND, Value::Null);
+    let _ = explore_and_filters(&mut h);
+    let home = home(&h);
+    h.state_mut()
+        .library_mut()
+        .search_keys_mut()
+        .register(
+            SearchKey::new("test-culling", "sharpness", Message::plain("Sharpness"))
+                .facet("sharpness")
+                .finite(&["high", "low"]),
+        )
+        .unwrap();
+    h.state_mut().library_mut().with_gallery(&home, |lib| {
+        lib.apply_filter(Filter::parse("rating>=1"));
+    });
+    h.run_steps(3);
+    let facets = |h: &mut Harness<'_, Shell>, shown: bool| {
+        let mut counts = std::collections::BTreeMap::new();
+        if shown {
+            counts.insert(
+                "sharpness".to_string(),
+                std::collections::BTreeMap::from([
+                    ("high".to_string(), 2u64),
+                    ("low".to_string(), 1u64),
+                ]),
+            );
+        }
+        h.state_mut().library_mut().with_gallery(&home, |lib| {
+            lib.set_facets(helios_vault::Facets(counts));
+        });
+        h.run_steps(3);
+    };
+    let tree_top = |h: &Harness<'_, Shell>| in_window(h, "Folders").rect().top();
+    facets(&mut h, false);
+    let before = tree_top(&h);
+    facets(&mut h, true);
+    assert!(
+        h.get_by_role_and_label(egui::accesskit::Role::Window, "Library")
+            .query_by_label("Sharpness")
+            .is_some(),
+        "the facet's line shows in the window's Filters"
+    );
+    let with = tree_top(&h);
+    facets(&mut h, false);
+    let after = tree_top(&h);
+    assert!(
+        (with - before).abs() < 0.5 && (after - before).abs() < 0.5,
+        "the tree's top moved with the facets: {before} → {with} → {after}"
+    );
+}
+
+/// A click in the Library window's explorer scopes the window's own view:
+/// the main window's view keeps its scope.
+#[test]
+fn a_click_in_the_library_window_s_explorer_scopes_its_own_view() {
+    use helios_gui::library::MAIN_GALLERY;
+    use helios_gui::library::explorer::Explorer;
+    let mut shell = Shell::new(helios_panels(), None);
+    shell.set_library(entries());
+    let mut h = headless::harness(shell, vec2(1600.0, 1000.0));
+    h.run();
+    run(&mut h, LIBRARY_WINDOW_COMMAND, Value::Null);
+    let _ = explore_and_filters(&mut h);
+    let home = home(&h);
+    h.state_mut()
+        .library_mut()
+        .with_gallery(&home, |lib| lib.set_explorer(Explorer::Albums));
+    h.run_steps(3);
+    // The quick collection's row, the target of B (its "+").
+    in_window(&h, "⚡ Quick collection, + 0").click_accesskit();
+    h.run_steps(4);
+    let mut lib = h.state_mut().library_mut();
+    let window_scope = lib.with_gallery(&home, |l| l.collection());
+    let main_scope = lib.with_gallery(MAIN_GALLERY, |l| l.collection());
+    assert_eq!(window_scope.as_deref(), Some("quick"), "the window's view");
+    assert_eq!(main_scope, None, "the main window's view keeps its scope");
+}
