@@ -22,6 +22,8 @@ helios-load.workspace = true
 helios-photo.workspace = true
 helios-shell.workspace = true
 helios-thumbs.workspace = true
+# The package this node runs from, in its status record (`package`).
+helios-update.workspace = true
 # MIT OR Apache-2.0: a photo stream's chunks, as text in a command's answer.
 base64 = "0.22"
 blake3.workspace = true

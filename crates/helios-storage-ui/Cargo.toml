@@ -23,6 +23,8 @@ helios-vault.workspace = true
 helios-connect.workspace = true
 # The desktop's node, which the link reads and writes through.
 helios-inspect.workspace = true
+# How to update a node, per package ("How to update" on Storage › Nodes).
+helios-update.workspace = true
 # MIT OR Apache-2.0: the day a volume was last seen, in the system's time
 # zone (already in the tree through helios-gui).
 chrono = { version = "0.4", default-features = false, features = ["clock"] }

@@ -969,17 +969,118 @@ fn a_nodes_details_sheet_shows_its_whole_record() {
     assert!(h.query_by_label("Details: NAS").is_some());
 }
 
-/// With no node known, the node table says so, once, with its own words.
+/// The table lists every node of the network: this computer first with
+/// its version, and a paired node one release behind with its version,
+/// the behind symbol named by its reason, its package, "Ping now", and
+/// "How to update" showing the instruction for its package before it is
+/// copied; all through AccessKit.
+#[test]
+fn the_nodes_table_lists_the_network_with_each_version_and_how_to_update() {
+    use egui::accesskit::Role;
+    let (world, mut h) = World::new("nodes-network", vec2(1800.0, 900.0));
+    let own = env!("CARGO_PKG_VERSION");
+    let cloudy = json!({
+        "format": helios_node_core::nodes::FORMAT,
+        "name": "cloudy",
+        "reach": "tls://192.0.2.1:7443",
+        "vault_id": "v-cloudy",
+        "state": "online",
+        "last_seen": FIRST * 1000,
+        "latency_ms": 12,
+        "listen": false,
+        "supports": [],
+        "status": {
+            "format": 1,
+            "kind": "headless",
+            "version": "0.1.0",
+            "package": "node-rpm",
+            "os": { "name": "linux", "version": "Fedora Linux 42", "arch": "x86_64" },
+        },
+        "compat": { "state": "behind", "own": own, "peer": "0.1.0", "points": [] },
+    });
+    world
+        .vault
+        .set_known_node("node-cloudy", Some(&cloudy))
+        .unwrap();
+    world.link.refresh();
+    world.settle(&mut h);
+    run(&mut h, "admin.open", json!({ "path": "storage/nodes" })).unwrap();
+    until(&mut h, "this computer and cloudy", |h| {
+        h.query_by_label("This computer").is_some() && h.query_by_label("cloudy").is_some()
+    });
+    settle_reads(&mut h);
+    // This computer, with the version it runs, the reference.
+    assert!(h.query_by_label(own).is_some(), "this computer's version");
+    let me = h
+        .query_by_label_contains("the version the other nodes are compared with")
+        .expect("this computer's version state");
+    assert_eq!(me.accesskit_node().role(), Role::Image);
+    // cloudy, its version and the behind symbol named by its reason.
+    assert!(h.query_by_label("0.1.0").is_some(), "cloudy's version");
+    let reason = format!("Out of date: cloudy runs 0.1.0, this Helios runs {own}");
+    let behind = h
+        .query_by_label(&reason)
+        .expect("cloudy's behind symbol with its reason");
+    assert_eq!(behind.accesskit_node().role(), Role::Image);
+    assert_eq!(
+        h.query_by_label("RPM package (dnf)")
+            .expect("cloudy's package")
+            .accesskit_node()
+            .role(),
+        Role::Image
+    );
+    assert!(h.query_by_label("12 ms").is_some(), "cloudy's latency");
+    // Reached and updated from here: cloudy only, never this computer.
+    assert_eq!(h.query_all_by_label("Ping now").count(), 1);
+    assert!(
+        run(
+            &mut h,
+            helios_storage_ui::nodes::PING,
+            json!({ "id": "self" })
+        )
+        .is_err()
+    );
+    assert_eq!(h.query_all_by_label("How to update").count(), 1);
+    h.get_by_label("How to update").click();
+    let title = format!("Update cloudy to Helios {own}");
+    until(&mut h, "the instruction", |h| {
+        h.query_by_label(&title).is_some()
+    });
+    let base = format!("https://github.com/quazardous/helios/releases/download/v{own}");
+    assert!(
+        h.query_by_label_contains(&format!(
+            "Run on cloudy:\nsudo dnf install {base}/helios-node-{own}-1.x86_64.rpm {base}/helios-cli-{own}-1.x86_64.rpm"
+        ))
+        .is_some(),
+        "the dnf line for cloudy's rpm, both packages"
+    );
+    assert!(
+        h.query_all_by_label("Copy")
+            .any(|n| n.accesskit_node().role() == Role::Button),
+        "copied on the user's go"
+    );
+    h.key_press(egui::Key::Escape);
+    until(&mut h, "the instruction closed", |h| {
+        h.query_by_label(&title).is_none()
+    });
+}
+
+/// With no other node known, the node table lists this computer alone,
+/// with no empty state above it or in it.
 #[test]
 fn the_empty_state_shows_only_for_an_empty_node_list() {
     let (world, mut h) = World::new("nodes-empty", vec2(1600.0, 900.0));
     world.link.refresh();
     world.settle(&mut h);
     run(&mut h, "admin.open", json!({ "path": "storage/nodes" })).unwrap();
-    until(&mut h, "the empty node table", |h| {
-        h.query_by_label_contains("No other node known yet")
-            .is_some()
+    until(&mut h, "this computer alone", |h| {
+        h.query_by_label("This computer").is_some()
     });
+    assert!(
+        h.query_by_label_contains("No other node known yet")
+            .is_none(),
+        "the table is not empty: this computer is in it"
+    );
     settle_reads(&mut h);
     assert!(
         h.query_by_label_contains("Nothing here yet").is_none(),

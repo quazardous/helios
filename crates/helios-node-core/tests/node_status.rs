@@ -79,6 +79,13 @@ fn a_node_reports_its_status_record_to_the_node_that_pings_it() {
     assert_eq!(record["format"], status::FORMAT, "{ping}");
     assert_eq!(record["kind"], "headless");
     assert_eq!(record["version"], env!("CARGO_PKG_VERSION"));
+    // The package it runs from crosses too: a test binary is a tarball
+    // run in place (or a dev build), a name the other node reads back.
+    let package = record["package"].as_str().unwrap_or_default();
+    assert!(
+        helios_update::Package::from_key(package).is_some(),
+        "{record}"
+    );
     assert_eq!(record["os"]["name"], std::env::consts::OS);
     assert_eq!(record["os"]["arch"], std::env::consts::ARCH);
     assert!(record["uptime_s"].is_u64(), "{record}");
@@ -100,6 +107,9 @@ fn a_node_reports_its_status_record_to_the_node_that_pings_it() {
     assert_eq!(known["status"]["folders"], record["folders"]);
     assert!(known["latency_ms"].is_u64(), "{known}");
     assert!(known["last_seen"].is_u64(), "{known}");
+    // And this node's own, for a table of the whole network.
+    assert_eq!(list["self"]["version"], env!("CARGO_PKG_VERSION"), "{list}");
+    assert!(list["self"]["status"]["package"].is_string(), "{list}");
 
     // And it is a fact on the PC's bus.
     let facts: Vec<_> = bus

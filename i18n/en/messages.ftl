@@ -2711,6 +2711,8 @@ gui-nodes-health-problem = { $n } to look at, a problem among them; { $checked }
 
 gui-nodes-health-warning = { $n } warnings; { $checked }
 
+gui-nodes-how-to-update = How to update
+
 gui-nodes-intro = Other computers running Helios, such as a NAS, that keep or back up the library's photos.
 
 gui-nodes-jobs = { $n } jobs running (scans, backups, imports)
@@ -2771,9 +2773,35 @@ gui-nodes-offline = Offline since { $day }
 
 gui-nodes-online = Online
 
+gui-nodes-package = Package
+
+gui-nodes-package-appimage = AppImage
+
+gui-nodes-package-container = Container image
+
+gui-nodes-package-deb = Debian package (apt)
+
+gui-nodes-package-dev = Development build
+
+gui-nodes-package-flatpak = Flatpak bundle
+
+gui-nodes-package-other = Package { $package }
+
+gui-nodes-package-rpm = RPM package (dnf)
+
+gui-nodes-package-tarball = Archive run in place
+
+gui-nodes-ping = Ping now
+
 gui-nodes-refused = Refused the link: it may have been set up again
 
 gui-nodes-resume-add = Finish adding
+
+gui-nodes-self = This computer
+
+gui-nodes-self-state = This computer, running now
+
+gui-nodes-self-version = Helios { $version }: the version the other nodes are compared with
 
 gui-nodes-space = Space
 
@@ -2791,6 +2819,22 @@ gui-nodes-step-linking = Linked
 
 gui-nodes-system = System: { $system } ({ $arch })
 
+gui-nodes-update-copy = Copy
+
+gui-nodes-update-download = Download { $url } on { $node } and use it in place of the copy it runs.
+
+gui-nodes-update-recreate = Then recreate the container from the image pulled.
+
+gui-nodes-update-run = Run on { $node }:
+
+gui-nodes-update-sha = Its SHA-256: { $sha }
+
+gui-nodes-update-sums = The checksums of the release's files: { $url }
+
+gui-nodes-update-this = this computer
+
+gui-nodes-update-title = Update { $node } to Helios { $version }
+
 gui-nodes-uptime = Running for { $hours } h
 
 gui-nodes-version = Version
@@ -2798,6 +2842,8 @@ gui-nodes-version = Version
 gui-nodes-version-differs = Helios { $version }: this computer runs { $own }
 
 gui-nodes-version-same = Helios { $version }, as this computer
+
+gui-nodes-version-state = Version state
 
 gui-notice-command-hint = Copy the details into a bug report if it keeps failing; the Log panel says what led to it.
 

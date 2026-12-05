@@ -182,6 +182,46 @@ mod tests {
     }
 
     #[test]
+    fn the_expected_release_gives_the_same_lines_as_the_published_one() {
+        // A version already out, written without asking GitHub: the same
+        // addresses, checked against SHA256SUMS since no digest is known.
+        let version = semver::Version::new(0, 99, 2);
+        for p in [
+            Package::System {
+                format: Format::Rpm,
+                package: SystemPackage::Node,
+            },
+            Package::Container,
+        ] {
+            let expected = Release::expected(&version, &p, "x86_64");
+            assert_eq!(
+                instruction(&p, "x86_64", &expected, None),
+                instruction(&p, "x86_64", &latest(), None),
+            );
+        }
+        let deb = Package::System {
+            format: Format::Deb,
+            package: SystemPackage::Node,
+        };
+        let (lines, sums_url, _) = commands(
+            instruction(
+                &deb,
+                "x86_64",
+                &Release::expected(&version, &deb, "x86_64"),
+                None,
+            )
+            .unwrap(),
+        );
+        assert_eq!(sums_url.as_deref(), Some(&*format!("{BASE}/SHA256SUMS")));
+        assert!(
+            lines
+                .last()
+                .unwrap()
+                .starts_with("sudo apt install ./helios-node_0.99.2")
+        );
+    }
+
+    #[test]
     fn rpm_is_one_dnf_line_with_both_packages() {
         for (package, name) in [
             (SystemPackage::Desktop, "helios"),

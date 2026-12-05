@@ -1174,12 +1174,16 @@ next write, so pings still write nothing), shows it in `nodes.list`
 (`status`), and publishes it on its bus as the fact `helios.nodes.status`
 (`{id, vault_id, latency_ms, status}`). A node older than the record
 sends none: `nodes.list` says `status: null`, shown as unknown.
+`nodes.list` also answers this node's own (`self`: `version` and
+`status`), so a window lists every node of the network in
+one table, this one included.
 
 ```json
 {
   "format": 1,
   "kind": "headless",
   "version": "0.92.0",
+  "package": "node-rpm",
   "os": { "name": "linux", "version": "Fedora Linux 42", "arch": "x86_64" },
   "uptime_s": 7200,
   "at": 1764770000000,
@@ -1195,7 +1199,10 @@ sends none: `nodes.list` says `status: null`, shown as unknown.
 ```
 
 - `kind`: `headless` (`helios-node`) or `desktop`; `null` when unsaid.
-- `version`: its Helios; `os`: its system, release (Linux's
+- `version`: its Helios; `package`: what it was installed from, so
+  another node can say how to update it (`appimage`, `flatpak`, `rpm`,
+  `deb`, `node-rpm`, `node-deb`, `tarball`, `static-tarball`,
+  `container`, `dev`; absent from a node older than the field); `os`: its system, release (Linux's
   `os-release`, else `null`) and architecture; `uptime_s`: since its
   node started; `at`: when the record was made (ms since the epoch).
 - `folders`: its safe folders, the volumes with support terms seen on

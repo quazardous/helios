@@ -306,7 +306,14 @@ pub fn run<S: Store>(vault: &Vault<S>, id: &str, params: &Value) -> Result<Value
                     doc
                 })
                 .collect();
-            Ok(json!({ "nodes": nodes }))
+            // This node's own, for a table of the whole network: its
+            // version and status record, as its `nodes.hello` gives them
+            // (a record that cannot be read is left out).
+            let status = crate::status::record(vault).unwrap_or(Value::Null);
+            Ok(json!({
+                "nodes": nodes,
+                "self": { "version": env!("CARGO_PKG_VERSION"), "status": status },
+            }))
         }
         REMOVE => {
             let id = text("id");

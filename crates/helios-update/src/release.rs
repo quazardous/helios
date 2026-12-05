@@ -7,6 +7,9 @@ use std::collections::BTreeMap;
 
 use serde::Deserialize;
 
+use crate::check::required_assets;
+use crate::package::Package;
+
 /// The marker opening the notes' "Still coming" list, which the release
 /// workflow writes and each bundle's attach job shortens
 /// (packaging/release/attach.sh).
@@ -76,6 +79,43 @@ impl Release {
     pub fn version(&self) -> Option<semver::Version> {
         let tag = self.tag_name.trim();
         semver::Version::parse(tag.strip_prefix('v').unwrap_or(tag)).ok()
+    }
+
+    /// The release of `version` as it is published, written without
+    /// asking GitHub: its page, and the files `package` updates from on
+    /// `arch` with the `SHA256SUMS` beside them, at the addresses the
+    /// release workflow attaches them to. No checksum is known: the
+    /// instruction then checks against `SHA256SUMS`. For a version already
+    /// out (the one this computer runs, to bring another node level).
+    pub fn expected(version: &semver::Version, package: &Package, arch: &str) -> Release {
+        let tag = format!("v{version}");
+        let base = format!(
+            "https://github.com/{}/releases/download/{tag}",
+            crate::REPOSITORY
+        );
+        let assets = required_assets(package, version, arch)
+            .into_iter()
+            .chain(std::iter::once(SUMS_NAME.to_owned()))
+            .map(|name| Asset {
+                browser_download_url: format!("{base}/{name}"),
+                name,
+                size: 0,
+                digest: None,
+            })
+            .collect();
+        Release {
+            html_url: format!(
+                "https://github.com/{}/releases/tag/{tag}",
+                crate::REPOSITORY
+            ),
+            tag_name: tag,
+            name: None,
+            body: None,
+            draft: false,
+            prerelease: false,
+            published_at: None,
+            assets,
+        }
     }
 
     /// The asset named `name`.

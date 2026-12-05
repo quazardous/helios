@@ -72,6 +72,60 @@ pub enum Package {
     DevBuild,
 }
 
+impl Package {
+    /// The package's name as a node reports it in its status record
+    /// (`package`): `appimage`, `flatpak`, `rpm`, `deb`, `node-rpm`,
+    /// `node-deb`, `tarball`, `static-tarball`, `container` or `dev`.
+    pub fn key(&self) -> &'static str {
+        match self {
+            Package::AppImage { .. } => "appimage",
+            Package::Flatpak => "flatpak",
+            Package::System {
+                format: Format::Rpm,
+                package: SystemPackage::Desktop,
+            } => "rpm",
+            Package::System {
+                format: Format::Deb,
+                package: SystemPackage::Desktop,
+            } => "deb",
+            Package::System {
+                format: Format::Rpm,
+                package: SystemPackage::Node,
+            } => "node-rpm",
+            Package::System {
+                format: Format::Deb,
+                package: SystemPackage::Node,
+            } => "node-deb",
+            Package::Tarball => "tarball",
+            Package::StaticTarball => "static-tarball",
+            Package::Container => "container",
+            Package::DevBuild => "dev",
+        }
+    }
+
+    /// The package [`Package::key`] names; `None` for a name unknown
+    /// here (a newer node's). An `AppImage` read back has no path: another
+    /// node's file is not this one's to know.
+    pub fn from_key(key: &str) -> Option<Package> {
+        let system = |format, package| Package::System { format, package };
+        Some(match key {
+            "appimage" => Package::AppImage {
+                path: PathBuf::new(),
+            },
+            "flatpak" => Package::Flatpak,
+            "rpm" => system(Format::Rpm, SystemPackage::Desktop),
+            "deb" => system(Format::Deb, SystemPackage::Desktop),
+            "node-rpm" => system(Format::Rpm, SystemPackage::Node),
+            "node-deb" => system(Format::Deb, SystemPackage::Node),
+            "tarball" => Package::Tarball,
+            "static-tarball" => Package::StaticTarball,
+            "container" => Package::Container,
+            "dev" => Package::DevBuild,
+            _ => return None,
+        })
+    }
+}
+
 /// What [`detect`] looks at, gathered by [`Snapshot::capture`] or written
 /// by hand in tests.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -173,6 +227,40 @@ pub fn detect(s: &Snapshot) -> Package {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn every_package_key_reads_back() {
+        let all = [
+            Package::AppImage {
+                path: PathBuf::new(),
+            },
+            Package::Flatpak,
+            Package::System {
+                format: Format::Rpm,
+                package: SystemPackage::Desktop,
+            },
+            Package::System {
+                format: Format::Deb,
+                package: SystemPackage::Desktop,
+            },
+            Package::System {
+                format: Format::Rpm,
+                package: SystemPackage::Node,
+            },
+            Package::System {
+                format: Format::Deb,
+                package: SystemPackage::Node,
+            },
+            Package::Tarball,
+            Package::StaticTarball,
+            Package::Container,
+            Package::DevBuild,
+        ];
+        for p in all {
+            assert_eq!(Package::from_key(p.key()), Some(p.clone()), "{}", p.key());
+        }
+        assert_eq!(Package::from_key("snap"), None);
+    }
 
     fn stable() -> Snapshot {
         Snapshot {
