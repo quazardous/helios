@@ -57,6 +57,7 @@ pub(super) static FRAME: FocusWindow = FocusWindow {
     min_size: egui::vec2(720.0, 440.0),
     max_default_size: egui::vec2(1280.0, 820.0),
     share: 0.85,
+    centre_dock: false,
 };
 
 /// What the window asked of the shell, run at the main window's pass.

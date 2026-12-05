@@ -642,23 +642,25 @@ fn drawn(out: &egui::FullOutput) -> Vec<String> {
 fn the_library_window_s_physical_tree_stays_when_photos_come_or_go() {
     use egui_pop::api::windows::WindowId;
     use helios_gui::library::explorer::Explorer;
-    use helios_gui::library::{MAIN_GALLERY, WINDOW_GALLERY};
     use helios_gui::shell::{LIBRARY_WINDOW, LIBRARY_WINDOW_COMMAND};
 
     let root = temp("window");
     let path = vault_file(&root, true);
     let (mut h, mut persist) = window(&root, &path);
     h.ctx.set_embed_viewports(false);
-    {
-        let mut library = h.state_mut().library_mut();
-        library.activate(WINDOW_GALLERY);
-        library.set_explorer(Explorer::Physical);
-        library.activate(MAIN_GALLERY);
-    }
     h.state_mut()
         .run(LIBRARY_WINDOW_COMMAND, Value::Null, Origin::User)
         .unwrap();
     h.run_steps(3);
+    // The window's home view on the Physical tree, kept with it.
+    let home = h.state().library_home_view().expect("the home view");
+    let state = json!({ "home": true, "explorer": Explorer::Physical });
+    h.state()
+        .app()
+        .handle()
+        .set_instance_payload(&egui_pop::model::ids::PanelId::new(&home).unwrap(), state)
+        .unwrap();
+    h.run_steps(2);
     let app = h.state().app().handle().clone();
     let win = app
         .window_viewport(&WindowId::new(LIBRARY_WINDOW))

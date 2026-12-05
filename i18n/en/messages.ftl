@@ -2247,8 +2247,6 @@ gui-library-where-verb = Continue
 
 gui-library-window = Library
 
-gui-library-window-elsewhere = The Library is open in its own window
-
 gui-log-clear = Clear
 
 gui-log-empty = Nothing to report yet

@@ -122,8 +122,8 @@ pub use file_ops::{
 };
 pub use gallery::{
     DETAILS_PANEL, EXPLORE_PANEL, EXPLORER, Explorer, FILTERS_PANEL, Gallery, GalleryOptions,
-    MAIN_GALLERY, Parts, RESULTS_PANEL, SearchMode, SourcesPlace, WINDOW_GALLERY, auto_advance_of,
-    explorer_of, gallery_of, set_auto_advance, set_view, view_of,
+    MAIN_GALLERY, OLD_WINDOW_GALLERY, Parts, RESULTS_PANEL, SearchMode, SourcesPlace,
+    auto_advance_of, explorer_of, gallery_of, set_auto_advance, set_view, view_of,
 };
 pub use grouping::{GROUP_COMMAND, STACK_TOP_COMMAND, StackAsk, UNGROUP_COMMAND};
 pub use keywords::{
@@ -2249,6 +2249,11 @@ pub struct Library {
     /// The gallery commands act on: the last one drawn in a pass with
     /// input (the window the user works in).
     focused: String,
+    /// How strongly `focused` was taken in which pass
+    /// ([`Library::show_as`]): a press in a host beats a host on a
+    /// window drawn over the main one (an embedded Library window),
+    /// which beats a host of the main window's.
+    focus_claim: (u64, u8),
     /// The pane in use: the last of the main Results and the commander's
     /// panes ([`GalleryOptions::PANE`]) the pointer pressed in. The
     /// Explore, Filters and Photo details panels drive it (the Compare
@@ -2583,6 +2588,7 @@ impl Default for Library {
             parked: Vec::new(),
             read_sort: DEFAULT_SORT,
             focused: GalleryOptions::MAIN_PANEL.id.to_string(),
+            focus_claim: (0, 0),
             pane: MAIN_GALLERY.to_string(),
             search_keys: SearchKeys::builtin(),
             compare_active: None,
@@ -5620,7 +5626,15 @@ impl Library {
             })
             .collect();
         let enter = ui.input(|i| i.key_pressed(egui::Key::Enter));
-        let mut field = SearchField::new(LIBRARY)
+        // The main gallery's field is the Library's (`library.filter`
+        // names it); another gallery's is its own, its widgets apart
+        // when both draw in one pass (an embedded Library window).
+        let name = if self.view_id == MAIN_GALLERY {
+            LIBRARY.to_string()
+        } else {
+            format!("{LIBRARY}:{}", self.view_id)
+        };
+        let mut field = SearchField::new(&name)
             .label(search)
             .width(width)
             .whole_text(true)
@@ -6143,14 +6157,14 @@ impl Library {
         let input = ui
             .ctx()
             .input(|i| !i.events.is_empty() || i.pointer.any_down());
-        if input {
-            self.focused = id.to_string();
-        }
         self.note_gesture(ui, WriteSource::Gallery);
         // The pane in use: the one pressed in (every pane draws in a pass
         // with input, so the press's place tells them apart).
         let pressed_here =
             ui.input(|i| i.pointer.any_pressed()) && ui.rect_contains_pointer(ui.max_rect());
+        if input {
+            self.claim_focus(ui, id, pressed_here);
+        }
         if pressed_here
             && (*options == GalleryOptions::RESULTS_PANEL || *options == GalleryOptions::PANE)
         {
@@ -6233,6 +6247,24 @@ impl Library {
         });
     }
 
+    /// A host of the gallery `id` drawn in a pass with input makes it the
+    /// one commands act on. Where several hosts draw in one pass (a
+    /// Library window embedded in the main one: kittest, the web), the
+    /// one pressed in wins, else one on a window over the main window's
+    /// panels, else the last drawn.
+    fn claim_focus(&mut self, ui: &Ui, id: &str, pressed_here: bool) {
+        let claim = if pressed_here {
+            2
+        } else {
+            u8::from(ui.layer_id().order != egui::Order::Background)
+        };
+        let pass = ui.ctx().cumulative_pass_nr();
+        if self.focus_claim.0 != pass || claim >= self.focus_claim.1 {
+            self.focused = id.to_string();
+            self.focus_claim = (pass, claim);
+        }
+    }
+
     /// Draws one part of the pane in use ([`Library::pane`], the main
     /// gallery unless a commander's pane was worked in) in a panel of its
     /// own, as [`Library::show_as`] draws the Filters and the Results:
@@ -6244,7 +6276,9 @@ impl Library {
             .input(|i| !i.events.is_empty() || i.pointer.any_down());
         let pane = self.pane().to_string();
         if input {
-            self.focused.clone_from(&pane);
+            let pressed_here =
+                ui.input(|i| i.pointer.any_pressed()) && ui.rect_contains_pointer(ui.max_rect());
+            self.claim_focus(ui, &pane, pressed_here);
         }
         self.activate(&pane);
         self.receive(ui.ctx());

@@ -65,6 +65,7 @@ pub(super) static FRAME: FocusWindow = FocusWindow {
     min_size: egui::vec2(640.0, 360.0),
     max_default_size: egui::vec2(1100.0, 720.0),
     share: 0.8,
+    centre_dock: false,
 };
 /// A row's height in the Jobs list: two lines, the second holding a
 /// compact row button (Cancel).

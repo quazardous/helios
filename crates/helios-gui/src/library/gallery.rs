@@ -37,8 +37,11 @@ use std::collections::HashSet;
 /// The main window's Library panel's gallery.
 pub const MAIN_GALLERY: &str = "main";
 
-/// The Library window's gallery.
-pub const WINDOW_GALLERY: &str = "window";
+/// The gallery the Library window kept before its home view was a
+/// Results instance: the workspace's `library.views` entry of that name
+/// is moved into the home view when it is first made
+/// ([`crate::library_views::home_state`]).
+pub const OLD_WINDOW_GALLERY: &str = "window";
 
 /// The main window's Filters panel: the main gallery's search, filters
 /// and sources.
@@ -158,11 +161,14 @@ pub fn auto_advance_of(library: Option<&LibraryDesc>, id: &str) -> bool {
 /// changes the main view only.
 pub fn set_auto_advance(library: &mut LibraryDesc, id: &str, on: bool) {
     if id == MAIN_GALLERY {
-        // The other views known today (more with gallery instances).
-        let mut view = view_of(Some(library), WINDOW_GALLERY);
-        if view.auto_advance.is_none() && library.auto_advance != on {
-            view.auto_advance = Some(library.auto_advance);
-            set_view(library, WINDOW_GALLERY, view);
+        // The other views known (each kept under its gallery's id).
+        let ids: Vec<String> = library.views.keys().cloned().collect();
+        for other in ids {
+            let mut view = view_of(Some(library), &other);
+            if view.auto_advance.is_none() && library.auto_advance != on {
+                view.auto_advance = Some(library.auto_advance);
+                set_view(library, &other, view);
+            }
         }
         library.auto_advance = on;
     } else {
@@ -280,10 +286,12 @@ impl GalleryOptions {
         marks: true,
     };
 
-    /// The Library window: a gallery of its own (its search, filter,
-    /// restriction and selection), with the full search.
-    pub const LIBRARY_WINDOW: GalleryOptions = GalleryOptions {
-        id: WINDOW_GALLERY,
+    /// The Library window's home view, a Results instance docked in its
+    /// centre ([`crate::library_views::ViewState::home`]): a gallery of
+    /// its own (its search, filter, restriction and selection), with the
+    /// full search. Drawn with the instance's own gallery.
+    pub const HOME: GalleryOptions = GalleryOptions {
+        id: "home",
         parts: Parts::Both,
         search: SearchMode::Full,
         sources: SourcesPlace::Panel,
@@ -528,16 +536,16 @@ impl Gallery {
 mod tests {
     use super::*;
 
+    /// A Library view's gallery: a Results instance's id.
+    const VIEW: &str = "helios.vault#2";
+
     #[test]
     fn each_window_draws_its_own_gallery() {
         // Separate filters and restrictions per view (owner, 2026-11-15):
         // the two hosts name different galleries.
-        assert_ne!(
-            GalleryOptions::MAIN_PANEL.id,
-            GalleryOptions::LIBRARY_WINDOW.id
-        );
+        assert_ne!(GalleryOptions::MAIN_PANEL.id, GalleryOptions::HOME.id);
         assert_eq!(GalleryOptions::MAIN_PANEL.search, SearchMode::Compact);
-        assert_eq!(GalleryOptions::LIBRARY_WINDOW.search, SearchMode::Full);
+        assert_eq!(GalleryOptions::HOME.search, SearchMode::Full);
         assert!(!GalleryOptions::BARE.has_search());
         assert!(!GalleryOptions::BARE.has_sources());
     }
@@ -551,7 +559,7 @@ mod tests {
             view_of(Some(&old), MAIN_GALLERY).collection.as_deref(),
             Some("test")
         );
-        assert!(view_of(Some(&old), WINDOW_GALLERY).is_empty());
+        assert!(view_of(Some(&old), VIEW).is_empty());
 
         // The window's scope goes under `views`, the panel's stays.
         let mut l = old.clone();
@@ -559,10 +567,10 @@ mod tests {
             folder: Some("/photos".into()),
             ..ViewDesc::default()
         };
-        set_view(&mut l, WINDOW_GALLERY, window.clone());
-        assert_eq!(view_of(Some(&l), WINDOW_GALLERY), window);
+        set_view(&mut l, VIEW, window.clone());
+        assert_eq!(view_of(Some(&l), VIEW), window);
         assert_eq!(l.collection.as_deref(), Some("test"));
-        set_view(&mut l, WINDOW_GALLERY, ViewDesc::default());
+        set_view(&mut l, VIEW, ViewDesc::default());
         assert!(l.views.is_empty(), "an empty view is none at all");
         assert_eq!(l, old);
     }
@@ -570,17 +578,19 @@ mod tests {
     #[test]
     fn auto_advance_is_kept_per_view_and_an_old_workspace_shares_it() {
         // Written before each view had its own: every view takes it.
-        let mut l: LibraryDesc =
-            serde_json::from_value(serde_json::json!({ "auto_advance": true })).unwrap();
+        let mut l: LibraryDesc = serde_json::from_value(
+            serde_json::json!({ "auto_advance": true, "views": { (VIEW): { "folder": "/p" } } }),
+        )
+        .unwrap();
         assert!(auto_advance_of(Some(&l), MAIN_GALLERY));
-        assert!(auto_advance_of(Some(&l), WINDOW_GALLERY));
-        // Off in the main view: the window keeps its on.
+        assert!(auto_advance_of(Some(&l), VIEW));
+        // Off in the main view: the view kept keeps its on.
         set_auto_advance(&mut l, MAIN_GALLERY, false);
         assert!(!auto_advance_of(Some(&l), MAIN_GALLERY));
-        assert!(auto_advance_of(Some(&l), WINDOW_GALLERY));
-        // Off in the window too: nothing of its own left to keep.
-        set_auto_advance(&mut l, WINDOW_GALLERY, false);
-        assert!(!auto_advance_of(Some(&l), WINDOW_GALLERY));
-        assert_eq!(l, LibraryDesc::default());
+        assert!(auto_advance_of(Some(&l), VIEW));
+        // Off in the view too: nothing of its own left to keep.
+        set_auto_advance(&mut l, VIEW, false);
+        assert!(!auto_advance_of(Some(&l), VIEW));
+        assert_eq!(l.views[VIEW].auto_advance, None);
     }
 }

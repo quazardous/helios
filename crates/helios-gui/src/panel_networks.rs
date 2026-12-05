@@ -10,7 +10,8 @@
 //! colour, its name read by screen readers and in its tooltip.
 //!
 //! Today the Library is the one template: the main window's Library
-//! panels form one network, the Library window another. A network keeps
+//! panels form one network, the Library window another (its home view,
+//! a Results instance, its core). A network keeps
 //! its number while it lives; a new one takes the lowest number its
 //! template has free. The focus code is unchanged: this names the
 //! networks and says them, nothing follows them yet.
@@ -215,13 +216,13 @@ impl Networks {
         self.live.iter().find(|n| n.holds(panel, window))
     }
 
-    /// The network whose home is `window`, for a window drawing its
-    /// network whole (the Library window), while more than one lives.
-    pub fn chip_for_home(&self, window: &str) -> Option<&Network> {
+    /// The network whose core is `panel` (the Library window's home
+    /// view, wherever it is docked), while more than one lives.
+    pub fn chip_for_core(&self, panel: &str) -> Option<&Network> {
         if self.live.len() < 2 {
             return None;
         }
-        self.live.iter().find(|n| n.home == window)
+        self.live.iter().find(|n| n.core == panel)
     }
 }
 
@@ -272,24 +273,41 @@ pub fn seen(app: &AppHandle, library_window: Option<&str>) -> Vec<Seen> {
         });
     }
     if let Some(window) = library_window {
-        let member = |panel: &str| Member {
-            panel: panel.to_string(),
-            window: window.to_string(),
-            role: panel_registry::decl(panel).map_or(PanelRole::Display, |d| d.role),
-        };
-        let mut members = vec![
-            member(crate::library::FILTERS_PANEL),
-            member(crate::library::RESULTS_PANEL),
-        ];
-        members.extend(in_window.into_iter().filter(|m| {
-            m.panel != crate::library::FILTERS_PANEL && m.panel != crate::library::RESULTS_PANEL
-        }));
-        seen.push(Seen {
-            template: panel_registry::LIBRARY,
-            home: window.to_string(),
-            core: crate::library::RESULTS_PANEL.to_string(),
-            members,
-        });
+        // Its core: its home view, a Results instance (docked in its
+        // centre when it opens, wherever it was moved to since); the
+        // other Results instances docked in the window and the Library's
+        // panels there are its members too.
+        let homes = crate::library_views::home_views(app);
+        let mut members: Vec<Member> = homes
+            .iter()
+            .map(|h| Member {
+                panel: h.clone(),
+                window: window_of(h).unwrap_or_else(|| window.to_string()),
+                role: PanelRole::Display,
+            })
+            .collect();
+        members.extend(
+            crate::library_views::open_views(app)
+                .into_iter()
+                .filter(|v| !homes.contains(v) && window_of(v).as_deref() == Some(window))
+                .map(|v| Member {
+                    panel: v,
+                    window: window.to_string(),
+                    role: PanelRole::Display,
+                }),
+        );
+        // Without a Results instance (its home view not open yet, or
+        // closed), the window holds no network.
+        let core = members.first().map(|m| m.panel.clone());
+        members.extend(in_window);
+        if let Some(core) = core {
+            seen.push(Seen {
+                template: panel_registry::LIBRARY,
+                home: window.to_string(),
+                core,
+                members,
+            });
+        }
     }
     seen
 }
@@ -385,11 +403,10 @@ pub fn example() -> Json {
                 "template": "library",
                 "index": 2,
                 "colour": "orange",
-                "core": "helios.vault",
+                "core": "helios.vault#2",
                 "home": "library",
                 "panels": [
-                    { "panel": "helios.filters", "window": "library", "role": "navigator" },
-                    { "panel": "helios.vault", "window": "library", "role": "display" },
+                    { "panel": "helios.vault#2", "window": "library", "role": "display" },
                 ],
             },
         ],
@@ -469,10 +486,10 @@ mod tests {
         assert_eq!(chip.map(Network::id).as_deref(), Some("library#1"));
         assert_eq!(
             networks
-                .chip_for_home("library")
+                .chip_for_core(crate::library::RESULTS_PANEL)
                 .map(Network::id)
                 .as_deref(),
-            Some("library#2")
+            Some("library#1")
         );
         assert!(networks.chip_for("helios.scopes", MAIN_WINDOW).is_none());
     }

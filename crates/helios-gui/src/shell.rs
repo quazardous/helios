@@ -1908,7 +1908,8 @@ impl Shell {
                     if view == 0 && crate::library_views::is_view(drawn.as_str()) {
                         let mut library = library.borrow_mut();
                         let compared = comparison.borrow().photos().to_vec();
-                        return views.borrow_mut().draw(
+                        let mut views = views.borrow_mut();
+                        views.draw(
                             ui,
                             app,
                             drawn,
@@ -1916,11 +1917,18 @@ impl Shell {
                             &compared,
                             &mut contracts.borrow_mut(),
                         );
-                    }
-                    if matches!(view, 0 | 3 | 4 | 5)
-                        && library_focus::in_main_window(&window, ui.ctx())
-                    {
-                        return library_focus::elsewhere_ui(ui);
+                        // The Library window's home view: what the
+                        // window's wake follows, its network's chip.
+                        if views.is_home(drawn.as_str()) {
+                            if let Ok(mut w) = window.try_borrow_mut() {
+                                w.home_drawn(app, ui, content, &library);
+                            }
+                            let chip = networks.borrow().chip_for_core(drawn.as_str()).cloned();
+                            if let Some(network) = chip {
+                                crate::panel_networks::chip(ui, content, drawn.as_str(), &network);
+                            }
+                        }
+                        return;
                     }
                     let mut library = library.borrow_mut();
                     // The network chip, on the main window's Library
@@ -6273,10 +6281,7 @@ impl Shell {
         }
         // Each view its own: the main panel's at the top, the others'
         // under `views`.
-        let mut ids = vec![
-            crate::library::MAIN_GALLERY.to_string(),
-            crate::library::WINDOW_GALLERY.to_string(),
-        ];
+        let mut ids = vec![crate::library::MAIN_GALLERY.to_string()];
         ids.extend(
             l.views
                 .keys()

@@ -4374,15 +4374,22 @@ fn gallery(h: &mut Harness<'static, Shell>, id: &str) -> Vec<String> {
     })
 }
 
+/// The Library window's home view (a Results instance), whose gallery
+/// is the window's, once the window has opened it.
+fn home(h: &Harness<'_, Shell>) -> String {
+    h.state()
+        .library_home_view()
+        .expect("the Library window's home view is open")
+}
+
 /// Each Library view keeps its own scope (owner, 2026-11-15: the
 /// active filters of the Library views are apart). A workspace written
 /// before the views were apart, its album at the top of `library`,
 /// scopes the main window's panel only; a folder chosen in the Library
-/// window is kept under `library.views.window` and scopes that window
-/// only.
+/// window scopes its home view only.
 #[test]
 fn an_old_workspace_s_album_scopes_the_main_panel_only_and_the_window_keeps_its_own() {
-    use helios_gui::library::{MAIN_GALLERY, WINDOW_GALLERY};
+    use helios_gui::library::MAIN_GALLERY;
     let root = temp("views-apart");
     let path = vault_file(&root);
     let (config, ws) = workspace(&root);
@@ -4403,27 +4410,31 @@ fn an_old_workspace_s_album_scopes_the_main_panel_only_and_the_window_keeps_its_
     let (mut h, mut persist) = open(&config, &ws, &path);
     settle(&mut h, &mut persist, 3.0);
     assert!(grid(&h).is_empty(), "the main panel opens on the album");
+
+    // In the Library window (its search field clicked: the input is
+    // there), a folder: the home view's scope.
+    run(&mut h, "library.window", Value::Null);
+    settle(&mut h, &mut persist, 4.0);
+    let home = home(&h);
     assert_eq!(
-        gallery(&mut h, WINDOW_GALLERY),
+        gallery(&mut h, &home),
         ["a.jpg", "b.jpg", "c.nef"],
         "the Library window shows every photo"
     );
-
-    // In the Library window (its search field clicked: the input is
-    // there), a folder: the window's scope, kept as the window's.
-    run(&mut h, "library.window", Value::Null);
-    settle(&mut h, &mut persist, 4.0);
     assert!(
-        h.query_by_label("Album: test").is_none(),
+        h.get_by_role_and_label(egui::accesskit::Role::Window, "Library")
+            .query_by_label("Album: test")
+            .is_none(),
         "not the window's"
     );
     h.get_by_role_and_label(egui::accesskit::Role::Window, "Library")
         .get_by_label("Search images")
         .click();
     h.settle();
-    let folder = folder_of(&root, 1).display().to_string();
+    let folder = folder_of(&root, 3).display().to_string();
     run(&mut h, "library.folder", json!({ "path": folder }));
     settle(&mut h, &mut persist, 5.0);
+    assert_eq!(gallery(&mut h, &home), ["c.nef"], "the window's folder");
     let kept = Files::new(&config, &ws)
         .load()
         .unwrap()
@@ -4437,26 +4448,106 @@ fn an_old_workspace_s_album_scopes_the_main_panel_only_and_the_window_keeps_its_
         "the panel's stays"
     );
     assert_eq!(kept.folder, None, "the window's folder is not the panel's");
-    assert_eq!(
-        kept.views[WINDOW_GALLERY].folder.as_deref(),
-        Some(folder.as_str())
-    );
     h.state_mut().library_mut().with_gallery(MAIN_GALLERY, |l| {
         assert_eq!(l.collection().as_deref(), Some("test"));
         assert_eq!(l.folder(), None);
     });
     drop((h, persist));
+    let _ = std::fs::remove_dir_all(&root);
+}
 
-    // Opened again: each view on its own scope.
+/// A workspace written while the Library window drew a gallery of its
+/// own kept that window's scope under `library.views.window`: the home
+/// view the window opens with the first time takes it, and the entry
+/// goes (the migration of the old Library window).
+#[test]
+fn an_old_library_window_s_scope_loads_into_its_home_view() {
+    use helios_gui::library::OLD_WINDOW_GALLERY;
+    let root = temp("old-window");
+    let path = vault_file(&root);
+    let (config, ws) = workspace(&root);
+    let folder = folder_of(&root, 3).display().to_string();
+    // As the Library window kept it before its home view.
+    let mut state = Files::new(&config, &ws).load().unwrap();
+    let mut library = state.bundle.template.library.clone().unwrap_or_default();
+    library.views.insert(
+        OLD_WINDOW_GALLERY.to_string(),
+        helios_template::ViewDesc {
+            folder: Some(folder.clone()),
+            ..Default::default()
+        },
+    );
+    state.bundle.template.library = Some(library);
+    Files::new(&config, &ws).save(&state, false).unwrap();
+
     let (mut h, mut persist) = open(&config, &ws, &path);
-    settle(&mut h, &mut persist, 6.0);
-    assert!(grid(&h).is_empty(), "the panel, on its album");
-    h.state_mut()
-        .library_mut()
-        .with_gallery(WINDOW_GALLERY, |l| {
-            assert_eq!(l.folder().as_deref(), Some(folder.as_str()));
-            assert_eq!(l.collection(), None);
-        });
+    settle(&mut h, &mut persist, 1.0);
+    run(&mut h, "library.window", Value::Null);
+    settle(&mut h, &mut persist, 2.0);
+    let home = home(&h);
+    h.state_mut().library_mut().with_gallery(&home, |l| {
+        assert_eq!(l.folder().as_deref(), Some(folder.as_str()));
+    });
+    assert_eq!(gallery(&mut h, &home), ["c.nef"], "its old folder");
+    assert_eq!(grid(&h), ["a.jpg", "b.jpg", "c.nef"], "the main panel's");
+    let kept = Files::new(&config, &ws)
+        .load()
+        .unwrap()
+        .bundle
+        .template
+        .library
+        .unwrap_or_default();
+    assert!(
+        !kept.views.contains_key(OLD_WINDOW_GALLERY),
+        "the old entry is the home view's now: {:?}",
+        kept.views
+    );
+    drop((h, persist));
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+/// The Library window's grid is a Results instance like any panel: moved
+/// out of the window (into the main window's end side), it is still its
+/// network's core, and a folder chosen while it has the input scopes it.
+#[test]
+fn the_library_window_s_grid_answers_a_folder_after_it_moved_to_another_window() {
+    use egui_pop::api::workbench::Change;
+    use egui_pop::model::ids::PanelId;
+    use egui_pop::model::panels::Area;
+    let root = temp("home-moved");
+    let path = vault_file(&root);
+    let (mut h, mut persist) = window(&root, &path);
+    run(&mut h, "library.window", Value::Null);
+    settle(&mut h, &mut persist, 1.0);
+    let home = home(&h);
+    let app = h.state().app().handle().clone();
+    let id = PanelId::new(&home).unwrap();
+    assert_eq!(
+        app.layout()
+            .window_place(&id)
+            .map(|(w, a)| (w.to_string(), a)),
+        Some(("library".to_string(), Area::Center)),
+        "docked in the Library window's centre"
+    );
+    app.change_workbench(Change::Move(id.clone(), Area::EndSide));
+    settle(&mut h, &mut persist, 2.0);
+    assert_eq!(app.layout().area_of(&id), Some(Area::EndSide), "moved");
+    // Still the core of the window's network.
+    let networks = h.state().panel_networks();
+    let window = networks["networks"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|n| n["home"] == "library")
+        .expect("the Library window's network");
+    assert_eq!(window["core"], home.as_str());
+    // A folder, while it has the input.
+    h.state_mut().library_mut().activate(&home);
+    let folder = folder_of(&root, 3).display().to_string();
+    run(&mut h, "library.folder", json!({ "path": folder }));
+    settle(&mut h, &mut persist, 3.0);
+    assert_eq!(gallery(&mut h, &home), ["c.nef"], "the moved grid's folder");
+    assert_eq!(grid(&h), ["a.jpg", "b.jpg", "c.nef"], "the main panel's");
     drop((h, persist));
     let _ = std::fs::remove_dir_all(&root);
 }
