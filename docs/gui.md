@@ -1101,7 +1101,8 @@ darktable and Lightroom columns behind each key):
 keymap's default layer, every key scoped. The library's, Compare's,
 culling's and the view's keys listen in the main window only (the Import
 window's Delete never removes library photos); the library's also listen
-in the Library window, whose gallery is the whole window. *Library* is
+in the Library window, a home window whose centre holds its Results
+(their own gallery) with panels docked around them. *Library* is
 the vault's grid, the filmstrip or Compare having the focus, anywhere but
 the darkroom;
 *culling* is the culling mode, wherever the focus is; *image* is the

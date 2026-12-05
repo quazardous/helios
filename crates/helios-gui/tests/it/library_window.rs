@@ -14,7 +14,7 @@ use egui::{ViewportId, vec2};
 use egui_kittest::Harness;
 use egui_kittest::kittest::{NodeT as _, Queryable as _};
 use egui_pop::api::windows::WindowId;
-use helios_gui::library::{Entry, WINDOW_GALLERY};
+use helios_gui::library::Entry;
 use helios_gui::shell::{LIBRARY_WINDOW, LIBRARY_WINDOW_COMMAND};
 use helios_gui::{Shell, headless, helios_panels};
 use helios_shell::commands::Origin;
@@ -49,6 +49,29 @@ fn entries() -> Vec<Entry> {
 fn run(h: &mut Harness<'_, Shell>, command: &str, args: Value) {
     h.state_mut().run(command, args, Origin::User).unwrap();
     h.run_steps(3);
+}
+
+/// The Library window's home view (a Results instance), whose gallery
+/// is the window's, once the window has opened it.
+fn home(h: &Harness<'_, Shell>) -> String {
+    h.state()
+        .library_home_view()
+        .expect("the Library window's home view is open")
+}
+
+/// Opens the Library window, its home view's cursor on `photo` (kept
+/// with the view, given back at its first draw, in whichever window).
+fn open_selecting(h: &mut Harness<'_, Shell>, photo: &str) {
+    use egui_pop::model::ids::PanelId;
+    run(h, LIBRARY_WINDOW_COMMAND, Value::Null);
+    h.run_steps(2);
+    let home = PanelId::new(home(h)).unwrap();
+    h.state()
+        .app()
+        .handle()
+        .set_instance_payload(&home, json!({ "home": true, "cursor": photo }))
+        .unwrap();
+    h.run_steps(2);
 }
 
 /// The windows the main window's last pass declared, as eframe would
@@ -151,7 +174,7 @@ fn auto_advance_ticked_in_the_library_window_is_that_window_s_only() {
     h.run_steps(3);
     let mut lib = h.state().library_mut();
     assert!(
-        lib.with_gallery(WINDOW_GALLERY, |l| l.auto_advance()),
+        lib.with_gallery(&home(&h), |l| l.auto_advance()),
         "on in the window"
     );
     assert!(
@@ -203,9 +226,6 @@ fn each_view_s_metadata_shows_the_photo_under_its_own_cursor() {
     let mut shell = Shell::new(helios_panels(), None);
     shell.set_library(entries());
     shell.library_mut().select(0);
-    shell
-        .library_mut()
-        .with_gallery(WINDOW_GALLERY, |lib| lib.select(1));
     let mut h = headless::harness(shell, vec2(1600.0, 1000.0));
     h.run_steps(4);
     // The marks are the Photo details' (the Filters only filter).
@@ -224,7 +244,7 @@ fn each_view_s_metadata_shows_the_photo_under_its_own_cursor() {
         "the window's b, in the main panel"
     );
     // The Library window: b.
-    run(&mut h, LIBRARY_WINDOW_COMMAND, Value::Null);
+    open_selecting(&mut h, "b");
     feed_exif(&mut h);
     let window = h.get_by_role_and_label(Role::Window, "Library");
     window.get_by_label("Cam-b");
@@ -263,13 +283,10 @@ fn library_window_snapshots() {
     let mut results = egui_kittest::SnapshotResults::new();
     let mut shell = Shell::new(helios_panels(), None);
     shell.set_library(entries());
-    // The window's own selection.
-    shell
-        .library_mut()
-        .with_gallery(WINDOW_GALLERY, |lib| lib.select(1));
     let mut h = headless::harness(shell, vec2(1280.0, 800.0));
     h.run();
-    run(&mut h, LIBRARY_WINDOW_COMMAND, Value::Null);
+    // The window's own selection.
+    open_selecting(&mut h, "b");
     h.run_steps(4);
     results.add(h.try_window_shot("library-window-pop-dark-1x", "Library"));
 }
@@ -291,19 +308,15 @@ fn library_metadata_snapshots() {
     list[1].rating = 5;
     list[1].tags.push("Market".into());
     shell.set_library(list);
-    shell
-        .library_mut()
-        .with_gallery(WINDOW_GALLERY, |lib| lib.select(0));
     let mut h = headless::harness(shell, vec2(1280.0, 800.0));
     h.run();
-    run(&mut h, LIBRARY_WINDOW_COMMAND, Value::Null);
+    open_selecting(&mut h, "a");
     h.run_steps(4);
     results.add(h.try_window_shot("library-metadata-single", "Library"));
-    h.state_mut()
-        .library_mut()
-        .with_gallery(WINDOW_GALLERY, |lib| {
-            lib.select_ids(&["a".to_string(), "b".to_string()]);
-        });
+    let home = home(&h);
+    h.state_mut().library_mut().with_gallery(&home, |lib| {
+        lib.select_ids(&["a".to_string(), "b".to_string()]);
+    });
     h.run_steps(4);
     h.get_by_label("2 photos selected");
     results.add(h.try_window_shot("library-metadata-mixed", "Library"));
@@ -650,14 +663,11 @@ fn a_library_key_pressed_in_the_library_window_acts_on_its_network() {
     let mut shell = Shell::new(helios_panels(), None);
     shell.set_library(entries());
     shell.library_mut().select(0);
-    shell
-        .library_mut()
-        .with_gallery(WINDOW_GALLERY, |lib| lib.select(1));
     let mut h = headless::harness(shell, vec2(1600.0, 1000.0));
     h.ctx.set_embed_viewports(false);
     h.state_mut().draw_frame(true);
     h.run();
-    run(&mut h, LIBRARY_WINDOW_COMMAND, Value::Null);
+    open_selecting(&mut h, "b");
     let windows = declared(&h);
     assert_eq!(windows.len(), 1, "the focus's own window: {windows:?}");
     let window = windows[0];
@@ -685,4 +695,162 @@ fn a_library_key_pressed_in_the_library_window_acts_on_its_network() {
         })
         .count();
     assert_eq!(bound, 1);
+}
+
+/// The window and area `panel` is docked in (`main` for the main
+/// window's areas).
+fn place(h: &Harness<'_, Shell>, panel: &str) -> Option<(String, egui_pop::model::panels::Area)> {
+    let layout = h.state().app().handle().layout();
+    let p = egui_pop::model::ids::PanelId::new(panel).unwrap();
+    if let Some((w, a)) = layout.window_place(&p) {
+        return Some((w.to_string(), a));
+    }
+    layout.area_of(&p).map(|a| ("main".to_string(), a))
+}
+
+/// The Library window in a window of its own, opened.
+fn with_library_window() -> Harness<'static, Shell> {
+    let mut shell = Shell::new(helios_panels(), None);
+    shell.set_library(entries());
+    let mut h = headless::harness(shell, vec2(1280.0, 800.0));
+    h.ctx.set_embed_viewports(false);
+    h.state_mut().draw_frame(true);
+    h.run();
+    run(&mut h, LIBRARY_WINDOW_COMMAND, Value::Null);
+    h
+}
+
+/// The Library window is a home window: its middle is its centre dock,
+/// where its Results (a Results instance, its home view) open, the core
+/// of its network; a Library panel moved into the window docks in its
+/// side area around them. Asked again, or closed and opened again, it
+/// keeps its one home view where it was.
+#[test]
+fn the_library_window_opens_with_its_results_in_its_centre_and_panels_docked_around() {
+    use egui_pop::api::workbench::Change;
+    use egui_pop::model::ids::PanelId;
+    use egui_pop::model::panels::Area;
+    use helios_gui::library::DETAILS_PANEL;
+    let mut h = with_library_window();
+    let app = h.state().app().handle().clone();
+    let home = home(&h);
+    assert!(
+        home.starts_with("helios.vault#"),
+        "a Results instance: {home}"
+    );
+    assert_eq!(
+        place(&h, &home),
+        Some((LIBRARY_WINDOW.into(), Area::Center))
+    );
+    // The Photo details, dropped on the window's end side.
+    app.change_workbench(Change::MoveInWindow(
+        PanelId::new(DETAILS_PANEL).unwrap(),
+        LIBRARY_WINDOW.into(),
+        Area::EndSide,
+    ));
+    h.run_steps(3);
+    assert_eq!(
+        place(&h, DETAILS_PANEL),
+        Some((LIBRARY_WINDOW.into(), Area::EndSide))
+    );
+    assert_eq!(
+        place(&h, &home),
+        Some((LIBRARY_WINDOW.into(), Area::Center))
+    );
+    // Both members of the window's network, its home view the core.
+    let networks = h.state().panel_networks();
+    let window = networks["networks"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|n| n["home"] == LIBRARY_WINDOW)
+        .expect("the Library window's network")
+        .clone();
+    assert_eq!(window["core"], home.as_str());
+    let members: Vec<&str> = window["panels"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|p| p["panel"].as_str().unwrap())
+        .collect();
+    assert!(members.contains(&home.as_str()), "{members:?}");
+    assert!(members.contains(&DETAILS_PANEL), "{members:?}");
+    // Asked again: the same window and home view, no second one.
+    run(&mut h, LIBRARY_WINDOW_COMMAND, Value::Null);
+    let kind = PanelId::new(helios_gui::library::RESULTS_PANEL).unwrap();
+    let views = |h: &Harness<'_, Shell>| {
+        h.state()
+            .app()
+            .handle()
+            .panel_instances(&kind)
+            .into_iter()
+            .filter(PanelId::is_instance)
+            .count()
+    };
+    assert_eq!(views(&h), 1);
+    // Closed and opened again: its areas as they were.
+    app.close_window(&WindowId::new(LIBRARY_WINDOW));
+    h.run_steps(3);
+    assert_eq!(h.state().library_window_state()["open"], false);
+    run(&mut h, LIBRARY_WINDOW_COMMAND, Value::Null);
+    h.run_steps(2);
+    assert_eq!(views(&h), 1, "no second home view");
+    assert_eq!(
+        h.state().library_home_view().as_deref(),
+        Some(home.as_str())
+    );
+    assert_eq!(
+        place(&h, &home),
+        Some((LIBRARY_WINDOW.into(), Area::Center))
+    );
+}
+
+/// A side panel (the Filters, which may go anywhere) dragged into the
+/// Library window's centre docks there, beside its Results (the step a tab dropped there runs), and the
+/// Results keep drawing their grid.
+#[test]
+fn a_side_panel_dragged_into_the_library_window_s_centre_docks_there() {
+    use egui_pop::api::workbench::Change;
+    use egui_pop::model::ids::PanelId;
+    use egui_pop::model::panels::Area;
+    use helios_gui::library::FILTERS_PANEL;
+    let mut h = with_library_window();
+    let app = h.state().app().handle().clone();
+    let home = home(&h);
+    let filters = PanelId::new(FILTERS_PANEL).unwrap();
+    app.change_workbench(Change::MoveInWindow(
+        filters.clone(),
+        LIBRARY_WINDOW.into(),
+        Area::EndSide,
+    ));
+    h.run_steps(2);
+    app.change_workbench(Change::MoveInWindow(
+        filters,
+        LIBRARY_WINDOW.into(),
+        Area::Center,
+    ));
+    h.run_steps(3);
+    assert_eq!(
+        place(&h, FILTERS_PANEL),
+        Some((LIBRARY_WINDOW.into(), Area::Center))
+    );
+    assert_eq!(
+        place(&h, &home),
+        Some((LIBRARY_WINDOW.into(), Area::Center))
+    );
+    // The window's centre, drawn in its own pass: the Filters, docked
+    // there in front, and the Results' tab behind.
+    let window = declared(&h)[0];
+    let mut names = Vec::new();
+    for _ in 0..4 {
+        names = drawn_names(&window_pass(&mut h, window));
+        h.run_steps(1);
+        if names.iter().any(|(n, _)| n == "Search images") {
+            break;
+        }
+    }
+    assert!(
+        names.iter().any(|(n, _)| n == "Search images"),
+        "the Filters in the window's centre: {names:?}"
+    );
 }

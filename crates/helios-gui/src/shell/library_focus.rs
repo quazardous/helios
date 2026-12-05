@@ -1,23 +1,31 @@
 //! The Library focus in a window of its own: Window › Library (and its
 //! key) opens it, or brings it to the front when it is open.
 //!
-//! It shows the same Library as the main window's Library panel (the
-//! browse sections, the filter and facets, the albums and smart albums,
-//! the marks bar with its versions strip, the grid and its stacks), not a
-//! copy: one [`crate::library::Library`], so the photos and their marks
-//! are the same in both windows. Each window draws its own gallery
-//! ([`crate::library::WINDOW_GALLERY`]): its search, filter, album or
-//! folder and selection are its own, and a command (a key, a menu, an
-//! agent's) acts on the gallery of the window with the input. The window is opened as the other foci's are
-//! ([`super::focus_window`]); its size and place are kept by egui-pop and
-//! it opens again at the next start when it was open at the last quit.
+//! It is a home window: its middle is its centre dock
+//! (`WindowSpec::centre_dock`), where a Results instance, its home view
+//! ([`crate::library_views::ViewState::home`]), opens the first time,
+//! with the window's areas around it (start, end, bottom) for any
+//! panel. Each panel is dragged, closed and docked again there as in the
+//! main window, and egui-pop keeps the window's areas with the layout.
+//!
+//! The home view shows the same Library as the main window's Library
+//! panel (the browse sections, the filter and facets, the albums, the
+//! marks, the grid and its stacks), not a copy: one
+//! [`crate::library::Library`], so the photos and their marks are the
+//! same in both windows. Its gallery is its own (the instance's id): its
+//! search, filter, album or folder and selection, and a command (a key,
+//! a menu, an agent's) acts on the gallery with the input. It is the
+//! core of the window's network wherever it is moved to. The window is
+//! opened as the other foci's are ([`super::focus_window`]); its size and
+//! place are kept by egui-pop and it opens again at the next start when
+//! it was open at the last quit.
 
 use std::cell::RefCell;
 use std::rc::Rc;
 
 use egui::{Context as Egui, Rect};
+use egui_pop::api::AppHandle;
 use egui_pop::api::windows::WindowId;
-use egui_pop::core::ui::UiPop as _;
 use helios_core::Message;
 use serde_json::{Value, json};
 
@@ -39,6 +47,7 @@ pub(super) static FRAME: FocusWindow = FocusWindow {
     min_size: egui::vec2(560.0, 400.0),
     max_default_size: egui::vec2(1400.0, 900.0),
     share: 0.85,
+    centre_dock: true,
 };
 
 /// The focus's state, shared by the shell and the window's content.
@@ -60,9 +69,23 @@ pub(crate) struct LibraryWindow {
     /// The Library's stamp ([`Library::stamp`]) when the window last drew
     /// it: the main window's pass wakes the window only when it moved.
     drawn_stamp: Option<u64>,
-    /// The network whose chip the window shows (its own, while another
-    /// lives), kept by the main window's pass.
-    network: Option<crate::panel_networks::Network>,
+    /// Where its home view is since the window opened: one opens in its
+    /// centre once per opening, when none is open
+    /// ([`Shell::library_window_frame`]).
+    home: HomeStep,
+}
+
+/// The Library window's home view since the window opened.
+#[derive(Default)]
+enum HomeStep {
+    /// To look for, once the window is shown.
+    #[default]
+    Due,
+    /// Asked and not open yet: the views open before the ask, and what
+    /// it keeps ([`crate::library_views::make_home`]).
+    Asked(Vec<String>, Value),
+    /// Open, or there already.
+    Done,
 }
 
 /// The focus: its state shared with the window's content.
@@ -112,29 +135,8 @@ impl WindowFocus for LibraryWindow {
         crate::i18n::text(ctx, window_title())
     }
 
-    fn window_ui(&mut self, ui: &mut egui::Ui) {
-        let Some(library) = &self.library else {
-            return;
-        };
-        // Drawn while the main window draws its own (an embedded window):
-        // the Library panel holds it, this pass shows nothing.
-        let Ok(mut library) = library.try_borrow_mut() else {
-            return;
-        };
-        self.drawn = Some(ui.available_rect_before_wrap());
-        self.touched = ui
-            .ctx()
-            .input(|i| !i.events.is_empty() || i.pointer.any_down());
-        let content = ui.max_rect();
-        ui.push_id("helios.library.window", |ui| {
-            library.show(ui, &crate::library::GalleryOptions::LIBRARY_WINDOW);
-        });
-        if let Some(network) = &self.network {
-            crate::panel_networks::chip(ui, content, WINDOW, network);
-        }
-        self.reads_asked = library.wants_host_read();
-        // What this pass drew, its own changes included.
-        self.drawn_stamp = Some(library.stamp());
+    fn window_ui(&mut self, _ui: &mut egui::Ui) {
+        // A centre-dock window: its panels are its content.
     }
 
     fn asks_main_pass(&self) -> bool {
@@ -144,6 +146,31 @@ impl WindowFocus for LibraryWindow {
         // or went): the main pass takes the ask, so the two windows never
         // wake each other in a loop.
         self.touched || self.reads_asked
+    }
+}
+
+impl LibraryWindow {
+    /// The home view drew its Library in `ui` (`rect`, in its window's
+    /// points): what the window's wake and the main window's pass follow
+    /// ([`LibraryWindow::has_news`], [`WindowFocus::asks_main_pass`]).
+    /// Drawn in an OS window of its own, its asks go to the main pass.
+    pub(crate) fn home_drawn(
+        &mut self,
+        app: &AppHandle,
+        ui: &egui::Ui,
+        rect: Rect,
+        library: &Library,
+    ) {
+        self.drawn = Some(rect);
+        self.touched = ui
+            .ctx()
+            .input(|i| !i.events.is_empty() || i.pointer.any_down());
+        self.reads_asked = library.wants_host_read();
+        // What this pass drew, its own changes included.
+        self.drawn_stamp = Some(library.stamp());
+        if self.asks_main_pass() && ui.ctx().viewport_id() != egui::ViewportId::ROOT {
+            super::main_pass::ask(app, WINDOW);
+        }
     }
 }
 
@@ -158,6 +185,15 @@ impl Shell {
     /// Closes the Library focus, as its window's close button does.
     pub fn close_library_window(&mut self) {
         self.library_focus.state.borrow_mut().open = false;
+    }
+
+    /// The Library window's home view (a Results instance's id,
+    /// `helios.vault#<n>`), once open: its gallery is the window's, for
+    /// tests and agents.
+    pub fn library_home_view(&self) -> Option<String> {
+        crate::library_views::home_views(self.core.app.handle())
+            .into_iter()
+            .next()
     }
 
     /// The focus as it is, for tests and agents: open, and where it drew
@@ -184,7 +220,6 @@ impl Shell {
         let seen = crate::panel_networks::seen(&handle, window_open.then_some(WINDOW));
         let mut networks = self.networks.borrow_mut();
         networks.update(seen);
-        self.library_focus.state.borrow_mut().network = networks.chip_for_home(WINDOW).cloned();
         if let Some(data) = networks.news() {
             handle.publish("helios", None, crate::panel_networks::NETWORKS, data);
         }
@@ -246,6 +281,7 @@ impl Shell {
     pub(super) fn library_window_frame(&mut self, ctx: &Egui) {
         let app = self.core.app.handle().clone();
         FRAME.follow(&app, ctx, &self.library_focus.state);
+        self.library_home_frame(&app);
         // Something came in for the window (thumbnails, renders, a read
         // answered, a mark, what its own input asked): it is said on the
         // bus, whose listener, registered for the window, wakes it
@@ -264,22 +300,75 @@ impl Shell {
     }
 }
 
-/// Whether the Library window is drawn inside the main one (a backend
-/// without OS windows of its own: kittest, the web). The main window's
-/// Library panel then leaves the Library to it: egui keeps one widget per
-/// id in a window, and the Library's widgets have ids of their own.
-pub(super) fn in_main_window(state: &Rc<RefCell<LibraryWindow>>, ctx: &Egui) -> bool {
-    ctx.embed_viewports() && state.try_borrow().is_ok_and(|w| w.open)
-}
+impl Shell {
+    /// Once per opening of the Library window, when it is shown: a home
+    /// view opens in its centre unless one is open already (kept with
+    /// the layout, wherever it was moved to). The first one takes the
+    /// window's view a workspace written before kept
+    /// (`library.views.window`), which then goes.
+    fn library_home_frame(&mut self, app: &AppHandle) {
+        let (open, step) = {
+            let mut w = self.library_focus.state.borrow_mut();
+            (w.open, std::mem::take(&mut w.home))
+        };
+        let step = match step {
+            _ if !open => HomeStep::Due,
+            HomeStep::Asked(before, state) => {
+                match crate::library_views::make_home(app, &before, &state) {
+                    Some(_) => HomeStep::Done,
+                    None => HomeStep::Asked(before, state),
+                }
+            }
+            HomeStep::Due if app.window_viewport(&FRAME.id()).is_none() => HomeStep::Due,
+            HomeStep::Due if crate::library_views::home_views(app).is_empty() => {
+                self.open_library_home(app)
+            }
+            HomeStep::Due | HomeStep::Done => HomeStep::Done,
+        };
+        self.library_focus.state.borrow_mut().home = step;
+    }
 
-/// What the main window's Library panel shows meanwhile.
-pub(super) fn elsewhere_ui(ui: &mut egui::Ui) {
-    let text = crate::i18n::text(
-        ui.ctx(),
-        Message::new(
-            "gui-library-window-elsewhere",
-            "The Library is open in its own window",
-        ),
-    );
-    ui.muted(text);
+    /// Opens a home view in the Library window's centre, keeping the
+    /// window's view a workspace written before kept, which then goes.
+    fn open_library_home(&mut self, app: &AppHandle) -> HomeStep {
+        let old = self
+            .workspace_state()
+            .and_then(|s| s.bundle.template.library)
+            .and_then(|l| l.views.get(crate::library::OLD_WINDOW_GALLERY).cloned());
+        let state = {
+            let mut library = self.focus.library.borrow_mut();
+            crate::library_views::home_state(&mut library, old.as_ref())
+        };
+        let step = match crate::library_views::open_home(app, WINDOW) {
+            Ok(before) => match crate::library_views::make_home(app, &before, &state) {
+                Some(_) => HomeStep::Done,
+                None => HomeStep::Asked(before, state),
+            },
+            Err(e) => {
+                log::warn!(target: "helios", "the Library window's home view did not open: {e}");
+                return HomeStep::Done;
+            }
+        };
+        if old.is_some() {
+            self.forget_old_window_view();
+        }
+        step
+    }
+
+    /// Drops the Library window's view a workspace written before the
+    /// home view kept (`library.views.window`), now the home view's.
+    fn forget_old_window_view(&mut self) {
+        let Some(state) = self.workspace_state() else {
+            return;
+        };
+        let mut library = state.bundle.template.library.unwrap_or_default();
+        library.views.remove(crate::library::OLD_WINDOW_GALLERY);
+        let library = (library != helios_template::LibraryDesc::default()).then_some(library);
+        if let Err(e) = self.edit_workspace(
+            &json!({ "library": library }),
+            &helios_shell::commands::Origin::User,
+        ) {
+            log::warn!(target: "helios", "the Library window's old view not dropped: {e}");
+        }
+    }
 }

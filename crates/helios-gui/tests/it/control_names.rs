@@ -11,7 +11,7 @@ use egui::accesskit::Role;
 use egui::vec2;
 use egui_kittest::Harness;
 use egui_kittest::kittest::{NodeT as _, Queryable as _};
-use helios_gui::library::{Entry, WINDOW_GALLERY};
+use helios_gui::library::Entry;
 use helios_gui::shell::LIBRARY_WINDOW_COMMAND;
 use helios_gui::{Shell, headless, helios_panels};
 use helios_shell::commands::Origin;
@@ -104,9 +104,16 @@ fn shell() -> Shell {
     shell.set_library(entries);
     shell.library_mut().select(0);
     shell
+}
+
+/// Opens the Library window, a photo under its home view's cursor.
+fn open_library_window(h: &mut Harness<'_, Shell>) {
+    run(h, LIBRARY_WINDOW_COMMAND, Value::Null);
+    let home = h.state().library_home_view().expect("the home view");
+    h.state()
         .library_mut()
-        .with_gallery(WINDOW_GALLERY, |lib| lib.select(0));
-    shell
+        .with_gallery(&home, |lib| lib.select(0));
+    h.run_steps(4);
 }
 
 fn run(h: &mut Harness<'_, Shell>, command: &str, args: Value) {
@@ -125,7 +132,7 @@ fn the_main_window_s_controls_say_what_they_do() {
 fn the_library_window_s_controls_say_what_they_do() {
     let mut h = headless::harness(shell(), vec2(1600.0, 1000.0));
     h.run_steps(2);
-    run(&mut h, LIBRARY_WINDOW_COMMAND, Value::Null);
+    open_library_window(&mut h);
     // The marks bar is among the controls walked: without a photo under
     // the window's cursor it is not drawn, and its names go unchecked.
     h.get_by_role_and_label(Role::Window, "Library")
@@ -189,7 +196,7 @@ fn the_marks_bar_s_buttons_say_what_they_do_and_their_keys() {
     // main window's panel may cut its end).
     let mut h = headless::harness(shell(), vec2(1600.0, 1000.0));
     h.run_steps(2);
-    run(&mut h, LIBRARY_WINDOW_COMMAND, Value::Null);
+    open_library_window(&mut h);
     tooltip_of(&mut h, Role::CheckBox, "Red label", "Red label (6)");
     tooltip_of(&mut h, Role::CheckBox, "Purple label", "Purple label (F5)");
     tooltip_of(&mut h, Role::CheckBox, "Pick", "Flag as pick (P)");

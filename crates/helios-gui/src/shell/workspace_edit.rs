@@ -743,7 +743,7 @@ impl Shell {
             {
                 lib.set_sort(sort);
             }
-            // Each Library view (the main panel, the Library window) its
+            // Each Library view (the main panel, each Results instance) its
             // own: what the workspace keeps for one changes that one only
             // (`library.views`; the main panel's at the top, where an
             // older workspace has it).
@@ -755,12 +755,7 @@ impl Shell {
                     .flat_map(|l| l.views.keys().cloned())
                     .collect()
             };
-            // The Library window's view too, with no entry of its own:
-            // it takes the library's auto-advance.
-            let mut ids = vec![
-                crate::library::MAIN_GALLERY.to_string(),
-                crate::library::WINDOW_GALLERY.to_string(),
-            ];
+            let mut ids = vec![crate::library::MAIN_GALLERY.to_string()];
             for id in views(next)
                 .into_iter()
                 .chain(before.map(views).unwrap_or_default())

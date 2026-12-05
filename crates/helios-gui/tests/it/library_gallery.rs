@@ -31,9 +31,13 @@ use egui_pop::views::library::filter::Filter;
 use helios_core::Message;
 use helios_gui::library::DraggedPhotos;
 use helios_gui::library::{
-    EXPLORER, Entry, GalleryOptions, Library, MAIN_GALLERY, SearchKey, WINDOW_GALLERY, explorer_of,
+    EXPLORER, Entry, GalleryOptions, Library, MAIN_GALLERY, SearchKey, explorer_of,
 };
 use helios_template::{ResultsColumn, ResultsDesc, ResultsMode};
+
+/// The Library window's home view's gallery, as the full Library
+/// draws it.
+const WINDOW_GALLERY: &str = GalleryOptions::HOME.id;
 
 /// The Results bar's auto-advance toggle's name (and tooltip).
 const AUTO_ADVANCE: &str =
@@ -315,7 +319,7 @@ fn auto_advance_is_each_view_s_own() {
         "the main Results bar says off"
     );
     drop(results);
-    let window = harness(&lib, GalleryOptions::LIBRARY_WINDOW);
+    let window = harness(&lib, GalleryOptions::HOME);
     assert_eq!(
         toggled(&window),
         Some(egui::accesskit::Toggled::True),
@@ -354,7 +358,7 @@ fn each_host_keeps_its_own_filter_restriction_and_selection() {
         "and no restriction of the window's"
     );
     drop(main);
-    let window = harness(&lib, GalleryOptions::LIBRARY_WINDOW);
+    let window = harness(&lib, GalleryOptions::HOME);
     assert!(has(&window, "Album: test"), "the window shows its own");
     drop(window);
 
@@ -382,7 +386,7 @@ fn each_host_keeps_its_own_filter_restriction_and_selection() {
 #[test]
 fn the_host_with_input_is_the_one_commands_act_on() {
     let lib = library();
-    let mut window = harness(&lib, GalleryOptions::LIBRARY_WINDOW);
+    let mut window = harness(&lib, GalleryOptions::HOME);
     // A click in the window's grid: its gallery is the one in force.
     window.get_by_label("b.jpg").click();
     window.run();

@@ -62,6 +62,11 @@ pub(super) struct FocusWindow {
     pub(super) max_default_size: Vec2,
     /// The share of the main window a first opening takes.
     pub(super) share: f32,
+    /// Its middle is its centre dock (`WindowSpec::centre_dock`): its
+    /// panels are its content, the focus draws nothing of its own, and
+    /// it is an egui-pop window on every backend (embedded where there
+    /// are no OS windows, kittest and the web), so its areas dock.
+    pub(super) centre_dock: bool,
 }
 
 impl FocusWindow {
@@ -128,7 +133,7 @@ impl FocusWindow {
         ctx: &Egui,
         state: &Rc<RefCell<T>>,
     ) {
-        if ctx.embed_viewports() {
+        if ctx.embed_viewports() && !self.centre_dock {
             self.embedded_ui(ctx, state);
             return;
         }
@@ -140,7 +145,8 @@ impl FocusWindow {
             let spec = WindowSpec::new(self.window, title)
                 .size(self.default_size(ctx.content_rect().size()))
                 .min_size(self.min_size)
-                .shell_bars(true);
+                .shell_bars(true)
+                .centre_dock(self.centre_dock);
             *s.shown() = Some(id.clone());
             drop(s);
             let state = state.clone();

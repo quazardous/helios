@@ -175,6 +175,12 @@ pub struct ViewState {
     /// driving it while it is the pane in use.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub pane: bool,
+    /// The Library window's home view: the Results instance its window
+    /// opens with, docked in its centre, drawn whole (its Filters and
+    /// sources inside it, the full search, the marks), the core of the
+    /// window's network wherever it is moved to.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub home: bool,
     /// What its left panel shows, when not the virtual folders.
     #[serde(skip_serializing_if = "crate::library::explorer::Explorer::is_default")]
     pub explorer: crate::library::explorer::Explorer,
@@ -401,6 +407,83 @@ pub fn pane_title() -> helios_core::Message {
     helios_core::Message::new("gui-library-pane-second", "Second pane")
 }
 
+/// The Library window's home views open now ([`ViewState::home`]),
+/// wherever they are docked.
+pub fn home_views(app: &AppHandle) -> Vec<String> {
+    open_views(app)
+        .into_iter()
+        .filter(|v| {
+            PanelId::new(v).is_ok_and(|id| {
+                app.instance_payload(&id)
+                    .get("home")
+                    .and_then(Value::as_bool)
+                    == Some(true)
+            })
+        })
+        .collect()
+}
+
+/// What a new home view keeps when it opens: the Library window's view
+/// as a workspace written before the home view kept it
+/// (`library.views.window`: its search, folder, album and how its
+/// results show), read into a gallery of its own, so a Library window
+/// saved before keeps its scope (the migration of that entry).
+pub fn home_state(library: &mut Library, old: Option<&helios_template::ViewDesc>) -> Value {
+    let mut state = ViewState {
+        home: true,
+        ..ViewState::default()
+    };
+    if let Some(view) = old.filter(|v| !v.is_empty()) {
+        // A scratch gallery reads it as the Library reads a view.
+        let scratch = "helios.library.home.migrated";
+        library.forget_gallery(scratch);
+        library.with_gallery(scratch, |lib| {
+            if let Some(q) = &view.query {
+                lib.set_filter(crate::library::filter_of(q));
+            }
+            if let Some(folder) = &view.folder {
+                lib.set_folder(Some(folder));
+            }
+            if let Some(collection) = &view.collection {
+                lib.set_collection(Some(collection));
+            }
+            state.filter = lib.filter().clone();
+        });
+        library.forget_gallery(scratch);
+        state.results = view
+            .results
+            .clone()
+            .filter(|r| *r != ResultsDesc::default());
+    }
+    serde_json::to_value(state).unwrap_or(Value::Null)
+}
+
+/// Asks a new Results instance in the Library window `window`'s centre:
+/// the views open before the ask, to tell the new one once it opens
+/// ([`make_home`]; the workbench may queue the ask to its next frame).
+pub fn open_home(app: &AppHandle, window: &str) -> Result<Vec<String>, String> {
+    let before = open_views(app);
+    let centre = OpenPlace::Area(egui_pop::model::panels::Area::Center);
+    app.open_panel(
+        PanelOpenAsk::new(RESULTS_PANEL, centre, "helios.library.window")
+            .instance("new")
+            .origin(window),
+    )?;
+    Ok(before)
+}
+
+/// The view opened since `before` ([`open_home`]) made a home view
+/// keeping `state` ([`home_state`]): its id, or `None` while it has not
+/// opened yet.
+pub fn make_home(app: &AppHandle, before: &[String], state: &Value) -> Option<String> {
+    let view = open_views(app).into_iter().find(|v| !before.contains(v))?;
+    let id = PanelId::new(&view).ok()?;
+    if let Err(e) = app.set_instance_payload(&id, state.clone()) {
+        log::warn!(target: "helios", "library view {view}: not made the home view: {e}");
+    }
+    Some(view)
+}
+
 /// The culling strip's tab title, the words of its View menu entry
 /// (View > Culling strip).
 pub fn strip_title() -> helios_core::Message {
@@ -495,6 +578,8 @@ pub struct Views {
     strips: std::collections::HashSet<String>,
     /// The commander's panes ([`ViewState::pane`]).
     panes: std::collections::HashSet<String>,
+    /// The Library window's home views ([`ViewState::home`]).
+    homes: std::collections::HashSet<String>,
     /// The tab title last given to each quick-collection panel: its
     /// collection's name, given again only when it changes.
     titled: HashMap<String, String>,
@@ -519,6 +604,12 @@ fn unlinked(payload: &Value) -> Value {
 }
 
 impl Views {
+    /// Whether the view `id` is a home view of the Library window
+    /// ([`ViewState::home`]), as last drawn.
+    pub fn is_home(&self, id: &str) -> bool {
+        self.homes.contains(id)
+    }
+
     /// Draws the Library view `id` in `ui`; `compared`: the photos the
     /// comparison holds, for a culling strip's Space.
     pub fn draw(
@@ -545,6 +636,7 @@ impl Views {
             self.quick.remove(&k);
             self.strips.remove(&k);
             self.panes.remove(&k);
+            self.homes.remove(&k);
             self.titled.remove(&k);
             self.followed.remove(&k);
             board.drop_consumer(&k);
@@ -564,6 +656,7 @@ impl Views {
                 log::warn!(target: "helios", "library view {key}: not made the strip: {e}");
             }
         }
+
         if self.seen.get(key).map(unlinked) != Some(unlinked(&payload)) {
             self.restore(key, &payload, library);
         }
@@ -633,6 +726,7 @@ impl Views {
                 }
             }
             None if self.panes.contains(key) => library.show_as(ui, &GalleryOptions::PANE, key),
+            None if self.homes.contains(key) => library.show_as(ui, &GalleryOptions::HOME, key),
             None => library.show_as(ui, &GalleryOptions::VIEW, key),
         }
         let mut now = self.state_of(key, library);
@@ -714,6 +808,7 @@ impl Views {
         self.quick.remove(key);
         self.strips.remove(key);
         self.panes.remove(key);
+        self.homes.remove(key);
         let state: ViewState = serde_json::from_value(payload.clone()).unwrap_or_else(|e| {
             if !payload.is_null() {
                 log::warn!(target: "helios", "library view {key}: its kept state is not read: {e}");
@@ -748,6 +843,9 @@ impl Views {
         if state.pane {
             self.panes.insert(key.to_string());
         }
+        if state.home {
+            self.homes.insert(key.to_string());
+        }
     }
 
     /// What the view `key` keeps now.
@@ -756,6 +854,7 @@ impl Views {
         let quick = self.quick.get(key).cloned();
         let strip = self.strips.contains(key);
         let pane = self.panes.contains(key);
+        let home = self.homes.contains(key);
         library.with_gallery(key, |lib| {
             let results = lib.results();
             let kept = pending.unwrap_or_else(|| Kept::of(lib));
@@ -768,6 +867,7 @@ impl Views {
                 link: None,
                 strip,
                 pane,
+                home,
                 explorer: lib.explorer(),
                 sort: sort_kept(lib.own_sort()),
             }
@@ -1098,6 +1198,7 @@ mod tests {
             link: Some(LINKED_TO.into()),
             strip: true,
             pane: false,
+            home: false,
             explorer: crate::library::explorer::Explorer::Dates,
             sort: Some(helios_template::SortDesc {
                 by: "rating".into(),
