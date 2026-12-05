@@ -322,6 +322,61 @@ fn library_metadata_snapshots() {
     results.add(h.try_window_shot("library-metadata-mixed", "Library"));
 }
 
+/// The Photo details' template actions in the Library window at its
+/// default size, in English and in French (longer labels): each button
+/// as wide as its label on one line, none wrapping its label onto
+/// several lines (once "Delete" took three) nor running past the panel's
+/// fields (once "Save as template" was cut off at the panel's edge).
+#[test]
+fn the_template_actions_keep_their_labels_whole_in_english_and_french() {
+    use egui::accesskit::Role;
+    let mut shell = Shell::new(helios_panels(), None);
+    shell.set_library(entries());
+    let mut h = headless::harness(shell, vec2(1280.0, 800.0));
+    h.run();
+    open_selecting(&mut h, "b");
+    h.run_steps(4);
+    let font = egui::TextStyle::Button.resolve(&h.ctx.global_style());
+    let english = ["Apply", "Delete", "Save as template"];
+    let french = ["Appliquer", "Supprimer", "Enregistrer comme modèle"];
+    for (language, labels, field) in [("en", english, "Title"), ("fr", french, "Titre")] {
+        let app = h.state().app().handle().clone();
+        egui_pop::i18n::plugin::set_language(&app, language).unwrap();
+        h.run_steps(4);
+        let window = h
+            .query_all_by_role(Role::Window)
+            .find(|w| w.query_by_label(labels[0]).is_some())
+            .unwrap_or_else(|| panic!("{language}: no window shows {}", labels[0]));
+        // The panel's full-width fields end where its content does.
+        let edge = window
+            .query_all_by_label(field)
+            .map(|n| n.rect().max.x)
+            .fold(f32::MIN, f32::max);
+        assert!(edge > f32::MIN, "{language}: no {field} field");
+        for label in labels {
+            let text = h
+                .ctx
+                .fonts_mut(|f| {
+                    f.layout_no_wrap(label.to_string(), font.clone(), egui::Color32::WHITE)
+                })
+                .size();
+            let r = window.get_by_label(label).rect();
+            assert!(
+                r.width() >= text.x,
+                "{language}: {label} ({r:?}) narrower than its text ({text:?})"
+            );
+            assert!(
+                r.height() < 2.0 * text.y,
+                "{language}: {label} ({r:?}) on several lines"
+            );
+            assert!(
+                r.max.x <= edge + 0.5,
+                "{language}: {label} ({r:?}) past the panel's fields (right edge {edge})"
+            );
+        }
+    }
+}
+
 /// The Metadata section in the main window's narrow Photo details panel:
 /// every control (stars, each colour label, pick and reject, the text
 /// fields) lies inside the panel, none under the viewport beside it.

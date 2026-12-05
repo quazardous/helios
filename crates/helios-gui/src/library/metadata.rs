@@ -29,7 +29,7 @@ use crate::library_write::WriteAsk;
 use egui::Ui;
 use egui_pop::core::input::Input;
 use egui_pop::core::tooltip::TooltipExt as _;
-use egui_pop::core::ui::{TextRole, UiPop as _};
+use egui_pop::core::ui::{Flow, FlowCells, TextRole, UiPop as _};
 use egui_pop::core::widgets;
 use egui_pop::views::library::ColorLabel;
 use egui_pop::views::library::marks::RatingStars;
@@ -837,6 +837,33 @@ impl Library {
         helios_ui::details(ui, "helios.library.meta.exif", &rows);
     }
 
+    /// The least width the Photo details needs across its dock, measured
+    /// with the fonts and the language of the moment: its widest whole
+    /// control on a line of its own (a template action, the template's
+    /// name field), plus the panel's margins and scroll bar. Set each frame
+    /// as the Details dock's minimum, so no action is cut at its edge.
+    pub fn details_min_width(ui: &Ui) -> f32 {
+        let ctx = ui.ctx();
+        let font = egui::TextStyle::Button.resolve(ui.style());
+        let padding = 2.0 * ui.spacing().button_padding.x;
+        let widest = [
+            Message::new("gui-library-meta-template-apply", "Apply"),
+            Message::new("gui-library-meta-template-delete", "Delete"),
+            Message::new("gui-library-meta-template-save", "Save as template"),
+        ]
+        .into_iter()
+        .map(|m| {
+            let label = crate::i18n::text(ctx, m);
+            ctx.fonts_mut(|f| f.layout_no_wrap(label, font.clone(), egui::Color32::WHITE))
+                .size()
+                .x
+                + padding
+        })
+        .fold(TEMPLATE_NAME_WIDTH, f32::max);
+        let margins = 2.0 * ui.spacing().window_margin.leftf().max(8.0);
+        (widest + margins + ui.spacing().scroll.allocated_width()).ceil()
+    }
+
     /// The templates: one to apply or delete, and the shared fields saved
     /// as a new one.
     fn templates_row(&mut self, ui: &mut Ui) {
@@ -848,97 +875,130 @@ impl Library {
             .flatten()
             .map(|t| t.name.clone())
             .collect();
-        ui.horizontal_wrapped(|ui| {
-            let tip = word(Message::new(
-                "gui-library-meta-template-tip",
-                "Metadata templates: named fields and keywords applied to the selection",
-            ));
-            let none = word(Message::new(
-                "gui-library-meta-template-none",
-                "No template",
-            ));
-            let chosen = self
-                .meta_panel
-                .template
-                .clone()
-                .filter(|t| names.contains(t));
-            let combo = widgets::combo_box("helios.library.meta.template")
-                .selected_text(chosen.clone().unwrap_or(none));
-            let combo = ui
-                .combo_box(combo, |ui| {
-                    for n in &names {
-                        widgets::selectable_value(
-                            ui,
-                            &mut self.meta_panel.template,
-                            Some(n.clone()),
-                            n,
-                        );
-                    }
-                })
-                .response;
-            egui_pop::core::a11y::name(&combo, egui::Role::ComboBox, &tip);
-            let _ = combo.tip(&tip);
-            let apply = word(Message::new("gui-library-meta-template-apply", "Apply"));
-            let apply_tip = word(Message::new(
-                "gui-library-meta-template-apply-tip",
-                "Apply the template to the selected photos (one undo step)",
-            ));
-            let r = ui
-                .add_enabled_ui(chosen.is_some(), |ui| {
-                    helios_ui::action(ui, Action::Secondary, &apply)
-                })
-                .inner
-                .tip(&apply_tip);
-            if r.clicked() {
-                run(ui.ctx(), TEMPLATE_APPLY_COMMAND, json!({ "name": chosen }));
-            }
-            let delete = word(Message::new("gui-library-meta-template-delete", "Delete"));
-            let delete_tip = word(Message::new(
-                "gui-library-meta-template-delete-tip",
-                "Delete the template chosen",
-            ));
-            let r = ui
-                .add_enabled_ui(chosen.is_some(), |ui| {
-                    helios_ui::action(ui, Action::Danger, &delete)
-                })
-                .inner
-                .tip(&delete_tip);
-            if r.clicked() {
-                run(ui.ctx(), TEMPLATE_DELETE_COMMAND, json!({ "name": chosen }));
-            }
-        });
-        ui.horizontal(|ui| {
-            let name_tip = word(Message::new(
-                "gui-library-meta-template-name-tip",
-                "The new template's name",
-            ));
-            let hint = word(Message::new("gui-library-meta-template-name", "Template name"));
-            let _ = Input::text(&mut self.meta_panel.new_template, &name_tip)
-                .id_salt("helios.library.meta.template.name")
-                .placeholder(&hint)
-                .width(120.0)
-                .show(ui)
-                .response
-                .tip(&name_tip);
-            let save = word(Message::new("gui-library-meta-template-save", "Save as template"));
-            let save_tip = word(Message::new(
-                "gui-library-meta-template-save-tip",
-                "Keep the description, creator, copyright and keywords the selected photos share as a template",
-            ));
-            let can = !self.meta_panel.new_template.trim().is_empty();
-            let r = ui
-                .add_enabled_ui(can, |ui| {
-                    helios_ui::action(ui, Action::Secondary, &save)
-                })
-                .inner
-                .tip(&save_tip);
-            if r.clicked() {
-                let name = std::mem::take(&mut self.meta_panel.new_template);
-                run(ui.ctx(), TEMPLATE_SAVE_COMMAND, json!({ "name": name.trim() }));
-            }
-        });
+        // Whole controls: one that does not fit moves to the next line,
+        // never a label wrapped inside its button nor cut at the edge.
+        flow_row(
+            ui,
+            Flow::new().id_salt("helios.library.meta.template.pick"),
+            |f| {
+                let tip = word(Message::new(
+                    "gui-library-meta-template-tip",
+                    "Metadata templates: named fields and keywords applied to the selection",
+                ));
+                let none = word(Message::new(
+                    "gui-library-meta-template-none",
+                    "No template",
+                ));
+                let chosen = self
+                    .meta_panel
+                    .template
+                    .clone()
+                    .filter(|t| names.contains(t));
+                f.cell(|ui| {
+                    let combo = widgets::combo_box("helios.library.meta.template")
+                        .selected_text(chosen.clone().unwrap_or(none));
+                    let combo = ui
+                        .combo_box(combo, |ui| {
+                            for n in &names {
+                                widgets::selectable_value(
+                                    ui,
+                                    &mut self.meta_panel.template,
+                                    Some(n.clone()),
+                                    n,
+                                );
+                            }
+                        })
+                        .response;
+                    egui_pop::core::a11y::name(&combo, egui::Role::ComboBox, &tip);
+                    let _ = combo.tip(&tip);
+                });
+                let apply = word(Message::new("gui-library-meta-template-apply", "Apply"));
+                let apply_tip = word(Message::new(
+                    "gui-library-meta-template-apply-tip",
+                    "Apply the template to the selected photos (one undo step)",
+                ));
+                let r = f.cell(|ui| {
+                    ui.add_enabled_ui(chosen.is_some(), |ui| {
+                        helios_ui::action(ui, Action::Secondary, &apply)
+                    })
+                    .inner
+                    .tip(&apply_tip)
+                });
+                if r.clicked() {
+                    run(&ctx, TEMPLATE_APPLY_COMMAND, json!({ "name": chosen }));
+                }
+                let delete = word(Message::new("gui-library-meta-template-delete", "Delete"));
+                let delete_tip = word(Message::new(
+                    "gui-library-meta-template-delete-tip",
+                    "Delete the template chosen",
+                ));
+                let r = f.cell(|ui| {
+                    ui.add_enabled_ui(chosen.is_some(), |ui| {
+                        helios_ui::action(ui, Action::Danger, &delete)
+                    })
+                    .inner
+                    .tip(&delete_tip)
+                });
+                if r.clicked() {
+                    run(&ctx, TEMPLATE_DELETE_COMMAND, json!({ "name": chosen }));
+                }
+            },
+        );
+        flow_row(
+            ui,
+            Flow::new().id_salt("helios.library.meta.template.save"),
+            |f| {
+                let name_tip = word(Message::new(
+                    "gui-library-meta-template-name-tip",
+                    "The new template's name",
+                ));
+                let hint = word(Message::new(
+                    "gui-library-meta-template-name",
+                    "Template name",
+                ));
+                f.cell(|ui| {
+                    let _ = Input::text(&mut self.meta_panel.new_template, &name_tip)
+                        .id_salt("helios.library.meta.template.name")
+                        .placeholder(&hint)
+                        .width(TEMPLATE_NAME_WIDTH)
+                        .show(ui)
+                        .response
+                        .tip(&name_tip);
+                });
+                let save = word(Message::new(
+                    "gui-library-meta-template-save",
+                    "Save as template",
+                ));
+                let save_tip = word(Message::new(
+                    "gui-library-meta-template-save-tip",
+                    "Keep the description, creator, copyright and keywords the selected photos share as a template",
+                ));
+                let can = !self.meta_panel.new_template.trim().is_empty();
+                let r = f.cell(|ui| {
+                    ui.add_enabled_ui(can, |ui| helios_ui::action(ui, Action::Secondary, &save))
+                        .inner
+                        .tip(&save_tip)
+                });
+                if r.clicked() {
+                    let name = std::mem::take(&mut self.meta_panel.new_template);
+                    run(&ctx, TEMPLATE_SAVE_COMMAND, json!({ "name": name.trim() }));
+                }
+            },
+        );
     }
 }
+
+/// A [`Flow`] in a scope one control high, as egui's `horizontal_wrapped`
+/// opens its own: the flow centres its first line across the height it is
+/// given, so it would otherwise sit in the middle of what is left of the
+/// panel, its next lines pushed out of sight.
+fn flow_row<R>(ui: &mut Ui, flow: Flow, add: impl FnOnce(&mut FlowCells<'_>) -> R) -> R {
+    let size = egui::vec2(ui.available_width(), ui.spacing().interact_size.y);
+    ui.allocate_ui(size, |ui| ui.flow(flow, add).inner).inner
+}
+
+/// The width of the new template's name field.
+const TEMPLATE_NAME_WIDTH: f32 = 120.0;
 
 /// The names every list holds, and those only some hold.
 fn shared_names<'a>(mut lists: impl Iterator<Item = &'a [String]>) -> (Vec<String>, Vec<String>) {
