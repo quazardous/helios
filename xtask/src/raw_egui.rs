@@ -584,24 +584,50 @@ pub const UI_CLIPPY: &[&str] = &[
     "crates/helios-feature-host/clippy.toml",
 ];
 
+/// The calls that split a layout by hand, banned in the UI crates
+/// (owner, 2026-12-03): panels are placed by egui-pop's workbench and
+/// templates, never by Helios's arithmetic.
+pub const HAND_SPLIT: &[&str] = &[
+    "egui::UiBuilder::max_rect",
+    "egui::Rect::split_left_right_at_x",
+    "egui::Rect::split_left_right_at_fraction",
+    "egui::Rect::split_top_bottom_at_y",
+    "egui::Rect::split_top_bottom_at_fraction",
+];
+
+/// The hand-split calls ([`HAND_SPLIT`]) a UI crates' `clippy.toml`
+/// (`text`) does not ban.
+fn hand_split_problems(text: &str) -> Vec<String> {
+    HAND_SPLIT
+        .iter()
+        .filter(|path| !text.contains(&format!("{{ path = \"{path}\", reason = ")))
+        .map(|path| {
+            format!(
+                "{} does not ban `{path}`: a hand-split layout could come back",
+                UI_CLIPPY[0]
+            )
+        })
+        .collect()
+}
+
 /// The UI crates' `clippy.toml` copies that are missing or differ from
-/// the first (`cargo xtask check`).
+/// the first, or a hand-split call the first does not ban
+/// (`cargo xtask check`).
 pub fn clippy_copy_problems(root: &Path) -> Vec<String> {
     let read = |rel: &str| std::fs::read_to_string(root.join(rel));
     let Ok(reference) = read(UI_CLIPPY[0]) else {
         return vec![format!("{} is missing", UI_CLIPPY[0])];
     };
-    UI_CLIPPY[1..]
-        .iter()
-        .filter_map(|rel| match read(rel) {
-            Ok(text) if text == reference => None,
-            Ok(_) => Some(format!(
-                "{rel} differs from {}: the UI crates hold the same Clippy rule, copy it",
-                UI_CLIPPY[0]
-            )),
-            Err(_) => Some(format!("{rel} is missing: copy {}", UI_CLIPPY[0])),
-        })
-        .collect()
+    let mut problems = hand_split_problems(&reference);
+    problems.extend(UI_CLIPPY[1..].iter().filter_map(|rel| match read(rel) {
+        Ok(text) if text == reference => None,
+        Ok(_) => Some(format!(
+            "{rel} differs from {}: the UI crates hold the same Clippy rule, copy it",
+            UI_CLIPPY[0]
+        )),
+        Err(_) => Some(format!("{rel} is missing: copy {}", UI_CLIPPY[0])),
+    }));
+    problems
 }
 
 fn report(found: &BTreeMap<String, Kinds>) {
@@ -689,6 +715,19 @@ pub fn run(root: &Path, args: &[&str]) -> Option<ExitCode> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_hand_split_call_not_banned_is_a_problem() {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
+        let reference = std::fs::read_to_string(root.join(UI_CLIPPY[0])).unwrap();
+        assert_eq!(hand_split_problems(&reference), Vec::<String>::new());
+        // One ban taken out: the check says which.
+        let planted =
+            reference.replace("egui::UiBuilder::max_rect", "egui::UiBuilder::sizing_pass");
+        let problems = hand_split_problems(&planted);
+        assert_eq!(problems.len(), 1, "{problems:?}");
+        assert!(problems[0].contains("egui::UiBuilder::max_rect"));
+    }
 
     #[test]
     fn the_ui_crates_hold_the_same_clippy_rule() {

@@ -443,32 +443,9 @@ impl Library {
         }
     }
 
-    /// The Metadata section: the cursor photo's capture details, then the
-    /// selection's fields, keywords and templates.
-    pub(super) fn metadata_section(&mut self, ui: &mut Ui) {
-        let ctx = ui.ctx().clone();
-        let word = |m: Message| crate::i18n::text(&ctx, m);
-        egui_pop::core::fold::Fold::new(
-            "helios.library.metadata",
-            word(Message::new("gui-library-metadata", "Metadata")),
-        )
-        .default_open(true)
-        .show(ui, |ui| {
-            // No scroll of its own: the Filters scroll as a whole, so the
-            // section reaches the bottom of their column (a scroll of a
-            // share of the height stopped it short of the window's).
-            self.metadata_body(ui);
-            // The versions strip below the scroll, always in view.
-            if let Ok(keys) = self.targets()
-                && let [one] = keys.as_slice()
-            {
-                self.versions_strip(ui, one);
-            }
-        });
-    }
-
-    /// The Details panel's body: the Metadata section's, without its
-    /// fold (the panel is its own), the versions strip under it.
+    /// The Details panel's body, the Metadata panel: the cursor photo's
+    /// capture details, then the selection's fields, keywords and
+    /// templates, the versions strip under them.
     pub(super) fn details_body(&mut self, ui: &mut Ui) {
         self.metadata_body(ui);
         if let Ok(keys) = self.targets()

@@ -70,6 +70,45 @@ fn harness(lib: &Rc<RefCell<Library>>, options: GalleryOptions) -> Harness<'stat
     h
 }
 
+/// The main gallery's Filters with its sources, as a host drawing the
+/// whole view gives them (a test's look at both parts).
+const MAIN_FILTERS: GalleryOptions = GalleryOptions {
+    sources: helios_gui::library::SourcesPlace::Header,
+    ..GalleryOptions::FILTERS_PANEL
+};
+
+/// Both parts of a gallery, each in a panel of its own as the workbench
+/// places them: the Filters at the start, the Results in the rest.
+fn whole(
+    lib: &Rc<RefCell<Library>>,
+    filters: GalleryOptions,
+    results: GalleryOptions,
+) -> Harness<'static> {
+    let lib = lib.clone();
+    let mut h = Harness::builder()
+        .allow_missing_glyphs()
+        .with_size(egui::vec2(720.0, 640.0))
+        .build_ui(move |ui| {
+            egui::Panel::left("filters")
+                .exact_size(280.0)
+                .show(ui, |ui| lib.borrow_mut().show(ui, &filters));
+            egui::CentralPanel::default().show(ui, |ui| lib.borrow_mut().show(ui, &results));
+        });
+    h.run();
+    h
+}
+
+/// The main gallery whole: its Filters and its Results.
+fn main_whole(lib: &Rc<RefCell<Library>>) -> Harness<'static> {
+    whole(lib, MAIN_FILTERS, GalleryOptions::RESULTS_PANEL)
+}
+
+/// The Library window's home view whole: its Filters instance and its
+/// Results.
+fn home_whole(lib: &Rc<RefCell<Library>>) -> Harness<'static> {
+    whole(lib, GalleryOptions::HOME_FILTERS, GalleryOptions::HOME)
+}
+
 fn has(h: &Harness, label: &str) -> bool {
     h.query_by_label(label).is_some()
 }
@@ -77,7 +116,7 @@ fn has(h: &Harness, label: &str) -> bool {
 #[test]
 fn the_options_choose_what_the_gallery_draws() {
     let lib = library();
-    let main = harness(&lib, GalleryOptions::MAIN_PANEL);
+    let main = main_whole(&lib);
     assert!(has(&main, "Search images"), "the main panel has its field");
     assert!(has(&main, AUTO_ADVANCE), "and its view options");
     assert!(has(&main, "3 of 3"), "and its count");
@@ -95,9 +134,9 @@ fn the_options_choose_what_the_gallery_draws() {
     let only_search = GalleryOptions {
         view_options: false,
         sort_count: false,
-        ..GalleryOptions::MAIN_PANEL
+        ..GalleryOptions::RESULTS_PANEL
     };
-    let h = harness(&lib, only_search);
+    let h = whole(&lib, MAIN_FILTERS, only_search);
     assert!(has(&h, "Search images"));
     assert!(!has(&h, AUTO_ADVANCE));
     assert!(!has(&h, "3 of 3"));
@@ -351,14 +390,14 @@ fn each_host_keeps_its_own_filter_restriction_and_selection() {
         });
         lib.select_ids(&["c".to_string()]);
     }
-    let main = harness(&lib, GalleryOptions::MAIN_PANEL);
+    let main = main_whole(&lib);
     assert!(has(&main, "3 of 3"), "the main panel shows every photo");
     assert!(
         !has(&main, "Album: test"),
         "and no restriction of the window's"
     );
     drop(main);
-    let window = harness(&lib, GalleryOptions::HOME);
+    let window = home_whole(&lib);
     assert!(has(&window, "Album: test"), "the window shows its own");
     drop(window);
 
@@ -420,7 +459,7 @@ fn a_module_s_filter_key_shows_in_the_facets_bar() {
         );
         lib.set_facets(helios_vault::Facets(counts));
     }
-    let mut h = harness(&lib, GalleryOptions::MAIN_PANEL);
+    let mut h = main_whole(&lib);
     assert!(has(&h, "Sharpness"), "the key's label heads its line");
     h.get_by_label("high 2").click();
     h.run();

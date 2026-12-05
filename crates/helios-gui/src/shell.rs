@@ -1644,6 +1644,10 @@ impl Shell {
                         area.right_top() + egui::vec2(-200.0, 4.0),
                         egui::vec2(196.0, 20.0),
                     );
+                    #[expect(
+                        clippy::disallowed_methods,
+                        reason = "over the image: the target mark, on the image's corner"
+                    )]
                     ui.scope_builder(
                         egui::UiBuilder::new()
                             .max_rect(at)
@@ -1904,7 +1908,8 @@ impl Shell {
                     // over its top end corner once drawn.
                     let content = ui.max_rect();
                     // Another Library view (a Results instance): its own
-                    // gallery, its Filters inside it.
+                    // gallery, its photos alone (its Filters a panel
+                    // instance paired with it).
                     if view == 0 && crate::library_views::is_view(drawn.as_str()) {
                         let mut library = library.borrow_mut();
                         let compared = comparison.borrow().photos().to_vec();
@@ -1950,6 +1955,15 @@ impl Shell {
                             // layout, as the other views' are.
                             views.borrow_mut().keep_main(app, drawn, &mut library);
                         }
+                        // A Filters or Photo details instance paired
+                        // with a Library view: that view's.
+                        3 | 5
+                            if crate::library_views::draw_companion(
+                                ui,
+                                app,
+                                drawn,
+                                &mut library,
+                            ) => {}
                         3 => {
                             // It only filters, whatever else is open: the
                             // sources are Explore's, the marks the Photo

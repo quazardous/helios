@@ -1251,6 +1251,8 @@ gui-library-column-path 3815ac7ff1b0955c
 gui-library-column-thumb 6d319ed3bf26840f
 gui-library-column-thumb-of 7975c42ebdcd2805
 gui-library-column-type f97f51ee1be110cd
+gui-library-companion-closed 9c6403f549447567
+gui-library-companion-none 8ccf457a54adf641
 gui-library-compare 0b2cb0ac030421c2
 gui-library-compare-add 526921adbac81304
 gui-library-compare-leave e4fe8ae6c13fec9d
@@ -1372,7 +1374,6 @@ gui-library-meta-template-save-tip bef30a8c40dcbf50
 gui-library-meta-template-tip a4a4be89245a5565
 gui-library-meta-title d85fbd9cbea192e1
 gui-library-meta-title-tip a0e758dce2ab07d0
-gui-library-metadata 230b8e9c18c42446
 gui-library-missing-note 02e4f67d1be418c9
 gui-library-move-to-folder 784dd0a023d5e3b5
 gui-library-no-cursor 581a49943aeb231e
@@ -1523,7 +1524,6 @@ gui-library-where-room aa13e321be60166e
 gui-library-where-step 6d7e88ea6aaf5346
 gui-library-where-verb f11ffbc98a822522
 gui-library-window 6d7e88ea6aaf5346
-gui-library-window-elsewhere b1b3b086f19f7352
 gui-log-clear 238f7a82e564b550
 gui-log-empty 204c4ef685556125
 gui-look-fit-selection-done 6a5f0732e0e2eadf

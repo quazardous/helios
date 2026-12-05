@@ -1273,6 +1273,10 @@ impl Viewport {
     /// Draws the notice of the image being opened, centred over `rect`:
     /// its icon, named by its words (accessible name and tooltip), and its
     /// bar while the work says how far it is.
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "over the image: the opening notice, centred on the image it stands for"
+    )]
     fn draw_notice(&self, ui: &mut Ui, rect: egui::Rect) {
         use egui_pop::core::icon::{Icon, IconWidget, Size};
         let Some(n) = &self.notice else { return };
@@ -1372,6 +1376,10 @@ impl Viewport {
         asked
     }
 
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "over the image: the viewport's own overlays, placed on the image"
+    )]
     pub fn ui(&mut self, ui: &mut Ui, store: &Mutex<Store>) {
         // Asked of the window the viewport is in (the main one, or its
         // own once detached); egui-pop resolves it against the surface.

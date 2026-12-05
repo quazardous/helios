@@ -1703,6 +1703,10 @@ gui-library-column-thumb-of = Thumbnail of { $name }
 
 gui-library-column-type = Type
 
+gui-library-companion-closed = Its Library view is closed
+
+gui-library-companion-none = Paired with no Library view
+
 gui-library-compare = Compare
 
 gui-library-compare-add = Add to comparison
@@ -1944,8 +1948,6 @@ gui-library-meta-template-tip = Metadata templates: named fields and keywords ap
 gui-library-meta-title = Title
 
 gui-library-meta-title-tip = The photos' title; Enter sets it on every selected photo
-
-gui-library-metadata = Metadata
 
 gui-library-missing-note = Missing: its file is not where it was, and no other copy is known
 
