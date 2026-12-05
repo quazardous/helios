@@ -2945,6 +2945,7 @@ plugin-egui-pop-notices.title 221679b021efde7c
 plugin-egui-pop-windows.title 560516975f81d2b8
 plugin-helios-agent-state.title c09c31dbc863229f
 plugin-helios-clipboard.title e653820221e1c6bc
+plugin-helios-command-origin.title b101e12dbb190676
 plugin-helios-commands.title 28daeae8a505789f
 plugin-helios-config.title 2a58f7ad7ff6601e
 plugin-helios-contexts.title 5819f33f9af005c6
@@ -3109,8 +3110,8 @@ setting-library-double-click-choice-always-new efc3586c09eb641d
 setting-library-double-click-choice-ask 739ccca321e44ce0
 setting-library-double-click-choice-last-focused 7b3fafea2f1628ff
 setting-library-double-click-choice-primary 7af42ffd6cdc6b01
-setting-library-double-click-choice-same-window b2aa172ccf182106
-setting-library-double-click.description 86dc3c13ac4fd444
+setting-library-double-click-choice-same-network 403be8e5eeacd180
+setting-library-double-click.description 3cb68bb7b7efd9de
 setting-library-double-click.label 492606fa9eed8b22
 setting-library-remote-cache-max.description 4e2a4588098a2cba
 setting-library-remote-cache-max.label d45d2f13738b44c0

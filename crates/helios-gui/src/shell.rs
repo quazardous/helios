@@ -545,8 +545,9 @@ enum Action {
     RecordStop,
 }
 
-/// The actions queued, each with its result's resolver and the batch
-/// its command ran in (`crate::library_history::current_batch`).
+/// The actions queued, each with its result's resolver, the batch its
+/// command ran in (`crate::library_history::current_batch`) and the
+/// origin it was asked from (`crate::command_origin::current`).
 type Queue = Arc<
     Mutex<
         Vec<(
@@ -554,6 +555,7 @@ type Queue = Arc<
             Option<Resolver>,
             Option<crate::library_history::Group>,
             Option<std::sync::mpsc::Sender<Result<Value, String>>>,
+            Option<crate::command_origin::CommandOrigin>,
         )>,
     >,
 >;
@@ -965,6 +967,9 @@ pub struct Shell {
     /// window's Import, Forget, Storage…); `None`: the window being drawn
     /// or commanded, as egui-pop says.
     toasts_in: Option<egui::ViewportId>,
+    /// The origin of the last command a window asked
+    /// ([`Shell::run_from`]), for tests and agents.
+    last_origin: Option<crate::command_origin::CommandOrigin>,
     /// What the shell has to say: command results, layout repairs.
     pub notes: Vec<String>,
     /// The library's thumbnail cache, once opened, for `thumbs.budget`.
@@ -1240,7 +1245,10 @@ impl Shell {
             })
             // The question before quitting and the quit itself, on the
             // main window's `window.close` step.
-            .plugin(lifetime::QuitHooks(quit.clone()));
+            .plugin(lifetime::QuitHooks(quit.clone()))
+            // Undo asked from another window walks its network's history
+            // (`pop.history.target`).
+            .plugin(crate::command_origin::OriginHooks);
         if let Some(dir) = ui_settings {
             builder = builder.persist(dir);
         }
@@ -1452,6 +1460,7 @@ impl Shell {
             lifetime: lifetime::Lifetime::new(quit),
             window_asks: None,
             toasts_in: None,
+            last_origin: None,
             notes: Vec::new(),
             thumb_cache: Rc::default(),
         };
@@ -2630,7 +2639,7 @@ impl Shell {
                 break;
             }
             answered = true;
-            for r in requests {
+            for (r, window) in requests {
                 use crate::dialogs::Request;
                 match r {
                     Request::Confirm(c) => self.confirm(c),
@@ -2638,8 +2647,14 @@ impl Shell {
                     Request::Picker(p) => self.pick(p),
                     Request::Menu { at, items, window } => self.open_menu_in(window, at, items),
                     Request::Notify(level, text) => self.notify(level, text),
+                    // A window embedded in the main one is not told
+                    // apart: the command runs as before, on what the
+                    // user pressed last.
                     Request::Run(id, args, origin) => {
-                        let _ = self.run(&id, args, origin);
+                        let _ = match window {
+                            Some(w) => self.run_from(&id, args, origin, w),
+                            None => self.run(&id, args, origin),
+                        };
                     }
                 }
             }
@@ -3472,6 +3487,92 @@ impl Shell {
         result
     }
 
+    /// Runs a command a window asked (a menu's, a panel's request,
+    /// answered in the main window's pass): in its origin, the window
+    /// drawn in `window`, the panel focused there and their network
+    /// (`crate::command_origin`). Its handlers read the origin; Library
+    /// commands without a gallery act on the origin network's display,
+    /// and egui-pop runs it in that window's context (`appWindow`), what
+    /// it opens showing there.
+    pub fn run_from(
+        &mut self,
+        id: &str,
+        args: Value,
+        origin: Origin,
+        window: egui::ViewportId,
+    ) -> Result<Value, String> {
+        let app = self.core.app.handle().clone();
+        let from = crate::command_origin::resolve(&app, &self.networks.borrow(), window);
+        self.last_origin = Some(from.clone());
+        let mut cx = app.when_context();
+        if let Some(w) = app.window_at(window) {
+            cx.set(egui_pop::api::windows::CONTEXT_APP_WINDOW, w.as_str());
+        }
+        self.within_origin(Some(from), |s| s.run_in(id, args, origin, &cx))
+    }
+
+    /// Runs `f` in `origin` (`crate::command_origin::enter`). When the
+    /// Library's gallery in force (what commands without a gallery act
+    /// on) is in another window, the origin network's display takes its
+    /// place, put back after unless `f` moved it.
+    /// What a command queues for the frame keeps its origin and runs in
+    /// it again ([`Shell::apply_queue`]). `None`: `f` alone.
+    fn within_origin<R>(
+        &mut self,
+        origin: Option<crate::command_origin::CommandOrigin>,
+        f: impl FnOnce(&mut Self) -> R,
+    ) -> R {
+        let Some(origin) = origin else {
+            return f(self);
+        };
+        let gallery = origin.network.as_deref().and_then(|n| {
+            self.networks
+                .borrow()
+                .live()
+                .iter()
+                .find(|x| x.id() == n)
+                .map(|x| crate::library_views::gallery_of(&x.core).to_string())
+        });
+        // The gallery in force stays when it is in the origin's window
+        // (the user pressed there: a Library view docked beside the
+        // main grid is no member of its network yet).
+        let layout = self.core.app.handle().layout();
+        let put_back = gallery.and_then(|g| {
+            let mut l = self.focus.library.try_borrow_mut().ok()?;
+            let in_force = l.focused_gallery();
+            let panel = if in_force == crate::library::MAIN_GALLERY {
+                crate::library::RESULTS_PANEL
+            } else {
+                in_force
+            };
+            if crate::panel_networks::window_of(&layout, panel).as_deref()
+                == Some(origin.window.as_str())
+            {
+                return None;
+            }
+            l.focus_gallery(&g).map(|was| (g, was))
+        });
+        let out = {
+            let _entered = crate::command_origin::enter(origin);
+            f(self)
+        };
+        if let Some((set, was)) = put_back
+            && let Ok(mut l) = self.focus.library.try_borrow_mut()
+            && l.focused_gallery() == set
+        {
+            l.focus_gallery(&was);
+        }
+        out
+    }
+
+    /// The origin of the last command a window asked, as tests and
+    /// agents read it (`{window, network, panel}`); null before one.
+    pub fn last_command_origin(&self) -> Value {
+        self.last_origin
+            .as_ref()
+            .map_or(Value::Null, crate::command_origin::CommandOrigin::to_json)
+    }
+
     /// Answers the node endpoint's requests for the windows' commands at
     /// each frame (`window_commands::Bridge::attach`).
     pub fn serve_window_commands(&mut self, asks: crate::window_commands::Asks) {
@@ -3578,6 +3679,7 @@ impl Shell {
                 later.take(),
                 crate::library_history::current_batch(),
                 crate::window_commands::take_tap(),
+                crate::command_origin::current(),
             ));
         };
         let mut add = |spec: CommandSpec, action: ActionOf| {
@@ -8081,7 +8183,7 @@ impl Shell {
                     (s, windowed)
                 })
                 .collect(),
-            target: self.focus.surfaces.target(strategy, &layout, None),
+            target: self.focus.surfaces.target(strategy, &layout, None, &[]),
         };
         self.focus.library.borrow_mut().set_surfaces(seen);
         // The panel zen mode shows when none is named.
@@ -8179,11 +8281,29 @@ impl Shell {
         } else {
             {
                 let from = args.get("from").and_then(Value::as_str);
-                match self
-                    .focus
-                    .surfaces
-                    .route(self.double_click_strategy(), &layout, from)
-                {
+                // The gallery's network, else the command's origin's.
+                let network = {
+                    let networks = self.networks.borrow();
+                    let origin = crate::command_origin::current();
+                    from.and_then(|f| {
+                        networks
+                            .live()
+                            .iter()
+                            .find(|n| n.members.iter().any(|m| m.panel == f))
+                    })
+                    .or_else(|| {
+                        let id = origin.and_then(|o| o.network)?;
+                        networks.live().iter().find(|n| n.id() == id)
+                    })
+                    .map(crate::panel_networks::Network::windows)
+                    .unwrap_or_default()
+                };
+                match self.focus.surfaces.route(
+                    self.double_click_strategy(),
+                    &layout,
+                    from,
+                    &network,
+                ) {
                     ds::Route::Surface(s) => s,
                     ds::Route::New => return self.show_in_new(&photo, &photos, false),
                     ds::Route::Ask => {
@@ -9546,10 +9666,12 @@ impl Shell {
             if actions.is_empty() {
                 break;
             }
-            for (a, resolver, batch, tap) in actions {
+            for (a, resolver, batch, tap, from) in actions {
                 // Run in the batch its command ran in: what it asks of
-                // the library is the batch's step.
-                let result = crate::library_history::within_batch(batch, || self.apply(ctx, a));
+                // the library is the batch's step; and in its origin.
+                let result = self.within_origin(from, |s| {
+                    crate::library_history::within_batch(batch, || s.apply(ctx, a))
+                });
                 if let Err(e) = &result {
                     self.warn(e.clone());
                 }

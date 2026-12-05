@@ -280,27 +280,48 @@ impl Networks {
     }
 }
 
+/// The window the panel `id` is in, as the networks name windows:
+/// [`MAIN_WINDOW`] for the main window's workbench (docked or
+/// floating), an application window's id for its own areas (the Library
+/// window's), a detached panel's window by its first panel; `None` for a
+/// panel not shown.
+pub fn window_of(layout: &egui_pop::model::layout::Layout, id: &str) -> Option<String> {
+    let p = egui_pop::model::ids::PanelId::new(id).ok()?;
+    if layout.area_of(&p).is_some() || layout.floating_of(&p).is_some() {
+        return Some(MAIN_WINDOW.to_string());
+    }
+    // In an application window's own areas (the Library window's).
+    if let Some((window, _)) = layout.window_place(&p) {
+        return Some(window.to_string());
+    }
+    layout
+        .auxiliary
+        .iter()
+        .find(|a| a.panel == p || a.tabs.contains(&p))
+        .map(|a| a.panel.as_str().to_string())
+}
+
+impl Network {
+    /// The windows it is in: its home first, then each other window one
+    /// of its panels is in.
+    pub fn windows(&self) -> Vec<String> {
+        let mut out = vec![self.home.clone()];
+        for m in &self.members {
+            if !out.contains(&m.window) {
+                out.push(m.window.clone());
+            }
+        }
+        out
+    }
+}
+
 /// The networks the main window's workbench and the Library window hold
 /// this frame: the main window's Library while its display or its
 /// Filters are open, the Library window while it is open.
 pub fn seen(app: &AppHandle, library_window: Option<&str>) -> Vec<Seen> {
     let mut seen = Vec::new();
     let layout = app.layout();
-    let window_of = |id: &str| -> Option<String> {
-        let p = egui_pop::model::ids::PanelId::new(id).ok()?;
-        if layout.area_of(&p).is_some() || layout.floating_of(&p).is_some() {
-            return Some(MAIN_WINDOW.to_string());
-        }
-        // In an application window's own areas (the Library window's).
-        if let Some((window, _)) = layout.window_place(&p) {
-            return Some(window.to_string());
-        }
-        layout
-            .auxiliary
-            .iter()
-            .find(|a| a.panel == p || a.tabs.contains(&p))
-            .map(|a| a.panel.as_str().to_string())
-    };
+    let window_of = |id: &str| window_of(&layout, id);
     // The Library's panels docked in the Library window's own areas
     // belong to its network; the others to the main window's.
     let (in_window, members): (Vec<Member>, Vec<Member>) = panel_registry::PANELS

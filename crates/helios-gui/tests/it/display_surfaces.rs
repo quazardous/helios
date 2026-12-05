@@ -162,10 +162,10 @@ fn each_double_click_strategy_routes_the_photo_as_set() {
     assert_eq!(shown(&mut h), (Some("b".to_string()), vec![]));
     assert_eq!(h.state().library().double_click_target(), Some(IMAGE));
 
-    // Same window: a gallery of the main window shows on the Image
+    // Same network: a gallery of the main window shows on the Image
     // there (the rule across windows: `display_surfaces`'s unit test,
     // headless runs keeping one window).
-    set_strategy(&mut h, "same_window");
+    set_strategy(&mut h, "same_network");
     double_click(&mut h, "a", "helios.vault");
     assert_eq!(shown(&mut h), (Some("a".to_string()), vec![]));
 

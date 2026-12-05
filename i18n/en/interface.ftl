@@ -136,6 +136,9 @@ plugin-helios-agent-state =
 plugin-helios-clipboard =
     .title = Helios's clipboard types
 
+plugin-helios-command-origin =
+    .title = Helios command origin
+
 plugin-helios-commands =
     .title = Helios
 
@@ -236,7 +239,7 @@ setting-interface-panels-queue-when-empty =
     .label = Queue panel without a queue
 
 setting-library-double-click =
-    .description = Where a double click or Enter in a gallery shows the photo: the primary surface (the Image), the surface you used last, the surface in the same window as the gallery, a new Compare each time, or ask each time. With two surfaces open, the one it reaches wears a target mark.
+    .description = Where a double click or Enter in a gallery shows the photo: the primary surface (the Image), the surface you used last, the surface in the same panel network as the gallery, a new Compare each time, or ask each time. With two surfaces open, the one it reaches wears a target mark.
     .label = Double click shows the photo in
 
 setting-library-double-click-choice-always-new = always_new
@@ -247,7 +250,7 @@ setting-library-double-click-choice-last-focused = last_focused
 
 setting-library-double-click-choice-primary = primary
 
-setting-library-double-click-choice-same-window = same_window
+setting-library-double-click-choice-same-network = same_network
 
 setting-library-remote-cache-max =
     .description = Disk space the originals fetched from other nodes (.cache/helios/originals beside the catalogue) may use before evicting the ones opened least recently.

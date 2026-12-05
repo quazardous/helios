@@ -207,11 +207,27 @@ fn requests_id() -> Id {
 }
 
 /// Asks the shell for a dialog, a menu or a notice from inside a panel;
-/// the shell shows it at the next frame.
+/// the shell shows it at the next frame. The request keeps the window
+/// drawing now, where it was asked: a command it runs runs in that
+/// window's origin ([`crate::command_origin`]), not in the main window's
+/// pass that answers it. Windows embedded in the main one all draw in
+/// its viewport, which then tells them apart from none: the window the
+/// user worked in last stands for it.
 pub fn request(ctx: &egui::Context, r: Request) {
+    let window = (!ctx.embed_viewports()).then(|| ctx.viewport_id());
+    push(ctx, r, window);
+}
+
+/// [`request`] asked from the window drawn in `window` (a test, or a
+/// window asking outside its pass).
+pub fn request_from(ctx: &egui::Context, window: egui::ViewportId, r: Request) {
+    push(ctx, r, Some(window));
+}
+
+fn push(ctx: &egui::Context, r: Request, window: Option<egui::ViewportId>) {
     ctx.data_mut(|d| {
-        d.get_temp_mut_or_default::<Vec<Request>>(requests_id())
-            .push(r);
+        d.get_temp_mut_or_default::<Vec<(Request, Option<egui::ViewportId>)>>(requests_id())
+            .push((r, window));
     });
 }
 
@@ -225,8 +241,14 @@ pub fn context_menu(response: &egui::Response, items: Vec<MenuItem>) {
     }
 }
 
-pub(crate) fn take_requests(ctx: &egui::Context) -> Vec<Request> {
-    ctx.data_mut(|d| std::mem::take(d.get_temp_mut_or_default::<Vec<Request>>(requests_id())))
+/// What the windows asked, each with the window it was asked from
+/// (`None`: a window embedded in the main one, not told apart).
+pub(crate) fn take_requests(ctx: &egui::Context) -> Vec<(Request, Option<egui::ViewportId>)> {
+    ctx.data_mut(|d| {
+        std::mem::take(
+            d.get_temp_mut_or_default::<Vec<(Request, Option<egui::ViewportId>)>>(requests_id()),
+        )
+    })
 }
 
 /// How an agent answers (`dialog.answer`).
