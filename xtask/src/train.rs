@@ -25,7 +25,12 @@
 //!    no result of `next` to compare with (noted): it bisects.
 //! 6. **Red:** [`Bisect`]: the train splits in halves, each gated in turn
 //!    on the advancing `next`, recursively, until the failing pull requests
-//!    are isolated. Every later round runs the red's failing tests
+//!    are isolated. **Owner first** ([`owner_of`]): when every failing
+//!    test of the red round is named and its source file is changed by
+//!    exactly one of the round's pull requests (the same one for all), that
+//!    pull request is the culprit at once, with no bisect and no rerun of it
+//!    alone, and the rest of the round is gated again; `--rerun` turns this
+//!    off for the old bisect. Every later round runs the red's failing tests
 //!    ([`Recheck`]), added to its jobs when they miss them, so a half whose
 //!    narrow filters skip the test is not called green by default. A green half merges as soon as it is proven. A single
 //!    pull request red is gated again with the same commits (at most
@@ -48,8 +53,14 @@ use crate::gate::{Plan, Pr};
 pub enum Mode {
     /// `gate N`: one pull request, as the gate always did.
     Single(u64),
-    /// `gate N M K…` or `gate --train N,M,K`: a merge train.
-    Train { prs: Vec<u64>, reruns: u32 },
+    /// `gate N M K…` or `gate --train N,M,K`: a merge train. `rerun`
+    /// (`--rerun`): never blame a red by its test's file
+    /// ([`owner_of`]), bisect and rerun as before.
+    Train {
+        prs: Vec<u64>,
+        reruns: u32,
+        rerun: bool,
+    },
 }
 
 /// The reruns a single red pull request gets by default before it is
@@ -60,11 +71,12 @@ pub const DEFAULT_RERUNS: u32 = 1;
 pub const MAX_RERUNS: u32 = 3;
 
 /// Reads the gate's arguments: `N`, `N M K…`, `--train N,M,K`, and
-/// `--reruns R` for a train. `None`: a usage error.
+/// `--reruns R` and `--rerun` for a train. `None`: a usage error.
 pub fn parse_args(args: &[&str]) -> Option<Mode> {
     let mut prs = Vec::new();
     let mut train = false;
     let mut reruns = DEFAULT_RERUNS;
+    let mut rerun = false;
     let mut it = args.iter();
     let number = |s: &str| s.trim_start_matches('#').parse::<u64>().ok();
     while let Some(a) = it.next() {
@@ -78,6 +90,7 @@ pub fn parse_args(args: &[&str]) -> Option<Mode> {
             "--reruns" => {
                 reruns = it.next()?.parse().ok().filter(|r| *r <= MAX_RERUNS)?;
             }
+            "--rerun" => rerun = true,
             a => prs.push(number(a)?),
         }
     }
@@ -90,7 +103,7 @@ pub fn parse_args(args: &[&str]) -> Option<Mode> {
     match prs.as_slice() {
         [] => None,
         [n] if !train => Some(Mode::Single(*n)),
-        _ => Some(Mode::Train { prs, reruns }),
+        _ => Some(Mode::Train { prs, reruns, rerun }),
     }
 }
 
@@ -299,6 +312,18 @@ impl Bisect {
         }
     }
 
+    /// The open round was red and its failing tests point at `n` alone
+    /// ([`owner_of`]): `n` is the culprit without a rerun, and the rest of
+    /// the round is gated again as one part.
+    pub fn blame(&mut self, n: u64) -> Event {
+        let seg = self.current.take().expect("no round open");
+        let rest: Vec<u64> = seg.prs.into_iter().filter(|m| *m != n).collect();
+        if !rest.is_empty() {
+            self.stack.push(Segment::new(rest));
+        }
+        Event::Culprit(n)
+    }
+
     /// Takes `n` out of the train (it did not merge on the branch).
     pub fn drop_pr(&mut self, n: u64) {
         for seg in self.stack.iter_mut().chain(self.current.as_mut()) {
@@ -361,6 +386,121 @@ pub struct RedRun {
     pub why: String,
     /// What every later round runs again (`gate::rechecks_of`).
     pub rechecks: Vec<Recheck>,
+    /// The failing tests its log names; empty when it names none (a build
+    /// error, a timeout, a job other than `test-crate`): then the red
+    /// cannot be blamed by file ([`owner_of`]).
+    pub tests: Vec<FailedTest>,
+}
+
+/// A failing test a red log names, as nextest does.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FailedTest {
+    /// The crate the `test-crate` job ran (`helios-gui`).
+    pub krate: String,
+    /// The nextest binary id: `helios-gui` (the library), `helios-gui::it`
+    /// (a test target).
+    pub binary: String,
+    /// The test's path in its binary: `import::tests::x`.
+    pub name: String,
+}
+
+/// The source file of the failing test `t`, its crate in `dir` (from the
+/// repository root): the deepest module file of its path that `exists`,
+/// down to the target's root (`src/lib.rs`, `tests/<t>.rs` or
+/// `tests/<t>/main.rs`). `None`: no such file (a binary target, a crate
+/// laid out otherwise).
+pub fn test_source(dir: &str, t: &FailedTest, exists: impl Fn(&str) -> bool) -> Option<String> {
+    let dir = dir.trim_end_matches('/');
+    // (the target's root file, the folder its `mod` files live in)
+    let roots: Vec<(String, String)> = if t.binary == t.krate {
+        vec![(format!("{dir}/src/lib.rs"), format!("{dir}/src"))]
+    } else {
+        let target = t.binary.strip_prefix(&t.krate)?.strip_prefix("::")?;
+        if target.contains('/') {
+            return None;
+        }
+        vec![
+            (
+                format!("{dir}/tests/{target}/main.rs"),
+                format!("{dir}/tests/{target}"),
+            ),
+            (format!("{dir}/tests/{target}.rs"), format!("{dir}/tests")),
+        ]
+    };
+    let (root, base) = roots.into_iter().find(|(r, _)| exists(r))?;
+    // the modules of its path: all but the test function itself
+    let segments: Vec<&str> = t.name.split("::").collect();
+    let modules = &segments[..segments.len().saturating_sub(1)];
+    for depth in (1..=modules.len()).rev() {
+        let path = modules[..depth].join("/");
+        for file in [format!("{base}/{path}.rs"), format!("{base}/{path}/mod.rs")] {
+            if exists(&file) {
+                return Some(file);
+            }
+        }
+    }
+    Some(root)
+}
+
+/// The one pull request that changes every file of `sources` (the failing
+/// tests' source files), from each pull request's `changed` files. `None`
+/// when a source is unknown, changed by none or by several, or when the
+/// sources point at different pull requests: the red is then bisected.
+pub fn sole_owner(sources: &[Option<String>], changed: &[(u64, Vec<String>)]) -> Option<u64> {
+    if sources.is_empty() {
+        return None;
+    }
+    let mut owner = None;
+    for source in sources {
+        let source = source.as_ref()?;
+        let who: Vec<u64> = changed
+            .iter()
+            .filter(|(_, files)| files.contains(source))
+            .map(|(n, _)| *n)
+            .collect();
+        let [n] = who.as_slice() else {
+            return None;
+        };
+        if owner.is_some_and(|o| o != *n) {
+            return None;
+        }
+        owner = Some(*n);
+    }
+    owner
+}
+
+/// Who the red `round` points at by file: [`sole_owner`] of its failing
+/// tests' sources among its merged pull requests, with the line the log
+/// gets. `None` when a red run names no failing test (the desktop build,
+/// a build error, a lint).
+fn owner_of(rig: &mut impl Rig, round: &Round) -> Option<(u64, String)> {
+    if round.red.iter().any(|r| r.tests.is_empty()) {
+        return None;
+    }
+    let tests: Vec<&FailedTest> = round.red.iter().flat_map(|r| &r.tests).collect();
+    let sources: Vec<Option<String>> = tests
+        .iter()
+        .map(|t| rig.test_source(&round.tested, t))
+        .collect();
+    let changed: Vec<(u64, Vec<String>)> = round
+        .merged
+        .iter()
+        .map(|n| (*n, rig.changed_files(*n)))
+        .collect();
+    let n = sole_owner(&sources, &changed)?;
+    let mut files: Vec<String> = Vec::new();
+    for f in sources.into_iter().flatten() {
+        if !files.contains(&f) {
+            files.push(f);
+        }
+    }
+    Some((
+        n,
+        format!(
+            "    the failing tests are in {}, which only #{n} changes: #{n} is the culprit, no rerun of it alone (--rerun bisects)",
+            files.join(", ")
+        ),
+    ))
 }
 
 /// What one round on the box gave.
@@ -406,6 +546,12 @@ pub trait Rig {
     fn baseline(&mut self, run: &RedRun) -> Baseline;
     /// Removes the train branch and its box storage.
     fn clean(&mut self);
+    /// The files pull request `n` changes against `next`, from the
+    /// repository root; empty when unknown.
+    fn changed_files(&mut self, n: u64) -> Vec<String>;
+    /// The source file of the failing test `t` in the commit `tested`
+    /// ([`test_source`]).
+    fn test_source(&mut self, tested: &str, t: &FailedTest) -> Option<String>;
 }
 
 /// What became of one pull request of the train.
@@ -493,9 +639,11 @@ fn add_rechecks(rechecks: &mut Vec<Recheck>, red: &[RedRun], log: &mut Vec<Strin
     }
 }
 
-/// Runs the train `train` (preflight done) on `rig`, bisecting on red.
-/// Round labels are `r1`, `r2`… for the box ids.
-pub fn drive(rig: &mut impl Rig, train: &[u64], max_reruns: u32) -> Outcome {
+/// Runs the train `train` (preflight done) on `rig`, bisecting on red;
+/// with `by_file`, a red whose failing tests are in one pull request's
+/// files blames it at once ([`owner_of`]). Round labels are `r1`, `r2`…
+/// for the box ids.
+pub fn drive(rig: &mut impl Rig, train: &[u64], max_reruns: u32, by_file: bool) -> Outcome {
     let mut out = Outcome::default();
     let mut bisect = Bisect::new(train.to_vec(), max_reruns);
     // the multi-PR rounds that were red, to tell a red that did not
@@ -579,6 +727,17 @@ pub fn drive(rig: &mut impl Rig, train: &[u64], max_reruns: u32) -> Outcome {
                 }
             }
             out.last_green = Some(round.tested.clone());
+        }
+        if !green
+            && by_file
+            && let Some((n, line)) = owner_of(rig, &round)
+        {
+            out.log.push(line);
+            if let Event::Culprit(n) = bisect.blame(n) {
+                out.fates.insert(n, Fate::Culprit(round.red.clone()));
+            }
+            add_rechecks(&mut rechecks, &round.red, &mut out.log);
+            continue;
         }
         match bisect.record(green) {
             Event::Green { prs, flaky } => {
@@ -813,6 +972,7 @@ mod tests {
             Some(Mode::Train {
                 prs: prs.to_vec(),
                 reruns,
+                rerun: false,
             })
         };
         assert_eq!(parse_args(&["1", "2", "3"]), train(&[1, 2, 3], 1));
@@ -827,6 +987,14 @@ mod tests {
         assert_eq!(parse_args(&["x"]), None);
         assert_eq!(parse_args(&["--train"]), None);
         assert_eq!(parse_args(&["1", "2", "--reruns", "9"]), None);
+        assert_eq!(
+            parse_args(&["1", "2", "--rerun"]),
+            Some(Mode::Train {
+                prs: vec![1, 2],
+                reruns: 1,
+                rerun: true,
+            })
+        );
     }
 
     #[test]
@@ -966,6 +1134,9 @@ mod tests {
         /// What `baseline` answers; `None`: green on next.
         next_baseline: Option<Baseline>,
         baselines_asked: usize,
+        /// Each pull request's changed files; a red of `n` fails the test
+        /// `t{n}::broken`, whose source is `src/t{n}.rs`.
+        files: Vec<(u64, Vec<String>)>,
     }
 
     impl Rig for MockRig {
@@ -996,6 +1167,11 @@ mod tests {
                         request: vec!["test-crate".into(), "crate=gui".into()],
                         why: format!("helios-gui t::broken → #{n}"),
                         rechecks: Vec::new(),
+                        tests: vec![FailedTest {
+                            krate: "gui".into(),
+                            binary: "gui".into(),
+                            name: format!("t{n}::broken"),
+                        }],
                     });
                 }
             }
@@ -1028,6 +1204,19 @@ mod tests {
         fn clean(&mut self) {
             self.cleaned = true;
         }
+
+        fn changed_files(&mut self, n: u64) -> Vec<String> {
+            self.files
+                .iter()
+                .find(|(m, _)| *m == n)
+                .map(|(_, f)| f.clone())
+                .unwrap_or_default()
+        }
+
+        fn test_source(&mut self, _tested: &str, t: &FailedTest) -> Option<String> {
+            let module = t.name.split("::").next()?;
+            Some(format!("src/{module}.rs"))
+        }
     }
 
     #[test]
@@ -1036,7 +1225,7 @@ mod tests {
             bad: vec![3],
             ..MockRig::default()
         };
-        let out = drive(&mut rig, &[1, 2, 3, 4], 1);
+        let out = drive(&mut rig, &[1, 2, 3, 4], 1, true);
         assert_eq!(rig.landed, [vec![1, 2], vec![4]]);
         assert_eq!(rig.next, [1, 2, 4]);
         assert!(rig.cleaned);
@@ -1060,7 +1249,7 @@ mod tests {
             conflicts: vec![(3, 2)],
             ..MockRig::default()
         };
-        let out = drive(&mut rig, &[1, 2, 3, 4], 1);
+        let out = drive(&mut rig, &[1, 2, 3, 4], 1, true);
         assert_eq!(rig.rounds, [vec![1, 2, 4]]);
         assert_eq!(rig.landed, [vec![1, 2, 4]]);
         let Fate::Dropped(why) = &out.fates[&3] else {
@@ -1082,7 +1271,7 @@ mod tests {
             flaky: vec![2],
             ..MockRig::default()
         };
-        let out = drive(&mut rig, &[1, 2, 3, 4], 1);
+        let out = drive(&mut rig, &[1, 2, 3, 4], 1, true);
         assert!(
             out.fates.values().all(|f| matches!(f, Fate::Merged { .. })),
             "{:?}",
@@ -1103,7 +1292,7 @@ mod tests {
             refuse_land: true,
             ..MockRig::default()
         };
-        let out = drive(&mut rig, &[1, 2], 1);
+        let out = drive(&mut rig, &[1, 2], 1, true);
         assert!(
             out.fates
                 .values()
@@ -1121,7 +1310,7 @@ mod tests {
             next_baseline: Some(Baseline::Red("job n7 on next 1234abcd".into())),
             ..MockRig::default()
         };
-        let out = drive(&mut rig, &[1, 2, 3, 4], 1);
+        let out = drive(&mut rig, &[1, 2, 3, 4], 1, true);
         // one round, nothing landed, nobody blamed, the branch cleaned
         assert_eq!(rig.rounds, [vec![1, 2, 3, 4]]);
         assert!(rig.landed.is_empty());
@@ -1150,7 +1339,7 @@ mod tests {
             bad: vec![3],
             ..MockRig::default()
         };
-        let out = drive(&mut rig, &[1, 2, 3, 4], 1);
+        let out = drive(&mut rig, &[1, 2, 3, 4], 1, true);
         assert_eq!(rig.landed, [vec![1, 2], vec![4]]);
         assert!(matches!(out.fates[&3], Fate::Culprit(_)));
         // the same job is looked up once for the whole train
@@ -1172,7 +1361,7 @@ mod tests {
             next_baseline: Some(Baseline::Unknown("no run of next on the box".into())),
             ..MockRig::default()
         };
-        let out = drive(&mut rig, &[1, 2], 1);
+        let out = drive(&mut rig, &[1, 2], 1, true);
         assert_eq!(rig.landed, [vec![1]]);
         assert!(matches!(out.fates[&2], Fate::Culprit(_)));
         assert!(
@@ -1248,6 +1437,7 @@ mod tests {
                         request: crate::gate::request_of(&run.args),
                         why: crate::gate::culprits(&run, &log).1,
                         rechecks: crate::gate::rechecks_of(&run, &log),
+                        tests: crate::gate::failed_of(&run, &log),
                     });
                 }
             }
@@ -1270,6 +1460,14 @@ mod tests {
         }
 
         fn clean(&mut self) {}
+
+        fn changed_files(&mut self, _n: u64) -> Vec<String> {
+            Vec::new()
+        }
+
+        fn test_source(&mut self, _tested: &str, _t: &FailedTest) -> Option<String> {
+            None
+        }
     }
 
     /// The 2026-12-02 train: #1 runs the desktop's `it` suite whole, #2
@@ -1290,7 +1488,7 @@ mod tests {
             ignore_rechecks,
             added: Vec::new(),
         };
-        let out = drive(&mut rig, &[1, 2], 1);
+        let out = drive(&mut rig, &[1, 2], 1, true);
         (rig, out)
     }
 
@@ -1365,6 +1563,7 @@ mod tests {
                 job: job("test-crate crate=gui test=it filter=gallery::t"),
                 test: Some(("gui::it".into(), "gallery::t".into())),
             }],
+            tests: Vec::new(),
         };
         let mut log = Vec::new();
         let mut rechecks = Vec::new();
@@ -1375,5 +1574,131 @@ mod tests {
             r.report
                 .contains("added `test-crate crate=gui test=it filter=gallery::t`")
         );
+    }
+
+    #[test]
+    fn a_red_test_in_one_pull_requests_files_blames_it_without_a_rerun() {
+        // #3 breaks t3::broken, in src/t3.rs, which only #3 changes
+        let files = vec![
+            (1, vec!["src/a.rs".into()]),
+            (2, vec!["src/b.rs".into()]),
+            (3, vec!["src/t3.rs".into(), "src/c.rs".into()]),
+            (4, vec!["src/d.rs".into()]),
+        ];
+        let mut rig = MockRig {
+            bad: vec![3],
+            files: files.clone(),
+            ..MockRig::default()
+        };
+        let out = drive(&mut rig, &[1, 2, 3, 4], 1, true);
+        // one red round, then the rest at once: no bisect, no #3 alone
+        assert_eq!(rig.rounds, [vec![1, 2, 3, 4], vec![1, 2, 4]]);
+        assert_eq!(rig.landed, [vec![1, 2, 4]]);
+        assert!(matches!(out.fates[&3], Fate::Culprit(_)), "{:?}", out.fates);
+        for n in [1, 2, 4] {
+            assert!(matches!(out.fates[&n], Fate::Merged { flaky: false, .. }));
+        }
+        let log = out.log.join("\n");
+        assert!(log.contains("in src/t3.rs, which only #3 changes"), "{log}");
+
+        // --rerun: the old bisect, #3 gated alone and again
+        let mut rig = MockRig {
+            bad: vec![3],
+            files,
+            ..MockRig::default()
+        };
+        let out = drive(&mut rig, &[1, 2, 3, 4], 1, false);
+        // [3, 4] is known red once [1, 2] is green: split without a run
+        assert_eq!(
+            rig.rounds,
+            [vec![1, 2, 3, 4], vec![1, 2], vec![3], vec![3], vec![4]]
+        );
+        assert!(matches!(out.fates[&3], Fate::Culprit(_)));
+    }
+
+    #[test]
+    fn a_red_test_in_a_shared_or_unchanged_file_is_bisected() {
+        // #2 changes src/t3.rs too: two owners, bisect as before
+        let mut rig = MockRig {
+            bad: vec![3],
+            files: vec![(2, vec!["src/t3.rs".into()]), (3, vec!["src/t3.rs".into()])],
+            ..MockRig::default()
+        };
+        let out = drive(&mut rig, &[1, 2, 3, 4], 1, true);
+        assert_eq!(rig.rounds[1], [1, 2]);
+        assert!(matches!(out.fates[&3], Fate::Culprit(_)));
+        // nobody changes the test's file: bisect
+        let mut rig = MockRig {
+            bad: vec![3],
+            ..MockRig::default()
+        };
+        drive(&mut rig, &[1, 2, 3, 4], 1, true);
+        assert_eq!(rig.rounds[1], [1, 2]);
+    }
+
+    #[test]
+    fn the_owner_is_one_pull_request_for_every_failing_test() {
+        let changed = vec![
+            (1, vec!["a.rs".to_string(), "x.rs".to_string()]),
+            (2, vec!["b.rs".to_string(), "x.rs".to_string()]),
+        ];
+        let some = |p: &str| Some(p.to_string());
+        assert_eq!(sole_owner(&[some("a.rs")], &changed), Some(1));
+        assert_eq!(sole_owner(&[some("a.rs"), some("a.rs")], &changed), Some(1));
+        // two pull requests, each owning one failing test
+        assert_eq!(sole_owner(&[some("a.rs"), some("b.rs")], &changed), None);
+        // a file both change, one nobody changes, a test with no file
+        assert_eq!(sole_owner(&[some("x.rs")], &changed), None);
+        assert_eq!(sole_owner(&[some("z.rs")], &changed), None);
+        assert_eq!(sole_owner(&[some("a.rs"), None], &changed), None);
+        assert_eq!(sole_owner(&[], &changed), None);
+    }
+
+    #[test]
+    fn a_failing_test_is_found_in_its_module_file() {
+        let files = [
+            "crates/gui/src/lib.rs",
+            "crates/gui/src/plugins.rs",
+            "crates/gui/src/shell/mod.rs",
+            "crates/gui/tests/it/main.rs",
+            "crates/gui/tests/it/import_camera.rs",
+            "crates/node/tests/survival.rs",
+        ];
+        let exists = |p: &str| files.contains(&p);
+        let t = |binary: &str, name: &str| FailedTest {
+            krate: binary.split("::").next().unwrap().into(),
+            binary: binary.into(),
+            name: name.into(),
+        };
+        let at = |dir: &str, test: FailedTest| test_source(dir, &test, exists);
+        // an inline `mod tests` lives in its parent's file
+        assert_eq!(
+            at("crates/gui", t("gui", "plugins::tests::x")).as_deref(),
+            Some("crates/gui/src/plugins.rs")
+        );
+        assert_eq!(
+            at("crates/gui", t("gui", "shell::tests::y")).as_deref(),
+            Some("crates/gui/src/shell/mod.rs")
+        );
+        assert_eq!(
+            at("crates/gui", t("gui", "top_level")).as_deref(),
+            Some("crates/gui/src/lib.rs")
+        );
+        // the desktop's suites: modules of one `it` binary
+        assert_eq!(
+            at("crates/gui", t("gui::it", "import_camera::x")).as_deref(),
+            Some("crates/gui/tests/it/import_camera.rs")
+        );
+        assert_eq!(
+            at("crates/gui", t("gui::it", "other::x")).as_deref(),
+            Some("crates/gui/tests/it/main.rs")
+        );
+        assert_eq!(
+            at("crates/node", t("node::survival", "x")).as_deref(),
+            Some("crates/node/tests/survival.rs")
+        );
+        // a binary target, or a target with no file: unknown
+        assert_eq!(at("crates/gui", t("gui::bin/helios", "x")), None);
+        assert_eq!(at("crates/gui", t("gui::nope", "x")), None);
     }
 }

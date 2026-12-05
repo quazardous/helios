@@ -239,6 +239,17 @@ is the single gate above, unchanged.
    (`--reruns`, 1 by default, at most 3): green on a rerun is a flaky
    failure, noted and not blamed; red every time is the culprit. A red the
    halves never reproduce is noted as flaky too.
+   **Owner first.** Before splitting, the train reads the red round's
+   failing tests from its logs and finds each one's source file (the
+   deepest module file of its path, down to `src/lib.rs` or the test
+   target's root). When every red run names its failing tests and every
+   one of those files is changed by exactly one pull request of the round,
+   the same one for all, that pull request is the culprit at once, with no
+   bisect and no rerun of it alone, and the rest of the round is gated
+   again (it runs the failing tests too, see below). A red that names no
+   test (a build error, the desktop build, a lint), a file two pull
+   requests change, or one none changes is bisected as above.
+   `--rerun` turns this off and always bisects and reruns.
    **Each half runs the failing test.** A half's own manifests may skip
    it: a narrow filter, or no job on that crate (on 2026-12-02 a pull
    request filtered to its own tests broke one only another's whole run
