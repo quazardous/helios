@@ -2286,10 +2286,11 @@ impl Shell {
     /// draws its large thumbnail (the cache's 1024 px entry), asked of
     /// the thumbnail pool now.
     pub fn open_from_library(&mut self, id: Option<&str>) {
-        self.focus
-            .viewport
-            .borrow_mut()
-            .await_stand_in(id.is_some());
+        {
+            let mut viewport = self.focus.viewport.borrow_mut();
+            viewport.await_stand_in(id.is_some());
+            viewport.set_photo(id);
+        }
         self.focus.opening = id.map(str::to_string);
         if let Some(id) = id {
             self.focus.library.borrow_mut().ask_large(id);

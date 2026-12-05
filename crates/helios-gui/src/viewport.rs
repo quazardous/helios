@@ -342,6 +342,10 @@ pub struct Viewport {
     /// ([`Viewport::set_notice`]): its original fetched from another
     /// node, or that node offline.
     notice: Option<Notice>,
+    /// The library's photo being opened (hex id), whose renditions still
+    /// asked of the photo-access layer the loader follows
+    /// ([`crate::renditions`]).
+    photo: Option<String>,
     pub stats: Arc<Stats>,
 }
 
@@ -362,6 +366,10 @@ pub struct Notice {
 
 /// The name the viewport's notice is reached by (its icon's rect).
 pub const NOTICE_TARGET: &str = "viewport.notice";
+
+/// The id of the loader drawn while a sharper picture of the photo being
+/// opened is on its way (`egui_pop::core::indicator::drawn`).
+pub const LOADER_ID: &str = "viewport.loader";
 
 /// The large thumbnail (the cache's 1024 px entry) drawn for an image
 /// being opened, scaled to fit, until the render of what the viewport
@@ -433,6 +441,7 @@ impl Viewport {
             leave: false,
             stand_in: None,
             notice: None,
+            photo: None,
             stats,
         }
     }
@@ -996,6 +1005,13 @@ impl Viewport {
         self.notice = notice;
     }
 
+    /// The library's photo being opened (its hex id; none: a file opened
+    /// on its own): while a sharper rendition of it than the one drawn is
+    /// asked of the photo-access layer, its loader shows.
+    pub fn set_photo(&mut self, photo: Option<&str>) {
+        self.photo = photo.map(str::to_string);
+    }
+
     /// The notice drawn over the image being opened, if any.
     pub fn notice(&self) -> Option<&Notice> {
         self.notice.as_ref()
@@ -1270,6 +1286,30 @@ impl Viewport {
         ui.ctx().request_repaint();
     }
 
+    /// Draws the loader in the corner of the image being opened (its
+    /// large thumbnail, or the display while none is drawn) while a
+    /// sharper rendition of it is asked of the photo-access layer
+    /// ([`crate::renditions::loader`]). A photo that cannot open says its
+    /// reason instead (the greyed notice).
+    fn draw_loader(&self, ui: &mut Ui, rect: egui::Rect) {
+        use helios_node_core::photo_access::Rendition;
+        let (Some(photo), Some(s)) = (&self.photo, &self.stand_in) else {
+            return;
+        };
+        if self.notice.as_ref().is_some_and(|n| n.greyed) {
+            return;
+        }
+        let drawn = s.texture.as_ref().and_then(|t| {
+            let [w, h] = t.size().map(|v| v as f32);
+            (w > 0.0 && h > 0.0).then(|| {
+                let scale = (rect.width() / w).min(rect.height() / h);
+                egui::Rect::from_center_size(rect.center(), egui::vec2(w, h) * scale)
+            })
+        });
+        let shown = drawn.map(|_| Rendition::Thumb1024);
+        crate::renditions::loader(ui, drawn.unwrap_or(rect), photo, shown, LOADER_ID);
+    }
+
     /// Draws the notice of the image being opened, centred over `rect`:
     /// its icon, named by its words (accessible name and tooltip), and its
     /// bar while the work says how far it is.
@@ -1458,6 +1498,7 @@ impl Viewport {
         crate::name_rect(ui.ctx(), "viewport.display", rect);
         self.draw_stand_in(ui, rect);
         self.draw_notice(ui, rect);
+        self.draw_loader(ui, rect);
         if self.edited.is_none() && self.stand_in().is_none() && self.notice.is_none() {
             // Centred over the display, as the kit's secondary text.
             let text = crate::i18n::text(

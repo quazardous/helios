@@ -8,6 +8,9 @@
 //!   drawn while the original comes, then the original opens.
 //! - A photo on an unplugged card: the darkroom says the layer's reason
 //!   over the greyed thumbnail, by name and symbol.
+//! - A photo whose 1024 px thumbnail is slow to come: a loader in the
+//!   picture's corner while it is pending, gone once it is drawn or
+//!   refused.
 //! - The warm-up: one batched ask; a photo at hand is warmed from the
 //!   file the layer gives, a node-only one has its original fetched.
 
@@ -364,5 +367,196 @@ fn the_warm_up_asks_the_layer_for_the_photos_near() {
         assert!(Instant::now() < deadline, "its original asked within 30 s");
         std::thread::sleep(Duration::from_millis(5));
     }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A node-link driver stub slow to render: its 1024 px thumbnail served
+/// once the test says `go`, or refused when `fails`.
+struct Slow {
+    large: PathBuf,
+    go: Mutex<Option<Receiver<()>>>,
+    fails: bool,
+}
+
+impl Driver for Slow {
+    fn id(&self) -> &'static str {
+        "node"
+    }
+
+    fn offers(&self, photo: &ImageId, copies: &[Location]) -> Vec<Offer> {
+        copies
+            .iter()
+            .filter(|c| c.is_remote())
+            .map(|copy| Offer {
+                driver: "node".into(),
+                photo: photo.hex(),
+                copy: copy.clone(),
+                renditions: vec![Rendition::Thumb1024],
+                cost: Cost {
+                    tier: Tier::LanNode,
+                    first_byte_ms: 5,
+                    bytes: 200_000,
+                },
+                available: Availability::Yes,
+            })
+            .collect()
+    }
+
+    fn serve(&self, _: &Offer, want: Rendition, _: &Serving) -> Result<Handle, ServeError> {
+        if let Some(go) = self.go.lock().unwrap().take() {
+            let _ = go.recv_timeout(Duration::from_secs(30));
+        }
+        match want {
+            Rendition::Thumb1024 if !self.fails => Ok(Handle::Path {
+                path: self.large.clone(),
+            }),
+            _ => Err(ServeError::Failed(Reason::FetchFailed {
+                driver: "node".into(),
+                detail: "cloudy refused".into(),
+            })),
+        }
+    }
+
+    fn source(&self, _: &Offer) -> String {
+        "cloudy".into()
+    }
+
+    fn limits(&self) -> Limits {
+        Limits { per_target: 2 }
+    }
+}
+
+/// The darkroom opening a photo held only on `cloudy`, its thumbnails'
+/// pool asking the layer whose node driver is [`Slow`]: the harness, the
+/// pool, and the word that lets the 1024 px thumbnail be served.
+fn opening_slowly(
+    dir: &Path,
+    fails: bool,
+) -> (
+    Harness<'static, Shell>,
+    helios_gui::thumbnails::Loader,
+    Sender<()>,
+    String,
+) {
+    let large = dir.join("nas.1024.jpg");
+    image::RgbImage::from_fn(1024, 683, |x, y| {
+        image::Rgb([(x / 5) as u8, (y / 4) as u8, 90])
+    })
+    .save_with_format(&large, image::ImageFormat::Jpeg)
+    .unwrap();
+    let (go, wait) = channel();
+    let driver = Arc::new(Slow {
+        large,
+        go: Mutex::new(Some(wait)),
+        fails,
+    });
+    let id = image(&format!("a slow NAS photo {fails}")).hex();
+    let copies = BTreeMap::from([(
+        id.clone(),
+        vec![copy(
+            "helios-node:nas/uuid:p/2026/slow.cr3",
+            None,
+            Presence::Present,
+        )],
+    )]);
+    let hooks: Arc<dyn egui_pop::api::bus::bus_contract::Bus> =
+        Arc::new(egui_pop::api::bus::egui_pop_hooks::Kernel::new());
+    let service = Service::new(
+        Arc::new(move |id: &ImageId| {
+            Ok::<_, String>(copies.get(&id.hex()).cloned().unwrap_or_default())
+        }),
+        hooks,
+        Arc::new(helios_core::Bus::new()),
+    );
+    service.listen().unwrap();
+    service.add_driver(driver).unwrap();
+    let ask: Arc<helios_gui::thumbnails::Ask> =
+        Arc::new(move |params| command::run(&service, command::GET, &params, "test"));
+    let shell = Shell::builder(helios_panels(), Some(dir.join("ui")))
+        .workspace(&dir.join("photos"))
+        .build();
+    let cache = Arc::new(helios_thumbs::ThumbCache::open(&dir.join("thumbs"), 1 << 30).unwrap());
+    let loader = helios_gui::thumbnails::start(
+        &shell,
+        Some(cache),
+        Arc::new(helios_gui::thumbnails::LayerSource::new(ask, None)),
+    );
+    let mut h = headless::harness(shell, vec2(1280.0, 800.0));
+    h.state_mut().load_layout().unwrap();
+    h.settle();
+    darkroom(&mut h, dir, &id);
+    (h, loader, go, id)
+}
+
+/// The viewport's loader, as drawn at the last frame.
+fn loader(h: &Harness<'static, Shell>) -> Option<egui_pop::core::indicator::Record> {
+    egui_pop::core::indicator::find(&h.ctx, helios_gui::viewport::LOADER_ID).filter(|r| r.shown)
+}
+
+/// Frames until `done` holds, at most 30 s.
+fn frames_until(
+    h: &mut Harness<'static, Shell>,
+    what: &str,
+    done: impl Fn(&Harness<'static, Shell>) -> bool,
+) {
+    let deadline = Instant::now() + Duration::from_secs(30);
+    loop {
+        h.step();
+        if done(h) {
+            return;
+        }
+        assert!(Instant::now() < deadline, "{what} within 30 s");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+}
+
+/// A photo opened while its 1024 px thumbnail is slow to come from its
+/// node: the small round loader sits in the picture's corner while the
+/// rendition is asked of the photo-access layer, its plain reason in its
+/// name and tooltip, no text on screen; it is gone once the rendition is
+/// drawn.
+#[test]
+fn the_loader_shows_while_the_large_thumbnail_is_pending() {
+    let dir = temp("slow");
+    let (mut h, _pool, go, id) = opening_slowly(&dir, false);
+    frames_until(&mut h, "the 1024 px thumbnail asked", |_| {
+        helios_gui::renditions::pending().sharpest(&id) == Some(Rendition::Thumb1024)
+    });
+    frames_until(&mut h, "the loader", |h| loader(h).is_some());
+    let shown = loader(&h).unwrap();
+    assert_eq!(shown.kind, "pip");
+    assert_eq!(shown.state, "busy");
+    assert_eq!(
+        shown.name.as_deref(),
+        Some("Loading the full-resolution picture…")
+    );
+    assert!(
+        h.state().viewport().stand_in().is_none(),
+        "nothing sharper drawn yet"
+    );
+    go.send(()).unwrap();
+    frames_until(&mut h, "the 1024 px thumbnail drawn", |h| {
+        h.state().viewport().stand_in().is_some()
+    });
+    frames_until(&mut h, "the loader gone", |h| loader(h).is_none());
+    assert_eq!(helios_gui::renditions::pending().sharpest(&id), None);
+    drop(h);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// The 1024 px thumbnail refused by its node: the loader goes with the
+/// answer, the layer's reason recorded for the displays' warning.
+#[test]
+fn the_loader_gives_way_when_the_large_thumbnail_fails() {
+    let dir = temp("slow-fails");
+    let (mut h, _pool, go, id) = opening_slowly(&dir, true);
+    frames_until(&mut h, "the loader", |h| loader(h).is_some());
+    go.send(()).unwrap();
+    frames_until(&mut h, "the loader gone", |h| loader(h).is_none());
+    assert_eq!(helios_gui::renditions::pending().sharpest(&id), None);
+    frames_until(&mut h, "the reason recorded", |h| {
+        h.state().library().no_picture(&id).is_some()
+    });
+    drop(h);
     let _ = std::fs::remove_dir_all(&dir);
 }

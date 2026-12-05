@@ -7077,6 +7077,9 @@ impl Library {
         for (k, area) in keys.iter().zip(&out.panes) {
             if let Some(no) = self.no_pictures.get(k) {
                 crate::no_picture::symbol(ui, *area, no);
+            } else {
+                let shown = self.compare_shown(k);
+                crate::renditions::loader(ui, *area, k, shown, &format!("compare.loader.{k}"));
             }
         }
         if instance.is_none() {
@@ -7229,6 +7232,20 @@ impl Library {
             if let Err(e) = self.mark(m) {
                 self.notes.push(e);
             }
+        }
+    }
+
+    /// The rendition a Compare pane draws of image `id` (`CompareThumbs`):
+    /// its head version's render, its large thumbnail, its thumbnail, or
+    /// nothing yet.
+    fn compare_shown(&self, id: &str) -> Option<helios_node_core::photo_access::Rendition> {
+        use helios_node_core::photo_access::Rendition;
+        if self.heads.renders.contains_key(id) {
+            Some(Rendition::Original)
+        } else if self.large_textures.contains_key(id) {
+            Some(Rendition::Thumb1024)
+        } else {
+            self.has_thumbnail(id).then_some(Rendition::Thumb256)
         }
     }
 
