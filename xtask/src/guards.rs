@@ -18,7 +18,7 @@
 use std::fmt::Write as _;
 use std::path::Path;
 
-use crate::manifest::Job;
+use crate::manifest::{Job, param};
 
 /// One registry and the test that guards it.
 pub struct Guard {
@@ -271,13 +271,6 @@ pub fn parse_line(line: &str) -> Job {
         .map(|(k, v)| (k.to_string(), v.to_string()))
         .collect();
     Job { name, params }
-}
-
-fn param<'a>(job: &'a Job, key: &str) -> Option<&'a str> {
-    job.params
-        .iter()
-        .find(|(k, _)| k == key)
-        .map(|(_, v)| v.as_str())
 }
 
 /// A filter as the box reads it: `@` is `::`.
