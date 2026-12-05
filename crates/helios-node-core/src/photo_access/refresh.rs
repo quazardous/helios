@@ -115,7 +115,7 @@ where
 /// The vault's, or the mark cannot be written.
 #[expect(
     clippy::disallowed_methods,
-    reason = "photo access: the layer itself, making again the thumbnail of a copy it has at hand"
+    reason = "photo access: a driver: the layer's one-time refresh makes again the thumbnail of a copy it has at hand"
 )]
 pub fn run<S: Store>(
     service: &Service,

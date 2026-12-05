@@ -341,6 +341,7 @@ mod tests {
         ("crates/helios-node-core/src/photo_access/cache.rs", 1),
         ("crates/helios-node-core/src/photo_access/drivers.rs", 1),
         ("crates/helios-node-core/src/photo_access/node_link.rs", 2),
+        ("crates/helios-node-core/src/photo_access/refresh.rs", 1),
         ("crates/helios-node-core/src/shared.rs", 1),
         ("crates/helios-node-core/src/workshops.rs", 1),
         ("crates/helios-node/src/lib.rs", 1),

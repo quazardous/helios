@@ -999,7 +999,7 @@ fn regenerate_thumbnails_makes_a_badly_made_thumbnail_again_from_its_file() {
     });
     // The selection's thumbnails made again.
     h.state_mut().library_mut().select_ids(&["pxl".to_string()]);
-    let answer = h
+    let mut answer = h
         .state_mut()
         .run(
             helios_gui::library::REGENERATE_COMMAND,
@@ -1007,7 +1007,21 @@ fn regenerate_thumbnails_makes_a_badly_made_thumbnail_again_from_its_file() {
             Origin::User,
         )
         .unwrap();
-    assert_eq!(answer["regenerating"], 1);
+    // A person's command is queued for the shell's frame: its answer is
+    // read from the history once the frame ran it.
+    if answer == serde_json::json!({ "queued": true }) {
+        h.settle();
+        answer = h
+            .state()
+            .history()
+            .into_iter()
+            .rev()
+            .find(|r| r.id == helios_gui::library::REGENERATE_COMMAND)
+            .expect("renditions.regenerate ran")
+            .result
+            .unwrap();
+    }
+    assert_eq!(answer["regenerating"], 1, "{answer}");
     assert!(h.state().library().regenerating("pxl"));
     assert_eq!(
         h.state().library().thumb_size("pxl"),
