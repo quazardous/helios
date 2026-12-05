@@ -6,7 +6,7 @@
 //! filter that matches none makes cargo run nothing: nextest exits 4 ("no
 //! tests to run"), and a guard so filtered checks nothing. `manifest
 //! check` refuses such a filter before a gate pays for it
-//! ([`filter_problems`]).
+//! ([`crate::manifest::filter_problems`]).
 //!
 //! The reading is approximate: module paths come from the file layout
 //! (`src/a/b.rs`, `src/a/b/mod.rs`) and the inline `mod name { … }`
