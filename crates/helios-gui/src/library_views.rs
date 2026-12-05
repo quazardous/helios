@@ -175,8 +175,11 @@ pub struct ViewState {
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub strip: bool,
     /// A commander's pane (the Compare panes template's second grid):
-    /// its photos alone, the Explore, Filters and Photo details panels
-    /// driving it while it is the pane in use.
+    /// its photos alone, the core of a network of its own, its Filters a
+    /// Filters instance paired with it ([`companions`]); the Photo
+    /// details follow it while it is the pane in use. A pane kept from
+    /// before it had its own Filters (its network driven by the main
+    /// window's Explore and Filters) is paired at its first draw.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub pane: bool,
     /// The Library window's home view: the Results instance its window
@@ -403,14 +406,41 @@ pub fn strip_state() -> Value {
 /// (`workbench::panes`): the Results panel's second instance.
 pub const SECOND_PANE: &str = "helios.vault#2";
 
+/// The second grid's Filters in the Compare panes template: a Filters
+/// instance paired with it ([`companions`]), the navigator of its
+/// network.
+pub const SECOND_PANE_FILTERS: &str = "helios.filters#2";
+
 /// What the Compare panes template's second grid keeps when it opens:
-/// a commander's pane ([`ViewState::pane`]).
+/// a commander's pane ([`ViewState::pane`]), paired with its Filters
+/// ([`SECOND_PANE_FILTERS`]).
 pub fn pane_state() -> Value {
     let state = ViewState {
         pane: true,
+        companions: [(FILTERS_PANEL.to_string(), SECOND_PANE_FILTERS.to_string())].into(),
         ..ViewState::default()
     };
     serde_json::to_value(state).unwrap_or(Value::Null)
+}
+
+/// What the second grid's Filters keep when the template opens them:
+/// the grid they serve.
+pub fn pane_filters_state() -> Value {
+    let state = CompanionState {
+        view: Some(SECOND_PANE.to_string()),
+    };
+    serde_json::to_value(state).unwrap_or(Value::Null)
+}
+
+/// Whether the open view `view` is a commander's pane
+/// ([`ViewState::pane`]).
+pub fn is_pane(app: &AppHandle, view: &str) -> bool {
+    PanelId::new(view).is_ok_and(|id| {
+        app.instance_payload(&id)
+            .get("pane")
+            .and_then(Value::as_bool)
+            == Some(true)
+    })
 }
 
 /// The Compare panes template's second pane's tab title.
@@ -573,21 +603,36 @@ pub fn close_command(app: &AppHandle, args: &Value) -> Result<Value, String> {
     }
 }
 
+/// What a Library view drawing its photos alone is, for its pairing.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Pairs {
+    /// A view opened as another (View › New Library).
+    View,
+    /// The Library window's home view ([`ViewState::home`]).
+    Home,
+    /// A commander's pane ([`ViewState::pane`]): the second network of
+    /// the Compare panes template.
+    Pane,
+}
+
 /// The panels a Library view drawing its photos alone is paired with,
 /// each an instance of its own placed by the workbench beside it, never
 /// a part the view splits off by hand: its Filters on the start side,
 /// and for the Library window's home view its Photo details (the
-/// Metadata panel) on the end side. A quick collection, a culling strip
-/// and a commander's pane have none (their source is given them).
-pub fn companions(home: bool) -> &'static [(&'static str, egui_pop::model::panels::Area)] {
+/// Metadata panel) on the end side. A commander's pane has its Filters
+/// on the end side, across from the main grid's: the two networks of
+/// the Compare panes template, each its navigator and its display, as a
+/// two-pane file manager's sides. A quick collection and a culling strip
+/// have none (their source is given them).
+pub fn companions(kind: Pairs) -> &'static [(&'static str, egui_pop::model::panels::Area)] {
     use egui_pop::model::panels::Area;
-    if home {
-        &[
+    match kind {
+        Pairs::Home => &[
             (FILTERS_PANEL, Area::StartSide),
             (DETAILS_PANEL, Area::EndSide),
-        ]
-    } else {
-        &[(FILTERS_PANEL, Area::StartSide)]
+        ],
+        Pairs::Pane => &[(FILTERS_PANEL, Area::EndSide)],
+        Pairs::View => &[(FILTERS_PANEL, Area::StartSide)],
     }
 }
 
@@ -688,6 +733,8 @@ pub fn draw_companion(ui: &mut Ui, app: &AppHandle, id: &PanelId, library: &mut 
             if filters {
                 let options = if is_home_view(app, &view) {
                     GalleryOptions::HOME_FILTERS
+                } else if is_pane(app, &view) {
+                    GalleryOptions::PANE_FILTERS
                 } else {
                     GalleryOptions::VIEW_FILTERS
                 };
@@ -1058,12 +1105,18 @@ impl Views {
                 }
             }
         }
-        if self.quick.contains_key(key) || self.strips.contains(key) || self.panes.contains(key) {
+        if self.quick.contains_key(key) || self.strips.contains(key) {
             return;
         }
-        let home = self.homes.contains(key);
+        let kind = if self.homes.contains(key) {
+            Pairs::Home
+        } else if self.panes.contains(key) {
+            Pairs::Pane
+        } else {
+            Pairs::View
+        };
         let have = self.companions.get(key);
-        let Some(&(panel, area)) = companions(home)
+        let Some(&(panel, area)) = companions(kind)
             .iter()
             .find(|(p, _)| !have.is_some_and(|c| c.contains_key(*p)))
         else {

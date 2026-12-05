@@ -382,25 +382,43 @@ pub fn browse(specs: &[PanelSpec]) -> Layout {
     )
 }
 
-/// The **Compare panes** layout of these panels (see [`PANES`]): the
-/// Commander with two grids side by side in the centre, the main one
-/// and a second Library view made a pane (`helios.vault#2`, its own
-/// scope: [`crate::library_views::pane_state`]). Explore and the
-/// Filters drive the pane the user works in; photos dragged from one
-/// pane onto an album, a virtual folder or a keyword of Explore (or of
-/// the other pane's sources) are added there, as from the grid.
+/// The **Compare panes** layout of these panels (see [`PANES`]): two
+/// Library networks side by side, as a two-pane file manager's sides.
+/// The first is the Commander's: Explore and the Filters on the start
+/// side, the main grid in the centre's left half. The second is a Library
+/// view made a pane (`helios.vault#2`, its own scope:
+/// [`crate::library_views::pane_state`]) in the centre's right half, its
+/// own Filters (`helios.filters#2`) on the end side above the Photo
+/// details. Each network's navigator drives its own grid; F5 and F6 copy
+/// and move from the network the user works in to the other. Photos
+/// dragged from one pane onto an album, a virtual folder or a keyword of
+/// Explore (or of the other pane's sources) are added there, as from the
+/// grid.
 pub fn panes(specs: &[PanelSpec]) -> Layout {
     let mut layout = library(specs);
     let second = PanelId::from_static(crate::library_views::SECOND_PANE);
+    let filters = PanelId::from_static(crate::library_views::SECOND_PANE_FILTERS);
     let main = PanelId::from_static(crate::library::RESULTS_PANEL);
     for (area, node) in &mut layout.areas {
-        if *area == Area::Center {
-            *node = Node::Split {
-                vertical: false,
-                ratio: 0.5,
-                a: Box::new(Node::tab(main.clone())),
-                b: Box::new(Node::tab(second.clone())),
-            };
+        match area {
+            Area::Center => {
+                *node = Node::Split {
+                    vertical: false,
+                    ratio: 0.5,
+                    a: Box::new(Node::tab(main.clone())),
+                    b: Box::new(Node::tab(second.clone())),
+                };
+            }
+            Area::EndSide => {
+                let below = std::mem::replace(node, Node::tab(filters.clone()));
+                *node = Node::Split {
+                    vertical: true,
+                    ratio: EXPLORE_SHARE,
+                    a: Box::new(Node::tab(filters.clone())),
+                    b: Box::new(below),
+                };
+            }
+            _ => {}
         }
     }
     // Titled from the start (its first draw puts it in the user's
@@ -409,6 +427,10 @@ pub fn panes(specs: &[PanelSpec]) -> Layout {
         .payload(crate::library_views::pane_state());
     instance.title = Some(crate::library_views::pane_title().english);
     layout.instances.push(instance);
+    layout.instances.push(
+        egui_pop::model::layout::PanelInstance::new(filters)
+            .payload(crate::library_views::pane_filters_state()),
+    );
     layout
 }
 
@@ -630,6 +652,24 @@ mod tests {
             .find(|i| i.id == second)
             .expect("the second pane's instance");
         assert_eq!(instance.payload["pane"], true);
+        // Its network's navigator: its own Filters, on the end side,
+        // paired both ways.
+        let filters = id(crate::library_views::SECOND_PANE_FILTERS);
+        assert_eq!(layout.area_of(&filters), Some(Area::EndSide));
+        assert_eq!(
+            instance.payload["companions"][crate::library::FILTERS_PANEL],
+            filters.as_str()
+        );
+        let paired = layout
+            .instances
+            .iter()
+            .find(|i| i.id == filters)
+            .expect("the second pane's Filters instance");
+        assert_eq!(paired.payload["view"], second.as_str());
+        assert_eq!(
+            layout.area_of(&id(crate::library::DETAILS_PANEL)),
+            Some(Area::EndSide)
+        );
         assert_ne!(PANES, COMPARISON, "the photos' Compare keeps its name");
     }
 

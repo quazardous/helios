@@ -175,7 +175,11 @@ role can hold several panels, and each panel can be multiple.
 
 - **Two Libraries side by side** (the Commander) are two networks of this
   template, each with its own navigator and display. F5 and F6 copy and
-  move between the two networks' displays.
+  move between the two networks' displays, from the network the user
+  works in (the focused panel's) to the other. Done in S6 (2026-12-05):
+  the Compare panes template's second grid, a commander's pane, has its
+  own Filters instance, and the two share the main window, told apart
+  by their cores.
 - **Two displays in one network** (a grid and a Zoom) show the same
   `photo-set`; the one the user acts in feeds the inspectors.
 - **The other focuses read the same way.**
