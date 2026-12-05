@@ -18,7 +18,7 @@ use std::time::{Duration, Instant};
 use egui::accesskit::Role;
 use egui::{Key, vec2};
 use egui_kittest::Harness;
-use egui_kittest::kittest::Queryable;
+use egui_kittest::kittest::{NodeT as _, Queryable};
 use helios_gui::library::Entry;
 use helios_gui::{Shell, headless, helios_panels};
 use helios_shell::commands::Origin;
@@ -317,6 +317,15 @@ fn a_workspace_reopened_on_a_comparison_is_left_the_same_way() {
 
 /// Three photos of distinct colours, their large thumbnails cached.
 fn shown_in_colour(h: &mut Harness<'static, Shell>) -> helios_gui::thumbnails::Loader {
+    shown_in_colour_for(h, &PHOTOS)
+}
+
+/// [`shown_in_colour`], waiting for the large thumbnails of `shown`
+/// alone (the photos the views ask for).
+fn shown_in_colour_for(
+    h: &mut Harness<'static, Shell>,
+    shown: &[&str],
+) -> helios_gui::thumbnails::Loader {
     let dir = std::env::temp_dir().join(format!("helios-gui-compare-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     let cache = Arc::new(ThumbCache::open(&dir.join("thumbs"), 1 << 30).unwrap());
@@ -343,10 +352,16 @@ fn shown_in_colour(h: &mut Harness<'static, Shell>) -> helios_gui::thumbnails::L
         Some(cache),
         helios_gui::thumbnails::Files::new(&[]),
     );
+    wait_large(h, shown);
+    loader
+}
+
+/// Steps until the large thumbnails of `shown` are received.
+fn wait_large(h: &mut Harness<'static, Shell>, shown: &[&str]) {
     let deadline = Instant::now() + Duration::from_secs(30);
     loop {
         h.step();
-        if PHOTOS
+        if shown
             .iter()
             .all(|id| h.state().library().large_thumbnail(id).is_some())
         {
@@ -356,7 +371,6 @@ fn shown_in_colour(h: &mut Harness<'static, Shell>) -> helios_gui::thumbnails::L
         std::thread::sleep(Duration::from_millis(20));
     }
     h.run();
-    loader
 }
 
 #[test]
@@ -668,4 +682,119 @@ fn a_fresh_profiles_compare_shows_the_culling_strip() {
     assert_eq!(strips, [helios_gui::library_views::DEFAULT_STRIP]);
     let id = egui_pop::model::ids::PanelId::new(&strips[0]).unwrap();
     assert_eq!(app.instance_payload(&id)["link"], "main");
+}
+
+/// A press on the filmstrip's cell named `name`, moved a few pixels (as a
+/// mouse or a touchpad moves during a click), then let go.
+fn click_cell(h: &mut Harness<'_, Shell>, name: &str) {
+    // A cell's name is the photo's, its badges after it.
+    let at = h
+        .query_all_by_label_contains(name)
+        .find(|n| n.accesskit_node().role() == Role::Button)
+        .unwrap_or_else(|| panic!("no cell named {name}"))
+        .rect()
+        .center();
+    h.event(egui::Event::PointerMoved(at));
+    h.event(egui::Event::PointerButton {
+        pos: at,
+        button: egui::PointerButton::Primary,
+        pressed: true,
+        modifiers: egui::Modifiers::NONE,
+    });
+    h.step();
+    let to = at + vec2(3.0, -2.0);
+    h.event(egui::Event::PointerMoved(to));
+    h.step();
+    h.event(egui::Event::PointerButton {
+        pos: to,
+        button: egui::PointerButton::Primary,
+        pressed: false,
+        modifiers: egui::Modifiers::NONE,
+    });
+    h.run();
+    h.run();
+}
+
+/// The photos each Library write targets, as the bus hears them.
+fn writes_heard(h: &Harness<'_, Shell>) -> Arc<std::sync::Mutex<Vec<Vec<String>>>> {
+    use egui_pop::api::bus::bus_contract::ListenOpts;
+    let heard: Arc<std::sync::Mutex<Vec<Vec<String>>>> = Arc::default();
+    let said = heard.clone();
+    let bus = h.state().app().handle().bus();
+    helios_gui::library_write::declare(&*bus);
+    bus.listen_local::<helios_gui::library_write::LibraryWrite>(
+        "test.writes",
+        ListenOpts::new().owner("test"),
+        move |w, ()| {
+            if let Some((_, ids)) = w.targets() {
+                said.lock().unwrap().push(ids.to_vec());
+            }
+            Ok(())
+        },
+    )
+    .unwrap();
+    heard
+}
+
+/// The owner's case: Compare holds one photo while the user clicks
+/// another in the filmstrip, with a few pixels of motion, and turns it. The click selects it, the turn goes to it (not to the
+/// photo Compare holds), and shown in Compare it is the one drawn, by
+/// its name and its pixels.
+#[test]
+fn a_rotate_after_a_click_in_the_library_turns_the_photo_clicked() {
+    let mut h = library("write-target", 1.0);
+    let heard = writes_heard(&h);
+    let rotate = |h: &mut Harness<'_, Shell>| {
+        h.key_press_modifiers(egui::Modifiers::COMMAND, Key::CloseBracket);
+        h.run();
+        h.run();
+    };
+    run(&mut h, "compare.set", json!({ "images": ["a", "b"] }));
+    h.run();
+    let _loader = shown_in_colour_for(&mut h, &["a", "b"]);
+    assert_eq!(place(&h), "helios.comparison");
+    // Working in Compare: the key turns its active photo.
+    rotate(&mut h);
+    assert_eq!(heard.lock().unwrap().pop(), Some(vec!["a".to_string()]));
+    // A click on the third photo in the filmstrip selects it ...
+    click_cell(&mut h, "IMG_0003.jpg");
+    assert_eq!(h.state().library().selection(), ["c".to_string()]);
+    // ... and Rotate Right (the photo menu's entry, the command the key
+    // runs) turns it, Compare still showing a and b.
+    run(&mut h, "library.rotateRight", json!(null));
+    h.run();
+    assert_eq!(
+        heard.lock().unwrap().pop(),
+        Some(vec!["c".to_string()]),
+        "the turn goes to the photo clicked"
+    );
+    assert_eq!(h.state().comparison().photos(), ["a", "b"]);
+    // Shown in Compare, it is the one drawn: its name in the active
+    // photo's header and on its pane, its own colour (blue) in the pane.
+    let selection = h.state().library().selection();
+    run(&mut h, "compare.set", json!({ "images": selection }));
+    h.run();
+    wait_large(&mut h, &["c"]);
+    assert_eq!(h.state().comparison().photos(), ["c"]);
+    let pane = h
+        .get_by_role_and_label(Role::ListItem, "IMG_0003.jpg")
+        .rect();
+    assert!(
+        h.query_by_role_and_label(Role::ListItem, "IMG_0001.jpg")
+            .is_none(),
+        "the photo compared before is gone"
+    );
+    let image = h.render().expect("a painted frame");
+    let ppp = h.ctx.pixels_per_point();
+    let [r, g, b, _] = image
+        .get_pixel(
+            (pane.center().x * ppp) as u32,
+            (pane.center().y * ppp) as u32,
+        )
+        .0;
+    assert!(
+        b > r + 40 && b > g + 20,
+        "the pane shows the third photo's blue: {:?}",
+        [r, g, b]
+    );
 }

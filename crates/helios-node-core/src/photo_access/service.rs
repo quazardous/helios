@@ -272,7 +272,23 @@ impl Service {
             let answer = self.answer(&photo.photo, want, mine);
             answers.insert(photo.photo, answer);
         }
-        Answers { answers }
+        // Offers for photos not asked: refused, never served in place of
+        // the photo asked.
+        for (photo, stray) in &offers {
+            for offer in stray {
+                log::warn!(
+                    target: "helios::node",
+                    "photo access: refused {}'s offer for {photo}, not asked by {}",
+                    offer.driver,
+                    ask.asker
+                );
+            }
+        }
+        let mut answers = Answers { answers };
+        for stray in answers.keep_asked(&ask.photos) {
+            log::warn!(target: "helios::node", "photo access: refused an answer for {stray}, not asked by {}", ask.asker);
+        }
+        answers
     }
 
     /// Where photo `photo`'s `want` would come from, asked without

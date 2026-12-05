@@ -633,10 +633,15 @@ fn list_and_details_open_a_photo_on_enter_and_double_click() {
 }
 
 /// A drag from a row carries the photos out, as from a thumbnail: the
-/// selection when the row is in it.
+/// selection when the row is in it. A thumbnail's too, once the press
+/// is decidedly a drag.
 #[test]
 fn a_drag_from_a_row_carries_the_photos_out() {
-    for mode in [ResultsMode::List, ResultsMode::Details] {
+    for mode in [
+        ResultsMode::List,
+        ResultsMode::Details,
+        ResultsMode::Thumbnails,
+    ] {
         let lib = library_as(mode);
         lib.borrow_mut()
             .select_ids(&["a".to_string(), "b".to_string()]);
@@ -697,4 +702,64 @@ fn a_narrow_bar_keeps_compare_on_one_line() {
     // Wide, its words.
     let h = harness(&lib, GalleryOptions::RESULTS_PANEL);
     assert!(rect_of(&h, "Compare").width() > rect_of(&h, "Compare").height() * 1.5);
+}
+
+/// A press on a cell, the pointer moved by `wobble` (a few pixels, as a
+/// mouse or a touchpad moves during a click) over several frames, then
+/// let go there.
+fn wobbly_click(h: &mut Harness, label: &str, wobble: egui::Vec2) {
+    let at = rect_of(h, label).center();
+    h.event(egui::Event::PointerMoved(at));
+    h.event(egui::Event::PointerButton {
+        pos: at,
+        button: egui::PointerButton::Primary,
+        pressed: true,
+        modifiers: egui::Modifiers::NONE,
+    });
+    h.run();
+    for step in 1..=4 {
+        h.event(egui::Event::PointerMoved(at + wobble * (step as f32 / 4.0)));
+        h.run();
+    }
+    h.event(egui::Event::PointerButton {
+        pos: at + wobble,
+        button: egui::PointerButton::Primary,
+        pressed: false,
+        modifiers: egui::Modifiers::NONE,
+    });
+    h.run();
+}
+
+/// A click whose pointer moves a few pixels between the press and the
+/// release selects the cell clicked, in the grid and the list alike: no
+/// photo drag starts below the drag threshold (a drag refused on every
+/// click was the owner's log of clicks that never selected).
+#[test]
+fn a_click_that_moves_a_few_pixels_selects_the_cell() {
+    for mode in [ResultsMode::Thumbnails, ResultsMode::List] {
+        for wobble in [egui::vec2(3.0, 2.0), egui::vec2(-4.0, 4.0)] {
+            let lib = library_as(mode);
+            lib.borrow_mut().select_ids(&["a".to_string()]);
+            // Frames a sixtieth of a second apart: the click lasts a
+            // few frames, as a user's (kittest's default quarter would
+            // hold it past egui's click time).
+            let shown = lib.clone();
+            let mut h = Harness::builder()
+                .allow_missing_glyphs()
+                .with_step_dt(1.0 / 60.0)
+                .with_size(egui::vec2(480.0, 640.0))
+                .build_ui(move |ui| shown.borrow_mut().show(ui, &GalleryOptions::RESULTS_PANEL));
+            h.run();
+            wobbly_click(&mut h, "c.jpg", wobble);
+            let carried = egui_pop::api::bus::drag::payload::<DraggedPhotos>(&h.ctx).is_some()
+                || egui_pop::api::bus::drag::ended::<DraggedPhotos>(&h.ctx).is_some();
+            drop(h);
+            assert_eq!(
+                lib.borrow().selection(),
+                ["c".to_string()],
+                "{mode:?}, moved {wobble:?}: the click selects the cell"
+            );
+            assert!(!carried, "{mode:?}, moved {wobble:?}: no photo drag");
+        }
+    }
 }

@@ -51,6 +51,24 @@ pub struct Answers {
     pub answers: BTreeMap<String, Answer>,
 }
 
+impl Answers {
+    /// Keeps the answers for the photos `asked` alone: an answer for
+    /// another photo is refused, never shown as one asked. The ids
+    /// refused, for the log.
+    pub fn keep_asked(&mut self, asked: &[String]) -> Vec<String> {
+        let refused: Vec<String> = self
+            .answers
+            .keys()
+            .filter(|id| !asked.contains(id))
+            .cloned()
+            .collect();
+        for id in &refused {
+            self.answers.remove(id);
+        }
+        refused
+    }
+}
+
 /// `helios.photo.rendition.get`: answered at once from the cache and the
 /// availability facts, any fetch answered [`Answer::Coming`].
 #[derive(Debug)]
@@ -205,6 +223,29 @@ mod tests {
         for kind in [Ready::KIND, Coming::KIND, Unavailable::KIND] {
             assert!(kind.starts_with("helios.photo.rendition."), "{kind}");
         }
+    }
+
+    /// An answer for a photo not asked is refused, never shown as the
+    /// photo asked (a wrong photo shown may be rated or deleted).
+    #[test]
+    fn an_answer_for_a_photo_not_asked_is_refused() {
+        let ready = |p: &str| Answer::Ready {
+            handle: super::super::Handle::Path { path: p.into() },
+        };
+        let mut answers = Answers {
+            answers: BTreeMap::from([
+                ("28cae738".to_string(), ready("/a.jpg")),
+                ("2722c069".to_string(), ready("/b.jpg")),
+            ]),
+        };
+        let refused = answers.keep_asked(&["28cae738".to_string()]);
+        assert_eq!(refused, ["2722c069"]);
+        assert_eq!(
+            answers.answers.keys().collect::<Vec<_>>(),
+            ["28cae738"],
+            "the photo asked alone"
+        );
+        assert!(answers.keep_asked(&["28cae738".to_string()]).is_empty());
     }
 
     #[test]

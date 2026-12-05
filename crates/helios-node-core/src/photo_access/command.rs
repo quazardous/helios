@@ -169,7 +169,7 @@ fn get(service: &Arc<Service>, params: &Value, origin: &str) -> Result<Value, St
         caches.set_originals_limit(crate::shared::cache_max_bytes(gb));
     }
     let ask = Ask {
-        photos,
+        photos: photos.clone(),
         rendition,
         purpose,
         asker: origin.to_string(),
@@ -178,6 +178,15 @@ fn get(service: &Arc<Service>, params: &Value, origin: &str) -> Result<Value, St
         .hooks()
         .alter::<RenditionGet>(ask, Answers::default())
         .value;
+    // An answer for a photo not asked is refused: a wrong photo shown,
+    // then rated or deleted, is worse than none.
+    for stray in answers.keep_asked(&photos) {
+        log::warn!(
+            target: "helios::node",
+            "photo access: refused an answer for {stray}, not asked by {origin} (asked: {})",
+            photos.join(", ")
+        );
+    }
     // Where each fetch still under way comes from: a node's name.
     let mut from = serde_json::Map::new();
     for (photo, answer) in &mut answers.answers {
