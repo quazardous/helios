@@ -2020,6 +2020,14 @@ impl eframe::App for App {
             if !arrived.is_empty() {
                 thumbnails_arrived(&mut self.shell, &arrived);
             }
+            // Thumbnails asked made again: dropped and read on the pool.
+            if let Some(loader) = THUMB_LOADER
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .as_ref()
+            {
+                helios_gui::thumbnails::regenerate(&mut self.shell, loader);
+            }
             // A call still with the node (a write, a read of the library):
             // its answer is picked up at a coming frame.
             if persist.busy() {

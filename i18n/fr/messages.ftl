@@ -2193,6 +2193,7 @@ gui-history-stack-ungroup = Dégrouper
 gui-history-stack-top = Placer en haut de la pile
 gui-library-pair-files = Apparier les fichiers RAW+JPEG
 gui-library-unpair-files = Séparer les fichiers
+gui-library-regenerate-thumbnails = Régénérer les vignettes
 gui-library-pair-not-changed = Les fichiers n’ont été ni appariés ni séparés : { $error }
 gui-library-pair-conflicts = { $pairs } paires réunies en une photo ; { $count } marques différentes ont gardé celles du RAW
 gui-history-pair-files = Apparier { $count } fichiers RAW+JPEG

@@ -10,6 +10,8 @@ category-developer = Développement
 
 category-display = Affichage
 
+category-doctor = Dépannage
+
 category-experimental = Expérimental
 
 category-masks = Masques

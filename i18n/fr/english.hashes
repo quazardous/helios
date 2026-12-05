@@ -59,6 +59,7 @@ category-controls 9ad3717b7d09a1df
 category-decisions b5763e317b887036
 category-developer 3bef768f6a95f10d
 category-display 48ac8940d45b8005
+category-doctor bb81330c7154e560
 category-experimental d683fc9d31620457
 category-helios 28daeae8a505789f
 category-masks 6849246780dae374
@@ -380,6 +381,7 @@ command-profile-import-apply.title 2f55078c13a14207
 command-profile-import.title 4c47e69f46a12beb
 command-profile-resolved.title 49a3dcc432aa53cb
 command-profile-use.title cac26f7fed04b371
+command-renditions-regenerate.title 4b0147a58307d454
 command-scopes-histogram.title 8932b6098bbab28e
 command-scopes-linear.title 61c90dc896bb56b3
 command-scopes-parade.title 5dc176790ef255dc
@@ -1430,6 +1432,7 @@ gui-library-quick-tip-other dbeca4bf4f53a258
 gui-library-quick-toggle 58f2469f03174d34
 gui-library-read f8261f7d1dc7fc43
 gui-library-reading 86a6bd85ffd7fbf5
+gui-library-regenerate-thumbnails 2b759ce5049a4cd2
 gui-library-remove 7408ac1339c30e8a
 gui-library-remove-version 05f6c6d90bd65e27
 gui-library-rename-files d18d5eae53db6fcd

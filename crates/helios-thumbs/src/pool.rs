@@ -116,6 +116,13 @@ pub trait Source: Send + Sync + 'static {
         size: u32,
         purpose: Purpose,
     ) -> Vec<(String, Result<Found, Self::Why>)>;
+
+    /// Drops the copies of photos `ids`' thumbnails the source keeps
+    /// beside the pool's cache (those fetched from other nodes), before
+    /// [`Loader::regenerate`] asks them again; nothing by default.
+    fn forget(&self, ids: &[String]) {
+        let _ = ids;
+    }
 }
 
 /// A source of files at hand: each photo's file, given (a test, a reader
@@ -182,6 +189,9 @@ pub const BATCH: usize = 8;
 struct Queue {
     /// [`LARGE`] entries to show (Compare's first paint): before all.
     show_large: VecDeque<Job>,
+    /// Thumbnails to make again ([`Loader::regenerate`]): their entries
+    /// dropped, then read as a miss, before the other thumbnails.
+    regenerate: VecDeque<Job>,
     /// Thumbnails to show, in the order wanted.
     small: VecDeque<Job>,
     /// [`LARGE`] entries to fill once nothing is waiting to be shown.
@@ -240,6 +250,7 @@ impl<W: Why> Loader<W> {
         let shared = Arc::new(Shared {
             queue: Mutex::new(Queue {
                 show_large: VecDeque::new(),
+                regenerate: VecDeque::new(),
                 small: VecDeque::new(),
                 known: HashSet::new(),
                 given: HashMap::new(),
@@ -271,6 +282,26 @@ impl<W: Why> Loader<W> {
         for job in jobs {
             queue.known.insert(job.id.clone());
             queue.small.push_back(job);
+        }
+        drop(queue);
+        self.shared.ready.notify_all();
+    }
+
+    /// Makes the thumbnails of `ids` again, before the other thumbnails:
+    /// on the pool's threads, their cache entries ([`SMALL`] and
+    /// [`LARGE`]) and the source's copies ([`Source::forget`]) are
+    /// dropped, then each is asked of the source as a miss and sent
+    /// ([`Outcome::Thumb`], or [`Outcome::Missing`] and why). What a
+    /// thumbnail badly made once (another image of the file read for its
+    /// picture) is mended by.
+    pub fn regenerate(&self, ids: impl IntoIterator<Item = String>) {
+        let mut queue = self.shared.queue.lock().expect("the pool's queue");
+        for id in ids {
+            queue.known.insert(id.clone());
+            queue.small.retain(|j| j.id != id);
+            if !queue.regenerate.iter().any(|j| j.id == id) {
+                queue.regenerate.push_back(Job::new(id));
+            }
         }
         drop(queue);
         self.shared.ready.notify_all();
@@ -460,6 +491,7 @@ fn prefer<W: Why>(shared: &Shared<W>, ids: &[String]) {
 /// What a thread does next.
 enum Task {
     ShowLarge(Job),
+    Regenerate(Vec<Job>),
     Small(Vec<Job>),
     FillLarge(Job),
 }
@@ -477,6 +509,12 @@ fn work<W: Why>(shared: &Shared<W>) {
                 }
                 if let Some(job) = queue.show_large.pop_front() {
                     break Task::ShowLarge(job);
+                }
+                if !queue.regenerate.is_empty() {
+                    let n = queue.regenerate.len().min(BATCH);
+                    let jobs: Vec<Job> = queue.regenerate.drain(..n).collect();
+                    queue.reading.extend(jobs.iter().map(|j| j.id.clone()));
+                    break Task::Regenerate(jobs);
                 }
                 if !queue.small.is_empty() {
                     let n = queue.small.len().min(BATCH);
@@ -499,6 +537,17 @@ fn work<W: Why>(shared: &Shared<W>) {
                 Some(outcome) => (shared.sink)(&job.id, outcome),
                 None => true,
             },
+            Task::Regenerate(jobs) => {
+                drop_entries(shared, &jobs);
+                let sent = small(shared, &jobs)
+                    .into_iter()
+                    .all(|(id, outcome)| (shared.sink)(&id, outcome));
+                let mut queue = shared.queue.lock().expect("the pool's queue");
+                for job in &jobs {
+                    queue.reading.remove(&job.id);
+                }
+                sent
+            }
             Task::Small(jobs) => {
                 let sent = small(shared, &jobs)
                     .into_iter()
@@ -666,6 +715,27 @@ fn cached(cache: &ThumbCache, key: &Key, size: u32) -> Option<Cached> {
     cache.remove(key, SMALL);
     cache.remove(key, LARGE);
     Some(Cached::Stale(Stale { thumb, jpegs }))
+}
+
+/// Drops the entries of `jobs`' thumbnails: the cache's, both sizes, and
+/// the source's copies.
+fn drop_entries<W: Why>(shared: &Shared<W>, jobs: &[Job]) {
+    let ids: Vec<String> = jobs.iter().map(|j| j.id.clone()).collect();
+    if let Some(cache) = shared.cache.as_deref() {
+        for id in &ids {
+            let key = key_of(id);
+            cache.drop_entry(&key, SMALL);
+            cache.drop_entry(&key, LARGE);
+        }
+    }
+    {
+        let mut queue = shared.queue.lock().expect("the pool's queue");
+        for id in &ids {
+            queue.given.remove(id);
+            queue.fresh.remove(id);
+        }
+    }
+    shared.source.forget(&ids);
 }
 
 /// A thumbnail the source put back: queued again at the tail.

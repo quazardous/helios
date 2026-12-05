@@ -475,6 +475,14 @@ impl ThumbCache {
         }
     }
 
+    /// Drops the entry of `key` at `size` and its file, whether this
+    /// cache's index knows it or not: another process sharing the folder
+    /// (the node's photo-access layer) may have written it since the
+    /// folder was listed. What a thumbnail made again starts from.
+    pub fn drop_entry(&self, key: &Key, size: u32) {
+        self.forget(&key.file(size));
+    }
+
     fn forget(&self, rel: &Path) {
         let mut index = self.index.lock().expect("the cache's index");
         index.entries.remove(&rel.to_path_buf());

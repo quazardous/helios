@@ -94,6 +94,7 @@ mod keywords;
 mod metadata;
 mod pairing;
 pub mod path_tree;
+mod regenerate;
 pub mod scope;
 mod search_keys;
 mod sources;
@@ -137,6 +138,7 @@ pub use metadata::{
     TEMPLATE_DELETE_COMMAND, TEMPLATE_LIST_COMMAND, TEMPLATE_SAVE_COMMAND, Template,
 };
 pub use pairing::{PAIR_COMMAND, PairAsk, UNPAIR_COMMAND};
+pub use regenerate::{REGENERATE_CATEGORY, REGENERATE_COMMAND};
 pub use search_keys::{SearchKey, SearchKeys, Term as KeyTerm, ValueText, Values as KeyValues};
 pub use trash_view::{EMPTY_TRASH_COMMAND, RESTORE_COMMAND};
 
@@ -2403,6 +2405,13 @@ pub struct Library {
     large_textures: HashMap<String, Turnable>,
     /// The large thumbnails asked for, not arrived yet.
     large_asked: HashSet<String>,
+    /// The thumbnails being made again ([`Library::regenerate_thumbnails`]):
+    /// their cells show their loading state, never read from the cache,
+    /// until the pool sends the new picture or why there is none.
+    regenerating: HashSet<String>,
+    /// The thumbnails asked made again, for the host's pool
+    /// ([`Library::take_regenerate`]).
+    regenerate_asked: Vec<String>,
     /// The large thumbnails each Compare drew at its last pass, by
     /// (window, surface): every window shares this Library, so an entry
     /// is freed only once no Compare still drawn shows it.
@@ -2668,6 +2677,8 @@ impl Default for Library {
             textures: Resident::default(),
             large_textures: HashMap::new(),
             large_asked: HashSet::new(),
+            regenerating: HashSet::new(),
+            regenerate_asked: Vec::new(),
             large_drawn: HashMap::new(),
             large_awaited: HashSet::new(),
             on_large: None,
@@ -4826,12 +4837,19 @@ impl Library {
     /// frees what the budget cannot hold.
     fn after_pass(&mut self, ctx: &egui::Context) {
         let mut wanted = self.textures.take_missing();
+        // Being made again: the pool sends them, never the old entry.
+        wanted.retain(|id| !self.regenerating.contains(id));
         if let Some(cache) = self.warm.clone() {
             wanted = self.read_warm(ctx, &cache, wanted);
         }
         if self.view_changed.replace(false) {
             let margin = self.margin();
-            wanted.extend(self.textures.ask(margin));
+            wanted.extend(
+                self.textures
+                    .ask(margin)
+                    .into_iter()
+                    .filter(|id| !self.regenerating.contains(id)),
+            );
             self.tell_visible();
         }
         if !wanted.is_empty()
@@ -5788,6 +5806,10 @@ impl Library {
             let picture = match arrival {
                 Arrival::Linear(image) => thumbnail(&image),
                 Arrival::Srgb(rgb) => {
+                    // Made again: the new picture, whatever was shown.
+                    if self.regenerating.remove(&id) {
+                        self.textures.forget(&id);
+                    }
                     if self.textures.contains(&id) {
                         // Read from the cache on the frame that drew it
                         // already: the pool's copy is the same picture.
@@ -5817,6 +5839,7 @@ impl Library {
                     continue;
                 }
                 Arrival::Missing(why) => {
+                    self.regenerating.remove(&id);
                     match why {
                         // The file type's placeholder says it all.
                         Reason::NoPreview => {}
@@ -7276,6 +7299,11 @@ impl Library {
             crate::dialogs::MenuItem::command(UNPAIR_COMMAND).labeled(crate::i18n::text(
                 ctx,
                 Message::new("gui-library-unpair-files", "Unpair Files"),
+            )),
+            crate::dialogs::MenuItem::Separator,
+            crate::dialogs::MenuItem::command(REGENERATE_COMMAND).labeled(crate::i18n::text(
+                ctx,
+                Message::new("gui-library-regenerate-thumbnails", "Regenerate Thumbnails"),
             )),
             crate::dialogs::MenuItem::Separator,
             crate::dialogs::MenuItem::command(REMOVE_COMMAND).labeled(crate::i18n::text(
