@@ -785,18 +785,16 @@ gui-jobs-by-agent = Un agent
 gui-jobs-by-cli = La ligne de commande
 gui-jobs-by-node = Automatique
 gui-jobs-by-user = Vous
-gui-jobs-clear = Effacer les terminées
-gui-jobs-detail = Détail de la tâche
+gui-jobs-details = Détails
+gui-jobs-on-node = Sur { $node }
+gui-jobs-row-source = Tâches de la bibliothèque
 gui-jobs-elapsed = Écoulé
-gui-jobs-filter-kind = Type affiché
-gui-jobs-filter-state = État affiché
 gui-jobs-folder = Dossier
 gui-jobs-import-record = Historique des importations
 gui-jobs-items-done = Faits
 gui-jobs-open-folder = Ouvrir le dossier
 gui-jobs-items-failed = En échec
 gui-jobs-kind = Type
-gui-jobs-kind-all = Tous les types
 gui-jobs-left = Temps restant
 gui-jobs-console = Console
 
@@ -810,12 +808,8 @@ gui-jobs-started-by = Lancée par
 gui-jobs-state = État
 
 gui-jobs-goes-on = Reprise à
-gui-jobs-state-all = Tous les états
-gui-jobs-state-done = Terminée
-gui-jobs-state-failed = En échec ou annulée
 gui-jobs-state-running = En cours
 gui-jobs-step = Maintenant
-gui-jobs-title = Tâches
 gui-jobs-unchanged = Déjà présentes
 gui-jobs-window = Activité
 
@@ -3734,6 +3728,7 @@ gui-settings-library = Bibliothèque
 
 gui-library-window = Bibliothèque
 gui-topology-library = Bibliothèque { $index }
+gui-topology-activity = Activité { $index }
 gui-link-chip = Lié : { $name }
 gui-link-chip-tip = Lié : { $name } ({ $id }) : ces panneaux travaillent ensemble, où qu’ils soient
 gui-history-keyword-merge = Fusionner le mot-clé { $from } dans { $to }

@@ -56,3 +56,6 @@ panel-helios-library-explore =
 
 panel-helios-library-details =
     .title = Détails de la photo
+
+panel-helios-job =
+    .title = Détail de la tâche

@@ -1601,6 +1601,9 @@ impl Shell {
                 );
             });
         }
+        if has(&shell, crate::panel_registry::JOB_PANEL) {
+            shell.set_job_panel();
+        }
         if has(&shell, crate::workshops::PANEL) {
             let (panel, params, values) = (
                 shell.focus.workshops.clone(),

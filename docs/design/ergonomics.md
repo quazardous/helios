@@ -343,7 +343,11 @@ tests. The critical path is S1, S2, S3, S4, S5, S6.
   display, the connector's detail as inspector. After S1 and S4, and the
   open decision on the wizard.
 - **S10.** Activity and Calibration become topologies. After S4, and the
-  open decision on the jobs list.
+  open decision on the jobs list. The Activity is done (2026-12-05): a
+  topology from its template (`ACTIVITY_TEMPLATE`, data: the Job detail
+  its core in the window's centre, the jobs list its navigator on the
+  start side), laid out once per opening in its home window; the
+  Calibration follows.
 - **S11.** The Darkroom becomes a topology template, with the focus split
   into window state and topology; this unblocks editing in a new window.
   After S1, S2, S4 and S7.
@@ -386,6 +390,14 @@ egui-pop stays agnostic: the panel shows rows the app supplies through a
 declared source (kind, state, progress, actions), and Helios declares its
 promises, node links and notices as sources. Activity's own list goes; the
 Activity topology uses the Jobs panel as one of its panels.
+
+Built on 2026-12-05: the node's promises are one row source
+(`helios.promises`), a connected node's jobs grouped under that node,
+each row saying its state, bar, source and why it is held or failed, with
+Details, Cancel and Retry or Resume as Helios commands. The notice a
+failure raised shows in the Job detail, where it was. The Activity's own
+list, its filters and its "Clear finished" are gone: egui-pop's filter
+bar and history take their place.
 
 ## Wizards
 
