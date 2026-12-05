@@ -798,3 +798,56 @@ fn a_rotate_after_a_click_in_the_library_turns_the_photo_clicked() {
         [r, g, b]
     );
 }
+
+/// The Library's keys work while the culling strip has the focus (the
+/// Compare place): Ctrl+] turns the photo selected in it and 3 rates it,
+/// never Compare's active photo; the arrows move its cursor one photo
+/// at a time.
+#[test]
+fn the_library_keys_work_in_the_culling_strip() {
+    let mut h = library("strip-keys", 1.0);
+    let heard = writes_heard(&h);
+    run(&mut h, "compare.set", json!({ "images": ["a", "b"] }));
+    h.run();
+    assert_eq!(place(&h), "helios.comparison");
+    let app = h.state().app().handle().clone();
+    let strips = helios_gui::library_views::open_strips(&app);
+    assert_eq!(strips, [helios_gui::library_views::DEFAULT_STRIP]);
+    // A click on the third photo in the strip selects it, and the strip
+    // has the keys.
+    click_cell(&mut h, "IMG_0003.jpg");
+    app.focus_panel(&egui_pop::model::ids::PanelId::new(&strips[0]).unwrap());
+    h.run();
+    assert_eq!(
+        app.context().get("focusedPanel").to_string(),
+        strips[0],
+        "the strip focused"
+    );
+    let strip = |h: &mut Harness<'static, Shell>| {
+        let out = ok(h, "library.view.selection", json!({ "view": strips[0] }));
+        (out["selection"].clone(), out["cursor"].clone())
+    };
+    assert_eq!(strip(&mut h), (json!(["c"]), json!("c")));
+    // Ctrl+] turns it, once.
+    heard.lock().unwrap().clear();
+    h.key_press_modifiers(egui::Modifiers::COMMAND, Key::CloseBracket);
+    h.run();
+    h.run();
+    assert_eq!(
+        *heard.lock().unwrap(),
+        [vec!["c".to_string()]],
+        "one turn, of the photo selected in the strip"
+    );
+    // 3 rates it.
+    h.key_press(Key::Num3);
+    h.run();
+    h.run();
+    assert_eq!(rating(&h, "c"), 3, "the photo selected in the strip rated");
+    assert_eq!(rating(&h, "a"), 0, "not Compare's active photo");
+    // The arrows move the strip's cursor one photo at a time.
+    h.key_press(Key::ArrowLeft);
+    h.run();
+    h.run();
+    assert_eq!(strip(&mut h).1, json!("b"), "one photo back");
+    assert_eq!(h.state().comparison().photos(), ["a", "b"]);
+}
