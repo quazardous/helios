@@ -1,5 +1,6 @@
 //! The Calibration focus on a synthetic chart picture: opened by its
-//! command, its corner handles dragged on the picture re-solve the chart,
+//! command as a studio topology of its template's panels (the chart shot
+//! its core, the measurements and the profiles), its corner handles dragged on the picture re-solve the chart,
 //! the report shows, "Save the profile" keeps a profile through the node
 //! (heard on its bus as the person's, one undoable step of the library's
 //! history), the profile list's actions work, and with real viewports the
@@ -338,6 +339,72 @@ fn the_calibration_focus_solves_saves_and_lists_profiles() {
     settle(&mut h);
     assert_eq!(setup.vault.calibration_profiles().unwrap().len(), 1);
     assert_eq!(state(&h)["profiles"][0]["name"], "Studio");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// The Calibration opens as its topology: the template's panels in its
+/// home window, the chart shot its core, said on the bus; its core shows
+/// the shot and its handles, its inspectors the report and the profile
+/// to make.
+#[test]
+fn the_calibration_opens_as_its_topology_with_the_templates_panels() {
+    let (dir, picture) = chart_picture("calibrate-topology");
+    let (shell, _setup) = shell();
+    let mut h = headless::harness(shell, vec2(1400.0, 900.0));
+    h.run();
+    h.state_mut()
+        .run(
+            CALIBRATE_COMMAND,
+            json!({ "path": picture, "corners": CORNERS }),
+            Origin::User,
+        )
+        .unwrap();
+    let calibration = |h: &Harness<'_, Shell>| {
+        h.state().studio_topologies()["topologies"]
+            .as_array()
+            .and_then(|t| t.iter().find(|t| t["template"] == "calibration").cloned())
+    };
+    let end = std::time::Instant::now() + std::time::Duration::from_mins(1);
+    let laid = |h: &Harness<'_, Shell>| {
+        calibration(h).is_some_and(|t| t["panels"].as_array().is_some_and(|p| p.len() == 3))
+    };
+    while !laid(&h) {
+        assert!(
+            std::time::Instant::now() < end,
+            "no Calibration topology: {}",
+            h.state().studio_topologies()
+        );
+        h.step();
+    }
+    settle(&mut h);
+    let t = calibration(&h).unwrap();
+    assert_eq!(t["id"], "calibration#1");
+    assert_eq!(t["home"], CALIBRATE_WINDOW);
+    assert_eq!(t["core"], "helios.calibrate.shot");
+    assert_eq!(
+        t["panels"],
+        json!([
+            { "panel": "helios.calibrate.shot", "window": CALIBRATE_WINDOW, "role": "display" },
+            { "panel": "helios.calibrate.report", "window": CALIBRATE_WINDOW, "role": "inspector" },
+            { "panel": "helios.calibrate.profiles", "window": CALIBRATE_WINDOW, "role": "inspector" },
+        ])
+    );
+    // The core shows the shot: its path, and its four handles on it.
+    assert!(h.query(field("Chart shot")).is_some());
+    for i in 1..=4 {
+        assert!(h.query_by_label(&format!("Chart corner {i}")).is_some());
+    }
+    // Each panel has its tab; the inspectors show the report and the
+    // profile to make.
+    for title in ["Measurements", "Colour profiles"] {
+        assert!(h.query_all_by_label(title).count() > 0, "{title}'s tab");
+    }
+    assert!(
+        h.query_all_by_label_contains("Delta E after: mean")
+            .next()
+            .is_some()
+    );
+    assert!(h.query(field("Profile name")).is_some());
     let _ = std::fs::remove_dir_all(&dir);
 }
 

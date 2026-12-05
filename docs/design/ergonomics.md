@@ -346,8 +346,13 @@ tests. The critical path is S1, S2, S3, S4, S5, S6.
   open decision on the jobs list. The Activity is done (2026-12-05): a
   topology from its template (`ACTIVITY_TEMPLATE`, data: the Job detail
   its core in the window's centre, the jobs list its navigator on the
-  start side), laid out once per opening in its home window; the
-  Calibration follows.
+  start side), laid out once per opening in its home window. The
+  Calibration is done too (2026-12-05): a topology from its template
+  (`CALIBRATION_TEMPLATE`: the chart shot its core in the centre, the
+  measurements and the colour profiles inspectors on the end and start
+  sides), the hand-drawn three-column window gone. It has no navigator
+  yet: chart shots are files named by their path until the one item
+  browser lists them.
 - **S11.** The Darkroom becomes a topology template, with the focus split
   into window state and topology; this unblocks editing in a new window.
   After S1, S2, S4 and S7.

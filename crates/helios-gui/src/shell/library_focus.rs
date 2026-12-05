@@ -212,7 +212,7 @@ impl Shell {
 
     /// Each frame of the main window, before the panels are drawn: the
     /// studio topologies seen now (the main window's Library, the Library
-    /// window, the Activity window), said on the bus when they changed;
+    /// window, the Activity and Calibration windows), said on the bus when they changed;
     /// the Library window's chip follows them.
     pub(super) fn studio_topologies_frame(&mut self) {
         let handle = self.core.app.handle().clone();
@@ -220,6 +220,9 @@ impl Shell {
         let mut templates = Vec::new();
         if self.activity_focus.state.borrow().is_open() {
             templates.push(&crate::panel_registry::ACTIVITY_TEMPLATE);
+        }
+        if self.calibration.state.borrow().is_open() {
+            templates.push(&crate::panel_registry::CALIBRATION_TEMPLATE);
         }
         let seen =
             crate::studio_topologies::seen(&handle, window_open.then_some(WINDOW), &templates);

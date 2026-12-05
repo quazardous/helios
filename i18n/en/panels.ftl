@@ -1,6 +1,15 @@
 # Generated from Helios's declarations and code by `cargo xtask i18n extract`:
 # do not edit. Translations live in i18n/<locale>/ under the same names.
 
+panel-helios-calibrate-profiles =
+    .title = Colour profiles
+
+panel-helios-calibrate-report =
+    .title = Measurements
+
+panel-helios-calibrate-shot =
+    .title = Chart shot
+
 panel-helios-compare =
     .title = Compare
 

@@ -20,7 +20,7 @@ use std::rc::Rc;
 use egui::{Context as Egui, Vec2, ViewportId};
 use egui_pop::api::app::AppHandle;
 use egui_pop::api::bus::bus_contract::{HookError, ListenOpts};
-use egui_pop::api::bus::{PLACE, REGISTRY, Reason, WindowClose};
+use egui_pop::api::bus::{OpenPlace, PLACE, PanelOpenAsk, REGISTRY, Reason, WindowClose};
 use egui_pop::api::windows::{WindowId, WindowSpec};
 
 /// The document, under the interface's persistence directory, listing
@@ -87,6 +87,39 @@ impl FocusWindow {
     /// when the main window was closed while it was open.
     pub(super) fn holds_main_window(&self, app: &AppHandle) -> bool {
         app.window_viewport(&self.id()) == Some(ViewportId::ROOT)
+    }
+
+    /// Once the focus's window shows, after each opening (`laid` false):
+    /// `template`'s panels shown nowhere open in it, each in its area,
+    /// asked by `owner`. One shown elsewhere (docked in the main window)
+    /// stays at its place, still the topology's. Laid out already and
+    /// none of them shown any more while the window is (a layout applied
+    /// over the whole workbench, as a place's, took them), they open
+    /// again. Returns whether the template is laid out now.
+    pub(super) fn lay(
+        &self,
+        app: &AppHandle,
+        template: &crate::panel_registry::TopologyTemplate,
+        owner: &str,
+        open: bool,
+        laid: bool,
+    ) -> bool {
+        if !open || app.window_viewport(&self.id()).is_none() {
+            return laid;
+        }
+        let layout = app.layout();
+        let shown = |panel: &str| crate::studio_topologies::window_of(&layout, panel).is_some();
+        if laid && template.panels.iter().any(|p| shown(p.panel)) {
+            return true;
+        }
+        for p in template.panels.iter().filter(|p| !shown(p.panel)) {
+            let ask =
+                PanelOpenAsk::new(p.panel, OpenPlace::Area(p.area), owner).origin(self.window);
+            if let Err(e) = app.open_panel(ask) {
+                log::warn!(target: "helios", "{}'s {} did not open: {e}", self.window, p.panel);
+            }
+        }
+        true
     }
 
     /// The owner of the focus's window on egui-pop's bus (ADR 0029):

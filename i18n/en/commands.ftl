@@ -118,6 +118,42 @@ command-helios-app-reimport =
 command-helios-app-reimport-folders =
     .title = The photo folders a reset kept, offered for a re-import in place
 
+command-helios-calibrate-profiles-detach =
+    .title = Move Colour profiles to a new window
+
+command-helios-calibrate-profiles-dock =
+    .title = Dock Colour profiles back in its area
+
+command-helios-calibrate-profiles-float =
+    .title = Float Colour profiles over the interface (`pos`: [x, y])
+
+command-helios-calibrate-profiles-moveTo =
+    .title = Move Colour profiles to an area (`area`)
+
+command-helios-calibrate-report-detach =
+    .title = Move Measurements to a new window
+
+command-helios-calibrate-report-dock =
+    .title = Dock Measurements back in its area
+
+command-helios-calibrate-report-float =
+    .title = Float Measurements over the interface (`pos`: [x, y])
+
+command-helios-calibrate-report-moveTo =
+    .title = Move Measurements to an area (`area`)
+
+command-helios-calibrate-shot-detach =
+    .title = Move Chart shot to a new window
+
+command-helios-calibrate-shot-dock =
+    .title = Dock Chart shot back in its area
+
+command-helios-calibrate-shot-float =
+    .title = Float Chart shot over the interface (`pos`: [x, y])
+
+command-helios-calibrate-shot-moveTo =
+    .title = Move Chart shot to an area (`area`)
+
 command-helios-compare-detach =
     .title = Move Compare to a new window
 
