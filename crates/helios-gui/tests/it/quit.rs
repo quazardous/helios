@@ -709,6 +709,7 @@ fn a_node_listener_cut_is_named_in_the_quit_report() {
             listener: "helios.node.quit.exports".into(),
             deadline_ms: 2000,
             cut: true,
+            left: "the exchange with node-a".into(),
         }],
         failed: Vec::new(),
     };
@@ -716,10 +717,10 @@ fn a_node_listener_cut_is_named_in_the_quit_report() {
     report.record_node(&ended);
     assert!(report.may_have_lost_work);
     assert!(
-        report
-            .lines()
-            .iter()
-            .any(|l| l.contains("stopped `helios.node.quit.exports` after its 2 s deadline")),
+        report.lines().iter().any(|l| l.contains(
+            "stopped `helios.node.quit.exports` after its 2 s deadline, \
+                 leaving the exchange with node-a"
+        )),
         "{:?}",
         report.lines()
     );

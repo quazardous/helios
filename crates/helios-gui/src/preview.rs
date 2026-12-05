@@ -341,6 +341,7 @@ fn work(
 ) {
     let mut next = None;
     let mut full_size = None;
+    let mut warned = Warned::default();
     while let Some(mut job) = next.take().or_else(|| rx.recv().ok()) {
         // Only the newest graph is worth rendering.
         while let Ok(newer) = rx.try_recv() {
@@ -380,7 +381,9 @@ fn work(
             continue;
         }
         if let Err(e) = &image {
-            log::warn!("preview: {e}");
+            warned.warn(e);
+        } else {
+            warned.clear();
         }
         let (lock, cv) = state;
         let mut s = lock.lock().unwrap_or_else(PoisonError::into_inner);
@@ -399,9 +402,47 @@ fn work(
     }
 }
 
+/// The preview's last failure, said once: a render failing the same way
+/// again (a slider dragged over a photo whose edit cannot be drawn, each
+/// step a render) is logged at debug level until a render succeeds or
+/// fails another way. The desktop log had the same line 47 times for one
+/// photo.
+#[derive(Default)]
+struct Warned(Option<String>);
+
+impl Warned {
+    /// Logs `e`: a warning the first time, debug while it repeats.
+    /// Whether it was a warning.
+    fn warn(&mut self, e: &str) -> bool {
+        if self.0.as_deref() == Some(e) {
+            log::debug!("preview: {e} (again)");
+            return false;
+        }
+        log::warn!("preview: {e}");
+        self.0 = Some(e.to_owned());
+        true
+    }
+
+    /// A render succeeded: the next failure is said again.
+    fn clear(&mut self) {
+        self.0 = None;
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_repeated_preview_failure_is_warned_once_until_it_changes_or_clears() {
+        let mut w = Warned::default();
+        assert!(w.warn("exposure: no bias"));
+        assert!(!w.warn("exposure: no bias"));
+        assert!(!w.warn("exposure: no bias"));
+        assert!(w.warn("another failure"));
+        w.clear();
+        assert!(w.warn("another failure"));
+    }
 
     #[test]
     fn a_preview_keeps_the_image_s_shape_within_its_side() {

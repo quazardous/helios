@@ -519,6 +519,10 @@ pub struct Late {
     pub deadline_ms: u64,
     /// The request stopped waiting for it: its work may be lost.
     pub cut: bool,
+    /// What it had not finished, when it says (a node's jobs listener);
+    /// empty otherwise.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub left: String,
 }
 
 /// What the end of a quit did: who finished, who went past its
@@ -558,6 +562,7 @@ impl ShutdownReport {
                     listener: id.to_owned(),
                     deadline_ms: u64::try_from(deadline.as_millis()).unwrap_or(u64::MAX),
                     cut: *cut,
+                    left: String::new(),
                 });
             }
             TurnOutcome::Failed(why) => {
@@ -588,7 +593,7 @@ impl ShutdownReport {
             .iter()
             .map(|l| {
                 let deadline = Duration::from_millis(l.deadline_ms).as_secs_f64();
-                if l.cut {
+                let mut line = if l.cut {
                     format!(
                         "the last quit stopped `{}` after its {deadline} s deadline",
                         l.listener
@@ -598,7 +603,12 @@ impl ShutdownReport {
                         "at the last quit, `{}` went past its {deadline} s deadline",
                         l.listener
                     )
+                };
+                if !l.left.is_empty() {
+                    line.push_str(", leaving ");
+                    line.push_str(&l.left);
                 }
+                line
             })
             .collect();
         lines.extend(
@@ -723,6 +733,9 @@ impl ShutdownReport {
                 cut: late.cut,
             };
             self.record(&late.listener, &outcome);
+            if let Some(kept) = self.late.last_mut() {
+                kept.left.clone_from(&late.left);
+            }
         }
         for (id, why) in &ended.failed {
             self.record(id, &TurnOutcome::Failed(why.clone()));

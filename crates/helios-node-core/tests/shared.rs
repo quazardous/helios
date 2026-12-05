@@ -1238,6 +1238,44 @@ fn thumbnails_come_between_the_rounds_of_a_long_exchange() {
     );
 }
 
+/// The node stopping cuts a long exchange short, between its rounds and
+/// its thumbnails, instead of holding the quit: what came is kept and the
+/// next exchange brings the rest.
+#[test]
+fn a_long_exchange_stops_short_when_the_node_stops() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    let pair = Pair::new(true);
+    let names: Vec<String> = (0..160).map(|i| format!("p{i:03}.cr3")).collect();
+    let bytes: Vec<Vec<u8>> = (0..160)
+        .map(|i| format!("photo number {i:03}, with some bytes to make it a file").into_bytes())
+        .collect();
+    let files: Vec<(&str, &[u8])> = names
+        .iter()
+        .zip(&bytes)
+        .map(|(n, b)| (n.as_str(), b.as_slice()))
+        .collect();
+    let ids = pair.nas_imports(&files);
+    // Stopped as the first thumbnails come.
+    let stopping = AtomicBool::new(false);
+    let mut first = 0;
+    let stopped = shared::sync_until(
+        &pair.pc,
+        &pair.remote,
+        Some(&pair.thumbs()),
+        &mut |came| {
+            first += came.len();
+            stopping.store(true, Ordering::Relaxed);
+        },
+        &|| stopping.load(Ordering::Relaxed),
+    );
+    assert_eq!(stopped.err().as_deref(), Some(shared::STOPPED));
+    assert!(first > 0 && first < ids.len(), "{first} of {}", ids.len());
+    // The next exchange brings the rest.
+    let synced =
+        shared::sync_telling(&pair.pc, &pair.remote, Some(&pair.thumbs()), &mut |_| {}).unwrap();
+    assert_eq!(first + synced.thumbs, ids.len(), "{synced:?}");
+}
+
 /// A photo only on the NAS: the large view's 1024 px thumbnail is rendered
 /// there, at the source, and only its bytes come; the original never
 /// moves. Asked again, it is here at once, and the NAS renders it once.

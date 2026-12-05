@@ -225,6 +225,18 @@
       "text": {"$value": "{red.contrast}"}
     }
   },
+  "field": {
+    "$description": "Rerun's text fields show no outline at rest, their fill sets them apart; egui draws its own fields' outline from the button's, 0 wide here, so a field in a Field scope matches them.",
+    "rest": {
+      "border-width": {"$type": "dimension", "$value": {"value": 0, "unit": "px"}}
+    }
+  },
+  "side-area": {
+    "$description": "No separator line at rest: egui draws it the button's width at rest, 0 here.",
+    "rest": {
+      "border-width": {"$type": "dimension", "$value": {"value": 0, "unit": "px"}}
+    }
+  },
   "tab": {
     "padding-x": {"$type": "dimension", "$value": {"value": 12, "unit": "px"}},
     "rest": {

@@ -154,3 +154,18 @@ fn the_default_pair_has_reruns_look_and_follows_the_light_or_dark_mode() {
         .map(|c| c.spec().base.clone());
     assert_eq!(classic.as_deref(), Some("helios-classic-light"));
 }
+
+/// The kit compiled from each built-in theme reports nothing: egui-pop
+/// lints at every theme install what its kit cannot draw through egui's
+/// own widgets, and a desktop log carried those warnings by the hundred.
+#[test]
+fn built_in_themes_compile_kits_without_problems() {
+    use egui_pop::core::kit::{Kit, Shapes};
+    let themes = theme::themes();
+    let shapes = Shapes::default();
+    for name in HELIOS {
+        let t = theme::resolve(&themes, name, &BTreeMap::new());
+        let kit = Kit::compile(&t, &shapes);
+        assert!(kit.problems.is_empty(), "{name}: {:?}", kit.problems);
+    }
+}

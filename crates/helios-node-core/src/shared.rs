@@ -2410,6 +2410,26 @@ pub fn sync_telling<S: Store>(
     thumbs: Option<&Path>,
     arrived: &mut dyn FnMut(&[String]),
 ) -> Result<Synced, String> {
+    sync_until(vault, remote, thumbs, arrived, &|| false)
+}
+
+/// What [`sync_until`] fails with when `stop` asked it to stop.
+pub const STOPPED: &str = "the exchange stopped: the node stops";
+
+/// [`sync_telling`], stopped short once `stop` says so: before each
+/// round of the exchange and each thumbnail fetched, so that the node's
+/// quit is not held by a long exchange (what was received is kept; the
+/// next exchange goes on from there).
+///
+/// # Errors
+/// As [`sync`]; [`STOPPED`] when it stopped short.
+pub fn sync_until<S: Store>(
+    vault: &Vault<S>,
+    remote: &str,
+    thumbs: Option<&Path>,
+    arrived: &mut dyn FnMut(&[String]),
+    stop: &dyn Fn() -> bool,
+) -> Result<Synced, String> {
     // Its own reach first, then through each listening node known: a
     // member that listens nowhere is reached that way (`crate::broker`).
     let (link, token) = match crate::broker::routed(vault, remote) {
@@ -2430,7 +2450,7 @@ pub fn sync_telling<S: Store>(
     let mut fetched: Vec<String> = Vec::new();
     let mut between = |remote_vault: &str| {
         let Some(dir) = thumbs else { return };
-        match fetch_thumbs(vault, remote, remote_vault, dir, &mut tried) {
+        match fetch_thumbs(vault, remote, remote_vault, dir, &mut tried, stop) {
             Ok(came) if !came.is_empty() => {
                 arrived(&came);
                 fetched.extend(came);
@@ -2445,6 +2465,9 @@ pub fn sync_telling<S: Store>(
         &format!("node {remote}"),
         &mut between,
         |header| {
+            if stop() {
+                return Err(STOPPED.to_owned());
+            }
             let mut header = header.clone();
             header["token"] = json!(token);
             let answer = objects::exchange(&link, &header).map_err(|e| {
@@ -2657,6 +2680,7 @@ fn fetch_thumbs<S: Store>(
     remote_vault: &str,
     dir: &Path,
     tried: &mut BTreeSet<String>,
+    stop: &dyn Fn() -> bool,
 ) -> Result<Vec<String>, String> {
     let held: BTreeSet<String> = vault
         .shared_documents(THUMBS)?
@@ -2679,6 +2703,10 @@ fn fetch_thumbs<S: Store>(
         .collect();
     let mut fetched = Vec::new();
     for (thumb, photo) in wanted {
+        // The rest wait for the next exchange.
+        if stop() {
+            break;
+        }
         tried.insert(thumb.hex());
         // By the photo's id: what the Library's thumbnail pool looks for
         // ([`remote_thumb`]); a newer thumbnail of the photo replaces it.

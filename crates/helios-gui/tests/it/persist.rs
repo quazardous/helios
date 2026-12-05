@@ -361,7 +361,10 @@ fn each_edit_step_is_a_version_and_reopening_loads_the_head() {
         .unwrap();
     assert_eq!(head.label.as_deref(), Some("redo drag exposure"));
     assert!((shown(&shell) - 1.6).abs() < 1e-9, "{}", shown(&shell));
-    // Its undo history is back, rebuilt from the versions (#5522).
+    // Its undo history is back, rebuilt from the versions (#5522), read
+    // off the frame: installed once the node answered.
+    assert!(shell.values().lock().unwrap().undo_steps().is_empty());
+    persist.settle(&mut shell);
     let labels: Vec<String> = shell
         .values()
         .lock()
@@ -439,6 +442,9 @@ fn writes_amending_one_step_are_marked_and_rebuilt_as_one() {
         .open_image(&mut shell, id(1), graph, exp, "output")
         .unwrap();
     assert!((shown(&shell) - 1.4).abs() < 1e-9, "{}", shown(&shell));
+    // The history is rebuilt off the frame: installed once the node
+    // answered.
+    persist.settle(&mut shell);
     assert_eq!(shell.values().lock().unwrap().undo_steps().len(), 1);
     shell.values().lock().unwrap().undo(&Origin::User).unwrap();
     assert!(shell.values().lock().unwrap().undo_steps().is_empty());
@@ -714,6 +720,7 @@ fn mask_labels_and_locks_are_saved_with_the_edit() {
     persist
         .open_image(&mut shell, id(1), graph, blend, "output")
         .unwrap();
+    persist.settle(&mut shell);
     {
         let store = shell.values().lock().unwrap();
         assert_eq!(mask_tree::label_of(&store, "spot").as_deref(), Some("Face"));

@@ -133,6 +133,12 @@ pub trait NodeJobs: Send + Sync {
     fn stop_within(&self) -> Duration {
         JOB_STOP
     }
+    /// What is still going on, said when the stop goes past its deadline
+    /// (the node's log and its quit report name what was left): the jobs
+    /// running by default.
+    fn left(&self) -> Vec<String> {
+        self.running()
+    }
 }
 
 /// What the node's stop does with its running jobs.
