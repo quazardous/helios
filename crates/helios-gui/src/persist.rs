@@ -220,6 +220,10 @@ enum Asked {
     /// A photo's capture details, for the Metadata section
     /// (`library.fields.get`).
     Exif(String),
+    /// The history of a photo opened with none parked, rebuilt from its
+    /// versions (`library.edit.history`): installed if it is still the
+    /// one open ([`Persist::resume_history`]).
+    History { image: String, unedited: Value },
 }
 
 /// A write of the library sent to the node.
@@ -567,22 +571,20 @@ pub const PAGE: usize = helios_node_core::cursor::CHUNK;
 /// seconds: past it, the next refresh reads the library whole again.
 const SHOWN_LEASE: u64 = 3_600;
 
-/// The image's undo history rebuilt from its saved versions
-/// (`library.edit.history`) and installed into `values`, when it fits
-/// them and the image has no step yet ([`helios_values::Store::install_image_line`]):
-/// whether it was.
-pub fn resume_from_versions(
+/// The image's undo history rebuilt from its saved versions, `answer`
+/// (`library.edit.history`'s, read off the frame), and installed into
+/// `values`, when it fits them and the image has no step yet
+/// ([`helios_values::Store::install_image_line`]): whether it was.
+///
+/// # Errors
+/// The answer does not read as steps.
+pub fn install_from_versions(
     values: &Mutex<helios_values::Store>,
-    reader: &Reader,
-    image: &str,
+    answer: &Value,
     unedited: &Value,
 ) -> Result<bool, String> {
-    let answer = reader.read(
-        helios_node_core::library::EDIT_HISTORY,
-        json!({ "image": image }),
-    )?;
     let mut store = held(values);
-    let (undo, redo) = crate::rebuilt_history::steps_of(&store, &answer, unedited)?;
+    let (undo, redo) = crate::rebuilt_history::steps_of(&store, answer, unedited)?;
     Ok((!undo.is_empty() || !redo.is_empty()) && store.install_image_line(undo, redo))
 }
 
@@ -1255,7 +1257,9 @@ fn show_asked(shell: &mut Shell, asked: &Asked, answer: Result<Value, helios_ins
                 // The filters' history is a convenience: a warning.
                 Asked::FilterHistory => shell.notify(Level::Warning, e.message),
                 // No list of nodes (a node with no vault): none named.
-                Asked::Nodes => {}
+                // A history is answered by `Persist::resume_history`,
+                // never here.
+                Asked::Nodes | Asked::History { .. } => {}
                 Asked::Folders
                 | Asked::VFolders
                 | Asked::Albums
@@ -1350,6 +1354,8 @@ fn show_asked(shell: &mut Shell, asked: &Asked, answer: Result<Value, helios_ins
                 .unwrap_or_default();
             shell.library_mut().set_exif(image.clone(), fields);
         }
+        // Answered by `Persist::resume_history`, never here.
+        Asked::History { .. } => {}
     }
 }
 
@@ -1947,9 +1953,12 @@ impl<S: Store + 'static> Persist<S> {
         let mut still = Vec::new();
         let asked = std::mem::take(&mut *held(&self.asked));
         for (asked, pending) in asked {
-            match pending.poll() {
-                None => still.push((asked, pending)),
-                Some(answer) => show_asked(shell, &asked, answer),
+            match (pending.poll(), &asked) {
+                (None, _) => still.push((asked, pending)),
+                (Some(answer), Asked::History { image, unedited }) => {
+                    self.resume_history(shell, image, unedited, answer);
+                }
+                (Some(answer), _) => show_asked(shell, &asked, answer),
             }
         }
         // Asked meanwhile (shown answers ask again): kept after.
@@ -1958,6 +1967,32 @@ impl<S: Store + 'static> Persist<S> {
         *asked = still;
         drop(asked);
         self.pump_reads(shell);
+    }
+
+    /// The history of `image` rebuilt from its versions, read off the
+    /// frame since it opened with none parked: installed as its edit's
+    /// history when it is still the image open (one left meanwhile does
+    /// not take another's line) and the line fits its values.
+    fn resume_history(
+        &self,
+        shell: &Shell,
+        image: &str,
+        unedited: &Value,
+        answer: Result<Value, helios_inspect::rpc::Error>,
+    ) {
+        let open = self
+            .editing
+            .as_ref()
+            .is_some_and(|e| e.session.image().hex() == image);
+        if !open {
+            return;
+        }
+        let installed = answer
+            .map_err(|e| e.message)
+            .and_then(|answer| install_from_versions(shell.values(), &answer, unedited));
+        if let Err(e) = installed {
+            log::warn!(target: "helios", "{}: {image}: {e}", crate::image_open::HISTORY);
+        }
     }
 
     /// Shows the library's reads that came: the library read again, the
@@ -3235,7 +3270,11 @@ impl<S: Store + 'static> Persist<S> {
         let workshop = shell.listen_workshop_photo(&*bus);
         // Last, once the image's values, marks included, are loaded: its
         // parked steps come back onto them.
-        let (values, reader) = (shell.values().clone(), self.reader.clone());
+        let (values, node, asked) = (
+            shell.values().clone(),
+            self.node.clone(),
+            self.asked.clone(),
+        );
         let resumed = io::listen_follower_local(&*bus, io::HISTORY, move |shown| {
             let Some(image) = &shown.image else {
                 return;
@@ -3244,10 +3283,19 @@ impl<S: Store + 'static> Persist<S> {
                 return;
             }
             // No line parked (a restart, a crash): the one its versions
-            // say, rebuilt from their step markers.
-            if let Err(e) = resume_from_versions(&values, &reader, image, &shown.unedited) {
-                log::warn!(target: "helios", "{}: {image}: {e}", io::HISTORY);
-            }
+            // say, rebuilt from their step markers. Read off the frame
+            // (the node's history read took over 10 ms of `image.opened`'s
+            // 4 ms budget), installed when it is answered while the image
+            // is still open ([`Persist::resume_history`]).
+            let pending = node.call(
+                helios_node_core::library::EDIT_HISTORY,
+                json!({ "image": image }),
+            );
+            let ask = Asked::History {
+                image: image.clone(),
+                unedited: shown.unedited.clone(),
+            };
+            held(&asked).push((ask, pending));
         });
         for e in [saved, scoped, book, marks, workshop, resumed]
             .into_iter()

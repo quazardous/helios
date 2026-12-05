@@ -1566,6 +1566,9 @@ struct WatchLife {
     /// (stop asked, the thread ended).
     state: std::sync::Mutex<(bool, bool)>,
     changed: std::sync::Condvar,
+    /// What the watch does now (the exchange with a node, the library's
+    /// publish), said by the node's quit when it is left unfinished.
+    doing: std::sync::Mutex<Option<String>>,
 }
 
 impl WatchLife {
@@ -1587,6 +1590,14 @@ impl WatchLife {
 
     fn stopping(&self) -> bool {
         self.lock().0
+    }
+
+    /// Says what the watch does now; `None` once it is done.
+    fn doing(&self, what: Option<String>) {
+        *self
+            .doing
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = what;
     }
 }
 
@@ -1650,6 +1661,17 @@ impl crate::node::NodeJobs for LinkWatch {
     fn stop_within(&self) -> Duration {
         LINKS_STOP
     }
+
+    /// What the watch was doing, when it did not stop in time.
+    fn left(&self) -> Vec<String> {
+        self.0
+            .doing
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone()
+            .into_iter()
+            .collect()
+    }
 }
 
 /// [`watch`], with what `watching` says.
@@ -1701,6 +1723,7 @@ pub fn watch_with<S: Store + Send + 'static>(
             // same rows has nothing to publish and no photo to render.
             let mut settled: Option<ChangeMark> = None;
             loop {
+                life.doing(None);
                 if life.sleep(every) {
                     return;
                 }
@@ -1712,6 +1735,9 @@ pub fn watch_with<S: Store + Send + 'static>(
                 let job = changed.then(|| Publishing::start(jobs.as_ref(), &vault));
                 // Published on the rounds after a write: the stamps follow
                 // the writes.
+                if changed {
+                    life.doing(Some("the library's publish".into()));
+                }
                 let published = if changed {
                     shared::publish(&vault)
                         .map_err(|e| log::warn!(target: "helios::node", "library publish: {e}"))
@@ -1738,6 +1764,7 @@ pub fn watch_with<S: Store + Send + 'static>(
                             .ok();
                     }
                     if let Some(own) = &own {
+                        life.doing(Some("the render of this node's thumbnails".into()));
                         rendered = shared::render_thumbnails(&vault, own)
                             .map_err(|e| log::warn!(target: "helios::node", "thumbnails: {e}"))
                             .ok();
@@ -1762,6 +1789,7 @@ pub fn watch_with<S: Store + Send + 'static>(
                     if due > now {
                         continue;
                     }
+                    life.doing(Some(format!("the exchange with node {id}")));
                     let pinged = ping(&vault, &id);
                     // The ping wrote the node's state: it is said before
                     // the exchange it opens, so the Library hears the node
@@ -1778,9 +1806,18 @@ pub fn watch_with<S: Store + Send + 'static>(
                                     arrived(came);
                                 }
                             };
-                            let synced =
-                                shared::sync_telling(&vault, &id, thumbs.as_deref(), &mut tell);
+                            let stop = || life.stopping();
+                            let synced = shared::sync_until(
+                                &vault,
+                                &id,
+                                thumbs.as_deref(),
+                                &mut tell,
+                                &stop,
+                            );
                             let idle = match synced {
+                                // The node stops: the next exchange goes
+                                // on from what this one brought.
+                                Err(e) if e == shared::STOPPED => return,
                                 Ok(synced) => {
                                     if synced.received + synced.sent + synced.thumbs == 0 {
                                         idle + 1

@@ -120,6 +120,10 @@ pub struct LateListener {
     pub deadline_ms: u64,
     /// The quit stopped waiting for it: its work may be lost.
     pub cut: bool,
+    /// What it had not finished, as its adopter says
+    /// ([`NodeJobs::left`]); empty when it says nothing.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub left: String,
 }
 
 /// The node's quit ended: what each listener did.
@@ -204,13 +208,16 @@ pub fn listen(
             move |_, done| {
                 began(&facts, &me, &job.name(), deadline);
                 job.cancel_all();
-                if wait.is_zero() || job.wait(deadline) {
+                // A moment short of the bus's deadline, so that the
+                // listener, not the bus, says what was left.
+                let within = deadline.saturating_sub(deadline / 10);
+                if wait.is_zero() || job.wait(within) {
                     done.push(me.clone());
                     Ok(())
                 } else {
-                    Err(bus_contract::HookError::failed(format!(
-                        "jobs still running after {} ms",
-                        deadline.as_millis()
+                    Err(bus_contract::HookError::failed(still_running(
+                        within,
+                        &job.left(),
                     )))
                 }
             },
@@ -238,6 +245,23 @@ pub fn listen(
         log::warn!(target: "helios::node", "{QUIT}: `{VAULT}` not heard: {e}");
     }
 }
+
+/// How a jobs listener past its deadline fails: [`STILL_RUNNING`], then
+/// what was left, when its adopter says.
+fn still_running(after: Duration, left: &[String]) -> String {
+    let mut why = format!("{STILL_RUNNING} after {} ms", after.as_millis());
+    if !left.is_empty() {
+        why.push_str(LEFT);
+        why.push_str(&left.join(", "));
+    }
+    why
+}
+
+/// The start of a jobs listener's failure past its deadline.
+const STILL_RUNNING: &str = "jobs still running";
+
+/// What separates, in that failure, what was left.
+const LEFT: &str = "; left: ";
 
 /// The jobs' listeners `jobs` get, in their order: each one's id (named
 /// after its adopter, [`listener_of`], numbered when two share a name)
@@ -322,11 +346,12 @@ pub fn ask(bus: &dyn HookBus, facts: &Bus, ask: NodeQuitAsk) -> QuitEnded {
                     listener: failure.listener.clone(),
                     deadline_ms: millis(*deadline),
                     cut: took.is_none(),
+                    left: String::new(),
                 });
             }
             // A jobs listener whose wait ended without its jobs: past its
             // deadline, cut.
-            bus_contract::FailureKind::Error(why) if why.starts_with("jobs still running") => {
+            bus_contract::FailureKind::Error(why) if why.starts_with(STILL_RUNNING) => {
                 let deadline = deadlines
                     .iter()
                     .find(|(id, _)| *id == failure.listener)
@@ -335,6 +360,10 @@ pub fn ask(bus: &dyn HookBus, facts: &Bus, ask: NodeQuitAsk) -> QuitEnded {
                     listener: failure.listener.clone(),
                     deadline_ms: millis(deadline),
                     cut: true,
+                    left: why
+                        .split_once(LEFT)
+                        .map(|(_, left)| left.to_owned())
+                        .unwrap_or_default(),
                 });
             }
             other => ended
@@ -563,6 +592,43 @@ mod tests {
         );
         assert_eq!(began.last().map(String::as_str), Some(VAULT));
         assert!(closed, "the library closed cleanly");
+    }
+
+    /// Jobs that keep its deadline but do not end in it, saying what
+    /// they leave.
+    struct Stuck;
+
+    impl NodeJobs for Stuck {
+        fn name(&self) -> Message {
+            Message::new("node-end-links", "links")
+        }
+        fn running(&self) -> Vec<String> {
+            Vec::new()
+        }
+        fn cancel_all(&self) {}
+        fn wait(&self, deadline: Duration) -> bool {
+            std::thread::sleep(deadline);
+            false
+        }
+        fn stop_within(&self) -> Duration {
+            Duration::from_millis(100)
+        }
+        fn left(&self) -> Vec<String> {
+            vec!["the exchange with node-a".into()]
+        }
+    }
+
+    /// A listener past its deadline says what it left, before the bus
+    /// cuts it: the node's log and its quit report name it.
+    #[test]
+    fn a_job_past_its_deadline_says_what_it_left() {
+        let (ended, _, closed) = quit_with("left", vec![Arc::new(Stuck)]);
+        assert_eq!(ended.late.len(), 1, "{ended:?}");
+        let late = &ended.late[0];
+        assert_eq!(late.listener, "helios.node.quit.links");
+        assert!(late.cut);
+        assert_eq!(late.left, "the exchange with node-a");
+        assert!(closed);
     }
 
     #[test]

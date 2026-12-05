@@ -92,7 +92,8 @@ pub const WORKSHOP: &str = "helios.workshop.photo";
 /// The image's history parked when it was left, back as its edit's
 /// history now that its values are loaded (dropped when they moved
 /// meanwhile); with none parked (after a restart), its history rebuilt
-/// from its saved versions (`library.edit.history`).
+/// from its saved versions (`library.edit.history`), read off the frame
+/// and installed when the node answers, the image still open.
 pub const HISTORY: &str = "helios.history.resume";
 
 /// The followers of [`ImageOpened`] and [`ImageClosed`], each with the

@@ -137,6 +137,10 @@ paths (`node/…`, `bypass/…`, the marks' `label/…` and `lock/…` the store
 holds); a path one edit does not name holds its default. Rebuilt and
 loaded, a line of 300 versions has a test with a deadline: 20 ms in a
 release build, 2 s in a debug one (about 0.5 s measured there).
+Since 2026-12-05 the read is made off the frame (it took over 10 ms of
+`image.opened`'s 4 ms budget): the line is installed at a coming frame,
+when the node answers, only if the photo is still the one open and has
+no step of its own yet.
 
 ## Network edits
 
