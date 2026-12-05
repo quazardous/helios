@@ -1,6 +1,8 @@
 # Releases
 
-A release is a "Release X.Y.Z" commit on `main`, its tag `vX.Y.Z` and a
+A release is a "Release X.Y.Z" commit on `main` (or, for a patch made
+while `next` is on a minor hold, on a hotfix branch: see "Hotfix branch"),
+its tag `vX.Y.Z` and a
 GitHub Release of the same name on the
 [Releases page](https://github.com/quazardous/helios/releases). The version
 moves only when a release is made, and every release is published.
@@ -37,6 +39,9 @@ the promotion workflow (`.github/workflows/promote.yml`, running
 - **The fallback:** a user-facing fragment that has waited 7 days (from
   the commit that added it to the commit promoted) is released anyway, by
   the next promotion, so a fix never waits for a feature.
+- **The minor hold** (below, "Hotfix branch"): while `changelog.d/.hold`
+  is on `next`, the promotion makes no release, the fallback included;
+  `main` still fast-forwards.
 - The release commit is refused unless it is the validated commit plus a
   version bump and nothing else; in Cargo.lock only the workspace's own
   versions may move. The survival scenarios are not run again: the full
@@ -77,6 +82,55 @@ the promotion to the tag and the published release. It also debugs a red CI on
 `next` first, before anything else (docs/next.md). Between releases the
 keeper merges any backlog of pull requests nobody merged
 (docs/next.md). Authors put no `release:` line in their own fragments.
+
+## Hotfix branch
+
+When `next` holds work that must ship together in the next minor version
+(say 0.100), its releases are put on hold, and the patches of the current
+minor version (0.99.x) come from a hotfix branch.
+
+**The hotfix branch** `release-X.Y` starts at the tag `vX.Y.0`. A fix
+lands on `next` first, through the gate, then is cherry-picked onto the
+branch (`git cherry-pick -x`), its fragment given `release: patch`. The
+promotion never runs there: the release is prepared on the box,
+`cargo xtask bench-remote release branch=release-X.Y` (the survival
+scenarios, the CHANGELOG.md section, the bump and Cargo.lock, then the
+whole suite), its `out/release.patch` is applied on the branch and
+committed "Release X.Y.Z". The owner tags `vX.Y.Z` on that commit and
+pushes the tag, which starts the release workflow.
+
+**The release workflow** publishes a tag that is on `main` or on the
+hotfix branch of its own minor version (`release-0.99` for `v0.99.1`), and
+refuses any other. A release is marked as the latest GitHub Release, and
+the node image tagged `latest`, only when no newer version is out: a 0.99
+patch made after 0.100.0 is not.
+
+**The minor hold** is the file `changelog.d/.hold` on `next` (its name
+starts with a dot, so it is no fragment):
+
+```text
+# comments and blank lines are ignored
+reason: 0.100 ships the window-network overhaul as one release
+lifted-by: the overhaul's last change, which removes this file
+```
+
+Both keys are required; `cargo xtask check` refuses a file without them.
+While the file is there:
+
+- `cargo xtask promote` makes no release, minor, major or patch, and the
+  7-day fallback is suspended: `main` still fast-forwards to each commit a
+  full run validated, and the fragments wait;
+- a fragment that asks for a release is refused: by `cargo xtask check`,
+  on every pull request, a `release: patch` with a pointer to the hotfix
+  branch, a `minor` or `major` one until the hold is lifted; the promotion
+  names it too and still makes no release;
+- `cargo xtask release` refuses to run.
+
+The change that removes the file lifts the hold, and the next promotion
+releases every fragment that waited (those older than 7 days at once, by
+the fallback). Before that, it deletes from `next` the fragments of fixes
+already released from the hotfix branch, so the minor release does not
+list them twice.
 
 ## egui-pop and egui_hud: next follows next
 

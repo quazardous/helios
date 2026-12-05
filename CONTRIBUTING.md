@@ -314,3 +314,9 @@ stops the promotion: refresh it in a commit of its own, which CI tests.
 suite and returns the change as `out/release.patch`. Apply it on a branch
 from `origin/next`, commit "Release X.Y.Z" and merge it into `next`; run by
 hand, `cargo xtask release` does not commit or tag either.
+
+**A minor hold** (`changelog.d/.hold` on `next`) stops every release from
+`next` while work that must ship together is under way; `main` still
+fast-forwards. Patches of the current minor version then come from its
+hotfix branch `release-X.Y`, cut at `vX.Y.0` (docs/releases.md, "Hotfix
+branch").

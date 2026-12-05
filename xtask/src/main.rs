@@ -596,6 +596,132 @@ fn plan(root: &Path, date: &str, gate: Gate) -> Result<Option<Release>, Vec<Stri
     }))
 }
 
+/// The minor hold's file (docs/releases.md, "Hotfix branch"). Its name
+/// starts with a dot, so it is never read as a fragment.
+const HOLD: &str = "changelog.d/.hold";
+
+/// A minor hold declared on `next`: while it is on, no release is made
+/// from `next` (a minor or a major one waits for the hold to lift, a
+/// patch comes from the hotfix branch), and the fallback for fragments
+/// left waiting is suspended. `main` still fast-forwards.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct Hold {
+    /// Why releases from `next` wait.
+    reason: String,
+    /// What lifts it: the change that removes the file.
+    lifted_by: String,
+}
+
+impl Hold {
+    /// The hotfix branch patches come from while the hold is on: the one
+    /// of the workspace's minor version.
+    fn hotfix_branch(version: Version) -> String {
+        format!("release-{}.{}", version.0, version.1)
+    }
+
+    /// One line saying what the hold does, for the promotion and `check`.
+    fn describe(&self, version: Version) -> String {
+        format!(
+            "minor hold on next ({HOLD}): {}; lifted by {}; patches come from the hotfix branch {} (docs/releases.md, \"Hotfix branch\")",
+            self.reason,
+            self.lifted_by,
+            Self::hotfix_branch(version)
+        )
+    }
+}
+
+/// The hold's file: `key: value` lines, `#` comments and blank lines
+/// ignored; `reason` and `lifted-by` are both required.
+fn parse_hold(text: &str) -> Result<Hold, String> {
+    let (mut reason, mut lifted_by) = (None, None);
+    for line in text.lines().map(str::trim) {
+        if line.is_empty() || line.starts_with('#') {
+            continue;
+        }
+        let Some((key, value)) = line.split_once(':') else {
+            return Err(format!("{HOLD}: `{line}` is not `key: value`"));
+        };
+        let value = value.trim().to_string();
+        match key.trim() {
+            "reason" => reason = Some(value),
+            "lifted-by" => lifted_by = Some(value),
+            other => {
+                return Err(format!("{HOLD}: unknown key `{other}` (reason, lifted-by)"));
+            }
+        }
+    }
+    match (reason, lifted_by) {
+        (Some(reason), Some(lifted_by)) if !reason.is_empty() && !lifted_by.is_empty() => {
+            Ok(Hold { reason, lifted_by })
+        }
+        _ => Err(format!(
+            "{HOLD}: both `reason:` and `lifted-by:` are required"
+        )),
+    }
+}
+
+/// The hold declared in the tree at `root`, if any.
+fn read_hold(root: &Path) -> Result<Option<Hold>, String> {
+    match std::fs::read_to_string(root.join(HOLD)) {
+        Ok(text) => parse_hold(&text).map(Some),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(format!("{HOLD}: {e}")),
+    }
+}
+
+/// The fragments that ask for a release while a hold is on: each is
+/// refused, a patch with a pointer to the hotfix branch.
+fn hold_problems(hold: &Hold, fragments: &[Fragment], version: Version) -> Vec<String> {
+    let branch = Hold::hotfix_branch(version);
+    fragments
+        .iter()
+        .filter(|f| f.release != Bump::None)
+        .map(|f| {
+            let what = if f.release == Bump::Patch {
+                format!(
+                    "a patch comes from the hotfix branch {branch}: cherry-pick the fix there with `release: patch` (docs/releases.md, \"Hotfix branch\")"
+                )
+            } else {
+                format!(
+                    "no minor or major release until the hold is lifted by {}",
+                    hold.lifted_by
+                )
+            };
+            format!(
+                "{}: asks for `release: {}`, but next is on a minor hold ({}): {what}; drop the `release:` line here",
+                f.name,
+                f.release.name(),
+                hold.reason
+            )
+        })
+        .collect()
+}
+
+/// The workspace version of the tree at `root`.
+fn workspace_version(root: &Path) -> Result<Version, String> {
+    std::fs::read_to_string(root.join("Cargo.toml"))
+        .map_err(|e| format!("Cargo.toml: {e}"))
+        .and_then(|t| read_version(&t))
+}
+
+/// What `check` says of the hold at `root`: a file that does not parse,
+/// and each fragment asking for a release while it is on.
+fn hold_check(root: &Path) -> Vec<String> {
+    let hold = match read_hold(root) {
+        Ok(Some(hold)) => hold,
+        Ok(None) => return Vec::new(),
+        Err(e) => return vec![e],
+    };
+    match (
+        read_fragments(&root.join("changelog.d")),
+        workspace_version(root),
+    ) {
+        (Ok(fragments), Ok(version)) => hold_problems(&hold, &fragments, version),
+        // the fragments' own problems are reported by `check` already
+        _ => Vec::new(),
+    }
+}
+
 /// Writes a planned release into the tree at `root`: the CHANGELOG.md
 /// section, the workspace version, the in-tree plugins' Helios range and
 /// the `AppStream` metadata; removes the fragments released. Returns the
@@ -853,7 +979,9 @@ fn main() -> ExitCode {
                     "Next release: {}.{}.{} -> {}.{}.{}\n\n{section}",
                     old.0, old.1, old.2, new.0, new.1, new.2
                 );
-                if matches!(plan(&root, &today(), Gate::Asked), Ok(None)) {
+                if let Ok(Some(hold)) = read_hold(&root) {
+                    println!("No release from here: {}.", hold.describe(old));
+                } else if matches!(plan(&root, &today(), Gate::Asked), Ok(None)) {
                     println!(
                         "No fragment asks for a release (`release:`): the next promotion makes none."
                     );
@@ -871,6 +999,16 @@ fn main() -> ExitCode {
                 .unwrap_or_default();
             if !pinned.is_empty() {
                 return fail(&pinned);
+            }
+            match read_hold(&root) {
+                Ok(None) => {}
+                Ok(Some(hold)) => {
+                    return fail(&[match workspace_version(&root) {
+                        Ok(v) => format!("no release from here: {}", hold.describe(v)),
+                        Err(e) => format!("no release from here: {HOLD}: {}; {e}", hold.reason),
+                    }]);
+                }
+                Err(e) => return fail(&[e]),
             }
             if !survives(&root) {
                 return fail(
@@ -905,6 +1043,7 @@ fn main() -> ExitCode {
                 }
             }
             problems.extend(version_problems(&root));
+            problems.extend(hold_check(&root));
             if let Ok(manifest) = std::fs::read_to_string(root.join("Cargo.toml")) {
                 problems.extend(pins::manifest_problems(&manifest));
             }
@@ -1197,6 +1336,114 @@ mod tests {
         );
         assert_eq!(bumped((1, 3, 2), Kind::Breaking.bump()), (2, 0, 0));
         assert_eq!(bumped((1, 3, 2), Kind::Internal.bump()), (1, 3, 2));
+    }
+
+    #[test]
+    fn a_hold_needs_its_reason_and_what_lifts_it() {
+        assert_eq!(
+            parse_hold(
+                "# why\n\nreason: 0.100 ships the overhaul\nlifted-by: the overhaul's last change\n"
+            ),
+            Ok(Hold {
+                reason: "0.100 ships the overhaul".into(),
+                lifted_by: "the overhaul's last change".into(),
+            })
+        );
+        for text in [
+            "reason: only a reason\n",
+            "lifted-by: only a lift\n",
+            "reason:\nlifted-by: x\n",
+            "",
+        ] {
+            let e = parse_hold(text).unwrap_err();
+            assert!(
+                e.contains("both `reason:` and `lifted-by:`"),
+                "{text:?}: {e}"
+            );
+        }
+        assert!(
+            parse_hold("reason: a\nlifted-by: b\nuntil: c\n")
+                .unwrap_err()
+                .contains("unknown key `until`")
+        );
+        assert!(
+            parse_hold("reason a\n")
+                .unwrap_err()
+                .contains("not `key: value`")
+        );
+        assert_eq!(Hold::hotfix_branch((0, 99, 3)), "release-0.99");
+        assert_eq!(Hold::hotfix_branch((1, 2, 0)), "release-1.2");
+    }
+
+    #[test]
+    fn a_hold_refuses_a_release_asked_and_points_a_patch_to_the_hotfix_branch() {
+        let hold = Hold {
+            reason: "0.100 ships the overhaul".into(),
+            lifted_by: "the overhaul's last change".into(),
+        };
+        let fragment = |name: &str, kind: Kind, release: Bump| Fragment {
+            name: name.into(),
+            kind,
+            release,
+            text: "Text.".into(),
+        };
+        let fragments = [
+            fragment("waits.md", Kind::Added, Bump::None),
+            fragment("fix.md", Kind::Fixed, Bump::Patch),
+            fragment("panel.md", Kind::Added, Bump::Minor),
+            fragment("break.md", Kind::Breaking, Bump::Major),
+        ];
+        let problems = hold_problems(&hold, &fragments, (0, 99, 0));
+        assert_eq!(problems.len(), 3, "{problems:?}");
+        assert!(
+            problems[0].starts_with("fix.md: asks for `release: patch`, but next is on a minor hold (0.100 ships the overhaul)")
+                && problems[0].contains("a patch comes from the hotfix branch release-0.99"),
+            "{}",
+            problems[0]
+        );
+        for p in &problems[1..] {
+            assert!(
+                p.contains("no minor or major release until the hold is lifted by the overhaul's last change"),
+                "{p}"
+            );
+        }
+        let said = hold.describe((0, 99, 0));
+        assert!(
+            said.contains(HOLD) && said.contains("release-0.99"),
+            "{said}"
+        );
+    }
+
+    #[test]
+    fn the_hold_file_is_no_fragment_and_check_reads_it() {
+        let dir = std::env::temp_dir().join(format!("xtask-hold-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("changelog.d")).unwrap();
+        std::fs::write(
+            dir.join("Cargo.toml"),
+            "[workspace.package]\nversion = \"0.99.0\"\n",
+        )
+        .unwrap();
+        assert_eq!(read_hold(&dir), Ok(None));
+        assert!(hold_check(&dir).is_empty(), "no hold, nothing to say");
+        std::fs::write(dir.join(HOLD), "reason: r\nlifted-by: l\n").unwrap();
+        std::fs::write(dir.join("changelog.d/a.md"), "kind: fixed\n\nA fix.\n").unwrap();
+        assert_eq!(read_fragments(&dir.join("changelog.d")).unwrap().len(), 1);
+        assert!(
+            hold_check(&dir).is_empty(),
+            "a fragment asking nothing waits"
+        );
+        std::fs::write(
+            dir.join("changelog.d/b.md"),
+            "kind: fixed\nrelease: patch\n\nA fix.\n",
+        )
+        .unwrap();
+        let problems = hold_check(&dir);
+        assert_eq!(problems.len(), 1, "{problems:?}");
+        assert!(problems[0].contains("release-0.99"), "{}", problems[0]);
+        std::fs::write(dir.join(HOLD), "reason: r\n").unwrap();
+        assert!(hold_check(&dir)[0].contains("are required"));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

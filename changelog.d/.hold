@@ -1,0 +1,4 @@
+# The minor hold (docs/releases.md, "Hotfix branch"): while this file is
+# here, next makes no release; 0.99.x patches come from release-0.99.
+reason: 0.100 ships the window-network overhaul as one release
+lifted-by: the window-network overhaul's last change, which removes this file
