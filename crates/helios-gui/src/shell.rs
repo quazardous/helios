@@ -4793,6 +4793,19 @@ impl Shell {
         }
         add(
             CommandSpec::new(
+                crate::library::REGENERATE_COMMAND,
+                "Regenerate Thumbnails: the photos' cached renditions (thumbnails, both sizes, rendered here or fetched from other nodes) dropped and made again from their file (`ids`: photo ids, else the selection); their cells show their loading state meanwhile. Mends a thumbnail made badly once",
+                crate::library::REGENERATE_CATEGORY,
+            ),
+            Box::new(|a, _| {
+                Ok(Action::LibraryBatch(
+                    crate::library::REGENERATE_COMMAND,
+                    a.clone(),
+                ))
+            }),
+        );
+        add(
+            CommandSpec::new(
                 "library.importSource",
                 "Import photos… (`path`: a card or folder, asked when absent; `copy`, `darktable`, `remember` when the workspace has no import source)",
                 "Library",
@@ -7456,6 +7469,19 @@ impl Shell {
             crate::library::GROUP_COMMAND => Ok(json!({
                 "grouped": lib.group_stack(images()?, text("top").map(String::from))?
             })),
+            crate::library::REGENERATE_COMMAND => {
+                let ids = match args.get("ids") {
+                    None | Some(Value::Null) => None,
+                    Some(Value::Array(list)) => Some(
+                        list.iter()
+                            .filter_map(Value::as_str)
+                            .map(String::from)
+                            .collect(),
+                    ),
+                    Some(other) => return Err(format!("`ids`: {other} is not a list of ids")),
+                };
+                Ok(json!({ "regenerating": lib.regenerate_thumbnails(ids)? }))
+            }
             crate::library::UNGROUP_COMMAND => {
                 Ok(json!({ "ungrouped": lib.ungroup_stack(images()?)? }))
             }

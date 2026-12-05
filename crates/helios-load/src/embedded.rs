@@ -58,6 +58,147 @@ pub fn embedded_jpegs(bytes: &[u8]) -> Vec<Embedded> {
     found
 }
 
+/// The streams a JPEG picture's own image holds: the picture itself (at
+/// offset 0) and the Exif thumbnail inside its header, never an image
+/// stored after it. A phone's JPEG appends further images to its picture,
+/// listed by its Multi-Picture Format index (MPF, APP2) or its XMP
+/// container: an Ultra HDR gain map (grey, one or three components, often
+/// of another size), a depth map, a Motion Photo's frames. Taken for the
+/// picture, a gain map showed a colour photo grey, at its own ratio.
+///
+/// A stream whose ratio is not the picture's (an Exif thumbnail with bands
+/// above and below) is left out too: shown, it would be a picture of
+/// another shape. `bytes` not starting with a JPEG stream: every stream
+/// found ([`embedded_jpegs`]), as for a raw.
+pub fn picture_streams(bytes: &[u8]) -> Vec<Embedded> {
+    let found = embedded_jpegs(bytes);
+    let Some(primary) = found.iter().find(|e| e.offset == 0).copied() else {
+        return found;
+    };
+    let end = primary_end(bytes).unwrap_or(bytes.len());
+    found
+        .into_iter()
+        .filter(|e| {
+            e.offset < end && same_ratio((e.width, e.height), (primary.width, primary.height))
+        })
+        .collect()
+}
+
+/// The size of the picture the JPEG stream `bytes` starts with, from its
+/// frame header (the head of the file is enough); `None` when it is no
+/// JPEG stream.
+pub fn picture_size(bytes: &[u8]) -> Option<(u32, u32)> {
+    (bytes.get(..2)? == [0xFF, 0xD8]).then_some(())?;
+    frame_size(bytes).map(|(w, h, _)| (w, h))
+}
+
+/// Whether two pictures (width, height) have the same ratio, within a
+/// pixel's rounding of the smaller one (a 4080 × 3072 picture's 512 × 385
+/// thumbnail does).
+pub fn same_ratio(a: (u32, u32), b: (u32, u32)) -> bool {
+    let (a, b) = if a.0.max(a.1) <= b.0.max(b.1) {
+        (a, b)
+    } else {
+        (b, a)
+    };
+    let (aw, ah) = (f64::from(a.0), f64::from(a.1));
+    let (bw, bh) = (f64::from(b.0), f64::from(b.1));
+    if bw == 0.0 {
+        return false;
+    }
+    // The small one's height, had it the large one's ratio.
+    let expected = aw * bh / bw;
+    (ah - expected).abs() <= 1.0 + ah * 0.01
+}
+
+/// Where the JPEG stream `bytes` starts with ends: just after its end
+/// marker (EOI), found by walking its segments and the entropy-coded data
+/// of its scans; `None` when it is no JPEG stream or is cut short. What
+/// tells a picture's own image from the images stored after it.
+pub fn primary_end(bytes: &[u8]) -> Option<usize> {
+    (bytes.get(..2)? == [0xFF, 0xD8]).then_some(())?;
+    let mut at = 2;
+    loop {
+        (*bytes.get(at)? == 0xFF).then_some(())?;
+        let marker = *bytes.get(at + 1)?;
+        match marker {
+            // Fill bytes before a marker.
+            0xFF => at += 1,
+            0xD9 => return Some(at + 2),
+            0x01 | 0xD0..=0xD7 => at += 2,
+            _ => {
+                let len = usize::from(u16::from_be_bytes([
+                    *bytes.get(at + 2)?,
+                    *bytes.get(at + 3)?,
+                ]));
+                (len >= 2).then_some(())?;
+                at += 2 + len;
+                if marker == 0xDA {
+                    // The scan's entropy-coded data: up to the next marker
+                    // that is neither a stuffed 0xFF (FF 00) nor a restart
+                    // (FF D0–D7).
+                    loop {
+                        let next = at + memchr::memchr(0xFF, bytes.get(at..)?)?;
+                        let after = *bytes.get(next + 1)?;
+                        if after == 0x00 || after == 0xFF || (0xD0..=0xD7).contains(&after) {
+                            at = next + if after == 0xFF { 1 } else { 2 };
+                            continue;
+                        }
+                        at = next;
+                        break;
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// Whether a JPEG's header (its segments before its first scan: the head
+/// of the file is enough) says it stores further images after its
+/// picture: a Multi-Picture Format index (APP2 `MPF`) or an XMP container
+/// naming a gain map or other items (Ultra HDR's `hdrgm`, Google's
+/// `GContainer`). What marks the files a reader taking the first JPEG
+/// stream found large enough could have shown by another image.
+pub fn has_secondary_images(head: &[u8]) -> bool {
+    if head.get(..2) != Some(&[0xFF, 0xD8]) {
+        return false;
+    }
+    let mut at = 2;
+    while let (Some(&0xFF), Some(&marker)) = (head.get(at), head.get(at + 1)) {
+        match marker {
+            0xFF => at += 1,
+            0xDA | 0xD9 => return false,
+            0x01 | 0xD0..=0xD7 => at += 2,
+            _ => {
+                let Some(len) = head
+                    .get(at + 2..at + 4)
+                    .map(|b| usize::from(u16::from_be_bytes([b[0], b[1]])))
+                else {
+                    return false;
+                };
+                let body = head
+                    .get(at + 4..(at + 2 + len).min(head.len()))
+                    .unwrap_or(&[]);
+                let says = match marker {
+                    0xE2 => body.starts_with(b"MPF\0"),
+                    0xE1 => {
+                        body.starts_with(b"http://ns.adobe.com/xap/1.0/")
+                            && [&b"hdrgm:"[..], b"GContainer"]
+                                .iter()
+                                .any(|n| memchr::memmem::find(body, n).is_some())
+                    }
+                    _ => false,
+                };
+                if says {
+                    return true;
+                }
+                at += 2 + len;
+            }
+        }
+    }
+    false
+}
+
 /// A JPEG stream's size and component count from its baseline, extended
 /// or progressive frame header; `None` when its markers do not read as a
 /// JPEG's.
@@ -178,6 +319,55 @@ mod tests {
         assert_eq!(decode_scaled(&file, 200).unwrap().dimensions(), (320, 200));
         // Never up.
         assert_eq!(decode_scaled(&file, 4000).unwrap().dimensions(), (640, 400));
+    }
+
+    /// A JPEG segment: `marker`, its length, `body`.
+    fn segment(marker: u8, body: &[u8]) -> Vec<u8> {
+        let mut out = vec![0xFF, marker];
+        out.extend(u16::try_from(body.len() + 2).unwrap().to_be_bytes());
+        out.extend_from_slice(body);
+        out
+    }
+
+    #[test]
+    fn a_picture_s_streams_leave_out_the_images_stored_after_it() {
+        let primary = jpeg(640, 480);
+        let end = primary_end(&primary).unwrap();
+        assert_eq!(end, primary.len());
+        // An Ultra HDR file: an MPF index in the header, a gain map in
+        // three components appended, of another ratio.
+        let mut file = primary[..2].to_vec();
+        file.extend(segment(0xE2, b"MPF\0MM\0*\0"));
+        file.extend_from_slice(&primary[2..]);
+        let at = file.len();
+        file.extend(jpeg(320, 80));
+        assert!(has_secondary_images(&file));
+        assert!(!has_secondary_images(&primary));
+        assert_eq!(primary_end(&file), Some(at));
+        assert_eq!(embedded_jpegs(&file).len(), 2);
+        let mine = picture_streams(&file);
+        assert_eq!(mine.len(), 1, "{mine:?}");
+        assert_eq!((mine[0].offset, mine[0].width), (0, 640));
+        // Named by XMP alone.
+        let mut xmp = primary[..2].to_vec();
+        xmp.extend(segment(
+            0xE1,
+            b"http://ns.adobe.com/xap/1.0/\0<x hdrgm:Version=\"1.0\"/>",
+        ));
+        xmp.extend_from_slice(&primary[2..]);
+        assert!(has_secondary_images(&xmp));
+        // Bytes that are no JPEG: every stream, as a raw's.
+        let mut raw = vec![0u8; 16];
+        raw.extend(jpeg(160, 100));
+        assert_eq!(picture_streams(&raw).len(), 1);
+    }
+
+    #[test]
+    fn ratios_match_within_a_pixel() {
+        assert!(same_ratio((512, 384), (4080, 3072)));
+        assert!(same_ratio((512, 385), (4080, 3072)));
+        assert!(!same_ratio((512, 288), (4080, 3072)));
+        assert!(!same_ratio((1020, 192), (4080, 3072)));
     }
 
     #[test]

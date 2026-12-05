@@ -175,6 +175,139 @@ fn a_phone_jpeg_s_thumbnail_is_its_colour_picture_not_its_gain_map() {
     assert!(chroma(&grey) < 1.0);
 }
 
+/// A JPEG segment: `marker`, its length, `body`.
+fn segment(marker: u8, body: &[u8]) -> Vec<u8> {
+    let mut out = vec![0xFF, marker];
+    out.extend(u16::try_from(body.len() + 2).unwrap().to_be_bytes());
+    out.extend_from_slice(body);
+    out
+}
+
+/// An Exif block (little-endian) saying orientation `tag` in IFD0, and
+/// holding `thumb` as its IFD1 thumbnail.
+fn exif_block(tag: u16, thumb: &[u8]) -> Vec<u8> {
+    let mut b = b"Exif\0\0II*\0".to_vec();
+    let entry = |b: &mut Vec<u8>, id: u16, kind: u16, value: u32| {
+        b.extend(id.to_le_bytes());
+        b.extend(kind.to_le_bytes());
+        b.extend(1u32.to_le_bytes());
+        b.extend(value.to_le_bytes());
+    };
+    // IFD0 at 8 (18 bytes), IFD1 at 26 (30 bytes), the thumbnail at 56.
+    b.extend(8u32.to_le_bytes());
+    b.extend(1u16.to_le_bytes());
+    entry(&mut b, 0x0112, 3, u32::from(tag));
+    b.extend(26u32.to_le_bytes());
+    b.extend(2u16.to_le_bytes());
+    entry(&mut b, 0x0201, 4, 56);
+    entry(&mut b, 0x0202, 4, u32::try_from(thumb.len()).unwrap());
+    b.extend(0u32.to_le_bytes());
+    b.extend_from_slice(thumb);
+    b
+}
+
+/// A letterboxed Exif thumbnail, `w`×`h`: black bands above and below a
+/// colour gradient (a phone's 5:3 thumbnail of a 16:9 photo).
+fn banded_jpeg(w: u32, h: u32) -> Vec<u8> {
+    let band = h / 8;
+    let img = image::RgbImage::from_fn(w, h, |x, y| {
+        if y < band || y >= h - band {
+            image::Rgb([0, 0, 0])
+        } else {
+            image::Rgb([(x * 255 / w) as u8, 60, 200])
+        }
+    });
+    let mut out = Vec::new();
+    image::codecs::jpeg::JpegEncoder::new_with_quality(Cursor::new(&mut out), 90)
+        .encode_image(&img)
+        .unwrap();
+    out
+}
+
+/// An Ultra HDR JPEG as a Pixel 7a writes it: its colour picture (`w`×`h`,
+/// 16:9 in the owner's file, EXIF orientation `tag`) with a 5:3 Exif
+/// thumbnail (bands above and below), its header naming the gain map
+/// (XMP `hdrgm`, an MPF index in APP2), then the gain map appended: a
+/// grey picture at half the size, in three components (`gain_rgb`, as in
+/// the owner's file) or one.
+fn ultra_hdr_jpeg(w: u32, h: u32, tag: u16, gain_rgb: bool) -> Vec<u8> {
+    let primary = gradient_jpeg(w, h);
+    let mut file = primary[..2].to_vec();
+    file.extend(segment(0xE1, &exif_block(tag, &banded_jpeg(480, 288))));
+    file.extend(segment(
+        0xE1,
+        b"http://ns.adobe.com/xap/1.0/\0<x:xmpmeta xmlns:hdrgm=\"http://ns.adobe.com/hdr-gain-map/1.0/\" hdrgm:Version=\"1.0\"/>",
+    ));
+    file.extend(segment(0xE2, b"MPF\0MM\0*\0\0\0\x08"));
+    file.extend_from_slice(&primary[2..]);
+    let (gw, gh) = (w / 2, h / 2);
+    let gain = if gain_rgb {
+        let img = image::RgbImage::from_fn(gw, gh, |x, _| {
+            let v = (x * 255 / gw) as u8;
+            image::Rgb([v, v, v])
+        });
+        let mut out = Vec::new();
+        image::codecs::jpeg::JpegEncoder::new_with_quality(Cursor::new(&mut out), 90)
+            .encode_image(&img)
+            .unwrap();
+        out
+    } else {
+        grey_jpeg(gw, gh, 128)
+    };
+    file.extend_from_slice(&gain);
+    file
+}
+
+/// An Ultra HDR JPEG's thumbnails (both sizes) and its glance are its
+/// primary picture: its ratio (16:9) and colours, never the 3-component
+/// grey gain map (the owner's Pixel 7a file) nor the 5:3 Exif thumbnail
+/// with its bands.
+#[test]
+fn an_ultra_hdr_jpeg_s_thumbnail_is_its_primary_picture_not_its_gain_map() {
+    use helios_load::Kind;
+    for gain_rgb in [true, false] {
+        let components = if gain_rgb { 3 } else { 1 };
+        let file = ultra_hdr_jpeg(2048, 1152, 1, gain_rgb);
+        assert!(helios_load::embedded::has_secondary_images(&file));
+        for size in [SMALL, LARGE] {
+            let rgb = helios_thumbs::read::from_bytes(file.clone(), Kind::Picture, size).unwrap();
+            assert_eq!(
+                (rgb.width, rgb.height),
+                (size, size * 9 / 16),
+                "gain in {components} components, {size} px: the picture's ratio"
+            );
+            assert!(
+                chroma(&rgb) > 20.0,
+                "gain in {components} components, {size} px: chroma {}",
+                chroma(&rgb)
+            );
+            // No band: the top row is the picture's, not black.
+            let top: u32 = rgb.pixels[..(rgb.width * 3) as usize]
+                .iter()
+                .map(|&v| u32::from(v))
+                .sum();
+            assert!(top > rgb.width * 3 * 20, "a black band on top");
+        }
+    }
+    // The glance (the import window's cells) takes no banded thumbnail.
+    let dir = scratch("ultra-hdr-glance");
+    let path = write(&dir, "PXL.jpg", &ultra_hdr_jpeg(2048, 1152, 1, true));
+    let glance = helios_load::glance_at(&path, Some(SMALL)).unwrap();
+    let region = glance.preview.unwrap().region();
+    assert_eq!(
+        (region.width, region.height),
+        (256, 144),
+        "the picture's ratio"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+    // Turned by the picture's EXIF orientation: a portrait.
+    let turned =
+        helios_thumbs::read::from_bytes(ultra_hdr_jpeg(2048, 1152, 6, true), Kind::Picture, SMALL)
+            .unwrap();
+    assert_eq!((turned.width, turned.height), (144, 256));
+    assert!(chroma(&turned) > 20.0, "chroma {}", chroma(&turned));
+}
+
 #[test]
 fn a_grey_entry_of_a_phone_jpeg_stored_before_is_read_again() {
     let dir = scratch("gain-map");

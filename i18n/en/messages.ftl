@@ -2029,6 +2029,8 @@ gui-library-read = { $count } images in the library
 
 gui-library-reading = Reading the library…
 
+gui-library-regenerate-thumbnails = Regenerate Thumbnails
+
 gui-library-remove = Remove from Library
 
 gui-library-remove-version = Remove Version…

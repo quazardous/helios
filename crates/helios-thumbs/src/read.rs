@@ -12,7 +12,7 @@ use rawler::rawsource::RawSource;
 
 use crate::Rgb8;
 
-pub use helios_load::embedded::{Embedded, choose, embedded_jpegs};
+pub use helios_load::embedded::{Embedded, choose, embedded_jpegs, picture_streams};
 
 /// Whether a file holds a grey JPEG stream beside a colour one: what
 /// [`choose`] took first before it put colour streams first.
@@ -47,7 +47,8 @@ pub fn fit(image: RgbImage, long: u32) -> Rgb8 {
 
 /// A file's thumbnail, `long` pixels on its long side: its smallest
 /// embedded JPEG at least that large (a raw's preview, a JPEG's Exif
-/// thumbnail or the JPEG itself), else what rawler finds (a preview that
+/// thumbnail or the JPEG itself, never an image a JPEG stores after its
+/// picture), else what rawler finds (a preview that
 /// is not a JPEG stream), else the picture itself (PNG, TIFF). `None`
 /// when the file has nothing readable as a picture.
 ///
@@ -118,9 +119,15 @@ fn upright(rgb: Rgb8, tag: u8) -> Rgb8 {
     }
 }
 
-/// [`from_bytes`], the pixels as the file stores them.
+/// [`from_bytes`], the pixels as the file stores them. A picture's
+/// streams are its own image's ([`picture_streams`]): never a gain map or
+/// another image a phone stores after it.
 fn stored(bytes: Arc<Vec<u8>>, kind: Kind, long: u32) -> Option<Rgb8> {
-    for e in choose(&embedded_jpegs(&bytes), long) {
+    let streams = match kind {
+        Kind::Picture => picture_streams(&bytes),
+        Kind::Raw => embedded_jpegs(&bytes),
+    };
+    for e in choose(&streams, long) {
         if let Ok(rgb) = decode_jpeg(&bytes[e.offset..], long) {
             return Some(rgb);
         }

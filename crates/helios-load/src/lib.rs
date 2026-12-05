@@ -412,7 +412,16 @@ pub fn glance_at(path: &Path, max: Option<u32>) -> Result<Glance, String> {
     } else {
         (None, None, None)
     };
-    let preview = match thumb.and_then(|t| image::load_from_memory(&t).ok()) {
+    // The Exif thumbnail, when it has the picture's shape: one with bands
+    // above and below (a phone's for a 16:9 photo) would show another.
+    let picture = embedded::picture_size(&bytes);
+    let shaped = |img: &DynamicImage| {
+        picture.is_none_or(|p| embedded::same_ratio((img.width(), img.height()), p))
+    };
+    let preview = match thumb
+        .and_then(|t| image::load_from_memory(&t).ok())
+        .filter(shaped)
+    {
         Some(img) => working(&fit(img)),
         None => picture_at(&bytes, max).map_err(named)?.0,
     };
