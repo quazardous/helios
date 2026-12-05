@@ -560,7 +560,7 @@ command-library-importFiles =
     .title = Import files and folders (`paths`), placed as the workspace's import source says (`copy`: into the library folder or not, `into`, `layout`, `rename`; `duplicates`; `ask`: asked without an import source; `darktable`; `camera_look`: false leaves the cameras' default looks off the raws)
 
 command-library-importSession =
-    .title = Show an import session in the Library (`id`: an import of `import.history.list`; null: the whole library), its photos all selected with `select: true`; it works with the other filters, nothing is copied or moved. Without `id`, says the session shown
+    .title = Show an import session in the Library (`id`: an import of `import.history.list`; null: the whole library; `view`: the display, main or a Library view's id, else the one in use), its photos all selected with `select: true`; it works with the other filters, nothing is copied or moved. Without `id`, says the session shown
 
 command-library-importSource =
     .title = Import photos… (`path`: a card or folder, asked when absent; `copy`, `darktable`, `remember` when the workspace has no import source)
@@ -710,7 +710,7 @@ command-library-select-similar =
     .title = Select the photos shown like the selected ones (`by`: day, taken the same day, the default; or stack, in the same stack)
 
 command-library-show =
-    .title = Show exactly these photos in the Library (`ids`: image ids, e.g. a job's), the filter cleared and all of them selected; the next filter set shows by it again. Without `ids`, says how many the set shown holds
+    .title = Show exactly these photos in the Library (`ids`: image ids, e.g. a job's), the filter cleared and all of them selected; the next filter set shows by it again; or with `import` an import's session, its photos selected (`view`: the display, main or a Library view's id, else the one in use). Without `ids`, says how many the set shown holds
 
 command-library-sort =
     .title = Sort the library (`by`: captured, imported, name, rating, edited, size or focus; `descending`); kept with the workspace. Without `by`, says how it is sorted
@@ -927,6 +927,9 @@ command-scopes-stops =
 
 command-scopes-waveform =
     .title = Scopes: waveform
+
+command-send-to =
+    .title = Send an item to a Studio (`template`: library, activity, image or compare; `item`: `{"{"}kind: photos, ids{"}"}`, `{"{"}kind: import, import{"}"}` (an import history's record), `{"{"}kind: job, id{"}"}` (a promise) or `{"{"}kind: job, job{"}"}` (a journal id)): the nearest one of that template (the origin's own, else the one worked in last) comes forward, its core focused, and acts on the item as its core declares (show it, select it, add it); with none open, one opens beside the origin and takes the item once it shows. No window's place changes
 
 command-storage-nodes-add =
     .title = Add a node… (`enrol`: the enrolment file, filled in)

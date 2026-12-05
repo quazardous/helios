@@ -95,20 +95,10 @@ const CONSOLES: usize = 100;
 enum Event {
     Ask(Action, String),
     /// A result link: a command with its arguments (the folder opened, the
-    /// import window shown), or [`SHOW_IMPORT`]: the main window to the
-    /// front, its Library on the import's photos.
+    /// import window shown, the job's photos sent to the nearest Library
+    /// with `send.to`).
     Link(String, Value),
 }
-
-/// The pseudo-command of "Show in Library" on an import: its session
-/// shown in the Library (`id`: the import history's record), the main
-/// window brought forward.
-const SHOW_IMPORT: &str = "activity.showImport";
-
-/// The pseudo-command of "Show in Library" on a job naming its photos
-/// (`ids`): exactly those shown in the Library ([`crate::library::SHOW_COMMAND`]),
-/// the main window brought forward.
-const SHOW_PHOTOS: &str = "activity.showPhotos";
 
 /// The pseudo-command of "Open in Notices" on a failed job's notice: the
 /// Notices panel shown, the main window brought forward.
@@ -121,12 +111,21 @@ fn links(p: &Promise) -> Vec<(Message, Option<String>, String, Value)> {
         return Vec::new();
     };
     let mut links = Vec::new();
+    // Sent to the nearest Library, in its display's words ("Show in
+    // Library"): never a place switch, the Activity keeps its panels.
+    let library = || {
+        crate::send_to::label(crate::panel_registry::LIBRARY)
+            .unwrap_or_else(|| Message::plain("Library"))
+    };
     if let Some(history) = result["history"].as_str() {
         links.push((
-            Message::new("gui-jobs-show-library", "Show in Library"),
+            library(),
             None,
-            SHOW_IMPORT.to_string(),
-            json!({ "id": history, "select": true }),
+            crate::send_to::COMMAND.to_string(),
+            crate::send_to::args(
+                crate::panel_registry::LIBRARY,
+                crate::send_to::import(history),
+            ),
         ));
         links.push((
             Message::new("gui-jobs-import-record", "Import history"),
@@ -140,11 +139,15 @@ fn links(p: &Promise) -> Vec<(Message, Option<String>, String, Value)> {
     if result["history"].is_null()
         && let Some(images) = result["images"].as_array().filter(|i| !i.is_empty())
     {
+        let ids: Vec<String> = images
+            .iter()
+            .filter_map(|i| i.as_str().map(String::from))
+            .collect();
         links.push((
-            Message::new("gui-jobs-show-library", "Show in Library"),
+            library(),
             None,
-            SHOW_PHOTOS.to_string(),
-            json!({ "ids": images }),
+            crate::send_to::COMMAND.to_string(),
+            crate::send_to::args(crate::panel_registry::LIBRARY, crate::send_to::photos(&ids)),
         ));
     }
     if let Some(folder) = result["folder"].as_str() {
@@ -994,15 +997,10 @@ impl Shell {
         }
     }
 
-    /// Runs a result link of the detail: the import's session shown in
-    /// the Library, the main window brought forward; or the link's
-    /// command.
+    /// Runs a result link of the detail: its command (`send.to` brings
+    /// the Library that shows a job's photos forward), or the Notices
+    /// shown.
     fn run_link(&mut self, command: &str, args: &Value) {
-        let shown = match command {
-            SHOW_IMPORT => Some(crate::library::IMPORT_SESSION_COMMAND),
-            SHOW_PHOTOS => Some(crate::library::SHOW_COMMAND),
-            _ => None,
-        };
         if command == OPEN_NOTICES {
             let app = self.core.app.handle();
             let _ = app.focus_panel(&egui_pop::api::notices::PANEL_NOTICES);
@@ -1014,13 +1012,13 @@ impl Shell {
                 .push((command.to_string(), args.clone()));
             return;
         }
-        let ran = if let Some(shown) = shown {
-            let ran = self.run(shown, args.clone(), helios_shell::commands::Origin::User);
-            self.core.app.handle().raise_window(&WindowId::main());
-            ran
-        } else {
-            self.run(command, args.clone(), helios_shell::commands::Origin::User)
+        let origin = crate::command_origin::CommandOrigin {
+            window: WINDOW.to_string(),
+            topology: self.activity_topology(),
+            panel: Some(crate::panel_registry::JOB_PANEL.to_string()),
         };
+        let _in = crate::command_origin::enter(origin);
+        let ran = self.run(command, args.clone(), helios_shell::commands::Origin::User);
         if let Err(e) = ran {
             self.warn(format!("{command}: {e}"));
         }
@@ -1120,12 +1118,19 @@ impl Shell {
     }
 
     /// Once the Activity's window shows, after each opening: the
-    /// template's panels laid out ([`FocusWindow::lay`]).
+    /// template's panels shown nowhere open in it, each in its area
+    /// ([`FocusWindow::lay`]). One shown elsewhere (the jobs list docked
+    /// under the main window's photos) stays at its place, still the
+    /// Activity's. Laid out, the panels are the user's: one closed stays
+    /// closed until the Activity is asked again.
     fn lay_activity(&mut self, app: &AppHandle) {
         let (open, laid) = {
             let j = self.activity_focus.state.borrow();
             (j.open, j.laid)
         };
+        if laid {
+            return;
+        }
         let laid = FRAME.lay(
             app,
             &crate::panel_registry::ACTIVITY_TEMPLATE,
@@ -1134,6 +1139,16 @@ impl Shell {
             laid,
         );
         self.activity_focus.state.borrow_mut().laid = laid;
+    }
+
+    /// The Activity's topology id, while it lives.
+    fn activity_topology(&self) -> Option<String> {
+        self.topologies
+            .borrow()
+            .live()
+            .iter()
+            .find(|t| t.template == crate::panel_registry::ACTIVITY)
+            .map(crate::studio_topologies::StudioTopology::id)
     }
 
     /// The Job detail panel's content: the job the Activity opened, from

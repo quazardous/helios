@@ -114,6 +114,7 @@ pub mod rule_editor;
 pub mod rule_editor_ui;
 pub mod schemas;
 pub mod scopes;
+pub mod send_to;
 pub mod settings_changed;
 pub mod shell;
 pub mod smart_album;

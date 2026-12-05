@@ -11,17 +11,20 @@
 //!   any client's import is recorded (`library.changed`'s
 //!   `library.imports`, on the node's `helios.library.imported`). An idle pass
 //!   reads nothing.
-//! - **Shown** by [`IMPORT_SESSION_COMMAND`] (`id`; `select`): the
-//!   Library scoped to the session's `import:` term, with the other
-//!   filters; the History entries of the import window offer it too
-//!   ("Show in Library").
+//! - **Shown** by [`IMPORT_SESSION_COMMAND`] (`id`; `select`; `view`):
+//!   a Library display scoped to the session's `import:` term, with the
+//!   other filters; the History entries of the import window send it to
+//!   the nearest Library ("Show in Library", `send.to`, which runs
+//!   [`SHOW_COMMAND`] with `import`).
 //! - **After an import** the user started, with [`SHOW_IMPORT_SETTING`]
 //!   on (the default), the Library shows its session, its photos
 //!   selected; never for automatic imports, nor while the user edits a
 //!   photo, when the import's notice offers it instead.
-//! - **A set of photos** by [`SHOW_COMMAND`] (`ids`): the Library on
-//!   exactly those, all selected (a job's photos: the Activity focus's
-//!   "Show in Library").
+//! - **A set of photos** by [`SHOW_COMMAND`] (`ids`; `view`): a Library
+//!   display on exactly those, all selected (a job's photos: the
+//!   Activity's "Show in Library", through `send.to`); with `import`, an
+//!   import's session, its photos selected. Neither switches a place:
+//!   `send.to` brings the Library that shows them forward.
 //! - **Run Workshop…** ([`RUN_WORKSHOP_COMMAND`]): `workshop.run` on the
 //!   Library's selection, whatever it comes from.
 
@@ -46,11 +49,11 @@ pub const SHOW_IMPORT_SETTING: &str = "import.show_in_library";
 pub(super) const COMMANDS: &[(&str, &str)] = &[
     (
         IMPORT_SESSION_COMMAND,
-        "Show an import session in the Library (`id`: an import of `import.history.list`; null: the whole library), its photos all selected with `select: true`; it works with the other filters, nothing is copied or moved. Without `id`, says the session shown",
+        "Show an import session in the Library (`id`: an import of `import.history.list`; null: the whole library; `view`: the display, main or a Library view's id, else the one in use), its photos all selected with `select: true`; it works with the other filters, nothing is copied or moved. Without `id`, says the session shown",
     ),
     (
         SHOW_COMMAND,
-        "Show exactly these photos in the Library (`ids`: image ids, e.g. a job's), the filter cleared and all of them selected; the next filter set shows by it again. Without `ids`, says how many the set shown holds",
+        "Show exactly these photos in the Library (`ids`: image ids, e.g. a job's), the filter cleared and all of them selected; the next filter set shows by it again; or with `import` an import's session, its photos selected (`view`: the display, main or a Library view's id, else the one in use). Without `ids`, says how many the set shown holds",
     ),
 ];
 
@@ -122,9 +125,25 @@ impl Shell {
         }
     }
 
-    /// `library.show`: the Library on exactly the photos `ids`, all
-    /// selected, shown where the Library is; answers how many it shows.
+    /// `library.show`: a Library display (`view`, else the one in use) on
+    /// exactly the photos `ids`, all selected; with `import`, on that
+    /// import's session, its photos selected. Answers how many it shows.
+    /// It switches no place: `send.to` brings that display forward.
     fn show_photos(&mut self, args: &Value) -> Result<Value, String> {
+        let focused = self.focus.library.borrow().focused_gallery().to_string();
+        let gallery = crate::library_views::gallery_arg(self.core.app.handle(), args, &focused)?;
+        if let Some(import) = args.get("import") {
+            let id = import
+                .as_str()
+                .filter(|i| !i.is_empty())
+                .ok_or_else(|| format!("`import`: {import} is not an import of the history"))?;
+            let mut lib = self.focus.library.borrow_mut();
+            lib.with_gallery(&gallery, |lib| {
+                lib.show_import(Some(id), true);
+                lib.record_filter();
+            });
+            return Ok(json!({ "import": id, "view": gallery }));
+        }
         if let Some(ids) = args.get("ids") {
             let ids: Vec<String> = ids
                 .as_array()
@@ -136,26 +155,22 @@ impl Shell {
                         .ok_or_else(|| format!("`ids`: {id} is not an image id"))
                 })
                 .collect::<Result<_, _>>()?;
-            {
-                let mut lib = self.focus.library.borrow_mut();
-                lib.show_ids(&ids);
-            }
-            let _ = crate::contexts::go(
-                self.core.app.handle(),
-                crate::contexts::LIBRARY,
-                Value::Null,
-                &egui_pop::model::commands::Origin::User,
-            );
+            let mut lib = self.focus.library.borrow_mut();
+            lib.with_gallery(&gallery, |lib| lib.show_ids(&ids));
         }
-        let lib = self.focus.library.borrow();
-        Ok(json!({ "set": lib.shown_set(), "shown": lib.shown().len() }))
+        let mut lib = self.focus.library.borrow_mut();
+        let (set, shown) = lib.with_gallery(&gallery, |lib| (lib.shown_set(), lib.shown().len()));
+        Ok(json!({ "set": set, "shown": shown, "view": gallery }))
     }
 
-    /// `library.importSession`: the Library scoped to the import session
-    /// `id` (null: none), shown, its photos selected with `select`;
-    /// answers the session shown.
+    /// `library.importSession`: a Library display (`view`, else the one in
+    /// use) scoped to the import session `id` (null: none), its photos
+    /// selected with `select`; answers the session shown.
     fn show_import_session(&mut self, args: &Value) -> Result<Value, String> {
-        show_import_session(&self.focus.library, self.core.app.handle(), args)
+        let focused = self.focus.library.borrow().focused_gallery().to_string();
+        let gallery = crate::library_views::gallery_arg(self.core.app.handle(), args, &focused)?;
+        let mut lib = self.focus.library.borrow_mut();
+        lib.with_gallery(&gallery, |lib| show_import_session(lib, args))
     }
 
     /// Whether the Library shows the session of an import the user
@@ -207,12 +222,11 @@ impl Shell {
     }
 }
 
-/// `library.importSession` on `library`: the Library scoped to the
-/// import session `id` (null: none), shown, its photos selected with
-/// `select`; answers the session shown.
+/// `library.importSession` on `library`'s gallery in force: scoped to
+/// the import session `id` (null: none), its photos selected with
+/// `select`; answers the session shown. No place switches.
 fn show_import_session(
-    library: &RefCell<crate::library::Library>,
-    app: &AppHandle,
+    library: &mut crate::library::Library,
     args: &Value,
 ) -> Result<Value, String> {
     if let Some(id) = args.get("id") {
@@ -222,23 +236,10 @@ fn show_import_session(
             other => return Err(format!("`id`: {other} is not an import of the history")),
         };
         let select = args["select"].as_bool().unwrap_or(false);
-        {
-            let mut lib = library.borrow_mut();
-            lib.show_import(id.as_deref(), select);
-            lib.record_filter();
-        }
-        if id.is_some() {
-            // Shown where the Library is (a window without the place
-            // keeps its own).
-            let _ = crate::contexts::go(
-                app,
-                crate::contexts::LIBRARY,
-                Value::Null,
-                &egui_pop::model::commands::Origin::User,
-            );
-        }
+        library.show_import(id.as_deref(), select);
+        library.record_filter();
     }
-    Ok(json!({ "id": library.borrow().import_session() }))
+    Ok(json!({ "id": library.import_session() }))
 }
 
 /// Whether the Library shows the session of an import the user started,
@@ -291,11 +292,13 @@ impl SessionEnded {
             self.offer(&history);
             return false;
         }
-        if let Err(e) = show_import_session(
-            &self.library,
-            app,
-            &json!({ "id": history, "select": true }),
-        ) {
+        // Shown in the display in use, where the user started it; no
+        // place switches.
+        let shown = match self.library.try_borrow_mut() {
+            Ok(mut lib) => show_import_session(&mut lib, &json!({ "id": history, "select": true })),
+            Err(_) => Err("the Library is busy".to_string()),
+        };
+        if let Err(e) = shown {
             self.teller.notify(
                 crate::notices::Source::User,
                 crate::dialogs::Level::Warning,
@@ -306,15 +309,17 @@ impl SessionEnded {
     }
 
     /// While the user edits a photo: a notice offering the import's
-    /// session ("Show in Library").
+    /// session, sent to the nearest Library ("Show in Library", the
+    /// Library display's verb, `send.to`).
     fn offer(&self, history: &str) {
         let message = Message::new(
             "gui-import-session-ended",
             "The import ended: its photos are in the Library",
         );
-        let label = self
-            .teller
-            .text(Message::new("gui-import-session-show", "Show in Library"));
+        let label = self.teller.text(
+            crate::send_to::label(crate::panel_registry::LIBRARY)
+                .unwrap_or_else(|| Message::plain("Library")),
+        );
         let text = self.teller.text(message.clone());
         // The user's own import: its photos, this session's, a toast away.
         let notice = crate::notices::from(
@@ -323,9 +328,12 @@ impl SessionEnded {
         )
         .subject(format!("import:{history}"))
         .action_with(
-            IMPORT_SESSION_COMMAND,
+            crate::send_to::COMMAND,
             label.clone(),
-            json!({ "id": history, "select": true }),
+            crate::send_to::args(
+                crate::panel_registry::LIBRARY,
+                crate::send_to::import(history),
+            ),
         );
         self.teller.report(
             crate::dialogs::Level::Info,

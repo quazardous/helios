@@ -436,11 +436,19 @@ A photo is shown on a display surface: the **Image** (the darkroom's
 viewport) or **Compare** (the loupe, a comparison of one, and the survey).
 One bus request shows it, `photo.show {photo, photos?, surface?, from?}`
 (`crates/helios-gui/src/display_surfaces.rs`). A double click or Enter in
-a gallery, the photo menu's **Show in ▸** and an agent all send it, so
-they do the same. `photos` is a set: Compare compares them all, the Image
-shows `photo` (else the first). **Show in ▸** opened on a selected photo
-sends the whole selection, as a drag of it does; on another photo, that
-photo alone. When no window on screen holds the Image (the main window
+a gallery and an agent send it, so they do the same. `photos` is a set:
+Compare compares them all, the Image shows `photo` (else the first).
+
+The photo menu's **Send to ›** lists the Studios whose core takes photos,
+each in its core's words: **Open in Image**, **Show in Library**, **Add to
+Compare**. Each entry is a `send.to {template, item}`, the same command
+behind the Activity's and the import history's **Show in Library** and a
+failed job's **Show in Activity**: the nearest Studio of that template
+(the origin's own, else the one used last) comes forward and takes the
+item; with none open, one opens beside the origin. No window's place
+switches (`docs/design/ergonomics.md`, "Sending to a Studio"). Opened on a
+selected photo, it sends the whole selection, that photo first, as a drag
+of it does; on another photo, that photo alone. When no window on screen holds the Image (the main window
 holding it was closed), it opens again where the studio topologies put it:
 the topology of the window the request came from.
 
@@ -461,9 +469,10 @@ whatever the main window focused last.
 
 Compare opens as many times as asked: each instance (`helios.compare#<n>`,
 its tab "Compare 2") holds a comparison of its own, kept in its instance's
-payload with the layout. **Show in ▸** lists every Compare open, then
-**New surface** (`surface: "new"`, docked) and **New window**
-(`surface: "new_window"`, a window of its own). The `compare.*` commands
+payload with the layout. `photo.show` takes a Compare instance as
+`surface`, **New surface** (`surface: "new"`, docked) or **New window**
+(`surface: "new_window"`, a window of its own); the ask strategy offers
+them. The `compare.*` commands
 take `surface` to edit another Compare; without it they edit the first.
 Opening or closing a Compare is layout, never an undo step.
 

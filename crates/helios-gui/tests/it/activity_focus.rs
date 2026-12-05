@@ -651,7 +651,8 @@ fn result_links_open_the_folder_the_library_and_the_import_history() {
 }
 
 /// A finished job naming its photos (a batch, the trash) offers "Show in
-/// Library": the Library on exactly those photos (`library.show`).
+/// Library": sent to the Library (`send.to`), which shows exactly those
+/// photos (`library.show`).
 #[test]
 fn a_job_naming_its_photos_shows_exactly_them_in_the_library() {
     let gate = Arc::new(Gate::default());
@@ -673,7 +674,9 @@ fn a_job_naming_its_photos_shows_exactly_them_in_the_library() {
     let p = promise_of(&mut h, &vault, "batch-export-1");
     open(&mut h, &p.id);
     until(&mut h, "the batch's link", |h| {
-        focus(h)["links"] == json!([{ "command": "activity.showPhotos", "args": { "ids": ids } }])
+        focus(h)["links"]
+            == json!([{ "command": "send.to", "args": {
+                "template": "library", "item": { "kind": "photos", "ids": ids } } }])
     });
     h.get_by_label("Show in Library").click();
     until(&mut h, "the set shown", |h| {
@@ -905,4 +908,126 @@ fn the_maps_promise_pauses_and_resumes_through_the_activity_focus() {
     });
     assert!(promises.pause("promise-none").is_err());
     drop(map);
+}
+
+/// The Library topologies live, by id.
+fn libraries(h: &Harness<'_, Shell>) -> Vec<Value> {
+    h.state().studio_topologies()["topologies"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|t| t["template"] == "library")
+        .cloned()
+        .collect()
+}
+
+/// The Activity's topology's panels, as the bus says them.
+fn activity_panels(h: &Harness<'_, Shell>) -> Option<Value> {
+    h.state().studio_topologies()["topologies"]
+        .as_array()
+        .and_then(|t| t.iter().find(|t| t["template"] == "activity").cloned())
+        .map(|t| t["panels"].clone())
+}
+
+/// "Show in Library" on a job's photos, from the Activity: the Library
+/// open already takes them, selected; no window's place switches, and the
+/// Activity keeps its panels as the user left them (its jobs list,
+/// closed, stays closed).
+#[test]
+fn show_in_library_from_the_activity_keeps_its_panels_and_switches_no_place() {
+    use egui_pop::model::ids::PanelId;
+    let gate = Arc::new(Gate::default());
+    let Desktop {
+        client,
+        jobs,
+        vault,
+        _mirror,
+        ..
+    } = node_with_jobs(&gate);
+    let ids = ["a".repeat(64), "b".repeat(64)];
+    let batch = jobs.start(
+        Start::new("batch-export-2", "Export 2 photos", "batch")
+            .total(2)
+            .images(ids.clone()),
+    );
+    batch.finished();
+    let mut shell = Shell::new(helios_panels(), None);
+    shell.follow_activity(client);
+    shell.set_library(
+        ids.iter()
+            .chain(std::iter::once(&"c".repeat(64)))
+            .map(|id| helios_gui::library::Entry {
+                id: id.clone(),
+                name: format!("{}.jpg", &id[..1]),
+                ..Default::default()
+            })
+            .collect(),
+    );
+    let mut h = headless::harness(shell, vec2(1280.0, 800.0));
+    h.run_steps(3);
+    let place =
+        |h: &Harness<'_, Shell>| h.state().app().handle().context().get("place").to_string();
+    let before = place(&h);
+    let library = libraries(&h);
+    assert_eq!(library.len(), 1, "the main window's Library: {library:?}");
+    let p = promise_of(&mut h, &vault, "batch-export-2");
+    open(&mut h, &p.id);
+    until(&mut h, "the Activity's two panels", |h| {
+        activity_panels(h).is_some_and(|p| p.as_array().is_some_and(|p| p.len() == 2))
+    });
+    // The user closes the jobs list.
+    let app = h.state().app().handle().clone();
+    let list = PanelId::from_static("egui_pop.jobs");
+    app.set_panel_visible(&list, false);
+    until(&mut h, "the jobs list closed", |h| {
+        activity_panels(h).is_some_and(|p| p.as_array().is_some_and(|p| p.len() == 1))
+    });
+    let kept = activity_panels(&h);
+    until(&mut h, "the batch's link", |h| {
+        h.query_by_label("Show in Library").is_some()
+    });
+    h.get_by_label("Show in Library").click();
+    until(&mut h, "the photos selected in the Library", |h| {
+        let mut selected = h.state().library().selection();
+        selected.sort();
+        selected == ids
+    });
+    h.run_steps(5);
+    assert_eq!(h.state().library().shown_set(), Some(2));
+    assert_eq!(place(&h), before, "no place switched");
+    assert_eq!(libraries(&h), library, "the same Library, no other opened");
+    assert_eq!(activity_panels(&h), kept, "the Activity keeps its panels");
+    assert!(!app.panel_visible(&list), "the jobs list stays closed");
+    assert_eq!(focus(&h)["open"], true);
+}
+
+/// A job sent to the Activity while none is open opens it on that job;
+/// sent again while it is open, its Job detail selects it there.
+#[test]
+fn a_job_sent_to_the_activity_opens_it_on_that_job() {
+    let gate = Arc::new(Gate::default());
+    let (client, promises) = node(&gate);
+    let import = start(&promises, "import", "Import 412 photos", "bar");
+    let trash = start(&promises, "trash", "Empty the trash", "spin");
+    let mut h = shell_on(client);
+    assert_eq!(focus(&h)["open"], false);
+    let send = |h: &mut Harness<'_, Shell>, id: &str| {
+        h.state_mut()
+            .run(
+                helios_gui::send_to::COMMAND,
+                json!({ "template": "activity", "item": { "kind": "job", "id": id } }),
+                Origin::User,
+            )
+            .unwrap();
+        h.run_steps(3);
+    };
+    send(&mut h, &import.id);
+    until(&mut h, "the Activity open on the import", |h| {
+        focus(h)["open"] == true && focus(h)["selected"] == json!(import.id)
+    });
+    send(&mut h, &trash.id);
+    until(&mut h, "the trash selected", |h| {
+        focus(h)["selected"] == json!(trash.id)
+    });
+    gate.end.store(true, Ordering::SeqCst);
 }
