@@ -557,7 +557,8 @@ places the library holds), each with its `name`, `state` (`pending`,
 `{kind, source, state, online, last_seen, as_of, mark, version, root,
 nodes, counts}`, its `nodes` flat and parent-indexed (`parent`,
 `level`: `source`, `volume` or `folder`, `key`, `label`, `count`,
-`volume`). The service builds them again a moment after the library
+`volume`). The service builds them first when a tree is first read
+(never at start), then again a moment after the library
 changed (its contents, its copies' places, an import) and says each
 tree built anew, or whose source went online or offline, as
 `helios.trees.changed` (`kind`, `source`, `version`, `state`,

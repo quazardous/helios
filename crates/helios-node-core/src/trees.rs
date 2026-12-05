@@ -11,7 +11,9 @@
 //! - **Built off the panels' frames**, from one flat scan of the
 //!   copies counted up their folders ([`helios_vault::Vault::folders`]),
 //!   the known nodes and the vault's change mark, on a thread of its own:
-//!   at once when started, then after the library changed (the vault's
+//!   first when a tree is first asked for (never at start: the gallery's
+//!   first read has the vault to itself), then after the library changed
+//!   (the vault's
 //!   contents, locations, a file changed outside, an import), once the
 //!   changes are quiet for [`Timing::quiet`] and never later than
 //!   [`Timing::late`] after the first.
@@ -285,6 +287,8 @@ struct Held {
     trees: BTreeMap<(String, String), Arc<TreeSnapshot>>,
     /// The known nodes, by vault id.
     known: BTreeMap<String, Known>,
+    /// A tree was asked for: the first build may run.
+    wanted: bool,
     /// The first build ended (well or not).
     built: bool,
     /// The last build's error, if it failed.
@@ -296,6 +300,8 @@ struct Held {
 
 struct Inner {
     held: Mutex<Held>,
+    /// Woken when a tree is first asked for.
+    asked: Condvar,
     first: Condvar,
     bus: Arc<Bus>,
     scan: Scanner,
@@ -563,7 +569,8 @@ impl Inner {
 
 impl Trees {
     /// The service on `vault`, its facts heard and said on `bus`, built
-    /// at once and after each change ([`Timing::default`]).
+    /// once a tree is first asked for and after each change
+    /// ([`Timing::default`]).
     pub fn start<S: Store + 'static>(vault: Arc<Vault<S>>, bus: Arc<Bus>) -> Arc<Self>
     where
         Vault<S>: Send + Sync,
@@ -572,7 +579,8 @@ impl Trees {
     }
 
     /// The service reading its scans with `scan` (a test's), its facts
-    /// heard and said on `bus`, built at once and after each change as
+    /// heard and said on `bus`, built once a tree is first asked for and
+    /// after each change as
     /// `timing` says.
     pub fn start_with(
         bus: Arc<Bus>,
@@ -592,6 +600,7 @@ impl Trees {
         );
         let inner = Arc::new(Inner {
             held: Mutex::default(),
+            asked: Condvar::new(),
             first: Condvar::new(),
             bus,
             scan: Box::new(scan),
@@ -611,9 +620,14 @@ impl Trees {
         self.inner.held().builds
     }
 
-    /// Waits for the first build, at most `limit`: whether it ended.
+    /// Asks for the first build, if none ran yet, and waits for it, at
+    /// most `limit`: whether it ended.
     pub fn wait_built(&self, limit: Duration) -> bool {
-        let held = self.inner.held();
+        let mut held = self.inner.held();
+        if !held.wanted {
+            held.wanted = true;
+            self.inner.asked.notify_all();
+        }
         let (held, _) = self
             .inner
             .first
@@ -720,6 +734,23 @@ fn follow(
     timing: Timing,
 ) {
     use std::sync::mpsc::RecvTimeoutError;
+    // No scan before a tree is asked for: a start never adds a query
+    // to what the library reads first.
+    loop {
+        let Some(i) = inner.upgrade() else {
+            return;
+        };
+        let held = i.held();
+        let (held, _) = i
+            .asked
+            .wait_timeout_while(held, Duration::from_millis(500), |h| !h.wanted)
+            .unwrap_or_else(PoisonError::into_inner);
+        if held.wanted {
+            break;
+        }
+    }
+    // The changes heard meanwhile are in the first build's scan.
+    while heard.try_recv().is_ok() {}
     match inner.upgrade() {
         Some(i) => i.build(),
         None => return,

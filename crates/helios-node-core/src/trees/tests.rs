@@ -149,6 +149,30 @@ fn the_physical_tree_has_a_source_for_this_computer_and_each_node() {
 }
 
 #[test]
+fn nothing_is_scanned_before_a_tree_is_asked_for() {
+    let bus = Arc::new(Bus::new());
+    let scans = Arc::new(AtomicU64::new(0));
+    let counted = scans.clone();
+    let trees = Trees::start_with(
+        bus.clone(),
+        move || {
+            counted.fetch_add(1, Ordering::SeqCst);
+            Ok(library())
+        },
+        quick(),
+    );
+    // A change heard before any ask builds nothing either.
+    bus.publish_value("vault", None, REBUILT_BY[0], json!({ "count": 1 }));
+    std::thread::sleep(Duration::from_millis(800));
+    assert_eq!(scans.load(Ordering::SeqCst), 0, "a start adds no scan");
+    assert_eq!(trees.builds(), 0);
+    // The first ask builds, once: the change heard is in that scan.
+    assert!(trees.get(PHYSICAL, LOCAL).unwrap().is_some());
+    std::thread::sleep(Duration::from_millis(800));
+    assert_eq!(scans.load(Ordering::SeqCst), 1);
+}
+
+#[test]
 fn a_catalogue_change_builds_once_after_the_quiet() {
     let bus = Arc::new(Bus::new());
     let heard = bus.subscribe_kinds(&[Changed::KIND], None);
@@ -159,7 +183,11 @@ fn a_catalogue_change_builds_once_after_the_quiet() {
             late: Duration::from_secs(3),
         },
     );
-    assert_eq!(scans.load(Ordering::SeqCst), 1, "built once at the start");
+    assert_eq!(
+        scans.load(Ordering::SeqCst),
+        1,
+        "built once, when first asked"
+    );
     // Each source said once, at its first build.
     assert!(next_changed(&heard, Duration::from_secs(2)).is_some());
     assert!(next_changed(&heard, Duration::from_secs(2)).is_some());

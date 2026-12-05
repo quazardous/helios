@@ -3747,8 +3747,10 @@ impl<S: Store + 'static> Persist<S> {
         }
         // The folders tree: the node's tree service's snapshots, as the
         // read kernel holds them now (read in the background when out of
-        // date), mapped once each is new. Never counted here.
-        {
+        // date), mapped once each is new. Never counted here, and never
+        // asked while the gallery is read: its first ask starts the
+        // service's first scan, which waits for the grid's idle time.
+        if held(&self.reads.filling).is_none() && self.searching.is_empty() {
             let mut library = shell.library_mut();
             library.attach_trees(self.trees.clone());
             library.follow_trees();
