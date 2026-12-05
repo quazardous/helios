@@ -75,6 +75,7 @@ mod import_source_switch;
 mod importer_plugins;
 mod init_wizard;
 mod input;
+mod instant_rotate;
 mod jobs;
 mod keep_image_open;
 mod keymap;

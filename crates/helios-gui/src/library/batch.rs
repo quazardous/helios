@@ -436,8 +436,11 @@ impl Library {
         Ok(count)
     }
 
-    /// Queues `images` (those shown), else the selection, to be turned by
-    /// the host (`library.write`); how many.
+    /// Turns `images` (those shown), else the photos a write acts on
+    /// ([`Library::targets`]): shown turned at once, as a mark is (their
+    /// pictures held turned in place, nothing fetched again), and queued
+    /// to be written by the host (`library.write`); how many. The host
+    /// reads them back once written: a refused write turns them back.
     ///
     /// # Errors
     /// No photo to turn.
@@ -453,12 +456,29 @@ impl Library {
             None => self.targets()?,
         };
         let count = keys.len();
+        self.show_turn(&keys, turn);
         self.ask_write(WriteAsk::Rotate(
             keys,
             turn,
             crate::library_history::current_batch(),
         ));
         Ok(count)
+    }
+
+    /// Shows `keys` turned by `turn` now, before the vault holds it (as
+    /// the vault turns them: a photo named twice turns once).
+    fn show_turn(&mut self, keys: &[String], turn: Turn) {
+        let mut seen = std::collections::HashSet::new();
+        for key in keys.iter().filter(|k| seen.insert(k.as_str())) {
+            let Some(i) = self.at(key) else { continue };
+            let now = self.entries[i].rotation;
+            let to = turn.from(now);
+            if to != now {
+                self.entries[i].rotation = to;
+                self.turn_pictures(key);
+            }
+        }
+        self.shown_changed();
     }
 
     /// Queues `images` (those shown), else the selection, to have their
@@ -671,6 +691,95 @@ mod tests {
             entry("d", "2024-06-03", None),
         ]);
         lib
+    }
+
+    /// A picture `w` by `h`, as the thumbnails' cache gives it.
+    fn rgb(w: u32, h: u32) -> helios_thumbs::Rgb8 {
+        helios_thumbs::Rgb8 {
+            width: w,
+            height: h,
+            pixels: (0..w * h * 3).map(|i| (i % 251) as u8).collect(),
+        }
+    }
+
+    #[test]
+    fn a_turn_shows_at_once_from_the_pictures_held_and_asks_nothing() {
+        use std::cell::RefCell;
+        use std::rc::Rc;
+        let ctx = egui::Context::default();
+        let mut lib = library();
+        // A stub that never answers: every ask is counted, none answered.
+        let asked = Rc::new(RefCell::new(Vec::<String>::new()));
+        let on_view = asked.clone();
+        lib.set_on_view(move |ids| on_view.borrow_mut().extend(ids.iter().cloned()));
+        let on_large = asked.clone();
+        lib.set_on_large(move |id| on_large.borrow_mut().push(format!("large {id}")));
+        let sink = lib.thumbnails();
+        assert!(sink.send_srgb("a".into(), rgb(4, 2)));
+        assert!(sink.send_large("a".into(), rgb(8, 4)));
+        lib.set_versions(
+            "a".into(),
+            vec![crate::library::VersionHead {
+                version: "v1".into(),
+                number: 1,
+                label: None,
+                current: true,
+            }],
+        );
+        lib.version_sink().send(crate::head_render::VersionRender {
+            id: "a".into(),
+            version: "v1".into(),
+            picture: Ok(rgb(6, 2)),
+        });
+        lib.receive(&ctx);
+        let texture = lib.thumb_texture("a");
+        assert_eq!(lib.thumb_size("a"), Some([4, 2]));
+
+        // Rotate Right: turned at once, in the same texture.
+        lib.select_ids(&["a".into()]);
+        assert_eq!(lib.rotate(None, Turn::Right), Ok(1));
+        assert_eq!(lib.entry("a").map(|e| e.rotation), Some(1));
+        assert_eq!(lib.thumb_size("a"), Some([2, 4]));
+        assert_eq!(lib.thumb_texture("a"), texture, "the texture kept");
+        assert_eq!(lib.large_thumbnail("a"), Some([4, 8]));
+        assert_eq!(lib.version_render("a", "v1"), Some([2, 6]));
+        // Nothing dropped, so nothing asked again.
+        lib.receive(&ctx);
+        assert!(lib.textures.take_missing().is_empty());
+        assert!(asked.borrow().is_empty(), "{:?}", asked.borrow());
+        // Twice more: a half turn from the pixels as they came.
+        assert_eq!(lib.rotate(None, Turn::Right), Ok(1));
+        assert_eq!(lib.thumb_size("a"), Some([4, 2]));
+        assert_eq!(lib.entry("a").map(|e| e.rotation), Some(2));
+
+        // The write refused, the vault's value read back: turned back.
+        lib.show_field("a", helios_vault::rotation::ROTATION, None);
+        assert_eq!(lib.entry("a").map(|e| e.rotation), Some(0));
+        assert_eq!(lib.thumb_size("a"), Some([4, 2]));
+        assert_eq!(lib.large_thumbnail("a"), Some([8, 4]));
+        assert_eq!(lib.version_render("a", "v1"), Some([6, 2]));
+        // Reset of an upright photo: nothing to turn.
+        assert_eq!(lib.rotate(None, Turn::Reset), Ok(1));
+        assert_eq!(lib.thumb_texture("a"), texture);
+        assert!(asked.borrow().is_empty());
+    }
+
+    #[test]
+    fn a_turned_picture_shows_the_pixels_turned() {
+        let ctx = egui::Context::default();
+        let mut picture = crate::thumb_textures::Turnable::load(
+            &ctx,
+            "t".into(),
+            egui::ColorImage::from_rgb([3, 1], &[1, 0, 0, 2, 0, 0, 3, 0, 0]),
+            0,
+        );
+        assert!(picture.turn(1));
+        assert_eq!(picture.texture().size(), [1, 3]);
+        assert_eq!(picture.turns(), 1);
+        assert!(picture.turn(5), "a quarter turn, as 1");
+        assert_eq!(picture.turns(), 1);
+        let mut fixed = crate::thumb_textures::Turnable::fixed(picture.texture().clone());
+        assert!(!fixed.turn(1), "a placeholder never turns");
     }
 
     #[test]
