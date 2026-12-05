@@ -1084,6 +1084,23 @@ gui-picture-loading-develop = Chargement de l’image en pleine résolution : d�
 gui-picture-loading-download = Chargement de l’image en pleine résolution : téléchargement { $percent } %
 
 gui-picture-loading-full = Chargement de l’image en pleine résolution…
+gui-photo-op-rotate = Rotation
+gui-photo-op-marks = Marques
+gui-photo-op-remove = Retirer de la bibliothèque
+gui-photo-op-restore = Remettre
+gui-photo-op-duplicate = Dupliquer
+gui-photo-op-version = Version
+gui-photo-op-stack = Pile
+gui-photo-op-pair = Paire RAW+JPEG
+gui-photo-op-save-metadata = Enregistrer les métadonnées dans les fichiers
+gui-photo-op-files = Renommer ou déplacer
+gui-photo-op-trash = Mettre à la corbeille
+gui-photo-op-look-fit = Ajuster le rendu de l’appareil
+gui-photo-op-export = Exporter
+gui-photo-op-other = { $id }
+gui-photo-op-writing-catalogue = { $what } : écriture dans le catalogue…
+gui-photo-op-writing-files = { $what } : écriture des fichiers…
+gui-photo-op-failed = { $what } : échec, { $reason }
 
 gui-pointer-choice-close = Fermer l’avis du profil de pointeur
 

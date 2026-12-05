@@ -90,6 +90,7 @@ pub mod panel_home;
 pub mod panel_registry;
 pub mod params;
 pub mod persist;
+pub mod photo_ops;
 pub mod photo_panels;
 pub mod platform;
 pub mod plugin_controls;
@@ -167,6 +168,7 @@ pub const FACTS: &[&[helios_core::FactDecl]] = &[
     host::FACTS,
     panel_contracts::FACTS,
     studio_topologies::FACTS,
+    photo_ops::FACTS,
     relay::FACTS,
 ];
 

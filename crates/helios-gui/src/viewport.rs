@@ -351,8 +351,25 @@ pub struct Viewport {
     /// developed, or a raw's embedded preview drawn while it is
     /// ([`Viewport::set_first_paint`]).
     drawn: Rendition,
+    /// The photo operation shown over the image: being written past its
+    /// delay, or failed ([`Viewport::set_operation`]).
+    operation: Option<Operation>,
     pub stats: Arc<Stats>,
 }
+
+/// A photo operation shown over the image ([`crate::photo_ops`]): egui-pop's
+/// pip, named by its words (tooltip and accessible name).
+#[derive(Clone, Debug, PartialEq)]
+pub struct Operation {
+    /// Failed (the danger pip) rather than being written (busy).
+    pub failed: bool,
+    /// The operation and where it writes, or why it failed.
+    pub words: String,
+}
+
+/// The id of the pip drawn while the open photo's operation is written
+/// or after it failed (`egui_pop::core::indicator::drawn`).
+pub const OPERATION_ID: &str = "viewport.operation";
 
 /// A state of the image being opened, drawn over its large thumbnail as
 /// an icon of the registry, its words (`name`) its accessible name and
@@ -448,6 +465,7 @@ impl Viewport {
             notice: None,
             photo: None,
             drawn: Rendition::Original,
+            operation: None,
             stats,
         }
     }
@@ -1026,6 +1044,16 @@ impl Viewport {
         self.drawn = Rendition::Preview;
     }
 
+    /// The library's photo shown (its hex id), if any.
+    pub fn photo(&self) -> Option<&str> {
+        self.photo.as_deref()
+    }
+
+    /// The photo operation shown over the image (`None`: none).
+    pub fn set_operation(&mut self, operation: Option<Operation>) {
+        self.operation = operation;
+    }
+
     /// The notice drawn over the image being opened, if any.
     pub fn notice(&self) -> Option<&Notice> {
         self.notice.as_ref()
@@ -1329,6 +1357,20 @@ impl Viewport {
         crate::renditions::loader(ui, picture, photo, shown, LOADER_ID);
     }
 
+    /// Draws the photo's operation in the top end corner of the display:
+    /// egui-pop's busy pip while it is written, its failed pip after,
+    /// its words in the tooltip; no text on screen.
+    fn draw_operation(&self, ui: &mut Ui, rect: egui::Rect) {
+        use egui_pop::core::indicator::{Anchor, Indicator, Pip};
+        let Some(op) = &self.operation else { return };
+        let pip = if op.failed { Pip::Failed } else { Pip::Busy };
+        Indicator::pip(pip)
+            .id(OPERATION_ID)
+            .name(op.words.clone())
+            .tooltip(op.words.clone())
+            .paint_at(ui, rect, Anchor::TopEnd);
+    }
+
     /// Draws the notice of the image being opened, centred over `rect`:
     /// its icon, named by its words (accessible name and tooltip), and its
     /// bar while the work says how far it is.
@@ -1518,6 +1560,7 @@ impl Viewport {
         self.draw_stand_in(ui, rect);
         self.draw_notice(ui, rect);
         self.draw_loader(ui, rect);
+        self.draw_operation(ui, rect);
         if self.edited.is_none() && self.stand_in().is_none() && self.notice.is_none() {
             // Centred over the display, as the kit's secondary text.
             let text = crate::i18n::text(
