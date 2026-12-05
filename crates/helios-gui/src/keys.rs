@@ -27,8 +27,8 @@ pub fn library_window() -> String {
 }
 
 /// Where a Library network has the keys, in whichever window holds it:
-/// one of its displays focused (the grid, the filmstrip or Compare,
-/// [`library`]; each window keeps its own focused panel, so the Import
+/// one of its displays focused (the grid, a Library view, the filmstrip
+/// or Compare, [`library`]; each window keeps its own focused panel, so the Import
 /// window's keys never reach it), or the Library window, whose content is
 /// its network's display. A Library key is bound once with this clause,
 /// and its command acts on the gallery of the window the key was pressed
@@ -48,12 +48,16 @@ pub fn library_network_but(except: Option<&str>) -> String {
     }
 }
 
-/// While the library has the focus (its grid, the filmstrip or Compare),
-/// anywhere but the darkroom: as in darktable's lighttable. egui-pop
-/// leaves plain keys to a text field being typed in.
+/// While the library has the focus (its grid or another Library view,
+/// the culling strip included, the filmstrip or Compare), anywhere but
+/// the darkroom: as in darktable's lighttable. Every Library view
+/// (`helios.vault#<n>`) is a gallery of its own, and the keys act on the
+/// one focused, as in the Library window. Another Compare
+/// (`helios.compare#<n>`) shows its own photos alone: not the Library's.
+/// egui-pop leaves plain keys to a text field being typed in.
 pub fn library() -> String {
     format!(
-        "(focusedPanel == 'helios.vault' || focusedPanel == 'helios.filmstrip' || focusedPanel == 'helios.compare') && place != '{DARKROOM}'"
+        "(focusedPanelKind == 'helios.vault' || focusedPanel == 'helios.filmstrip' || focusedPanel == 'helios.compare') && place != '{DARKROOM}'"
     )
 }
 
