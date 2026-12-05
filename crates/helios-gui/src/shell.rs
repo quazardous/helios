@@ -1601,6 +1601,9 @@ impl Shell {
                 );
             });
         }
+        if has(&shell, crate::panel_registry::IMPORT_PHOTOS_PANEL) {
+            shell.set_import_panels();
+        }
         if has(&shell, crate::workshops::PANEL) {
             let (panel, params, values) = (
                 shell.focus.workshops.clone(),

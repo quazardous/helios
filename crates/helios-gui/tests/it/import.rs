@@ -1287,12 +1287,12 @@ fn the_import_window_keeps_its_size() {
 }
 
 /// Where the backend has no windows of its own (kittest, the web), the
-/// import window is a window of the main one, centred and closable, as
-/// before it had an OS window of its own; not egui's embedding of an
-/// application window, which sits at the top left over the menus with a
-/// collapse arrow and no close button.
+/// import window is still egui-pop's application window, embedded by
+/// egui: its middle is its centre dock, where the Import topology's
+/// panels dock as in its own OS window. Its Cancel closes the import
+/// focus, and File › Import… opens it again.
 #[test]
-fn the_embedded_import_window_is_centred_and_closes() {
+fn the_embedded_import_window_is_an_application_window_and_closes() {
     const TITLE: &str = "Import photos";
     let mut h = headless::harness(Shell::new(helios_panels(), None), vec2(1280.0, 800.0));
     h.run();
@@ -1300,29 +1300,23 @@ fn the_embedded_import_window_is_centred_and_closes() {
         .run("library.importWindow", json!(null), Origin::User)
         .unwrap();
     h.run_steps(3);
-    let rect = headless::window_rect(&h, TITLE).expect("drawn in the main window");
-    let centre = h.ctx.content_rect().center();
-    assert!(
-        (rect.center() - centre).length() < 2.0,
-        "centred: {rect:?} around {centre:?}"
-    );
-    // A window of the main one, not an application window egui embeds.
+    assert!(headless::window_rect(&h, TITLE).is_some(), "drawn");
     let app = h.state().app().handle().clone();
-    assert_eq!(app.windows().len(), 1, "the main window only");
-    // Its close button closes the import focus.
-    h.get_by_role_and_label(egui::accesskit::Role::Window, TITLE)
-        .get_by_role_and_label(egui::accesskit::Role::Button, "Close window")
-        .click();
+    assert!(
+        app.window_viewport(&WindowId::new("import")).is_some(),
+        "an application window"
+    );
+    // Its Cancel closes the import focus, and the window with it.
+    h.get_by_label("Cancel").click();
     h.run_steps(3);
     assert!(!h.state().import_window_open());
-    assert!(headless::window_rect(&h, TITLE).is_none());
-    // File > Import… opens it again, centred.
+    assert!(app.window_viewport(&WindowId::new("import")).is_none());
+    // File > Import… opens it again.
     h.state_mut()
         .run("library.importWindow", json!(null), Origin::User)
         .unwrap();
     h.run_steps(3);
-    let again = headless::window_rect(&h, TITLE).expect("open again");
-    assert!((again.center() - centre).length() < 2.0, "{again:?}");
+    assert!(headless::window_rect(&h, TITLE).is_some(), "open again");
 }
 
 /// The import window's body fits the window at any size: only the grid

@@ -1057,3 +1057,39 @@ command-library-pane-move =
 
 command-library-pane-switch =
     .title = Passer le clavier à l’autre volet de grille, qui devient le volet en cours, comme la touche Tab d’un gestionnaire de fichiers à deux volets
+
+command-helios-import-detail-detach =
+    .title = Déplacer Détail de l’import dans une nouvelle fenêtre
+
+command-helios-import-detail-dock =
+    .title = Remettre Détail de l’import dans sa zone
+
+command-helios-import-detail-float =
+    .title = Faire flotter Détail de l’import au-dessus de l’interface (`pos` : [x, y])
+
+command-helios-import-detail-moveTo =
+    .title = Déplacer Détail de l’import vers une zone (`area`)
+
+command-helios-import-photos-detach =
+    .title = Déplacer Photos à importer dans une nouvelle fenêtre
+
+command-helios-import-photos-dock =
+    .title = Remettre Photos à importer dans sa zone
+
+command-helios-import-photos-float =
+    .title = Faire flotter Photos à importer au-dessus de l’interface (`pos` : [x, y])
+
+command-helios-import-photos-moveTo =
+    .title = Déplacer Photos à importer vers une zone (`area`)
+
+command-helios-import-sources-detach =
+    .title = Déplacer Sources d’import dans une nouvelle fenêtre
+
+command-helios-import-sources-dock =
+    .title = Remettre Sources d’import dans sa zone
+
+command-helios-import-sources-float =
+    .title = Faire flotter Sources d’import au-dessus de l’interface (`pos` : [x, y])
+
+command-helios-import-sources-moveTo =
+    .title = Déplacer Sources d’import vers une zone (`area`)

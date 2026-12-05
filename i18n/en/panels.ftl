@@ -19,6 +19,15 @@ panel-helios-filters =
 panel-helios-graph =
     .title = Graph
 
+panel-helios-import-detail =
+    .title = Import detail
+
+panel-helios-import-photos =
+    .title = Photos to import
+
+panel-helios-import-sources =
+    .title = Import sources
+
 panel-helios-library-details =
     .title = Photo details
 

@@ -94,11 +94,12 @@ fn open_on(h: &mut Harness<'_, Shell>, source: &Path) {
     h.step();
 }
 
-/// Clicks the import window's close button and steps the frames after
-/// it: each comes within [`DEADLINE`], and the window is closed.
+/// Closes the import window (as its title bar's close button does, a
+/// `window.close` of its own) and steps the frames after it: each comes
+/// within [`DEADLINE`], and the window is closed.
 fn close_in_time(h: &mut Harness<'_, Shell>, what: &str) {
-    h.get_by_role_and_label(Role::Button, "Close window")
-        .click();
+    let app = h.state().app().handle().clone();
+    app.close_window(&egui_pop::api::windows::WindowId::new("import"));
     frames_in_time(h, what);
 }
 
@@ -221,8 +222,7 @@ fn closing_while_a_card_comes_and_goes_comes_back_at_once() {
     // holds before the card is ticked).
     until(&mut h, "the card read", |h| {
         let g = h.state().import_glances();
-        h.query_by_role_and_label(Role::Button, "Close window")
-            .is_some()
+        h.query_by_role_and_label(Role::Button, "Cancel").is_some()
             && (g.read + g.cached > 0 || h.state().import_counts().photos > 0)
     });
     // Pulled out while it is read, and the window closed meanwhile: no

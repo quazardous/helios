@@ -2,7 +2,13 @@
 //! (Ctrl+Shift+I), the empty Library's "Import photos…" and a card's
 //! toast open it (`library.importWindow`).
 //!
-//! - **Sources**, the left column: the sources of the import connectors
+//! The window is the home of the Import topology, laid out from its
+//! template ([`crate::panel_registry::IMPORT_TEMPLATE`], data): three
+//! panels in the owner's three zones, each moved, closed and docked as
+//! any other panel, each drawing its part of the one import state
+//! ([`ImportWindow`]) and knowing none of the others.
+//!
+//! - **Sources**, the navigator (start side): the sources of the import connectors
 //!   ([`helios_connect::registry`]): the cards and cameras mounted (the
 //!   card connector, given the cards [`helios_storage`] polls off the
 //!   interface thread), first; then the recent folders and the favourites
@@ -10,7 +16,8 @@
 //!   opens the wizard creating a source of any connector installed
 //!   ([`super::import_wizard`]). As it opens, the window ticks the first
 //!   card, else the last source used.
-//! - **Contents**, the middle column: what the sources ticked hold, read
+//! - **Photos to import**, the display and the core (centre): what the
+//!   sources ticked hold, read
 //!   off the interface thread ([`crate::import_scan`]), an offline
 //!   volume's as the image map recorded it, shown as it comes in egui-pop's
 //!   file browser ([`crate::import_browser`]): details, thumbnails,
@@ -20,7 +27,8 @@
 //!   only" is on, a RAW+JPEG pair is one entry. Import takes the files
 //!   selected (`library.importFiles` with `paths` and the choices).
 //!   Folders or cards dropped on it from the system open as its sources.
-//! - **Detail**, the right column ([`super::import_detail`]): the import
+//! - **Import detail**, the inspector (end side,
+//!   [`super::import_detail`]): the import
 //!   profile in use on top (a menu: Everyday, the person's profiles,
 //!   "Manage profiles…") with what it does in one line
 //!   ([`super::import_profile_store`]), then the selected source's
@@ -29,8 +37,9 @@
 //!   connector's own parameters. It follows the selected source, each
 //!   pointing at its profile ([`super::import_sources`]); the profile's
 //!   choices are set in the profile editor
-//!   ([`super::import_profile_editor`]), which takes the window's body.
-//! - **The footer**: the totals of the photos ticked, Cancel and Import.
+//!   ([`super::import_profile_editor`]), which takes the display's room.
+//! - **The footer**, under the photos: the totals of the photos ticked,
+//!   Cancel and Import.
 //! - **A card inserted** while the window is closed: a toast whose action
 //!   opens the window on it.
 //! - **Files or folders dropped** on Helios, or pasted: the window opens
@@ -54,8 +63,11 @@
 //! egui-pop gives it its own toasts, dialogs and palette. It shares the
 //! process's core: the thumbnails come from the library's one cache, so
 //! no photo is read twice. Closing the window closes the import focus;
-//! the main window stays. Where the backend has no windows of its own
-//! (kittest, the web), egui embeds it in the main window.
+//! the main window stays. Its middle is its centre dock, so it is an
+//! egui-pop window on every backend (embedded by egui where there are no
+//! OS windows, kittest and the web). The first of its panels drawn in a
+//! pass follows the sources and builds the pass's words; each panel then
+//! draws from them and does what it asked.
 
 use std::cell::{Ref, RefCell, RefMut};
 use std::collections::BTreeMap;
@@ -65,8 +77,8 @@ use std::sync::{Arc, Mutex, PoisonError};
 
 use egui::Context as Egui;
 use egui::ViewportId;
-use egui_pop::api::bus::Reason;
 use egui_pop::api::bus::bus_contract::Bus;
+use egui_pop::api::bus::{OpenPlace, PanelOpenAsk, Reason};
 use egui_pop::api::files::{self, FILES, FileRequest};
 use egui_pop::api::host::Pending;
 use egui_pop::api::windows::{WindowId, WindowSpec};
@@ -199,22 +211,46 @@ pub const WINDOW: &str = "import";
 /// focus.
 pub const OWNER: &str = "helios.import-window";
 
-/// The id of the window of the main one the import window is drawn in
-/// where the backend has no windows of its own (kittest, the web).
-const EMBEDDED_ID: &str = "helios.import.embedded";
+/// One of the Import topology's panels
+/// ([`crate::panel_registry::IMPORT_TEMPLATE`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum ImportPanel {
+    /// The navigator: the connectors' sources.
+    Sources,
+    /// The display, the core: the photos to import, the footer under
+    /// them.
+    Photos,
+    /// The inspector: the choices every source shares, then the selected
+    /// source's connector detail.
+    Detail,
+}
 
-/// What the window's pass reads of the window it is drawn in, and asks of
-/// it: egui-pop's application window, or a window of the main one.
-struct Frame {
-    app: egui_pop::api::app::AppHandle,
-    /// Drawn inside the main window: no panel of its own.
-    embedded: bool,
-    /// The person asked to close it (its close button).
-    close_requested: bool,
-    /// The title it shows.
-    title: Option<String>,
-    /// It closes.
-    close: bool,
+impl ImportPanel {
+    /// Its panel id.
+    pub(super) fn id(self) -> &'static str {
+        match self {
+            ImportPanel::Sources => crate::panel_registry::IMPORT_SOURCES_PANEL,
+            ImportPanel::Photos => crate::panel_registry::IMPORT_PHOTOS_PANEL,
+            ImportPanel::Detail => crate::panel_registry::IMPORT_DETAIL_PANEL,
+        }
+    }
+}
+
+/// One pass of the window, shared by its panels: the first panel drawn
+/// in a pass follows the sources and builds the words, the others draw
+/// from them.
+struct Pass {
+    /// The viewport and its pass number.
+    at: (ViewportId, u64),
+    words: Rc<Words>,
+    /// The source the inspector showed as the pass began, and its choices
+    /// then: a change made by a panel is kept on it.
+    shown: Option<SourceKey>,
+    before: Choices,
+    /// The profile editor was open as the pass began.
+    managing: bool,
+    /// The sources are being read.
+    reading: bool,
 }
 
 /// The shell's translator, given to the window's content.
@@ -289,9 +325,12 @@ pub(crate) struct ImportWindow {
     promises: Vec<helios_vault::promises::Promise>,
     /// The OS window opened for it, not seen closed since.
     shown: Option<WindowId>,
-    /// Its title as last drawn, for the window of the main one it is
-    /// drawn in where the backend has no windows of its own.
-    embedded_title: Option<String>,
+    /// Its title as last set.
+    title: Option<String>,
+    /// The template's panels laid out since the window opened.
+    laid: bool,
+    /// The pass its panels draw in ([`Pass`]).
+    pass: Option<Pass>,
     /// The shell's translator and what the words need of it.
     pub(super) texts: Option<Texts>,
     shell_words: ShellWords,
@@ -1244,6 +1283,8 @@ impl Shell {
             .as_ref()
             .is_some_and(|l| l.has_camera_looks());
         w.open = true;
+        // The template's panels closed since open again.
+        w.laid = false;
         w.touched = false;
         w.copy = None;
         w.custom = false;
@@ -1394,18 +1435,18 @@ impl Shell {
             self.toasts_in = before;
         }
         self.follow_import_focus(ctx);
+        let app = self.core.app.handle().clone();
+        self.lay_import(&app);
     }
 
     /// The import focus's OS window, opened while the focus is open and
     /// closed with it; closed by itself (its close button, `window.close`),
-    /// the focus closes, and the main window stays. Where the backend has
-    /// no windows of its own (kittest, the web), a window of the main one
-    /// instead ([`Shell::embedded_import_window`]).
+    /// the focus closes, and the main window stays. Its middle is its
+    /// centre dock (`WindowSpec::centre_dock`): the Import topology's
+    /// panels are its content, so it is an egui-pop window on every
+    /// backend (embedded where there are no OS windows, kittest and the
+    /// web), and its areas dock.
     fn follow_import_focus(&mut self, ctx: &Egui) {
-        if ctx.embed_viewports() {
-            self.embedded_import_window(ctx);
-            return;
-        }
         let app = self.core.app.handle().clone();
         let id = WindowId::new(WINDOW);
         let there = app.window_viewport(&id).is_some();
@@ -1434,42 +1475,14 @@ impl Shell {
             let spec = WindowSpec::new(WINDOW, title)
                 .size(default_size(ctx.content_rect().size()))
                 .min_size(MIN_SIZE)
-                .shell_bars(true);
+                .shell_bars(true)
+                .centre_dock(true);
             w.shown = Some(id.clone());
+            w.laid = false;
+            w.title = None;
             drop(w);
-            let state = self.import.state.clone();
-            app.request_window_open(spec, OWNER, Reason::Command, move |ui, window| {
-                let _stall = crate::stall::frame("the import window's pass");
-                // Never drawn while the shell holds it (it does not, between
-                // its own passes).
-                if let Ok(mut w) = state.try_borrow_mut() {
-                    let mut frame = Frame {
-                        app: window.app().clone(),
-                        embedded: window.embedded(),
-                        close_requested: window.close_requested(),
-                        title: None,
-                        close: false,
-                    };
-                    w.window_pass(ui, &mut frame);
-                    drop(w);
-                    if let Some(title) = frame.title {
-                        window.set_title(title);
-                    }
-                    if frame.close {
-                        let app = window.app().clone();
-                        if holds_main_window(&app) {
-                            // Moved into the main window (closed while
-                            // it was open): the shell comes back there,
-                            // and the window closes at the next pass.
-                            window.keep_open();
-                            app.raise_window(&WindowId::main());
-                        } else {
-                            // Its `window.close` at the end of this pass.
-                            window.close();
-                        }
-                    }
-                }
-            });
+            // A centre-dock window draws its panels, never a content.
+            app.request_window_open(spec, OWNER, Reason::Command, |_, _| {});
         } else if !w.open && there {
             drop(w);
             // Moved into the main window (closed while it was open): the
@@ -1481,6 +1494,49 @@ impl Shell {
             } else {
                 app.close_window(&id);
             }
+        }
+    }
+
+    /// Once the import window shows, after each opening: the template's
+    /// panels shown nowhere open in it, each in its area. One shown
+    /// elsewhere (the detail docked in the main window) stays at its
+    /// place, still the Import's.
+    fn lay_import(&mut self, app: &egui_pop::api::app::AppHandle) {
+        {
+            let w = self.import.get();
+            if !w.open || w.laid || app.window_viewport(&WindowId::new(WINDOW)).is_none() {
+                return;
+            }
+        }
+        let layout = app.layout();
+        for p in crate::panel_registry::IMPORT_TEMPLATE.panels {
+            if crate::studio_topologies::window_of(&layout, p.panel).is_some() {
+                continue;
+            }
+            let ask = PanelOpenAsk::new(p.panel, OpenPlace::Area(p.area), OWNER).origin(WINDOW);
+            if let Err(e) = app.open_panel(ask) {
+                log::warn!(target: "helios", "the Import's {} did not open: {e}", p.panel);
+            }
+        }
+        self.import.get_mut().laid = true;
+    }
+
+    /// The Import's panels' contents: each draws its part of the shared
+    /// import state, wherever it is docked.
+    pub(super) fn set_import_panels(&mut self) {
+        for panel in [
+            ImportPanel::Sources,
+            ImportPanel::Photos,
+            ImportPanel::Detail,
+        ] {
+            let (state, app) = (self.import.state.clone(), self.core.app.handle().clone());
+            self.set_content(panel.id(), move |ui| {
+                // Never drawn while the shell holds it (it does not,
+                // between its own passes).
+                if let Ok(mut w) = state.try_borrow_mut() {
+                    w.panel_ui(ui, &app, panel);
+                }
+            });
         }
     }
 
@@ -1508,54 +1564,6 @@ impl Shell {
                 Ok(())
             },
         )
-    }
-
-    /// The import window inside the main window, where the backend has no
-    /// windows of its own (kittest, the web): a window of the main one,
-    /// centred and closable, as egui's own embedding of an application
-    /// window is neither (it sits at the top left, over the menus, with a
-    /// collapse arrow and no close button).
-    fn embedded_import_window(&mut self, ctx: &Egui) {
-        let state = self.import.state.clone();
-        let Ok(mut w) = state.try_borrow_mut() else {
-            return;
-        };
-        if !w.open {
-            return;
-        }
-        let title = w.embedded_title.clone().unwrap_or_else(|| {
-            w.texts
-                .as_ref()
-                .map_or_else(|| "Import photos".to_owned(), |t| t(window_title()))
-        });
-        let main = ctx.content_rect().size();
-        let max = (main - egui::vec2(32.0, 32.0)).max(egui::Vec2::ZERO);
-        let mut frame = Frame {
-            app: self.core.app.handle().clone(),
-            embedded: true,
-            close_requested: false,
-            title: None,
-            close: false,
-        };
-        let mut open = true;
-        egui::Window::new(&title)
-            .id(egui::Id::unique(EMBEDDED_ID))
-            .open(&mut open)
-            .collapsible(false)
-            .resizable(true)
-            .default_size(default_size(main))
-            .min_size(MIN_SIZE.min(max))
-            .max_size(max)
-            .pivot(egui::Align2::CENTER_CENTER)
-            .default_pos(ctx.content_rect().center())
-            .show(ctx, |ui| w.window_pass(ui, &mut frame));
-        if frame.title.is_some() {
-            w.embedded_title = frame.title;
-        }
-        // Its close button closes the import focus, as the OS window's does.
-        if !open && w.open {
-            w.cancel(&frame.app);
-        }
     }
 
     /// "`EOS_DIGITAL` inserted": the user's own act, an offer in a toast
@@ -1980,16 +1988,20 @@ impl ImportWindow {
         }
     }
 
-    /// The window's own pass (its content, given to egui-pop's
-    /// `open_window`): the cards and the scans followed, the window drawn
-    /// with its status bar, and what its controls asked done, here or by
-    /// the shell at the main window's next pass.
-    fn window_pass(&mut self, ui: &mut egui::Ui, window: &mut Frame) {
-        let ctx = ui.ctx().clone();
+    /// The start of a pass of the window, once whichever of its panels
+    /// draws first: the cards and the scans followed, what a panel changed
+    /// in the pass before kept, and the words built. The words of the
+    /// pass; none while the window is closed or the shell gave no
+    /// translator yet.
+    fn begin_pass(&mut self, ctx: &Egui, app: &egui_pop::api::app::AppHandle) -> Option<Rc<Words>> {
+        let at = (ctx.viewport_id(), ctx.cumulative_pass_nr());
+        if let Some(pass) = self.pass.as_ref().filter(|p| p.at == at) {
+            return Some(pass.words.clone());
+        }
         *self.drawn_in.lock().unwrap_or_else(PoisonError::into_inner) = Some(ctx.viewport_id());
+        self.pass = None;
         if !self.open {
-            window.close = true;
-            return;
+            return None;
         }
         self.follow_cards();
         // The photos chosen in a service's page, else the sources ticked.
@@ -1997,48 +2009,124 @@ impl ImportWindow {
             self.follow_scans();
         }
         self.history.follow();
-        // The Choices column shows the selected source's; a change made
-        // in this pass is saved on it at its end.
+        // The inspector shows the selected source's; a change made in
+        // this pass is kept on it.
         self.follow_selection();
-        // The Contents column shows the source browsed in its browser.
+        // The photos show the source browsed in its browser.
         self.follow_browser();
         self.follow_filters();
-        let shown = self.sources.showing.clone();
-        let before = self.choices.clone();
-        // The profile editor edits a profile, not the source shown.
-        let managing = self.manager.is_some();
+        // The setting, as the Settings app keeps it: off, drawings only.
+        self.camera_photos
+            .set_enabled(super::import_detail::camera_photos_on(app));
+        if self.camera_photos.busy() {
+            // A photo being fetched shows once it is there.
+            ctx.request_repaint_after(std::time::Duration::from_millis(250));
+        }
         let sample = self.sample();
-        let Some(words) = self.words(&ctx, sample.as_ref()) else {
+        let words = Rc::new(self.words(ctx, sample.as_ref())?);
+        if self.title.as_ref() != Some(&words.title) {
+            app.set_window_title(&WindowId::new(WINDOW), words.title.clone());
+            self.title = Some(words.title.clone());
+        }
+        // The connection running, in a dialog over the window; before
+        // it, a plugin's capabilities asked for, its action run again
+        // once allowed.
+        if let Some(texts) = self.texts.clone() {
+            if let Some(again) =
+                super::import_accounts::consent_dialog(ctx, &mut self.accounts, &|m| texts(m))
+            {
+                self.account_run(again);
+            }
+            super::import_accounts::connect_dialog(ctx, &mut self.accounts, &|m| texts(m));
+        }
+        // The chooser's answer comes in this window too.
+        self.receive_chosen_folder();
+        self.pass = Some(Pass {
+            at,
+            words: words.clone(),
+            shown: self.sources.showing.clone(),
+            before: self.choices.clone(),
+            managing: self.manager.is_some(),
+            reading: self.scans.iter().any(|(_, _, done)| !done),
+        });
+        Some(words)
+    }
+
+    /// One of the Import's panels: its part of the window, drawn from the
+    /// pass's words, then what it asked done, here or by the shell at the
+    /// main window's next pass. The panels know the import state and the
+    /// bus, never each other.
+    pub(super) fn panel_ui(
+        &mut self,
+        ui: &mut egui::Ui,
+        app: &egui_pop::api::app::AppHandle,
+        panel: ImportPanel,
+    ) {
+        let Some(words) = self.begin_pass(ui.ctx(), app) else {
+            // Shown while the import window is closed (docked elsewhere):
+            // it says what it waits for.
+            ui.muted(crate::i18n::text(
+                ui.ctx(),
+                Message::new("gui-import-panel-closed", "The import window is closed."),
+            ));
             return;
         };
-        window.title = Some(words.title.clone());
-        let app = window.app.clone();
-        // Its title bar and menus are egui-pop's (`WindowSpec::shell_bars`).
-        let mut event = if window.embedded {
-            self.window_ui(ui, &words, &app)
-        } else {
-            egui::CentralPanel::default()
-                .show(ui, |ui| self.window_ui(ui, &words, &app))
-                .inner
-        };
-        // Its close button closes the import focus.
-        if window.close_requested {
-            event = Some(Event::Cancel);
+        let reading = self.pass.as_ref().is_some_and(|p| p.reading);
+        let mut event = None;
+        // The profile editor and the "Add a source…" wizard take the
+        // display's room; the navigator and the inspector wait meanwhile.
+        let taken = self.manager.is_some() || self.wizard.is_some();
+        match panel {
+            ImportPanel::Sources => {
+                ui.add_enabled_ui(!taken, |ui| {
+                    source_list::sources_ui(ui, self, &words, &mut event);
+                });
+            }
+            ImportPanel::Photos => {
+                status_bar_ui(ui, &words.grid, reading);
+                if self.manager.is_some() {
+                    if self.manager_ui(ui, &words.choices) {
+                        event = Some(Event::ChooseInto);
+                    }
+                } else if self.wizard.is_some() {
+                    self.wizard_ui(ui, app);
+                } else {
+                    event = self.photos_ui(ui, &words, app, reading);
+                }
+            }
+            ImportPanel::Detail => {
+                ui.add_enabled_ui(!taken, |ui| {
+                    event = self.detail_ui(ui, &words);
+                });
+            }
         }
+        self.settle(ui.ctx(), app, &words, event);
+    }
+
+    /// What a panel asked, done; then what it changed kept: the choices
+    /// on the source shown as the pass began (or the profile edited), the
+    /// sources pointed at their profiles, the grid following a filter.
+    fn settle(
+        &mut self,
+        ctx: &Egui,
+        app: &egui_pop::api::app::AppHandle,
+        words: &Words,
+        event: Option<Event>,
+    ) {
         match event {
             None => {}
             Some(Event::Cancel) => {
-                self.cancel(&app);
-                window.close = true;
-                // Closed: nothing more of this pass (no dialog, no choice
-                // kept), the window gone at once.
+                // Closed: the window goes at the main window's pass, and
+                // nothing more of this pass is kept.
+                self.cancel(app);
+                self.pass = None;
                 return;
             }
             Some(Event::ChooseInto) => {
                 if let Some(f) = app.service(&FILES) {
                     let request =
                         FileRequest::folder(&words.choices.change).purpose("helios.import.into");
-                    self.choosing_into = Some(f.choose(&app, request));
+                    self.choosing_into = Some(f.choose(app, request));
                 }
             }
             Some(Event::Favourite(path, on)) => {
@@ -2073,30 +2161,25 @@ impl ImportWindow {
                 | Event::Again(_)),
             ) => {
                 self.events.push(e);
-                super::main_pass::ask(&app, WINDOW);
+                super::main_pass::ask(app, WINDOW);
             }
         }
-        // The connection running, in a dialog over the window; before
-        // it, a plugin's capabilities asked for, its action run again
-        // once allowed.
-        if let Some(texts) = self.texts.clone() {
-            if let Some(again) =
-                super::import_accounts::consent_dialog(&ctx, &mut self.accounts, &|m| texts(m))
-            {
-                self.account_run(again);
-            }
-            super::import_accounts::connect_dialog(&ctx, &mut self.accounts, &|m| texts(m));
-        }
-        // The chooser's answer comes in this window too.
-        self.receive_chosen_folder();
+        let Some(pass) = self.pass.as_ref() else {
+            return;
+        };
+        let (shown, before, managing) = (pass.shown.clone(), pass.before.clone(), pass.managing);
         if managing || self.manager.is_some() {
             self.keep_profile_edits();
         } else {
             self.keep_source_choices(shown, &before);
         }
+        // Kept: the next panel of the pass compares with what is now.
+        if let Some(pass) = self.pass.as_mut() {
+            pass.before = self.choices.clone();
+        }
         self.link_sources();
-        // A profile picked or its filter edited in this pass: the grid
-        // and the Import count follow at once.
+        // A profile picked or its filter edited: the grid and the Import
+        // count follow at once.
         if self.follow_filters() {
             ctx.request_repaint();
         }
@@ -2159,96 +2242,41 @@ impl ImportWindow {
         )
     }
 
-    /// The window's body: its status bar at the bottom, the three columns
-    /// and the footer above.
+    /// The display's body: the photos of the source browsed, above the
+    /// footer (the totals, Cancel and Import).
     #[expect(
         clippy::disallowed_methods,
-        reason = "hand-drawn, to replace by egui-pop's DialogLayout body and widgets::Splitter (widget audit, see docs/design/ui-responsibilities.md)"
+        reason = "the photos' room above the footer, from egui-pop's DialogLayout: no split between panels"
     )]
-    fn window_ui(
+    fn photos_ui(
         &mut self,
-        outer: &mut egui::Ui,
+        ui: &mut egui::Ui,
         words: &Words,
         app: &egui_pop::api::app::AppHandle,
+        reading: bool,
     ) -> Option<Event> {
         let mut event = None;
-        // The window has the size the person gives it, never its
-        // content's: an `egui::Window` (the window embedded) grows to what
-        // its content took the frame before, so a content a point too wide
-        // grew it frame after frame. The content lays out in the room it
-        // is given, apart, and the window holds that room.
-        let room = outer.available_rect_before_wrap();
-        outer.advance_cursor_after_rect(room);
-        let mut ui = outer.new_child(
-            egui::UiBuilder::new()
-                .id_salt("helios.import.room")
-                .max_rect(room)
-                .layout(egui::Layout::top_down(egui::Align::Min)),
-        );
-        ui.set_clip_rect(room.intersect(ui.clip_rect()));
-        let ui = &mut ui;
-        let reading = self.scans.iter().any(|(_, _, done)| !done);
-        status_bar_ui(ui, &words.grid, reading);
-        // The profile editor takes the columns' and the footer's room,
-        // over the wizard when its "Customise…" opened it.
-        if self.manager.is_some() {
-            if self.manager_ui(ui, &words.choices) {
-                event = Some(Event::ChooseInto);
-            }
-            return event;
-        }
-        // So does the wizard.
-        if self.wizard.is_some() {
-            self.wizard_ui(ui, app);
-            return event;
-        }
-        let w = self;
-        // The setting, as the Settings app keeps it: off, drawings only.
-        w.camera_photos
-            .set_enabled(super::import_detail::camera_photos_on(app));
-        if w.camera_photos.busy() {
-            // A photo being fetched shows once it is there.
-            ui.ctx()
-                .request_repaint_after(std::time::Duration::from_millis(250));
-        }
         let layout = DialogLayout::new(ui, "helios.import.window").fill(true);
         // The body is the room above the footer, exactly: no scroll area
-        // around it, each column scrolls on its own (Sources and Choices
-        // when taller than the window, Contents its grid).
+        // around it, the grid scrolls on its own.
         let height = layout.body_height(ui);
-        // Sources and Choices keep their widths (a quarter of the room at
-        // most); Contents takes the rest, each column in its own rect, a
-        // line between them.
-        let gap = ui.spacing().item_spacing.x;
         let (rect, _) = ui.allocate_exact_size(
             egui::vec2(ui.available_width(), height),
             egui::Sense::hover(),
         );
-        let [left, middle, right] = columns(rect, gap);
-        let stroke = ui.visuals().widgets.noninteractive.bg_stroke;
-        for x in [left.max.x + gap, right.min.x - gap] {
-            ui.painter().vline(x, rect.y_range(), stroke);
-        }
-        // A column's `Ui` is the body's child, not a scope it allocates:
-        // a column taller than its rect is clipped there, and never pushes
-        // the footer down nor the body past the window.
-        let column = |ui: &mut egui::Ui,
-                      salt: &str,
-                      rect: egui::Rect,
-                      add: &mut dyn FnMut(&mut egui::Ui)| {
-            let mut ui = ui.new_child(
-                egui::UiBuilder::new()
-                    .id_salt(salt)
-                    .max_rect(rect)
-                    .layout(egui::Layout::top_down(egui::Align::Min)),
-            );
-            ui.set_clip_rect(rect.intersect(ui.clip_rect()));
-            add(&mut ui);
-        };
-        column(ui, "helios.import.sources", left, &mut |ui| {
-            source_list::sources_ui(ui, w, words, &mut event);
-        });
-        column(ui, "helios.import.contents", middle, &mut |ui| {
+        // The body's `Ui` is a child, not a scope it allocates: taller
+        // than its rect it is clipped there, and never pushes the footer
+        // down.
+        let mut body = ui.new_child(
+            egui::UiBuilder::new()
+                .id_salt("helios.import.contents")
+                .max_rect(rect)
+                .layout(egui::Layout::top_down(egui::Align::Min)),
+        );
+        body.set_clip_rect(rect.intersect(ui.clip_rect()));
+        let w = self;
+        {
+            let ui = &mut body;
             ui.text_role(TextRole::Title, &words.contents);
             let browse = &words.grid.browse;
             match super::import_browsers::switch_ui(ui, w, browse) {
@@ -2257,8 +2285,8 @@ impl ImportWindow {
                         event = Some(Event::Dropped(paths));
                     }
                 }
-                // Its connection and "Choose photos" are in the Detail
-                // column; the photos chosen fill the ordinary grid here.
+                // Its connection and "Choose photos" are in the inspector;
+                // the photos chosen fill the ordinary grid here.
                 Shown::Picker(account) if w.shows_chosen_of(&account) => {
                     if let Some(paths) = contents_ui(ui, w, &words.grid, reading, app) {
                         event = Some(Event::Dropped(paths));
@@ -2296,46 +2324,7 @@ impl ImportWindow {
                     ui.muted(&browse.not_listed);
                 }
             }
-        });
-        // The Detail column: the choices every source shares on top, the
-        // selected source's connector section below
-        // ([`super::import_detail`]).
-        column(ui, "helios.import.choices", right, &mut |ui| {
-            let mut storage = false;
-            let detail = w.detail();
-            if let Some(e) = profile_ui(ui, w, words) {
-                event = Some(e);
-            }
-            helios_ui::scroll(ui, "helios.import.choices", Scroll::Region, |ui| {
-                ui.divider();
-                ui.text_role(TextRole::Title, &detail.label);
-                w.detail_camera_ui(ui, &detail);
-                for part in &detail.parts {
-                    match part {
-                        Part::Account { id, picker: true } => {
-                            if let Some(e) = choose_contents_ui(ui, w, id) {
-                                event = Some(e);
-                            }
-                            ui.divider();
-                        }
-                        Part::Account { id, picker: false } => {
-                            ui.text_role(TextRole::Body, account_header(w, id));
-                        }
-                        // The profile's: in the profile editor.
-                        Part::Copy => {}
-                        Part::Params => {
-                            ui.divider();
-                            w.detail_params_ui(ui, &detail);
-                        }
-                    }
-                }
-                ui.divider();
-                storage = backup_line_ui(ui, words);
-            });
-            if storage {
-                event = Some(Event::Storage);
-            }
-        });
+        }
         layout.footer(ui, |ui| {
             ui.divider();
             ui.horizontal(|ui| {
@@ -2376,6 +2365,50 @@ impl ImportWindow {
                 });
             });
         });
+        event
+    }
+
+    /// The inspector: the choices every source shares on top, the
+    /// selected source's connector section below
+    /// ([`super::import_detail`]), what the connector declares and
+    /// nothing else.
+    fn detail_ui(&mut self, ui: &mut egui::Ui, words: &Words) -> Option<Event> {
+        let mut event = None;
+        let mut storage = false;
+        let w = self;
+        let detail = w.detail();
+        if let Some(e) = profile_ui(ui, w, words) {
+            event = Some(e);
+        }
+        helios_ui::scroll(ui, "helios.import.choices", Scroll::Region, |ui| {
+            ui.divider();
+            ui.text_role(TextRole::Title, &detail.label);
+            w.detail_camera_ui(ui, &detail);
+            for part in &detail.parts {
+                match part {
+                    Part::Account { id, picker: true } => {
+                        if let Some(e) = choose_contents_ui(ui, w, id) {
+                            event = Some(e);
+                        }
+                        ui.divider();
+                    }
+                    Part::Account { id, picker: false } => {
+                        ui.text_role(TextRole::Body, account_header(w, id));
+                    }
+                    // The profile's: in the profile editor.
+                    Part::Copy => {}
+                    Part::Params => {
+                        ui.divider();
+                        w.detail_params_ui(ui, &detail);
+                    }
+                }
+            }
+            ui.divider();
+            storage = backup_line_ui(ui, words);
+        });
+        if storage {
+            event = Some(Event::Storage);
+        }
         event
     }
 }
@@ -2496,11 +2529,6 @@ impl ImportWindow {
     }
 }
 
-/// The widths of the Sources and Choices columns, in points (at most a
-/// quarter of the window each); Contents takes the rest.
-const SOURCES_WIDTH: f32 = 220.0;
-const CHOICES_WIDTH: f32 = 300.0;
-
 /// The import grid's thumbnails' size at first, in points (egui-pop's
 /// thumbnails mode's own default): the grid keeps it as the window is
 /// resized, showing more columns as it widens.
@@ -2516,26 +2544,6 @@ const MAX_DEFAULT_SIZE: egui::Vec2 = egui::vec2(1200.0, 800.0);
 fn default_size(main: egui::Vec2) -> egui::Vec2 {
     let max = (main - egui::vec2(32.0, 32.0)).max(egui::Vec2::ZERO);
     (main * 0.8).min(MAX_DEFAULT_SIZE).max(MIN_SIZE).min(max)
-}
-
-/// The rects of the Sources, Contents and Choices columns in `rect`, a
-/// line between two columns with `gap` on each side of it: the three
-/// columns and the two gaps fill `rect` exactly, never more.
-fn columns(rect: egui::Rect, gap: f32) -> [egui::Rect; 3] {
-    let total = rect.width();
-    let lines = 4.0 * gap;
-    let side = |w: f32| w.min((total - lines) / 4.0).max(0.0);
-    let (left, right) = (side(SOURCES_WIDTH), side(CHOICES_WIDTH));
-    let middle = (total - left - right - lines).max(0.0);
-    let at = |x: f32, w: f32| {
-        egui::Rect::from_min_size(egui::pos2(x, rect.min.y), egui::vec2(w, rect.height()))
-    };
-    let middle_x = rect.min.x + left + 2.0 * gap;
-    [
-        at(rect.min.x, left),
-        at(middle_x, middle),
-        at(middle_x + middle + 2.0 * gap, right),
-    ]
 }
 
 /// The top of the Detail column: the import profile in use (a menu of

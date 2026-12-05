@@ -104,7 +104,11 @@ or folders on Helios (the window opens with them as its source).
     (`IMAGE_EXTENSIONS`), subfolders included.
 - **Detail** (right): the selected source's connector in detail
   (owner's design, 2026-11-14: three zones, sources left, photos in the
-  middle, the connector's detail right). Top to bottom:
+  middle, the connector's detail right). Since 2026-12-05 the three
+  zones are three panels of the Import topology, laid out from its
+  template (`panel_registry::IMPORT_TEMPLATE`): the user moves, docks or
+  closes them as any panel, and the next opening lays the closed ones
+  out again. Top to bottom:
   - **The import profile** (owner's design, 2026-11-14): a menu of the
     profiles (Everyday, the person's own, then "Manage profiles…") and
     one line saying what the profile in use does ("Copied into

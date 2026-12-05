@@ -187,6 +187,90 @@ pub enum PanelHost {
 
 /// The Library's topology template.
 pub const LIBRARY: &str = "library";
+/// The Import's topology template ([`IMPORT_TEMPLATE`]).
+pub const IMPORT: &str = "import";
+
+/// The Import's navigator: the sources of the import connectors.
+pub const IMPORT_SOURCES_PANEL: &str = "helios.import.sources";
+/// The Import's display, its core: the photos to import.
+pub const IMPORT_PHOTOS_PANEL: &str = "helios.import.photos";
+/// The Import's inspector: the choices every source shares, then the
+/// selected source's connector detail.
+pub const IMPORT_DETAIL_PANEL: &str = "helios.import.detail";
+
+/// One panel a topology template lays out in its home window.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct TemplatePanel {
+    /// Its panel id: a Helios panel, or one an egui-pop plugin declares.
+    pub panel: &'static str,
+    pub role: PanelRole,
+    /// The area of the home window it opens in.
+    pub area: Area,
+}
+
+/// A topology template as data: its main panels and where each opens in
+/// the topology's home window, the first one its core (principle 12:
+/// closing the core moves the role to the next one listed). Opening the
+/// topology opens each one not shown there yet, once per opening; the
+/// user then moves, closes and docks them as anywhere else.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct TopologyTemplate {
+    /// Its id ([`IMPORT`]).
+    pub id: &'static str,
+    /// Its home window's id.
+    pub window: &'static str,
+    /// Its main panels, the core first.
+    pub panels: &'static [TemplatePanel],
+}
+
+impl TopologyTemplate {
+    /// Its core: the first of its main panels.
+    pub fn core(&self) -> &'static str {
+        self.panels[0].panel
+    }
+
+    /// The role `panel` (an instance is its panel's) has in it, if it is
+    /// one of its main panels.
+    pub fn role_of(&self, panel: &str) -> Option<PanelRole> {
+        let base = panel.split_once('#').map_or(panel, |(base, _)| base);
+        self.panels.iter().find(|p| p.panel == base).map(|p| p.role)
+    }
+}
+
+/// The Import: the owner's three zones as data. Its core is the photos
+/// to import, in the window's centre; the connectors' sources its
+/// navigator on the start side; the connector detail its inspector on
+/// the end side. The window knows only connector contracts: each panel
+/// draws what the connectors declare.
+pub const IMPORT_TEMPLATE: TopologyTemplate = TopologyTemplate {
+    id: IMPORT,
+    window: "import",
+    panels: &[
+        TemplatePanel {
+            panel: IMPORT_PHOTOS_PANEL,
+            role: PanelRole::Display,
+            area: Area::Center,
+        },
+        TemplatePanel {
+            panel: IMPORT_SOURCES_PANEL,
+            role: PanelRole::Navigator,
+            area: Area::StartSide,
+        },
+        TemplatePanel {
+            panel: IMPORT_DETAIL_PANEL,
+            role: PanelRole::Inspector,
+            area: Area::EndSide,
+        },
+    ],
+};
+
+/// The topology templates laid out as data.
+pub const TEMPLATES: &[TopologyTemplate] = &[IMPORT_TEMPLATE];
+
+/// The template `id`.
+pub fn template(id: &str) -> Option<&'static TopologyTemplate> {
+    TEMPLATES.iter().find(|t| t.id == id)
+}
 
 /// The contract of a set of photos to show: a place and filters.
 pub const PHOTO_SET: &str = "photo-set";
@@ -486,6 +570,34 @@ pub const PANELS: &[PanelDecl] = &[
         kind: PanelKind::Control,
         ..PanelDecl::new(workshops::PANEL, "Workshops", "phosphor:flask")
     },
+    // The Import's three panels ([`IMPORT_TEMPLATE`]), one per app as the
+    // import window: they open in it, laid out from the template, and
+    // are moved, closed and docked as any other. The photo set they share
+    // is the import's own, never the Library's.
+    PanelDecl {
+        role: PanelRole::Navigator,
+        template: Some(IMPORT),
+        provides: &[PHOTO_SET],
+        side: HomeSide::Left,
+        area: Area::StartSide,
+        areas: ANYWHERE,
+        ..PanelDecl::new(IMPORT_SOURCES_PANEL, "Import sources", "phosphor:plugs")
+    },
+    PanelDecl {
+        role: PanelRole::Display,
+        template: Some(IMPORT),
+        consumes: &[PHOTO_SET],
+        side: HomeSide::Centre,
+        area: Area::Center,
+        areas: ANYWHERE,
+        ..PanelDecl::new(IMPORT_PHOTOS_PANEL, "Photos to import", "phosphor:images")
+    },
+    PanelDecl {
+        template: Some(IMPORT),
+        consumes: &[PHOTO_SET],
+        areas: ANYWHERE,
+        ..PanelDecl::new(IMPORT_DETAIL_PANEL, "Import detail", "phosphor:sliders")
+    },
 ];
 
 /// The declaration of the panel `id` (an instance, `<panel>#<n>`, is its
@@ -588,6 +700,49 @@ mod tests {
                 );
             }
         }
+    }
+
+    /// Each template lays out its main panels once, its core first, each
+    /// Helios panel of it declared with that template and the same role.
+    #[test]
+    fn templates_are_data_their_core_first() {
+        for t in TEMPLATES {
+            assert!(!t.panels.is_empty(), "{}", t.id);
+            assert_eq!(t.core(), t.panels[0].panel);
+            assert_eq!(template(t.id), Some(t));
+            for (i, p) in t.panels.iter().enumerate() {
+                assert!(
+                    t.panels[..i].iter().all(|o| o.panel != p.panel),
+                    "{}: {} twice",
+                    t.id,
+                    p.panel
+                );
+                if let Some(d) = decl(p.panel) {
+                    assert_eq!(d.template, Some(t.id), "{}", p.panel);
+                    assert_eq!(d.role, p.role, "{}", p.panel);
+                }
+            }
+        }
+        // The Import: the owner's three zones, the photos its core.
+        assert_eq!(IMPORT_TEMPLATE.core(), IMPORT_PHOTOS_PANEL);
+        let areas: Vec<(PanelRole, Area)> = IMPORT_TEMPLATE
+            .panels
+            .iter()
+            .map(|p| (p.role, p.area))
+            .collect();
+        assert_eq!(
+            areas,
+            [
+                (PanelRole::Display, Area::Center),
+                (PanelRole::Navigator, Area::StartSide),
+                (PanelRole::Inspector, Area::EndSide),
+            ]
+        );
+        assert_eq!(
+            IMPORT_TEMPLATE.role_of(IMPORT_DETAIL_PANEL),
+            Some(PanelRole::Inspector)
+        );
+        assert!(IMPORT_TEMPLATE.role_of("helios.vault").is_none());
     }
 
     #[test]
