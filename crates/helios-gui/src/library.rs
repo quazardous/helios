@@ -1973,6 +1973,17 @@ pub enum DropOn {
 impl DropOn {
     /// The row's id as a drop target of egui-pop's drag session, unique
     /// in its window.
+    /// The kind of row it is, as Explore's declaration names it
+    /// ([`crate::panel_registry`]).
+    fn element(&self) -> &'static str {
+        match self {
+            DropOn::Quick(_) => "quick-collection-row",
+            DropOn::Album(_) => "album-row",
+            DropOn::Keyword(_) => "keyword-row",
+            DropOn::VFolder(_) => "virtual-folder-row",
+        }
+    }
+
     fn target_id(&self) -> String {
         match self {
             DropOn::Quick(id) => format!("library.quick:{id}"),
@@ -2014,9 +2025,15 @@ fn drop_target(
 ) {
     let ctx = &row.ctx;
     let allowed = refusal.is_none();
-    let seen = drag::target::<DraggedPhotos>(ctx, &target.target_id(), row.rect, |_| {
-        refusal.clone().map(|m| crate::i18n::text(ctx, m))
-    });
+    let seen = crate::panel_registry::drop_target::<DraggedPhotos>(
+        ctx,
+        EXPLORE_PANEL,
+        crate::panel_registry::DropOn::Element(target.element()),
+        crate::panel_registry::Payload::Photos,
+        &target.target_id(),
+        row.rect,
+        |_| refusal.clone().map(|m| crate::i18n::text(ctx, m)),
+    );
     let photos = match seen {
         Seen::Over { payload, .. } => {
             hover_over(row, &target, refusal.as_ref(), &payload, hover);

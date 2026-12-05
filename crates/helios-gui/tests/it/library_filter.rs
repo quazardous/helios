@@ -2249,6 +2249,72 @@ fn photos_dragged_onto_an_album_or_the_quick_collection_go_in_a_smart_album_refu
     let _ = std::fs::remove_dir_all(&root);
 }
 
+/// While photos are dragged, every declared target that takes them is
+/// highlighted at once, wherever the pointer is: the albums and the
+/// quick collection of Explore's rows; a smart album and a set, which
+/// refuse them, are not. Under the pointer the album row is the target,
+/// and let go, the photos go in it alone, as its declared command.
+/// Every wait is bounded (the drag's fixed passes, `settle`).
+#[test]
+fn a_photo_drag_highlights_every_declared_taker_and_not_the_refusing_rows() {
+    let root = temp("drop-highlight");
+    let path = vault_file(&root);
+    let (mut h, mut persist) = window(&root, &path);
+    h.get_by_label("Albums").click();
+    settle(&mut h, &mut persist, 1.0);
+    run(
+        &mut h,
+        "library.collection.create",
+        json!({ "name": "Trip", "images": [id(3).hex()] }),
+    );
+    run(
+        &mut h,
+        "library.collection.create",
+        json!({ "name": "Best", "kind": "smart", "rules": {"match": "all", "rules": [
+            {"field": "rating", "op": ">=", "value": 3},
+        ]} }),
+    );
+    run(
+        &mut h,
+        "library.collection.create",
+        json!({ "kind": "set", "name": "Travel" }),
+    );
+    settle(&mut h, &mut persist, 2.0);
+    h.state_mut()
+        .library_mut()
+        .select_ids(&[id(1).hex(), id(2).hex()]);
+    settle(&mut h, &mut persist, 3.0);
+    let (from, to) = (
+        cell_at(&h, "a.jpg"),
+        h.get_by_label("Trip, 1").rect().center(),
+    );
+    drag_onto(&mut h, from, to, |h| {
+        let shown = egui_pop::api::bus::drag::shown(&h.ctx).expect("a drag shown");
+        assert_eq!(shown.target.as_deref(), Some("library.album:trip"));
+        let accepting = &shown.accepting;
+        assert!(
+            accepting.iter().any(|a| a == "library.album:trip"),
+            "{accepting:?}"
+        );
+        assert!(
+            accepting.iter().any(|a| a.starts_with("library.quick:")),
+            "the quick collection too, not under the pointer: {accepting:?}"
+        );
+        for refusing in ["library.album:best", "library.album:travel"] {
+            assert!(
+                !accepting.iter().any(|a| a == refusing),
+                "{refusing} refuses photos: not highlighted, {accepting:?}"
+            );
+        }
+    });
+    settle(&mut h, &mut persist, 4.0);
+    h.get_by_label("Trip, 3");
+    h.get_by_label("⚙ Best, 1");
+    assert!(egui_pop::api::bus::drag::shown(&h.ctx).is_none());
+    drop((h, persist));
+    let _ = std::fs::remove_dir_all(&root);
+}
+
 /// The search filter's photos and facet counts are read through the
 /// desktop's node off the frame: the frame that takes the query does not
 /// wait for them, a coming frame shows what the node answered.

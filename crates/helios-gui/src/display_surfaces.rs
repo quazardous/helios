@@ -439,10 +439,17 @@ pub struct Seen {
 /// outlined as a target that takes them, as Compare is. The Image shows
 /// one photo, so of several dragged the first goes.
 pub fn take_photo_drop(ctx: &egui::Context, area: egui::Rect) {
-    use egui_pop::api::bus::drag::{self, Seen};
-    if let Seen::Dropped(photos) =
-        drag::target::<crate::library::DraggedPhotos>(ctx, IMAGE, area, |_| None)
-        && let Some(photo) = photos.0.first()
+    use crate::panel_registry::{self as registry, DropOn, Payload};
+    use egui_pop::api::bus::drag::Seen;
+    if let Seen::Dropped(photos) = registry::drop_target::<crate::library::DraggedPhotos>(
+        ctx,
+        IMAGE,
+        DropOn::Background,
+        Payload::Photos,
+        IMAGE,
+        area,
+        |_| None,
+    ) && let Some(photo) = photos.0.first()
     {
         crate::dialogs::request(
             ctx,
