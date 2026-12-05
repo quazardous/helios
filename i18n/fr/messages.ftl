@@ -3747,6 +3747,7 @@ gui-library-window = Bibliothèque
 gui-topology-library = Bibliothèque { $index }
 gui-topology-activity = Activité { $index }
 gui-topology-calibration = Calibration { $index }
+gui-topology-darkroom = Chambre noire { $index }
 gui-link-chip = Lié : { $name }
 gui-link-chip-tip = Lié : { $name } ({ $id }) : ces panneaux travaillent ensemble, où qu’ils soient
 gui-history-keyword-merge = Fusionner le mot-clé { $from } dans { $to }

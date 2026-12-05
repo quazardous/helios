@@ -191,6 +191,8 @@ pub const LIBRARY: &str = "library";
 pub const ACTIVITY: &str = "activity";
 /// The Calibration's topology template ([`CALIBRATION_TEMPLATE`]).
 pub const CALIBRATION: &str = "calibration";
+/// The Darkroom's topology template ([`DARKROOM_TEMPLATE`]).
+pub const DARKROOM: &str = "darkroom";
 
 /// The Job detail panel: the selected job's detail and its log, the
 /// Activity's inspector.
@@ -296,8 +298,54 @@ pub const CALIBRATION_TEMPLATE: TopologyTemplate = TopologyTemplate {
     ],
 };
 
+/// The Darkroom: one photo's edit. Its core, in the centre, is the
+/// image (the viewport, its display); the film strip under it is its
+/// navigator, the photos to go through; the Modules with egui-pop's
+/// History beside them on the start side and the Parameters on the end
+/// side are its inspectors. Its home window is the main window, where
+/// the Darkroom place shows it: entering the place lays these panels out
+/// once, those not shown anywhere, and leaving it gives the window back
+/// to the place under it (the Library).
+///
+/// The Image and the film strip declare no template: the Image is also
+/// the Library's satellite ("Show in Image"), the film strip the
+/// Compare place's, so they stay free panels the template uses.
+pub const DARKROOM_TEMPLATE: TopologyTemplate = TopologyTemplate {
+    id: DARKROOM,
+    window: crate::studio_topologies::MAIN_WINDOW,
+    panels: &[
+        TemplatePanel {
+            panel: display_surfaces::IMAGE,
+            role: PanelRole::Display,
+            area: Area::Center,
+        },
+        TemplatePanel {
+            panel: "helios.filmstrip",
+            role: PanelRole::Navigator,
+            area: Area::Bottom,
+        },
+        TemplatePanel {
+            panel: "helios.modules",
+            role: PanelRole::Inspector,
+            area: Area::StartSide,
+        },
+        TemplatePanel {
+            // egui-pop's History panel (`history_view::PANEL_HISTORY`).
+            panel: "egui_pop.history",
+            role: PanelRole::Inspector,
+            area: Area::StartSide,
+        },
+        TemplatePanel {
+            panel: "helios.params",
+            role: PanelRole::Inspector,
+            area: Area::EndSide,
+        },
+    ],
+};
+
 /// The topology templates laid out as data.
-pub const TEMPLATES: &[TopologyTemplate] = &[ACTIVITY_TEMPLATE, CALIBRATION_TEMPLATE];
+pub const TEMPLATES: &[TopologyTemplate] =
+    &[ACTIVITY_TEMPLATE, CALIBRATION_TEMPLATE, DARKROOM_TEMPLATE];
 
 /// The template `id`.
 pub fn template(id: &str) -> Option<&'static TopologyTemplate> {
@@ -739,7 +787,9 @@ mod tests {
     }
 
     /// Each template lays out its main panels once, its core first, each
-    /// Helios panel of it declared with that template and the same role.
+    /// Helios panel of it declaring the same role, and either that
+    /// template or none (a free panel several topologies use, as the
+    /// Darkroom's Image, also the Library's satellite).
     #[test]
     fn templates_are_data_their_core_first() {
         for t in TEMPLATES {
@@ -754,7 +804,12 @@ mod tests {
                     p.panel
                 );
                 if let Some(d) = decl(p.panel) {
-                    assert_eq!(d.template, Some(t.id), "{}", p.panel);
+                    assert!(
+                        d.template.is_none_or(|own| own == t.id),
+                        "{}: of {:?}",
+                        p.panel,
+                        d.template
+                    );
                     assert_eq!(d.role, p.role, "{}", p.panel);
                 }
             }
@@ -768,6 +823,16 @@ mod tests {
         assert_eq!(CALIBRATION_TEMPLATE.core(), CHART_SHOT_PANEL);
         assert_eq!(
             CALIBRATION_TEMPLATE.role_of(MEASUREMENTS_PANEL),
+            Some(PanelRole::Inspector)
+        );
+        // The Darkroom: the image its core, the film strip its navigator.
+        assert_eq!(DARKROOM_TEMPLATE.core(), display_surfaces::IMAGE);
+        assert_eq!(
+            DARKROOM_TEMPLATE.role_of("helios.filmstrip"),
+            Some(PanelRole::Navigator)
+        );
+        assert_eq!(
+            DARKROOM_TEMPLATE.role_of(egui_pop::api::history_view::PANEL_HISTORY.as_str()),
             Some(PanelRole::Inspector)
         );
     }

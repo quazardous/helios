@@ -3707,6 +3707,8 @@ gui-topology-activity = Activity { $index }
 
 gui-topology-calibration = Calibration { $index }
 
+gui-topology-darkroom = Darkroom { $index }
+
 gui-topology-library = Library { $index }
 
 gui-trash-emptied = The Trash was emptied: { $count } photos deleted, every copy
