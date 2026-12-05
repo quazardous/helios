@@ -16,6 +16,11 @@
 # helios-node does: the three install side by side. The package is named
 # helios and installs beside the Flatpak and the AppImage.
 #
+# /opt/helios/PACKAGE holds the format, `deb` or `rpm` (written by
+# packages.sh, one per packager): the same programs run from the tarball,
+# so this marker is how they know the package they were installed by and
+# say how to update it (crates/helios-update).
+#
 # The glibc floor is 2.35, the node's: Fedora 36+, RHEL / Rocky / Alma 10,
 # Debian 12, Ubuntu 22.04. RHEL 9 (glibc 2.34) refuses the .rpm with a
 # dependency error on the glibc package's version.
@@ -52,6 +57,12 @@ contents:
   - src: /opt/helios/bin/helios-gui
     dst: /usr/bin/helios-gui
     type: symlink
+  - src: "@WORK@/PACKAGE-deb"
+    dst: /opt/helios/PACKAGE
+    packager: deb
+  - src: "@WORK@/PACKAGE-rpm"
+    dst: /opt/helios/PACKAGE
+    packager: rpm
   - src: "@TREE@/share/applications/io.github.quazardous.Helios.desktop"
     dst: /usr/share/applications/io.github.quazardous.Helios.desktop
   - src: "@TREE@/share/metainfo/io.github.quazardous.Helios.metainfo.xml"

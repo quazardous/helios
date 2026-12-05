@@ -42,6 +42,9 @@ VOLUME ["/library", "/run/helios", "/supports"]
 # `helios inspect` (the health check, `docker exec`) finds the node's
 # socket here; node.toml keeps `listen = "/run/helios/node.sock"`.
 ENV HELIOS_SOCKET=/run/helios/node.sock
+# The package the node runs from, so it says how to update it (a new
+# image, crates/helios-update).
+ENV HELIOS_PACKAGE=container
 
 USER 65532:65532
 WORKDIR /library
