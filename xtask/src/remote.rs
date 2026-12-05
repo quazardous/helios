@@ -2595,9 +2595,13 @@ pub fn required_params(benchfile: &str, job: &str) -> Vec<String> {
             s = &after[end..];
             continue;
         }
-        // a name in capitals is the shell's own (`${PIPESTATUS[0]}`), not a
-        // parameter: the box leaves those to the shell
-        let shell = name.chars().any(|c| c.is_ascii_uppercase());
+        // the shell's own names are no parameters: a name in capitals
+        // (`${PIPESTATUS[0]}`, `${HOME}`), a positional one (`${1}`), an
+        // array subscript (`${arr[0]}`) and the specials (`${?}`, `${#}`,
+        // `${@}`, `${*}`, `${$}`, which leave `name` empty)
+        let shell = name.chars().any(|c| c.is_ascii_uppercase())
+            || name.starts_with(|c: char| c.is_ascii_digit())
+            || after.starts_with('[');
         if !name.is_empty()
             && !defaulted
             && !shell
@@ -2629,6 +2633,45 @@ mod tests {
             vec!["need".to_string()],
             "the shell's own names are no parameters"
         );
+    }
+
+    #[test]
+    fn the_shell_s_own_names_are_no_parameters() {
+        let bf = "[jobs.s]\ncommand = \"\"\"x | tee o; rc=${PIPESTATUS[0]} ${arr[1]} ${1} ${10} ${?} ${#} ${@} ${*} ${$} ${HOME} ${branch}; exit $rc\"\"\"\n";
+        assert!(required_params(bf, "s").is_empty());
+        let param = "[jobs.p]\ncommand = \"\"\"git checkout ${branch} && run ${needed}; exit ${PIPESTATUS[0]}\"\"\"\n";
+        assert_eq!(required_params(param, "p"), vec!["needed".to_string()]);
+    }
+
+    #[test]
+    fn the_real_benchfile_s_lint_needs_no_parameter() {
+        let bf = include_str!("../../tools/bench/Benchfile");
+        assert!(bf.contains("[jobs.lint]"), "the Benchfile has a lint job");
+        assert!(
+            required_params(bf, "lint").is_empty(),
+            "lint needs {:?}",
+            required_params(bf, "lint")
+        );
+        // whatever any real job needs is a parameter name, never the shell's
+        for head in bf.lines().filter_map(|l| l.strip_prefix("[jobs.")) {
+            let job = head.trim_end_matches(']');
+            for p in required_params(bf, job) {
+                assert!(
+                    p.starts_with(|c: char| c.is_ascii_lowercase()),
+                    "job {job} needs `{p}`, a shell name"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn branch_is_always_given_and_a_parameter_beside_it_stays_required() {
+        // `branch` is exempt (bench-remote always sends it), so a job
+        // reading `${branch}` alone needs nothing more, and one reading
+        // `${crate}` beside it needs `crate`
+        let bf = "[jobs.b]\ncommand = \"\"\"git log ${branch}\"\"\"\n[jobs.c]\ncommand = \"\"\"test ${branch} -p ${crate}\"\"\"\n";
+        assert!(required_params(bf, "b").is_empty());
+        assert_eq!(required_params(bf, "c"), vec!["crate".to_string()]);
     }
 
     #[test]
