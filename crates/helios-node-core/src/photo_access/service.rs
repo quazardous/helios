@@ -15,8 +15,17 @@
 //!
 //! A stream ticket ([`Service::stream`]) hands a file's bytes to a client
 //! that keeps no copy, a chunk at a time (the CLI's `photo get`).
+//!
+//! The fetches waiting for a driver's slot are ordered by one
+//! [`Scheduler`] for every consumer and driver: the photos the views show
+//! first, then the next screen in the scroll direction, then the rest of
+//! a view, then background work. A view's declaration
+//! (`helios.photo.visible`, [`Service::visible`]) re-ranks them and drops
+//! the ones a view asked that left its sight before they started: they
+//! end [`Waited::Dropped`], their asker hears [`Reason::Queued`]. What
+//! waits and what runs is [`Service::pending`].
 
-use std::collections::{BTreeMap, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::io::{Read as _, Seek as _, SeekFrom};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -29,10 +38,13 @@ use helios_vault::{ImageId, Location};
 
 use super::driver::rank;
 use super::points::{
-    self, Answers, Ask, Cancelled, Coming, DriversAsk, PhotoCopies, PhotoDrivers, Ready,
-    RenditionCancel, RenditionGet, Unavailable,
+    self, Answers, Ask, Cancelled, Coming, DriversAsk, PhotoCopies, PhotoDrivers, PhotoVisible,
+    Ready, RenditionCancel, RenditionGet, Unavailable,
 };
-use super::{Answer, Availability, Driver, Handle, Offer, Reason, Rendition, ServeError, Serving};
+use super::scheduler::{Class, Scheduler, Visible};
+use super::{
+    Answer, Availability, Driver, Handle, Offer, Purpose, Reason, Rendition, ServeError, Serving,
+};
 use super::{Ticket, Tier};
 
 /// A photo's copies, as the vault knows them.
@@ -54,6 +66,9 @@ pub enum Waited {
     Ended(Answer),
     /// It was cancelled.
     Cancelled,
+    /// It was dropped before it started: its photo left every view's
+    /// sight ([`Service::visible`]). Asked again when wanted.
+    Dropped,
     /// Still under way when the wait ended.
     Running,
     /// No fetch has that ticket (or it ended long ago).
@@ -83,6 +98,30 @@ struct State {
     from: BTreeMap<Ticket, Arc<Mutex<String>>>,
     /// Serves running, by driver.
     busy: BTreeMap<String, usize>,
+    /// The order the fetches waiting for a slot take it.
+    scheduler: Scheduler,
+    /// The fetches dropped by a view's declaration, until they end.
+    dropped: BTreeSet<Ticket>,
+}
+
+/// A fetch not ended, for a display ([`Service::pending`]).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Pending {
+    /// The photo, its id in hex.
+    pub photo: String,
+    pub rendition: Rendition,
+    pub ticket: Ticket,
+    pub state: PendingState,
+}
+
+/// Where a fetch not ended stands.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PendingState {
+    /// Waiting for a driver's slot: its class, and its place in the queue
+    /// of every fetch waiting (0: the next to start).
+    Queued { class: Class, place: usize },
+    /// Being served.
+    Running,
 }
 
 /// Where a photo's rendition would come from ([`Service::best`]).
@@ -143,7 +182,8 @@ impl Service {
         let _ = self.caches.set(caches);
     }
 
-    /// Answers `helios.photo.rendition.get` and `.cancel` on its bus.
+    /// Answers `helios.photo.rendition.get`, `.cancel` and
+    /// `helios.photo.visible` on its bus.
     ///
     /// # Errors
     /// The bus refused a listener (one of the same id already there).
@@ -169,6 +209,19 @@ impl Service {
                 move |ask, done| {
                     if let Some(me) = me.upgrade() {
                         *done = me.cancel(&ask.ticket);
+                    }
+                    Ok(())
+                },
+            )
+            .map_err(|e| e.to_string())?;
+        let me: Weak<Self> = Arc::downgrade(self);
+        self.hooks
+            .listen::<PhotoVisible>(
+                format!("{}.service", points::VISIBLE),
+                ListenOpts::new().owner(OWNER),
+                move |visible, dropped| {
+                    if let Some(me) = me.upgrade() {
+                        *dropped += me.visible(visible.clone());
                     }
                     Ok(())
                 },
@@ -269,7 +322,7 @@ impl Service {
         for photo in asked {
             let mut mine = offers.remove(&photo.photo).unwrap_or_default();
             rank(&mut mine, want);
-            let answer = self.answer(&photo.photo, want, mine);
+            let answer = self.answer(&photo.photo, want, mine, ask);
             answers.insert(photo.photo, answer);
         }
         // Offers for photos not asked: refused, never served in place of
@@ -349,7 +402,13 @@ impl Service {
     }
 
     /// One photo's answer, from its ranked offers.
-    fn answer(self: &Arc<Self>, photo: &str, want: Rendition, offers: Vec<Offer>) -> Answer {
+    fn answer(
+        self: &Arc<Self>,
+        photo: &str,
+        want: Rendition,
+        offers: Vec<Offer>,
+        ask: &Ask,
+    ) -> Answer {
         let Some(best) = offers.first() else {
             return unavailable(Reason::NoCopy);
         };
@@ -367,15 +426,29 @@ impl Service {
             .filter(|o| o.available.is_available())
             .collect();
         Answer::Coming {
-            ticket: self.fetch(photo, want, usable),
+            ticket: self.fetch(photo, want, usable, ask.purpose, ask.view.is_some()),
         }
     }
 
-    /// Starts serving `offers` in turn, or joins the fetch under way.
-    fn fetch(self: &Arc<Self>, photo: &str, want: Rendition, offers: Vec<Offer>) -> Ticket {
+    /// Starts serving `offers` in turn, or joins the fetch under way (one
+    /// fetch however many views and consumers ask it), asked for
+    /// `purpose`, by a view (`by_view`) or not.
+    fn fetch(
+        self: &Arc<Self>,
+        photo: &str,
+        want: Rendition,
+        offers: Vec<Offer>,
+        purpose: Purpose,
+        by_view: bool,
+    ) -> Ticket {
         let mut state = self.lock();
-        if let Some(ticket) = state.fetching.get(&(photo.to_string(), want)) {
-            return ticket.clone();
+        if let Some(ticket) = state.fetching.get(&(photo.to_string(), want)).cloned()
+            && !state.dropped.contains(&ticket)
+        {
+            state.scheduler.joined(&ticket, purpose, by_view);
+            drop(state);
+            self.changed.notify_all();
+            return ticket;
         }
         let ticket = Ticket(format!(
             "photo-{}",
@@ -392,12 +465,13 @@ impl Service {
             .insert((photo.to_string(), want), ticket.clone());
         state.running.insert(ticket.clone(), job.clone());
         state.from.insert(ticket.clone(), from.clone());
+        state.scheduler.asked(&ticket, photo, purpose, by_view);
         drop(state);
         let (me, t, p) = (Arc::clone(self), ticket.clone(), photo.to_string());
         let spawned = std::thread::Builder::new()
             .name("helios-photo-fetch".into())
             .spawn(move || {
-                let outcome = me.serve(&offers, want, &job, &from);
+                let outcome = me.serve(&t, &offers, want, &job, &from);
                 me.end(&t, &p, want, outcome);
             });
         if let Err(e) = spawned {
@@ -447,9 +521,10 @@ impl Service {
     }
 
     /// Serves the first of `offers` that gives a handle: `None` once
-    /// cancelled, else the handle or the last offer's reason.
+    /// cancelled (or dropped), else the handle or the last offer's reason.
     fn serve(
         &self,
+        ticket: &Ticket,
         offers: &[Offer],
         want: Rendition,
         job: &Serving,
@@ -461,7 +536,9 @@ impl Service {
                 continue;
             };
             *from.lock().unwrap_or_else(PoisonError::into_inner) = driver.source(offer);
-            self.take(&*driver);
+            if !self.take(&*driver, ticket, job) {
+                return None;
+            }
             let served = if job.is_cancelled() {
                 Err(ServeError::Cancelled)
             } else {
@@ -487,17 +564,30 @@ impl Service {
         Some(Err(last))
     }
 
-    /// Waits until `driver` serves fewer than its limit.
-    fn take(&self, driver: &dyn Driver) {
+    /// Waits until `driver` serves fewer than its limit and fetch
+    /// `ticket` is the first of those waiting for it in the scheduler's
+    /// order, then takes the slot: `false` when the fetch was cancelled or
+    /// dropped meanwhile (no slot taken).
+    fn take(&self, driver: &dyn Driver, ticket: &Ticket, job: &Serving) -> bool {
         let limit = driver.limits().per_target.max(1);
         let mut state = self.lock();
-        while state.busy.get(driver.id()).copied().unwrap_or(0) >= limit {
+        state.scheduler.waits(ticket, driver.id());
+        loop {
+            if job.is_cancelled() || state.scheduler.rank(ticket).is_none() {
+                return false;
+            }
+            let busy = state.busy.get(driver.id()).copied().unwrap_or(0);
+            if busy < limit && state.scheduler.is_next(ticket, driver.id()) {
+                break;
+            }
             state = self
                 .changed
                 .wait(state)
                 .unwrap_or_else(PoisonError::into_inner);
         }
+        state.scheduler.started(ticket);
         *state.busy.entry(driver.id().to_string()).or_default() += 1;
+        true
     }
 
     fn give(&self, driver: &str) {
@@ -517,6 +607,7 @@ impl Service {
         want: Rendition,
         outcome: Option<Result<Handle, Reason>>,
     ) {
+        let dropped = outcome.is_none() && self.lock().dropped.remove(ticket);
         let waited = match outcome {
             Some(Ok(handle)) => {
                 self.facts.publish(
@@ -544,10 +635,16 @@ impl Service {
                 );
                 Waited::Ended(unavailable(reason))
             }
+            // Dropped: no fact, nothing failed; its asker asks again.
+            None if dropped => Waited::Dropped,
             None => Waited::Cancelled,
         };
         let mut state = self.lock();
-        state.fetching.remove(&(photo.to_string(), want));
+        let key = (photo.to_string(), want);
+        if state.fetching.get(&key) == Some(ticket) {
+            state.fetching.remove(&key);
+        }
+        state.scheduler.ended(ticket);
         state.running.remove(ticket);
         state.from.remove(ticket);
         state.ended.insert(ticket.clone(), waited);
@@ -566,6 +663,9 @@ impl Service {
         let state = self.lock();
         if let Some(job) = state.running.get(ticket) {
             job.cancel();
+            drop(state);
+            // A fetch waiting for its slot stops waiting.
+            self.changed.notify_all();
             return Cancelled::Done;
         }
         if state.ended.contains_key(ticket) {
@@ -573,6 +673,69 @@ impl Service {
         } else {
             Cancelled::Unknown
         }
+    }
+
+    /// A view says what it shows (`helios.photo.visible`): the fetches
+    /// waiting are re-ranked, and those a view asked whose photo left
+    /// every view's sight are dropped before they start (they end
+    /// [`Waited::Dropped`]); a running one finishes. How many were
+    /// dropped.
+    pub fn visible(&self, visible: Visible) -> usize {
+        let mut state = self.lock();
+        let dropped = state.scheduler.declare(visible);
+        for ticket in &dropped {
+            if let Some(job) = state.running.get(ticket) {
+                job.cancel();
+            }
+            state.dropped.insert(ticket.clone());
+        }
+        drop(state);
+        self.changed.notify_all();
+        dropped.len()
+    }
+
+    /// The fetches not ended, each photo and rendition's: queued with its
+    /// class and place, or running. What a cell or a status bar shows.
+    pub fn pending(&self) -> Vec<Pending> {
+        let state = self.lock();
+        let places: BTreeMap<Ticket, (usize, Class)> = state
+            .scheduler
+            .waiting()
+            .into_iter()
+            .enumerate()
+            .map(|(place, (ticket, _, rank))| (ticket, (place, rank.0)))
+            .collect();
+        state
+            .fetching
+            .iter()
+            .filter(|(_, t)| !state.dropped.contains(*t))
+            .map(|((photo, rendition), ticket)| Pending {
+                photo: photo.clone(),
+                rendition: *rendition,
+                ticket: ticket.clone(),
+                state: places
+                    .get(ticket)
+                    .map_or(PendingState::Running, |&(place, class)| {
+                        PendingState::Queued { class, place }
+                    }),
+            })
+            .collect()
+    }
+
+    /// Whether any fetch waiting for a slot is ranked at `class` or
+    /// sooner (one lock, no I/O): background work, an idle prewarm, steps
+    /// aside while the views' photos wait.
+    pub fn waiting_at(&self, class: Class) -> bool {
+        self.lock().scheduler.waiting_at(class)
+    }
+
+    /// Where photo `photo`'s `want` stands, while a fetch of it is not
+    /// ended ([`Service::pending`]).
+    pub fn pending_of(&self, photo: &str, want: Rendition) -> Option<PendingState> {
+        self.pending()
+            .into_iter()
+            .find(|p| p.photo == photo && p.rendition == want)
+            .map(|p| p.state)
     }
 
     /// Waits up to `within` for fetch `ticket` to end: for a client that
@@ -731,6 +894,7 @@ mod tests {
                 rendition,
                 purpose: Purpose::Show,
                 asker: "test".into(),
+                view: None,
             };
             self.hooks
                 .alter::<RenditionGet>(ask, Answers::default())
@@ -910,5 +1074,214 @@ mod tests {
         let last = r.service.read(&ticket, 4, 100).unwrap();
         assert_eq!((last.bytes.as_slice(), last.eof), (&b"456789"[..], true));
         assert!(r.service.read(&ticket, 0, 4).is_err());
+    }
+
+    /// A slow node: one serve at a time, each held until the test lets
+    /// it go; the photos served, in order, and how many serves ran.
+    struct SlowNode {
+        served: Mutex<Vec<String>>,
+        gate: Mutex<usize>,
+        open: Condvar,
+    }
+
+    impl SlowNode {
+        /// Lets `n` more serves end.
+        fn release(&self, n: usize) {
+            *self.gate.lock().unwrap() += n;
+            self.open.notify_all();
+        }
+    }
+
+    impl Driver for SlowNode {
+        fn id(&self) -> &'static str {
+            "slow-node"
+        }
+
+        fn offers(&self, photo: &ImageId, copies: &[Location]) -> Vec<Offer> {
+            copies
+                .iter()
+                .take(1)
+                .map(|copy| Offer {
+                    driver: self.id().into(),
+                    photo: photo.hex(),
+                    copy: copy.clone(),
+                    renditions: vec![Rendition::Thumb256],
+                    cost: super::super::driver::Cost {
+                        tier: Tier::LanNode,
+                        first_byte_ms: 50,
+                        bytes: 0,
+                    },
+                    available: Availability::Yes,
+                })
+                .collect()
+        }
+
+        fn serve(&self, offer: &Offer, _: Rendition, _: &Serving) -> Result<Handle, ServeError> {
+            self.served.lock().unwrap().push(offer.photo.clone());
+            let mut gate = self.gate.lock().unwrap();
+            while *gate == 0 {
+                gate = self.open.wait(gate).unwrap();
+            }
+            *gate -= 1;
+            Ok(Handle::Path {
+                path: PathBuf::from(format!("/cache/{}.jpg", offer.photo)),
+            })
+        }
+
+        fn source(&self, _: &Offer) -> String {
+            "cloudy".into()
+        }
+
+        fn limits(&self) -> super::super::Limits {
+            super::super::Limits { per_target: 1 }
+        }
+    }
+
+    /// A layer over the slow node alone, every photo with one copy there;
+    /// `n` photos' ids.
+    fn slow_rig(n: usize) -> (Arc<Service>, Arc<SlowNode>, Vec<String>) {
+        let copy = copy(Path::new("/nas/photo.jpg"), None, Presence::Present);
+        let hooks: Arc<dyn HookBus> = Arc::new(egui_pop_hooks::Kernel::new());
+        let service = Service::new(
+            Arc::new(move |_: &ImageId| Ok(vec![copy.clone()])),
+            hooks,
+            Arc::new(Bus::new()),
+        );
+        service.listen().unwrap();
+        let node = Arc::new(SlowNode {
+            served: Mutex::default(),
+            gate: Mutex::new(0),
+            open: Condvar::new(),
+        });
+        service.add_driver(node.clone()).unwrap();
+        let ids = (0..n)
+            .map(|i| ImageId(ContentHash::of(format!("photo {i}").as_bytes())).hex())
+            .collect();
+        (service, node, ids)
+    }
+
+    /// The grid's ask for thumbnails, on the bus: each photo's ticket.
+    fn grid_ask(service: &Service, ids: &[String], view: Option<&str>) -> Vec<Ticket> {
+        let ask = Ask {
+            photos: ids.to_vec(),
+            rendition: Rendition::Thumb256,
+            purpose: Purpose::Show,
+            asker: "test".into(),
+            view: view.map(str::to_string),
+        };
+        let answers = service
+            .hooks()
+            .alter::<RenditionGet>(ask, Answers::default())
+            .value
+            .answers;
+        ids.iter()
+            .map(|id| match &answers[id] {
+                Answer::Coming { ticket } => ticket.clone(),
+                other => panic!("not coming: {other:?}"),
+            })
+            .collect()
+    }
+
+    /// Until `done` holds, at most 10 s.
+    fn until(what: &str, done: impl Fn() -> bool) {
+        let end = Instant::now() + Duration::from_secs(10);
+        while !done() {
+            assert!(Instant::now() < end, "never: {what}");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
+
+    /// The owner's case, headless: a slow node, a grid of 20, a scroll.
+    /// After it, the cells now visible are served first, then the next
+    /// screen; those that scrolled away before they started are dropped
+    /// (their asker hears it and asks again later); the one running
+    /// finishes.
+    #[test]
+    fn after_a_scroll_the_visible_cells_are_served_first_and_the_rest_dropped() {
+        let (service, node, ids) = slow_rig(20);
+        let declare = |shown: std::ops::Range<usize>, ahead: std::ops::Range<usize>| {
+            service.hooks().alter::<PhotoVisible>(
+                Visible {
+                    view: "library.grid".into(),
+                    ids: ids[shown].to_vec(),
+                    ahead: ids[ahead].to_vec(),
+                    direction: super::super::scheduler::Direction::Forward,
+                },
+                0,
+            )
+        };
+        declare(0..4, 4..8);
+        let tickets = grid_ask(&service, &ids, Some("library.grid"));
+        // One runs on the node, nineteen wait for its slot.
+        until("one served, the others queued", || {
+            let pending = service.pending();
+            node.served.lock().unwrap().len() == 1
+                && pending
+                    .iter()
+                    .filter(|p| matches!(p.state, PendingState::Queued { .. }))
+                    .count()
+                    == 19
+        });
+        std::thread::sleep(Duration::from_millis(50));
+        let running = node.served.lock().unwrap()[0].clone();
+        // The user scrolls to the last rows.
+        let dropped = declare(16..20, 12..16).value;
+        let kept: Vec<&String> = ids[12..20].iter().filter(|id| **id != running).collect();
+        assert_eq!(dropped, 19 - kept.len(), "every queued cell out of sight");
+        assert!(service.waiting_at(Class::Visible));
+        // The next to start is the first cell now visible.
+        let first_visible = ids[16..20].iter().find(|id| **id != running).unwrap();
+        assert_eq!(
+            service.pending_of(first_visible, Rendition::Thumb256),
+            Some(PendingState::Queued {
+                class: Class::Visible,
+                place: 0
+            })
+        );
+        node.release(20);
+        for (id, ticket) in ids.iter().zip(&tickets) {
+            let waited = service.wait(ticket, Duration::from_secs(10));
+            if *id == running || kept.contains(&id) {
+                assert!(
+                    matches!(waited, Waited::Ended(Answer::Ready { .. })),
+                    "{id}: {waited:?}"
+                );
+            } else {
+                assert!(
+                    matches!(waited, Waited::Dropped | Waited::Unknown),
+                    "{id} scrolled away: {waited:?}"
+                );
+            }
+        }
+        let served = node.served.lock().unwrap().clone();
+        let mut want = vec![running.clone()];
+        want.extend(ids[16..20].iter().filter(|id| **id != running).cloned());
+        want.extend(ids[12..16].iter().filter(|id| **id != running).cloned());
+        assert_eq!(served, want, "the running one, the visible, then ahead");
+        assert!(service.pending().is_empty());
+    }
+
+    /// The same photo and rendition asked by two views is one fetch, one
+    /// serve on the node; its rank is its most urgent ask's.
+    #[test]
+    fn two_views_asking_the_same_photo_make_one_request() {
+        let (service, node, ids) = slow_rig(2);
+        // The first photo holds the node's one slot.
+        let busy = grid_ask(&service, &ids[..1], None);
+        until("the first served", || {
+            node.served.lock().unwrap().len() == 1
+        });
+        let grid = grid_ask(&service, &ids[1..], Some("library.grid"));
+        let strip = grid_ask(&service, &ids[1..], Some("compare.strip"));
+        assert_eq!(grid, strip, "one ticket for both views");
+        assert_eq!(service.pending().len(), 2);
+        node.release(2);
+        for ticket in busy.iter().chain(&grid) {
+            assert!(matches!(
+                service.wait(ticket, Duration::from_secs(10)),
+                Waited::Ended(Answer::Ready { .. })
+            ));
+        }
+        assert_eq!(*node.served.lock().unwrap(), ids, "each photo served once");
     }
 }

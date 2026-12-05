@@ -24,6 +24,7 @@ pub mod node_link;
 pub mod originals;
 pub mod points;
 pub mod reason;
+pub mod scheduler;
 pub mod service;
 
 use std::path::PathBuf;
@@ -33,7 +34,8 @@ use serde::{Deserialize, Serialize};
 pub use driver::{Availability, Cost, Driver, Limits, Offer, ServeError, Serving, Tier};
 pub use originals::{Layer, NoLayer, Originals};
 pub use reason::{Reason, ReasonKind};
-pub use service::{Best, NotHere, Service};
+pub use scheduler::{Class, Direction, Visible};
+pub use service::{Best, NotHere, Pending, PendingState, Service};
 
 /// The layer of a node holding `vault` (its catalogue `file`): the
 /// service over its copies, with the cache (the library's thumbnails

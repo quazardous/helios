@@ -152,6 +152,7 @@ pub fn fetch(service: &Service, photo: &ImageId, asker: &str) -> Result<PathBuf,
         rendition: Rendition::Original,
         purpose: Purpose::Show,
         asker: asker.to_string(),
+        view: None,
     };
     let mut answers = service
         .hooks()
@@ -165,6 +166,10 @@ pub fn fetch(service: &Service, photo: &ImageId, asker: &str) -> Result<PathBuf,
                     driver: node.clone(),
                     detail: "cancelled".into(),
                 },
+            },
+            // Asked by no view: never dropped; said as waiting if it were.
+            Waited::Dropped => Answer::Unavailable {
+                reason: Reason::Queued,
             },
             // Left running: the next ask joins it.
             Waited::Running | Waited::Unknown => Answer::Unavailable {

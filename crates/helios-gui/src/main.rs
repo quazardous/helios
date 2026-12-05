@@ -128,6 +128,12 @@ fn show_thumbnails(shell: &mut Shell, persist: &Persist, files: &[(String, std::
         cache.as_deref(),
     ));
     let loader = helios_gui::thumbnails::start(shell, cache, source);
+    // The grid says what it shows: the layer fetches those first.
+    helios_gui::thumbnails::publish_visible(
+        shell,
+        &loader,
+        helios_gui::thumbnails::declare_to(persist.node().clone()),
+    );
     *THUMB_LOADER
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(loader);

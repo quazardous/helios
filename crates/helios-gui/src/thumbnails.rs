@@ -10,8 +10,13 @@
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::time::{Duration, Instant};
 
-use helios_node_core::photo_access::{Reason, Rendition, command::GET};
+use helios_node_core::photo_access::scheduler::Visible;
+use helios_node_core::photo_access::{
+    Reason, Rendition,
+    command::{GET, VISIBLE},
+};
 use helios_thumbs::{Found, Job, Outcome, Purpose, Source, ThumbCache};
 use serde_json::{Value, json};
 
@@ -145,12 +150,19 @@ impl Source for LayerSource {
         // Pending until answered: a display drawing a smaller rendition
         // of one of them shows its loader meanwhile.
         let asking = crate::renditions::pending().ask(ids, rendition);
-        let asked = (self.ask)(json!({
+        let mut params = json!({
             "photos": ids,
             "rendition": rendition.as_str(),
             "purpose": purpose,
             "wait": WAIT_MS,
-        }));
+        });
+        // The grid's cells: dropped by the layer before they start once
+        // they leave its sight (said back as `Reason::Queued`, asked
+        // again by the pool).
+        if rendition == Rendition::Thumb256 && purpose == "show" {
+            params["view"] = json!(crate::library::GRID_VIEW);
+        }
+        let asked = (self.ask)(params);
         drop(asking);
         ids.iter()
             .map(|id| {
@@ -258,7 +270,75 @@ pub fn start(
     loader.prefer(&library.in_view());
     library.set_on_view(loader.preferrer());
     library.set_on_large(loader.larger());
+    // The cells first shown: the time to the first screen, logged.
+    let first = loader.first_screener();
+    library.set_on_visible(move |visible| first(&visible.ids));
     loader
+}
+
+/// How often the grid tells the layer what it shows, at most: a scroll's
+/// frames are folded into one declaration, the last one always sent.
+pub const VISIBLE_EVERY: Duration = Duration::from_millis(100);
+
+/// Tells the photo-access layer what the grid shows through `declare`
+/// (`photo.visible`'s params, on a thread of its own, at most every
+/// [`VISIBLE_EVERY`]), so the photos in sight are fetched first and those
+/// that scrolled away are dropped before they start; and `loader` the
+/// first screen, for its time.
+pub fn publish_visible(shell: &Shell, loader: &Loader, declare: Arc<Ask>) {
+    let send = debounced(declare, VISIBLE_EVERY);
+    let first = loader.first_screener();
+    shell.library_mut().set_on_visible(move |visible| {
+        first(&visible.ids);
+        send(visible);
+    });
+}
+
+/// Hands each declaration to `declare` on a thread of its own: the first
+/// of a burst waits `every` for the others, and the last of them is sent.
+pub fn debounced(declare: Arc<Ask>, every: Duration) -> impl Fn(&Visible) + 'static {
+    let (tx, rx) = std::sync::mpsc::channel::<Visible>();
+    let spawned = std::thread::Builder::new()
+        .name("helios-visible".into())
+        .spawn(move || {
+            while let Ok(mut latest) = rx.recv() {
+                let until = Instant::now() + every;
+                let mut open = true;
+                loop {
+                    let left = until.saturating_duration_since(Instant::now());
+                    match rx.recv_timeout(left) {
+                        Ok(newer) => latest = newer,
+                        Err(std::sync::mpsc::RecvTimeoutError::Timeout) => break,
+                        Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => {
+                            open = false;
+                            break;
+                        }
+                    }
+                }
+                match serde_json::to_value(&latest) {
+                    Ok(params) => {
+                        if let Err(e) = declare(params) {
+                            log::debug!(target: "helios::thumbs", "`{VISIBLE}`: {e}");
+                        }
+                    }
+                    Err(e) => log::debug!(target: "helios::thumbs", "`{VISIBLE}`: {e}"),
+                }
+                if !open {
+                    return;
+                }
+            }
+        });
+    if let Err(e) = spawned {
+        log::warn!(target: "helios::thumbs", "no thread to say what the grid shows: {e}");
+    }
+    move |visible: &Visible| {
+        let _ = tx.send(visible.clone());
+    }
+}
+
+/// `photo.visible` asked of the node behind `node`.
+pub fn declare_to(node: Arc<helios_inspect::client::Client>) -> Arc<Ask> {
+    Arc::new(move |params| node.request(VISIBLE, params).map_err(|e| e.message))
 }
 
 /// Asks again the thumbnails of the photos `ids`, fetched from other

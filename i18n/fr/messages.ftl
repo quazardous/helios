@@ -1704,6 +1704,8 @@ photo-reason-node-offline = Sur { $node }, hors ligne
 
 photo-reason-node-offline-since = Sur { $node }, hors ligne depuis { $time }
 
+photo-reason-queued = En attente de son tour
+
 photo-reason-signed-out = { $connector } : déconnecté
 
 photo-reason-unreadable = Son fichier est illisible : { $detail }
