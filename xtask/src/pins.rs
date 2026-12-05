@@ -300,10 +300,29 @@ pub fn pr_body(moves: &[(String, String, String)], others: &[String]) -> String 
             let _ = writeln!(body, "{o}");
         }
     }
-    body.push_str(
-        "\nTests:\n- check\n- lint\n- journey\nCoverage: the workspace builds and passes clippy on the new revisions, and the first-user journey runs on them; next's CI runs the whole suite.\n",
-    );
+    body.push('\n');
+    body.push_str(&pr_tests());
     body
+}
+
+/// The test manifest of a pin bump's pull request (docs/next.md): a new
+/// egui-pop or `egui_hud` reaches every screen, so it runs helios-gui's
+/// whole `lib` and `it` suites (their snapshot tests compare each picture
+/// with its reference) besides `lint` and the first-user journey.
+/// `gui-snapshots` is not a test: it runs with `UPDATE_SNAPSHOTS=1`,
+/// rewrites the pictures and passes whatever they show, so the body says
+/// how to refresh them instead of listing it.
+pub fn pr_tests() -> String {
+    String::from(
+        "Tests:\n\
+         - lint\n\
+         - test-crate crate=helios-gui test=lib\n\
+         - test-crate crate=helios-gui test=it\n\
+         - journey\n\
+         Coverage: the workspace passes clippy on the new revisions, helios-gui's whole lib and it suites pass on them (every snapshot compared with its reference), and the first-user journey runs; next's CI runs the rest.\n\
+         \n\
+         A snapshot that fails because the new revisions draw it differently on purpose is refreshed on the box (`cargo xtask bench-remote gui-snapshots branch=<this branch> test=<module>`, the module of the failing test), its new PNG committed here, and the suite run again.\n",
+    )
 }
 
 fn run_out(dir: &Path, program: &str, args: &[&str]) -> Result<String, String> {
@@ -804,7 +823,37 @@ mod tests {
             &[],
         );
         assert!(body.contains("- egui-pop: d76e8d22 -> abcdef12"), "{body}");
-        assert!(body.contains("\nTests:\n- check\n"), "{body}");
+        assert!(body.contains("\n\nTests:\n- lint\n"), "{body}");
+    }
+
+    #[test]
+    fn pins_pr_manifest_runs_the_whole_gui_suites_and_not_the_snapshot_refresh() {
+        let benchfile = include_str!("../../tools/bench/Benchfile");
+        let manifest = crate::manifest::parse(&pr_tests(), benchfile).expect("a valid manifest");
+        let crate::manifest::Manifest::Jobs { jobs, .. } = &manifest else {
+            panic!("jobs expected: {manifest:?}");
+        };
+        let line = |j: &crate::manifest::Job| {
+            let mut l = j.name.clone();
+            for (k, v) in &j.params {
+                let _ = write!(l, " {k}={v}");
+            }
+            l
+        };
+        let lines: Vec<String> = jobs.iter().map(line).collect();
+        for want in [
+            "lint",
+            "test-crate crate=helios-gui test=lib",
+            "test-crate crate=helios-gui test=it",
+        ] {
+            assert!(lines.iter().any(|l| l == want), "{want} missing: {lines:?}");
+        }
+        assert!(jobs.iter().all(|j| j.name != "gui-snapshots"), "{lines:?}");
+        assert_eq!(crate::manifest::snapshot_warning(&manifest), None);
+        assert!(
+            pr_tests().contains("gui-snapshots"),
+            "the refresh is explained"
+        );
     }
 
     fn run(id: u64, name: &str, status: &str, conclusion: &str) -> String {

@@ -45,6 +45,10 @@
 //!   (for helios-gui, `it` or a module of it, as the box runs them). A
 //!   bin-only crate such as xtask takes no `test=`: the job runs the whole
 //!   crate. The refusal lists the crate's valid targets.
+//! - A manifest whose only helios-gui coverage is `gui-snapshots` (run with
+//!   `UPDATE_SNAPSHOTS=1` unless `update=0`: it rewrites the pictures and
+//!   passes) gets a warning ([`snapshot_warning`]), not a refusal: a
+//!   refresh proves nothing, the suites it touches must run too.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::Read as _;
@@ -187,6 +191,33 @@ fn job(item: &str, benchfile: &str) -> Result<Job, Vec<String>> {
     } else {
         Err(problems)
     }
+}
+
+/// The value of a job's `key=` parameter.
+pub fn param<'a>(j: &'a Job, key: &str) -> Option<&'a str> {
+    j.params
+        .iter()
+        .find(|(k, _)| k == key)
+        .map(|(_, v)| v.as_str())
+}
+
+/// A warning when a manifest's only helios-gui coverage is `gui-snapshots`
+/// as the box runs it by default: with `UPDATE_SNAPSHOTS=1` it rewrites
+/// every picture and passes whatever they show, so it proves nothing. A
+/// `test-crate crate=helios-gui` job, or `gui-snapshots update=0` (which
+/// compares), counts as coverage.
+pub fn snapshot_warning(manifest: &Manifest) -> Option<String> {
+    let Manifest::Jobs { jobs, .. } = manifest else {
+        return None;
+    };
+    let refresh = |j: &Job| j.name == "gui-snapshots" && param(j, "update") != Some("0");
+    let compares = |j: &Job| {
+        (j.name == "test-crate" && param(j, "crate") == Some("helios-gui"))
+            || (j.name == "gui-snapshots" && param(j, "update") == Some("0"))
+    };
+    (jobs.iter().any(refresh) && !jobs.iter().any(compares)).then(|| {
+        "warning: `gui-snapshots` regenerates helios-gui's pictures (UPDATE_SNAPSHOTS=1) and passes without comparing them, and it is this manifest's only helios-gui coverage: list the suites it touches (`test-crate crate=helios-gui test=<module>`, or `test=lib` and `test=it`)".to_string()
+    })
 }
 
 /// The diff of a change: `git diff base...head` (from their merge base),
@@ -653,6 +684,9 @@ pub fn run(root: &Path, args: &[&str]) -> Option<ExitCode> {
         }
         return Some(ExitCode::from(1));
     }
+    if let Some(w) = snapshot_warning(&manifest) {
+        eprintln!("{w}");
+    }
     Some(match manifest {
         Manifest::Jobs { jobs, .. } => {
             println!("manifest OK: {} job(s)", jobs.len());
@@ -668,6 +702,42 @@ pub fn run(root: &Path, args: &[&str]) -> Option<ExitCode> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn jobs(lines: &[&str]) -> Manifest {
+        let job = |l: &&str| {
+            let mut w = l.split_whitespace();
+            Job {
+                name: w.next().unwrap_or_default().to_string(),
+                params: w
+                    .filter_map(|p| p.split_once('='))
+                    .map(|(k, v)| (k.to_string(), v.to_string()))
+                    .collect(),
+            }
+        };
+        Manifest::Jobs {
+            jobs: lines.iter().map(job).collect(),
+            coverage: "c".into(),
+        }
+    }
+
+    #[test]
+    fn a_snapshot_refresh_as_the_only_gui_coverage_is_warned_about() {
+        assert!(snapshot_warning(&jobs(&["lint", "gui-snapshots test=it"])).is_some());
+        assert!(snapshot_warning(&jobs(&["gui-snapshots update=1"])).is_some());
+        assert_eq!(
+            snapshot_warning(&jobs(&[
+                "gui-snapshots test=it",
+                "test-crate crate=helios-gui test=it"
+            ])),
+            None
+        );
+        assert_eq!(snapshot_warning(&jobs(&["gui-snapshots update=0"])), None);
+        assert_eq!(snapshot_warning(&jobs(&["lint", "journey"])), None);
+        assert_eq!(
+            snapshot_warning(&Manifest::Nothing { why: "docs".into() }),
+            None
+        );
+    }
 
     const BF: &str = "[jobs.test-crate]\ncommand = \"\"\"cargo test -p ${crate} ${test:+--test $test} ${filter:-} ${branch}\"\"\"\n[jobs.i18n-extract]\ncommand = \"\"\"x\"\"\"\n[jobs.test-affected]\ncommand = \"\"\"y\"\"\"\n[jobs.test]\ncommand = \"\"\"z\"\"\"\n";
 

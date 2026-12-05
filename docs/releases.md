@@ -152,7 +152,10 @@ Helios's two libraries move with it (owner, 2026-11-15):
   nothing; a failed one is an error. It lets cargo move
   Cargo.lock for those crates only, checks the graph still holds one of
   each, and opens `chore/pin-bump-<revs>` into `next` with its test
-  manifest (`check`, `lint`, `journey`); a branch already pushed for those
+  manifest (`lint`, helios-gui's whole `lib` and `it` suites, which
+  compare every snapshot, and `journey`; `gui-snapshots` is no test, it
+  rewrites the pictures and passes, so the body says how to refresh one a
+  new revision changes on purpose); a branch already pushed for those
   revisions means nothing to do. Without `--pr` it changes the checkout
   and prints the body. The coordinator runs it when its watch sees
   egui-pop's or egui_hud's `next` turn green, and the pull request is
