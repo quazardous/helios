@@ -92,7 +92,7 @@ pub fn explorer_of(panel: &str) -> Option<Explorer> {
 /// The gallery a panel of the main window draws: the main explorer's
 /// for its Filters and Results panels, its own for a Library view opened
 /// as another Results instance (`helios.vault#2` draws the gallery
-/// `helios.vault#2`, its Filters inside it).
+/// `helios.vault#2`, its Filters a panel instance paired with it).
 pub fn gallery_of(panel: &str) -> Option<String> {
     if let Some(e) = explorer_of(panel) {
         return Some(e.gallery.to_string());
@@ -220,33 +220,17 @@ pub struct GalleryOptions {
     /// The view options in the Results bar: how the results show
     /// (thumbnails or a list, their size), auto-advance and Compare.
     pub view_options: bool,
-    /// The current photo's marks, metadata and versions under the
-    /// sources (they move to the metadata panel later).
-    pub marks: bool,
 }
 
-/// Which parts of a gallery a host draws.
+/// Which part of a gallery a host draws. Each is a panel of its own,
+/// placed by the workbench: a host never splits its room between the two
+/// (no hand-drawn split, `docs/design/ergonomics.md`, principle 1).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Parts {
     /// The search, the filters and the sources: no photos.
     Filters,
     /// The photos and the view's bar.
     Results,
-    /// Both, side by side: the Filters in a column at the start, the
-    /// Results taking the rest.
-    Both,
-}
-
-impl Parts {
-    /// Whether the host draws the Filters.
-    pub fn filters(self) -> bool {
-        self != Parts::Results
-    }
-
-    /// Whether the host draws the Results.
-    pub fn results(self) -> bool {
-        self != Parts::Filters
-    }
 }
 
 impl GalleryOptions {
@@ -260,7 +244,6 @@ impl GalleryOptions {
         sources: SourcesPlace::None,
         sort_count: false,
         view_options: false,
-        marks: false,
     };
 
     /// The main window's Results panel.
@@ -271,47 +254,60 @@ impl GalleryOptions {
         sources: SourcesPlace::None,
         sort_count: true,
         view_options: true,
-        marks: false,
-    };
-
-    /// Both parts of the main gallery in one place (a test, an agent's
-    /// look at the whole view).
-    pub const MAIN_PANEL: GalleryOptions = GalleryOptions {
-        id: MAIN_GALLERY,
-        parts: Parts::Both,
-        search: SearchMode::Compact,
-        sources: SourcesPlace::Header,
-        sort_count: true,
-        view_options: true,
-        marks: true,
     };
 
     /// The Library window's home view, a Results instance docked in its
-    /// centre ([`crate::library_views::ViewState::home`]): a gallery of
-    /// its own (its search, filter, restriction and selection), with the
-    /// full search. Drawn with the instance's own gallery.
+    /// centre ([`crate::library_views::ViewState::home`]): its photos
+    /// and their bar, its gallery its own (its search, filter,
+    /// restriction and selection). Its Filters are a Filters instance of
+    /// their own ([`GalleryOptions::HOME_FILTERS`]). Drawn with the
+    /// instance's own gallery.
     pub const HOME: GalleryOptions = GalleryOptions {
         id: "home",
-        parts: Parts::Both,
-        search: SearchMode::Full,
-        sources: SourcesPlace::Panel,
+        parts: Parts::Results,
+        search: SearchMode::None,
+        sources: SourcesPlace::None,
         sort_count: true,
         view_options: true,
-        marks: true,
+    };
+
+    /// The home view's Filters, a Filters instance
+    /// ([`crate::library_views::CompanionState`]) docked on the Library
+    /// window's start side: the full search and the sources. The marks
+    /// are the Photo details' (the Metadata panel), another instance
+    /// paired with the home view.
+    pub const HOME_FILTERS: GalleryOptions = GalleryOptions {
+        id: "home",
+        parts: Parts::Filters,
+        search: SearchMode::Full,
+        sources: SourcesPlace::Panel,
+        sort_count: false,
+        view_options: false,
     };
 
     /// A Library view opened as another Results instance
-    /// ([`crate::library_views`]): its Filters inside it, beside its
-    /// photos, as the Library window draws them. Drawn with the
-    /// instance's own gallery ([`super::Library::show_as`]).
+    /// ([`crate::library_views`]): its photos and their bar. Its Filters
+    /// are a Filters instance of their own
+    /// ([`GalleryOptions::VIEW_FILTERS`]). Drawn with the instance's own
+    /// gallery ([`super::Library::show_as`]).
     pub const VIEW: GalleryOptions = GalleryOptions {
         id: RESULTS_PANEL,
-        parts: Parts::Both,
-        search: SearchMode::Compact,
-        sources: SourcesPlace::Header,
+        parts: Parts::Results,
+        search: SearchMode::None,
+        sources: SourcesPlace::None,
         sort_count: true,
         view_options: true,
-        marks: false,
+    };
+
+    /// A Library view's Filters, a Filters instance
+    /// ([`crate::library_views::CompanionState`]): its search and sources.
+    pub const VIEW_FILTERS: GalleryOptions = GalleryOptions {
+        id: RESULTS_PANEL,
+        parts: Parts::Filters,
+        search: SearchMode::Compact,
+        sources: SourcesPlace::Header,
+        sort_count: false,
+        view_options: false,
     };
 
     /// A commander's pane ([`crate::library_views`], the Compare panes
@@ -327,7 +323,6 @@ impl GalleryOptions {
         sources: SourcesPlace::None,
         sort_count: true,
         view_options: true,
-        marks: false,
     };
 
     /// A quick-collection panel ([`crate::library_views`]): its photos
@@ -340,7 +335,6 @@ impl GalleryOptions {
         sources: SourcesPlace::None,
         sort_count: true,
         view_options: true,
-        marks: false,
     };
 
     /// A grid with nothing around it: no search, no sources, no options.
@@ -351,7 +345,6 @@ impl GalleryOptions {
         sources: SourcesPlace::None,
         sort_count: false,
         view_options: false,
-        marks: false,
     };
 
     /// Whether the gallery draws its search field.
@@ -543,9 +536,20 @@ mod tests {
     fn each_window_draws_its_own_gallery() {
         // Separate filters and restrictions per view (owner, 2026-11-15):
         // the two hosts name different galleries.
-        assert_ne!(GalleryOptions::MAIN_PANEL.id, GalleryOptions::HOME.id);
-        assert_eq!(GalleryOptions::MAIN_PANEL.search, SearchMode::Compact);
-        assert_eq!(GalleryOptions::HOME.search, SearchMode::Full);
+        assert_ne!(GalleryOptions::FILTERS_PANEL.id, GalleryOptions::HOME.id);
+        assert_eq!(GalleryOptions::FILTERS_PANEL.search, SearchMode::Compact);
+        assert_eq!(GalleryOptions::HOME_FILTERS.search, SearchMode::Full);
+        // Each host draws one part: the Filters and the Results are
+        // panels of their own, never split by hand.
+        for (filters, results) in [
+            (GalleryOptions::FILTERS_PANEL, GalleryOptions::RESULTS_PANEL),
+            (GalleryOptions::HOME_FILTERS, GalleryOptions::HOME),
+            (GalleryOptions::VIEW_FILTERS, GalleryOptions::VIEW),
+        ] {
+            assert_eq!(filters.parts, Parts::Filters);
+            assert_eq!(results.parts, Parts::Results);
+            assert!(!results.has_search() && !results.has_sources());
+        }
         assert!(!GalleryOptions::BARE.has_search());
         assert!(!GalleryOptions::BARE.has_sources());
     }

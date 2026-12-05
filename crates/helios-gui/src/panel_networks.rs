@@ -296,6 +296,26 @@ pub fn seen(app: &AppHandle, library_window: Option<&str>) -> Vec<Seen> {
                     role: PanelRole::Display,
                 }),
         );
+        // The panels paired with its home views (their Filters, their
+        // Photo details), wherever they are docked.
+        for panel in [crate::library::FILTERS_PANEL, crate::library::DETAILS_PANEL] {
+            let Ok(kind) = egui_pop::model::ids::PanelId::new(panel) else {
+                continue;
+            };
+            for instance in app.panel_instances(&kind) {
+                let paired = matches!(
+                    crate::library_views::companion_view(app, &instance),
+                    Some(crate::library_views::Serves::View(v)) if homes.contains(&v)
+                );
+                if paired {
+                    members.push(Member {
+                        panel: instance.to_string(),
+                        window: window_of(instance.as_str()).unwrap_or_else(|| window.to_string()),
+                        role: panel_registry::decl(panel).map_or(PanelRole::Inspector, |d| d.role),
+                    });
+                }
+            }
+        }
         // Without a Results instance (its home view not open yet, or
         // closed), the window holds no network.
         let core = members.first().map(|m| m.panel.clone());

@@ -44,6 +44,10 @@ pub fn log(reason: &Reason, id: &str) {
 
 /// Draws `reason`'s symbol centred over `area` (a display's picture: a
 /// Compare pane), named by its words (accessible name and tooltip).
+#[expect(
+    clippy::disallowed_methods,
+    reason = "over the image: a display's no-picture symbol, centred on the picture it stands for"
+)]
 pub fn symbol(ui: &mut egui::Ui, area: egui::Rect, reason: &Reason) {
     use egui_pop::core::icon::{Icon, IconWidget, Size, Tone};
     let icon = egui_pop::core::icon::registry::resolve(reason.icon(), "no picture")

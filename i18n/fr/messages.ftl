@@ -2105,6 +2105,8 @@ gui-library-column-thumb-of = Vignette de { $name }
 gui-library-column-type = Type
 
 gui-library-pane-second = Second volet
+gui-library-companion-closed = Sa vue de la Bibliothèque est fermée
+gui-library-companion-none = Liée à aucune vue de la Bibliothèque
 gui-library-facet-rating = Note
 gui-library-facet-label = Étiquette
 gui-library-facet-flag = Marque
@@ -3767,7 +3769,6 @@ gui-library-meta-no-location = Aucune position
 gui-library-meta-location-clear = Effacer le lieu
 gui-library-meta-creator = Auteur
 gui-library-meta-creator-tip = Qui a fait les photos ; Entrée le donne à toutes les photos sélectionnées
-gui-library-metadata = Métadonnées
 gui-library-meta-description = Description
 gui-library-meta-description-tip = La description (légende) des photos ; quitter le champ la donne à toutes les photos sélectionnées
 gui-library-meta-exposure = Exposition

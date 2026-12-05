@@ -89,6 +89,7 @@ mod library_root;
 mod library_save_metadata;
 mod library_scale;
 mod library_sort;
+mod library_split;
 mod library_views;
 mod library_window;
 mod local_node_jobs;

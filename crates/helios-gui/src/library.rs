@@ -166,10 +166,6 @@ pub const LIBRARY: &str = "helios.library";
 /// and their spacing), so the bar can give the text what is left.
 const SEARCH_BESIDE: f32 = 72.0;
 
-/// The Filters column's width where a host draws both parts of a gallery
-/// side by side (the Library window), a third of the room at most.
-const FILTERS_WIDTH: f32 = 280.0;
-
 /// How many times wider than tall a Filters panel is to be drawn as a
 /// bar: docked above the Results across the window, not a side panel's
 /// column made short by a small window.
@@ -2584,10 +2580,10 @@ impl Default for Library {
         Library {
             entries: Vec::new(),
             view: Gallery::new(LIBRARY),
-            view_id: GalleryOptions::MAIN_PANEL.id.to_string(),
+            view_id: MAIN_GALLERY.to_string(),
             parked: Vec::new(),
             read_sort: DEFAULT_SORT,
-            focused: GalleryOptions::MAIN_PANEL.id.to_string(),
+            focused: MAIN_GALLERY.to_string(),
             focus_claim: (0, 0),
             pane: MAIN_GALLERY.to_string(),
             search_keys: SearchKeys::builtin(),
@@ -6132,14 +6128,6 @@ impl Library {
         )
     }
 
-    /// The main gallery's two parts side by side: its Filters (the
-    /// search field, the sections; the Metadata section edits the
-    /// selection) and its Results (the thumbnail grid or the list, with
-    /// the culling keys).
-    pub fn grid(&mut self, ui: &mut Ui) {
-        self.show(ui, &GalleryOptions::MAIN_PANEL);
-    }
-
     /// The `main` gallery as a host asks for it
     /// (`docs/design/library-search.md`, section 6): the search, the
     /// sources, the sort and count, the view options and the current
@@ -6241,7 +6229,15 @@ impl Library {
     /// photo's capture details, then the selection's marks, fields,
     /// keywords and versions; "No image under the cursor" without one.
     pub fn details(&mut self, ui: &mut Ui) {
-        self.show_part(ui, |library, ui| {
+        let pane = self.pane().to_string();
+        self.details_of(ui, &pane);
+    }
+
+    /// The Photo details (the Metadata panel) of the gallery `id`: a
+    /// Library view's own, drawn by a Photo details instance paired with
+    /// it ([`crate::library_views::CompanionState`]).
+    pub fn details_of(&mut self, ui: &mut Ui, id: &str) {
+        self.show_part_of(ui, id, |library, ui| {
             let id = format!("helios.library.details.{}", library.view_id);
             helios_ui::scroll(ui, &id, Scroll::Region, |ui| library.details_body(ui));
         });
@@ -6271,10 +6267,16 @@ impl Library {
     /// that gallery in force while it draws, the one with the input
     /// focused.
     fn show_part(&mut self, ui: &mut Ui, part: impl FnOnce(&mut Self, &mut Ui)) {
+        let pane = self.pane().to_string();
+        self.show_part_of(ui, &pane, part);
+    }
+
+    /// [`Library::show_part`] for the gallery `pane`.
+    fn show_part_of(&mut self, ui: &mut Ui, pane: &str, part: impl FnOnce(&mut Self, &mut Ui)) {
         let input = ui
             .ctx()
             .input(|i| !i.events.is_empty() || i.pointer.any_down());
-        let pane = self.pane().to_string();
+        let pane = pane.to_string();
         if input {
             let pressed_here =
                 ui.input(|i| i.pointer.any_pressed()) && ui.rect_contains_pointer(ui.max_rect());
@@ -6316,53 +6318,20 @@ impl Library {
         self.view.state.selection().cursor().cloned()
     }
 
-    /// [`Library::show`], its gallery in force: the parts its host asks.
-    #[expect(
-        clippy::disallowed_methods,
-        reason = "hand-drawn, to replace by egui-pop's widgets::Splitter (widget audit, see docs/design/ui-responsibilities.md)"
-    )]
+    /// [`Library::show`], its gallery in force: the part its host asks.
+    /// A host draws one part: the Filters and the Results are panels of
+    /// their own, placed by the workbench.
     fn show_view(&mut self, ui: &mut Ui, options: &GalleryOptions) {
         self.receive(ui.ctx());
         match options.parts {
             Parts::Filters => self.filters_part(ui, options),
             Parts::Results => self.results_part(ui, options),
-            Parts::Both => {
-                // The Filters in a column at the start, the Results
-                // taking the rest, a line between them; each column in
-                // its own rect, clipped there.
-                let gap = ui.spacing().item_spacing.x;
-                let (rect, _) = ui.allocate_exact_size(ui.available_size(), egui::Sense::hover());
-                let filters_w = FILTERS_WIDTH.min(rect.width() / 3.0).max(0.0);
-                let filters =
-                    egui::Rect::from_min_size(rect.min, egui::vec2(filters_w, rect.height()));
-                let results = egui::Rect::from_min_max(
-                    egui::pos2(filters.max.x + 2.0 * gap, rect.min.y),
-                    rect.max,
-                );
-                let stroke = ui.visuals().widgets.noninteractive.bg_stroke;
-                ui.painter()
-                    .vline(filters.max.x + gap, rect.y_range(), stroke);
-                let mut column = |salt: &str, rect: egui::Rect| {
-                    let mut child = ui.new_child(
-                        egui::UiBuilder::new()
-                            .id_salt(salt)
-                            .max_rect(rect)
-                            .layout(egui::Layout::top_down(egui::Align::Min)),
-                    );
-                    child.set_clip_rect(rect.intersect(child.clip_rect()));
-                    child
-                };
-                let mut f = column("helios.library.filters", filters);
-                self.filters_part(&mut f, options);
-                let mut r = column("helios.library.results", results);
-                self.results_part(&mut r, options);
-            }
         }
     }
 
     /// The gallery's Filters: the search field, what restricts the view,
-    /// the facets, the sources and (until they move to the metadata
-    /// panel) the current photo's marks. No photos.
+    /// the facets and the sources. No photos: the marks are the Photo
+    /// details' (the Metadata panel).
     ///
     /// The panel's shape lays them out, with nothing to set: docked
     /// wider than tall (above the Results, a bar's shape), the search,
@@ -6371,7 +6340,7 @@ impl Library {
     /// column ([`is_bar_shaped`]).
     fn filters_part(&mut self, ui: &mut Ui, options: &GalleryOptions) {
         let id = format!("helios.library.filters.{}", self.view_id);
-        let bar = options.parts == Parts::Filters && is_bar_shaped(ui.available_size());
+        let bar = is_bar_shaped(ui.available_size());
         helios_ui::scroll(ui, &id, Scroll::Region, |ui| {
             if bar {
                 self.filters_bar(ui, options);
@@ -6385,15 +6354,12 @@ impl Library {
                     self.sources_panel(ui);
                 }
             }
-            if options.marks {
-                self.metadata_section(ui);
-            }
         });
     }
 
     /// The Filters as a bar: the sources' drop-down, the search field,
     /// the restrictions and the facets on one line (wrapped only when
-    /// they overflow it), the current photo's marks under it.
+    /// they overflow it), the advanced rows under it.
     fn filters_bar(&mut self, ui: &mut Ui, options: &GalleryOptions) {
         ui.horizontal_wrapped(|ui| {
             if options.has_sources() {

@@ -343,8 +343,11 @@ pub const PANELS: &[PanelDecl] = &[
     },
     // Anywhere, as its Results: docked above them in the middle, it
     // draws itself as a bar. It only filters: no source rows to drop on.
+    // As many as asked: each Library view drawing its photos alone has
+    // one of its own ([`crate::library_views::companions`]).
     PanelDecl {
         role: PanelRole::Navigator,
+        multiplicity: Multiplicity::Multiple,
         template: Some(LIBRARY),
         provides: &[PHOTO_SET],
         side: HomeSide::Left,
@@ -468,7 +471,11 @@ pub const PANELS: &[PanelDecl] = &[
         open: true,
         ..PanelDecl::new(library::EXPLORE_PANEL, "Explore", "phosphor:tree-structure")
     },
+    // The Metadata panel: as many as asked, the Library window's home
+    // view having one of its own ([`crate::library_views::companions`]).
     PanelDecl {
+        role: PanelRole::Inspector,
+        multiplicity: Multiplicity::Multiple,
         template: Some(LIBRARY),
         consumes: &[PHOTO_IN_VIEW],
         open: true,
@@ -505,8 +512,9 @@ pub fn follows_photo() -> impl Iterator<Item = &'static str> {
 
 /// The panels that open as many times as asked (egui-pop's panel
 /// instances, `<panel>#<n>`): the Library's Results, each new one a
-/// Library view of its own ([`crate::library_views`]), and Compare, each
-/// new one a comparison of its own ([`crate::display_surfaces`]).
+/// Library view of its own ([`crate::library_views`]), with its Filters
+/// and Photo details paired with it; and Compare, each new one a
+/// comparison of its own ([`crate::display_surfaces`]).
 pub fn multiple() -> impl Iterator<Item = &'static str> {
     PANELS
         .iter()
@@ -625,7 +633,12 @@ mod tests {
         );
         assert_eq!(
             multiple().collect::<Vec<_>>(),
-            [library::RESULTS_PANEL, display_surfaces::COMPARE]
+            [
+                library::RESULTS_PANEL,
+                library::FILTERS_PANEL,
+                display_surfaces::COMPARE,
+                library::DETAILS_PANEL
+            ]
         );
     }
 }

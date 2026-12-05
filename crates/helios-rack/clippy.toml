@@ -89,6 +89,19 @@ disallowed-methods = [
     { path = "egui::Painter::add", reason = "Helios paints nothing: use egui-pop's parts" },
     { path = "egui::Painter::extend", reason = "Helios paints nothing: use egui-pop's parts" },
     { path = "egui::Painter::set", reason = "Helios paints nothing: use egui-pop's parts" },
+    # Hand-split layout (owner, 2026-12-03): panels are placed by egui-pop's
+    # workbench and templates, never by Helios's arithmetic. A rect carved
+    # by hand for a child Ui, or a rect split by hand, is a hand-made split
+    # (the Library's Filters column was one). Drawing over the image (the
+    # viewport, its notices, a display's symbol) keeps a permanent
+    # `#[expect]` with its reason; every other site has one whose reason
+    # reads "hand-drawn, to replace by <part> (widget audit, see
+    # docs/design/ui-responsibilities.md)". `cargo xtask` checks the list.
+    { path = "egui::UiBuilder::max_rect", reason = "a rect carved by hand is a hand-made split: dock a panel of its own (egui-pop's workbench, a template) or lay the part out with egui-pop's layout (widgets::Splitter, UiPop layout roles)" },
+    { path = "egui::Rect::split_left_right_at_x", reason = "a rect split by hand is a hand-made split: dock a panel of its own or use egui-pop's widgets::Splitter" },
+    { path = "egui::Rect::split_left_right_at_fraction", reason = "a rect split by hand is a hand-made split: dock a panel of its own or use egui-pop's widgets::Splitter" },
+    { path = "egui::Rect::split_top_bottom_at_y", reason = "a rect split by hand is a hand-made split: dock a panel of its own or use egui-pop's widgets::Splitter" },
+    { path = "egui::Rect::split_top_bottom_at_fraction", reason = "a rect split by hand is a hand-made split: dock a panel of its own or use egui-pop's widgets::Splitter" },
     # A photo's bytes are reached through the photo-access layer
     # (docs/design/photo-access.md, section 7.3): every entry point that
     # picks a photo's copy or reads its file is banned in the whole

@@ -2,7 +2,11 @@
 //! many times as asked, as egui-pop panel instances (`helios.vault#2`,
 //! `helios.vault#3`…). Each new one is a Library view of its own, as a
 //! catalogue app's contact sheets are: its own gallery (the gallery id is
-//! the instance's id), its Filters inside it, its own filter and cursor.
+//! the instance's id), its own filter and cursor. It draws its photos
+//! alone: its Filters, and for the Library window's home view its Photo
+//! details (the Metadata panel), are panel instances of their own paired
+//! with it ([`companions`]), placed by the workbench beside it; a view
+//! kept from before they were (0.95) has them opened at its first draw.
 //! Moving in one never moves another, unless it is linked: a linked
 //! view ([`LINK_COMMAND`], the link drop-down in its bar) takes the
 //! selection and cursor of the display it follows each time they change,
@@ -51,7 +55,7 @@
 //! when it is compared (`compare.add`, `compare.remove`). Its layout is
 //! kept with the rest of its state.
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 
 use egui::Ui;
 use egui_pop::api::AppHandle;
@@ -62,7 +66,7 @@ use helios_template::ResultsDesc;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
-use crate::library::{GalleryOptions, Library, RESULTS_PANEL};
+use crate::library::{DETAILS_PANEL, FILTERS_PANEL, GalleryOptions, Library, RESULTS_PANEL};
 use crate::panel_contracts::{Board, Followed, Link, PHOTO_IN_VIEW};
 
 /// Opens a new Library view (`place`: `last`, the default, `here` or an
@@ -188,6 +192,13 @@ pub struct ViewState {
     /// ([`SET_COMMAND`]'s `sort`).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub sort: Option<helios_template::SortDesc>,
+    /// The panels paired with it, by panel (`helios.filters`): the
+    /// instance opened for it (`helios.filters#2`), kept once opened, so
+    /// one the user closes stays closed. A view kept without one (a
+    /// workspace written before the views' Filters were panels of their
+    /// own) has it opened at its first draw ([`companions`]).
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub companions: BTreeMap<String, String>,
 }
 
 /// A pane's own sort as its state keeps it.
@@ -562,6 +573,145 @@ pub fn close_command(app: &AppHandle, args: &Value) -> Result<Value, String> {
     }
 }
 
+/// The panels a Library view drawing its photos alone is paired with,
+/// each an instance of its own placed by the workbench beside it, never
+/// a part the view splits off by hand: its Filters on the start side,
+/// and for the Library window's home view its Photo details (the
+/// Metadata panel) on the end side. A quick collection, a culling strip
+/// and a commander's pane have none (their source is given them).
+pub fn companions(home: bool) -> &'static [(&'static str, egui_pop::model::panels::Area)] {
+    use egui_pop::model::panels::Area;
+    if home {
+        &[
+            (FILTERS_PANEL, Area::StartSide),
+            (DETAILS_PANEL, Area::EndSide),
+        ]
+    } else {
+        &[(FILTERS_PANEL, Area::StartSide)]
+    }
+}
+
+/// What a panel paired with a Library view keeps: its instance's payload.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct CompanionState {
+    /// The view whose gallery it filters or inspects (`helios.vault#2`).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub view: Option<String>,
+}
+
+/// The open instances of `panel` (`<panel>#<n>`), the panel itself left
+/// out.
+fn instances_of(app: &AppHandle, panel: &str) -> Vec<String> {
+    let Ok(kind) = PanelId::new(panel) else {
+        return Vec::new();
+    };
+    app.panel_instances(&kind)
+        .into_iter()
+        .filter(PanelId::is_instance)
+        .map(|p| p.to_string())
+        .collect()
+}
+
+/// The window holding the panel `id`: an application window's id when
+/// docked in its own areas, else the main window's.
+fn window_holding(app: &AppHandle, id: &str) -> String {
+    let layout = app.layout();
+    PanelId::new(id)
+        .ok()
+        .and_then(|p| layout.window_place(&p).map(|(w, _)| w.to_string()))
+        .unwrap_or_else(|| crate::panel_networks::MAIN_WINDOW.to_string())
+}
+
+/// What an instance of a panel paired with views (a Filters or Photo
+/// details instance) serves: `None` for the panel itself, which serves
+/// the pane in use.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Serves {
+    /// The open view it is paired with.
+    View(String),
+    /// Its view was closed.
+    Closed,
+    /// No view (just opened, its pairing not told yet, or opened alone
+    /// from a tab bar's "+"): it draws nothing of the main gallery's, so
+    /// two of its widgets never share one id.
+    Nothing,
+}
+
+/// The view an instance paired with a view serves ([`Serves`]); `None`
+/// for the panel itself.
+pub fn companion_view(app: &AppHandle, id: &PanelId) -> Option<Serves> {
+    if !id.is_instance() {
+        return None;
+    }
+    let state: CompanionState =
+        serde_json::from_value(app.instance_payload(id)).unwrap_or_default();
+    Some(match state.view {
+        None => Serves::Nothing,
+        Some(view) if open_views(app).contains(&view) => Serves::View(view),
+        Some(_) => Serves::Closed,
+    })
+}
+
+/// Whether the open view `view` is the Library window's home view.
+pub fn is_home_view(app: &AppHandle, view: &str) -> bool {
+    PanelId::new(view).is_ok_and(|id| {
+        app.instance_payload(&id)
+            .get("home")
+            .and_then(Value::as_bool)
+            == Some(true)
+    })
+}
+
+/// Draws a Filters or Photo details instance (`id`): paired with a view,
+/// that view's gallery ([`CompanionState`]); its view closed or none, a
+/// word saying so. Answers whether it drew (false for the panel itself,
+/// which draws the pane in use).
+pub fn draw_companion(ui: &mut Ui, app: &AppHandle, id: &PanelId, library: &mut Library) -> bool {
+    use egui_pop::core::ui::UiPop as _;
+    let filters = id.kind().as_str() == FILTERS_PANEL;
+    let say = |ui: &mut Ui, m: helios_core::Message| {
+        let said = crate::i18n::text(ui.ctx(), m);
+        ui.muted(said);
+    };
+    match companion_view(app, id) {
+        None => return false,
+        Some(Serves::Closed) => say(
+            ui,
+            helios_core::Message::new("gui-library-companion-closed", "Its Library view is closed"),
+        ),
+        Some(Serves::Nothing) => say(
+            ui,
+            helios_core::Message::new("gui-library-companion-none", "Paired with no Library view"),
+        ),
+        Some(Serves::View(view)) => {
+            if filters {
+                let options = if is_home_view(app, &view) {
+                    GalleryOptions::HOME_FILTERS
+                } else {
+                    GalleryOptions::VIEW_FILTERS
+                };
+                library.show_as(ui, &options, &view);
+            } else {
+                library.details_of(ui, &view);
+            }
+        }
+    }
+    true
+}
+
+/// A paired panel asked for a view, not open yet: the workbench opens it
+/// at its frame's end when asked while the areas are drawn.
+#[derive(Debug)]
+struct Pairing {
+    view: String,
+    panel: &'static str,
+    /// The panel's instances open before the ask, to tell the new one.
+    before: Vec<String>,
+    /// The frames waited: past a few, the ask is given up.
+    frames: u8,
+}
+
 /// The Library views' drawing: each instance's gallery made from its
 /// payload the first time it is drawn (new, restored or reopened), and
 /// its payload written when its filter, cursor or results change.
@@ -591,6 +741,10 @@ pub struct Views {
     /// The main view's selection and cursor given back before the
     /// photos are read.
     main_pending: Option<Kept>,
+    /// Each view's paired panels ([`ViewState::companions`]).
+    companions: HashMap<String, BTreeMap<String, String>>,
+    /// The paired panel asked and not open yet: one at a time.
+    pairing: Option<Pairing>,
 }
 
 /// A payload without its link: what restoring a view looks at (a link
@@ -631,6 +785,14 @@ impl Views {
             .cloned()
             .collect();
         for k in closed {
+            // Its paired panels go with it.
+            for instance in self.companions.remove(&k).unwrap_or_default().into_values() {
+                if let Ok(c) = PanelId::new(&instance)
+                    && app.panel_instances(&c.kind()).contains(&c)
+                {
+                    app.change_workbench(egui_pop::api::workbench::Change::Hide(c));
+                }
+            }
             self.seen.remove(&k);
             self.pending.remove(&k);
             self.quick.remove(&k);
@@ -660,6 +822,7 @@ impl Views {
         if self.seen.get(key).map(unlinked) != Some(unlinked(&payload)) {
             self.restore(key, &payload, library);
         }
+        self.pair(app, key);
         // Its link: the provider of the photo in view it follows, read
         // from what that provider published (principle 8).
         let link = payload
@@ -846,6 +1009,84 @@ impl Views {
         if state.home {
             self.homes.insert(key.to_string());
         }
+        // A payload set from outside without them (an agent's, a test's)
+        // keeps the panels this view was paired with: only a view never
+        // paired (new, or kept from before) is paired again.
+        if !state.companions.is_empty() || !self.companions.contains_key(key) {
+            self.companions.insert(key.to_string(), state.companions);
+        }
+    }
+
+    /// Opens the next panel the view `key` is to be paired with and is
+    /// not ([`companions`]): a new view's, or one a workspace kept from
+    /// before its Filters were a panel of their own (the migration of
+    /// the combined view), in the window holding the view. One ask at a
+    /// time; the instance it opened, once seen, is told its view.
+    fn pair(&mut self, app: &AppHandle, key: &str) {
+        if let Some(mut p) = self.pairing.take() {
+            let opened = instances_of(app, p.panel)
+                .into_iter()
+                .find(|i| !p.before.contains(i));
+            match opened {
+                Some(instance) => {
+                    let state = CompanionState {
+                        view: Some(p.view.clone()),
+                    };
+                    let payload = serde_json::to_value(state).unwrap_or(Value::Null);
+                    if let Ok(id) = PanelId::new(&instance)
+                        && let Err(e) = app.set_instance_payload(&id, payload)
+                    {
+                        log::warn!(target: "helios", "library view {}: {instance} not paired: {e}", p.view);
+                    }
+                    self.companions
+                        .entry(p.view)
+                        .or_default()
+                        .insert(p.panel.to_string(), instance);
+                }
+                None if p.frames < 8 => {
+                    p.frames += 1;
+                    self.pairing = Some(p);
+                    return;
+                }
+                None => {
+                    log::warn!(target: "helios", "library view {}: its {} did not open", p.view, p.panel);
+                    // Given up: kept as asked, not asked again each frame.
+                    self.companions
+                        .entry(p.view)
+                        .or_default()
+                        .insert(p.panel.to_string(), String::new());
+                }
+            }
+        }
+        if self.quick.contains_key(key) || self.strips.contains(key) || self.panes.contains(key) {
+            return;
+        }
+        let home = self.homes.contains(key);
+        let have = self.companions.get(key);
+        let Some(&(panel, area)) = companions(home)
+            .iter()
+            .find(|(p, _)| !have.is_some_and(|c| c.contains_key(*p)))
+        else {
+            return;
+        };
+        let before = instances_of(app, panel);
+        let ask = PanelOpenAsk::new(panel, OpenPlace::Area(area), "helios.library.views")
+            .instance("new")
+            .origin(window_holding(app, key));
+        if let Err(e) = app.open_panel(ask) {
+            log::warn!(target: "helios", "library view {key}: its {panel} did not open: {e}");
+            self.companions
+                .entry(key.to_string())
+                .or_default()
+                .insert(panel.to_string(), String::new());
+            return;
+        }
+        self.pairing = Some(Pairing {
+            view: key.to_string(),
+            panel,
+            before,
+            frames: 0,
+        });
     }
 
     /// What the view `key` keeps now.
@@ -855,10 +1096,12 @@ impl Views {
         let strip = self.strips.contains(key);
         let pane = self.panes.contains(key);
         let home = self.homes.contains(key);
+        let companions = self.companions.get(key).cloned().unwrap_or_default();
         library.with_gallery(key, |lib| {
             let results = lib.results();
             let kept = pending.unwrap_or_else(|| Kept::of(lib));
             ViewState {
+                companions,
                 filter: lib.filter().clone(),
                 selection: kept.selection_kept(),
                 cursor: kept.cursor,
@@ -1204,6 +1447,7 @@ mod tests {
                 by: "rating".into(),
                 descending: true,
             }),
+            companions: BTreeMap::from([(FILTERS_PANEL.into(), "helios.filters#2".into())]),
         };
         let back: ViewState =
             serde_json::from_value(serde_json::to_value(&state).unwrap()).unwrap();

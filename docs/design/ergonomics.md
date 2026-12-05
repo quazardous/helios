@@ -242,7 +242,8 @@ and egui-pop `next`, 2026-12-03) counted these findings:
 What each category means, with the main places in the code:
 
 - **Hand-drawn splits.** The Library's Filters column beside the Results
-  (`FILTERS_WIDTH`, `Parts::Both` in `library.rs`); the Import window's
+  (`FILTERS_WIDTH`, `Parts::Both` in `library.rs`, gone in S6: each view's
+  Filters are a panel instance paired with it); the Import window's
   three columns and its folder strip (`shell/import_window.rs`); the
   Activity focus's jobs and detail (`shell/activity_focus.rs`); the
   Calibration focus's three columns (`shell/calibrate_focus.rs`); the
@@ -317,7 +318,9 @@ tests. The critical path is S1, S2, S3, S4, S5, S6.
   network, not by window name. After S2 and S4.
 - **S6.** The end of `Parts::Both` and `FILTERS_WIDTH`: Library views
   become a display plus a Filters panel; the Commander becomes two
-  networks. After S2 and S5.
+  networks. After S2 and S5. Clippy bans the calls that split a layout by
+  hand (`UiBuilder::max_rect`, `Rect::split_*`) in the UI crates; the
+  sites left carry a reasoned `#[expect]` (owner, 2026-12-03).
 - **S7.** Commands carry their origin window and network: "same window"
   becomes "same network", and the branches on the main window go. After
   S1 and S3.

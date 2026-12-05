@@ -2571,6 +2571,10 @@ fn profile_ui(ui: &mut egui::Ui, w: &mut ImportWindow, words: &Words) -> Option<
 
 /// The Contents column: the count line, the filters and the selection,
 /// then the file browser. Gives the paths a drop on it offered.
+#[expect(
+    clippy::disallowed_methods,
+    reason = "hand-drawn, to replace by egui-pop's widgets::Splitter (widget audit, see docs/design/ui-responsibilities.md)"
+)]
 fn contents_ui(
     ui: &mut egui::Ui,
     w: &mut ImportWindow,
