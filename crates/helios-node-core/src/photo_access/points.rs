@@ -8,6 +8,7 @@
 //! | [`GET`] | request | [`Ask`] | [`Answers`], one per photo |
 //! | [`CANCEL`] | request | [`CancelAsk`] | [`Cancelled`] |
 //! | [`VISIBLE`] | request | [`Visible`] | the fetches dropped |
+//! | [`PENDING`] | request | [`PendingAsk`] | the fetches not ended, each [`Pending`] |
 //! | [`DRIVERS`] | collect | [`DriversAsk`] | each driver's [`Offer`]s |
 //!
 //! The facts ([`Ready`], [`Coming`], [`Unavailable`]) are declared in the
@@ -23,6 +24,7 @@ use helios_vault::Location;
 use serde::{Deserialize, Serialize};
 
 pub use super::scheduler::{Direction, Visible};
+use super::service::Pending;
 use super::{Answer, Handle, Offer, Purpose, Reason, Rendition, Ticket};
 
 /// The ask for renditions of photos.
@@ -31,6 +33,8 @@ pub const GET: &str = "helios.photo.rendition.get";
 pub const CANCEL: &str = "helios.photo.rendition.cancel";
 /// What a view shows: the scheduler's declaration of interest.
 pub const VISIBLE: &str = "helios.photo.visible";
+/// The fetches not ended, queued or running: what a cell shows.
+pub const PENDING: &str = "helios.photo.pending";
 /// The drivers' offers, collected.
 pub const DRIVERS: &str = "helios.photo.drivers";
 
@@ -131,6 +135,29 @@ impl Point for PhotoVisible {
     type Value = usize;
 }
 
+/// An ask of the fetches not ended: those of `photos` (every photo when
+/// empty), of `rendition` (any when not given).
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PendingAsk {
+    #[serde(default)]
+    pub photos: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rendition: Option<Rendition>,
+}
+
+/// `helios.photo.pending`: the fetches not ended, each queued (its class
+/// and place) or running: what a view's cells and a status bar show, read
+/// from the layer, never guessed.
+#[derive(Debug)]
+pub struct PhotoPending;
+
+impl Point for PhotoPending {
+    const ID: PointId = PointId::new(PENDING);
+    const KIND: PointKind = PointKind::Request;
+    type Input = PendingAsk;
+    type Value = Vec<Pending>;
+}
+
 /// A photo's copies, as the vault knows them.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PhotoCopies {
@@ -172,6 +199,10 @@ pub const POINTS: &[PointDecl] = &[
     .fail_closed(),
     PointDecl::of::<PhotoVisible>(
         "What a view shows (view, the photos in sight in its order, the next screen in the scroll direction, the direction), debounced: the fetches waiting are re-ranked, those that left sight before they started dropped",
+    )
+    .fail_closed(),
+    PointDecl::of::<PhotoPending>(
+        "The fetches not ended of the photos asked (all when none named), of a rendition or any: each queued with its class and place, or running; what a view's cells show",
     )
     .fail_closed(),
     PointDecl::of::<PhotoDrivers>(
@@ -246,7 +277,7 @@ mod tests {
         declare(&bus);
         declare(&bus);
         let ids: Vec<_> = bus.points().into_iter().map(|p| p.id).collect();
-        for id in [GET, CANCEL, VISIBLE, DRIVERS] {
+        for id in [GET, CANCEL, VISIBLE, PENDING, DRIVERS] {
             assert!(ids.contains(&id), "{id} not declared: {ids:?}");
         }
         for kind in [Ready::KIND, Coming::KIND, Unavailable::KIND] {

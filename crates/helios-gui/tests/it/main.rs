@@ -22,6 +22,7 @@ mod bus_names;
 mod caches;
 mod calibrate;
 mod calibrate_focus;
+mod cell_fetch;
 mod chrome_snapshots;
 mod clipboard;
 mod command_line;

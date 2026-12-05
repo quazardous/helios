@@ -3,7 +3,9 @@
 //! and may wait for what comes and hand a file as a stream ticket, whose
 //! bytes [`READ`] gives by chunks; [`CANCEL`] asks
 //! `helios.photo.rendition.cancel`; [`VISIBLE`] says what a view shows
-//! (`helios.photo.visible`), so the layer serves it first. A [`GET`] answers, besides each
+//! (`helios.photo.visible`), so the layer serves it first; [`PENDING`]
+//! says which fetches are queued or running (`helios.photo.pending`), for
+//! a view's cells. A [`GET`] answers, besides each
 //! photo's answer, `from`: where each fetch still under way comes from
 //! (a node's name), for a display to say it.
 
@@ -14,7 +16,8 @@ use base64::Engine as _;
 use serde_json::{Value, json};
 
 use super::points::{
-    Answers, Ask, CancelAsk, Cancelled, PhotoVisible, RenditionCancel, RenditionGet, Visible,
+    Answers, Ask, CancelAsk, Cancelled, PendingAsk, PhotoPending, PhotoVisible, RenditionCancel,
+    RenditionGet, Visible,
 };
 use super::service::{Service, Waited};
 use super::{Answer, Handle, Purpose, Reason, Rendition, Ticket};
@@ -28,6 +31,8 @@ pub const READ: &str = "photo.stream.read";
 pub const CANCEL: &str = "photo.cancel";
 /// Says what a view shows.
 pub const VISIBLE: &str = "photo.visible";
+/// Says which fetches are queued or running.
+pub const PENDING: &str = "photo.pending";
 
 /// The most a chunk carries.
 pub const CHUNK_MAX: u64 = 4 << 20;
@@ -38,7 +43,7 @@ pub const WAIT_MAX: u64 = 600_000;
 
 /// Whether `id` is one of the layer's commands.
 pub fn handles(id: &str) -> bool {
-    [GET, READ, CANCEL, VISIBLE].contains(&id)
+    [GET, READ, CANCEL, VISIBLE, PENDING].contains(&id)
 }
 
 /// The layer's commands.
@@ -146,6 +151,23 @@ pub fn specs() -> Vec<CommandSpec> {
                     false,
                 ),
             ])),
+        CommandSpec::new(PENDING, "Say which photo fetches are queued or running", "Library")
+            .needs(Need::Vault)
+            .read_only()
+            .params(object(&[
+                (
+                    "photos",
+                    json!({ "type": "array", "items": { "type": "string" },
+                            "description": "the photos (hex ids); none: every photo" }),
+                    false,
+                ),
+                (
+                    "rendition",
+                    json!({ "type": "string", "enum": renditions,
+                            "description": "the rendition; any when not given" }),
+                    false,
+                ),
+            ])),
     ]
 }
 
@@ -183,6 +205,12 @@ pub fn run(
                 serde_json::from_value(params.clone()).map_err(|e| format!("`{VISIBLE}`: {e}"))?;
             let dropped = service.hooks().alter::<PhotoVisible>(visible, 0).value;
             Ok(json!({ "dropped": dropped }))
+        }
+        PENDING => {
+            let ask: PendingAsk =
+                serde_json::from_value(params.clone()).map_err(|e| format!("`{PENDING}`: {e}"))?;
+            let pending = service.hooks().alter::<PhotoPending>(ask, Vec::new()).value;
+            Ok(json!({ "pending": pending }))
         }
         CANCEL => {
             let done = service
@@ -285,7 +313,7 @@ mod tests {
     #[test]
     fn its_commands_are_declared_with_their_params() {
         let ids: Vec<String> = specs().into_iter().map(|s| s.id.clone()).collect();
-        assert_eq!(ids, [GET, READ, CANCEL, VISIBLE]);
+        assert_eq!(ids, [GET, READ, CANCEL, VISIBLE, PENDING]);
         assert!(ids.iter().all(|id| handles(id)));
         assert!(!handles("photo.other"));
         let get = specs().remove(0);
@@ -299,5 +327,12 @@ mod tests {
             crate::commands::validate(&get.params, &json!({ "photos": ["ab"], "rendition": "x" }))
                 .is_err()
         );
+        let pending = specs().remove(4);
+        crate::commands::validate(
+            &pending.params,
+            &json!({ "photos": ["ab"], "rendition": "thumb.256" }),
+        )
+        .unwrap();
+        crate::commands::validate(&pending.params, &json!({})).unwrap();
     }
 }

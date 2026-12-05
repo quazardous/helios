@@ -383,6 +383,13 @@ impl ThumbnailSink {
         self.arrive(id, Arrival::Missing(why)).is_ok()
     }
 
+    /// Wakes the window with nothing sent: a state its cells draw
+    /// changed (a thumbnail's fetch queued or started,
+    /// [`crate::cell_fetch`]).
+    pub fn wake(&self) {
+        self.wake.wake();
+    }
+
     fn arrive(&self, id: String, arrival: Arrival) -> Result<(), SendError<(String, Arrival)>> {
         self.sender.send((id, arrival))?;
         if !self.wake.pending.swap(true, Ordering::SeqCst) {
@@ -2918,9 +2925,25 @@ impl LibraryItems<String> for Items<'_> {
                 );
             }
         }
+        // Its thumbnail on its way past a short delay, as the layer says
+        // it: queued or loading (`crate::cell_fetch`); fresher than a
+        // reason that said it on its way, which it then replaces.
+        let fetch = match crate::cell_fetch::states().seen(&entry.id, std::time::Instant::now()) {
+            crate::cell_fetch::Seen::Shown(fetch) => Some(fetch),
+            crate::cell_fetch::Seen::Soon(after) => {
+                self.words.ctx.request_repaint_after(after);
+                None
+            }
+            crate::cell_fetch::Seen::Nothing => None,
+        };
+        if let Some(fetch) = fetch {
+            let said = crate::i18n::text(&self.words.ctx, fetch.words());
+            badges.push(Badge::icon(fetch.icon(), said).tone(BadgeTone::Info));
+        }
         // No picture to show, and why: fetching from its node, its node
         // offline, the fetch or the read failed.
-        if let Some(no) = self.no_pictures.get(&entry.id) {
+        let no_picture = self.no_pictures.get(&entry.id);
+        if let Some(no) = no_picture.filter(|no| fetch.is_none() || !no.on_the_way()) {
             let said = crate::i18n::text(&self.words.ctx, crate::no_picture::words(no));
             let tone = if no.on_the_way() {
                 BadgeTone::Info

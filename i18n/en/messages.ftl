@@ -457,6 +457,10 @@ gui-catalogue-snapshot-now = Snapshot now
 
 gui-catalogue-today = today
 
+gui-cell-fetch-loading = Fetching its thumbnail…
+
+gui-cell-fetch-queued = Waiting its turn: its thumbnail is fetched after the photos ahead of it
+
 gui-choose-about = { $service } opens in your browser. Choose your photos, press Done there, then come back here.
 
 gui-choose-chosen = The photos chosen show in the middle: tick the ones to import, then press Import.

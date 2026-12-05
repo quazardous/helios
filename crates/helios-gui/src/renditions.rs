@@ -43,6 +43,7 @@
 
 use std::collections::{BTreeMap, HashMap};
 use std::sync::{Mutex, OnceLock, PoisonError};
+use std::time::Instant;
 
 use helios_core::Message;
 use helios_node_core::photo_access::Rendition;
@@ -119,19 +120,29 @@ impl Stage {
 /// The renditions asked of the layer and not answered yet, by photo.
 #[derive(Default)]
 pub struct Pending {
-    /// Photo id (hex) → each rendition asked and how many asks wait on it.
-    asked: Mutex<HashMap<String, BTreeMap<Rendition, usize>>>,
-    /// Photo id (hex) → what is known of how far its asks are.
-    known: Mutex<HashMap<String, Known>>,
+    /// Photo id (hex) → its renditions asked and what is known of them.
+    asked: Mutex<HashMap<String, Asked>>,
 }
 
-/// What is known of a photo's pending renditions.
+/// A photo's pending renditions: each one asked, and its develop's
+/// stages when one runs.
 #[derive(Default)]
-struct Known {
-    /// Bytes done and total of each rendition's fetch.
-    bytes: BTreeMap<Rendition, (u64, u64)>,
+struct Asked {
+    /// Each rendition asked and not answered yet.
+    renditions: BTreeMap<Rendition, Ask>,
     /// Stages done and total of its develop (its original's).
     steps: Option<(u32, u32)>,
+}
+
+/// A rendition of a photo asked and not answered yet.
+struct Ask {
+    /// How many asks wait on it.
+    waiting: usize,
+    /// When the first of them was made: a cell says it waits only past
+    /// a short delay ([`crate::cell_fetch`]).
+    started: Instant,
+    /// Bytes done and total of its fetch, once the layer said them.
+    bytes: Option<(u64, u64)>,
 }
 
 /// The process's registry ([`Pending`]).
@@ -146,12 +157,19 @@ impl Pending {
     /// ask failed).
     pub fn ask<'a>(&'a self, photos: &[String], want: Rendition) -> Asking<'a> {
         let mut asked = self.asked.lock().unwrap_or_else(PoisonError::into_inner);
+        let now = Instant::now();
         for photo in photos {
-            *asked
+            asked
                 .entry(photo.clone())
                 .or_default()
+                .renditions
                 .entry(want)
-                .or_default() += 1;
+                .or_insert(Ask {
+                    waiting: 0,
+                    started: now,
+                    bytes: None,
+                })
+                .waiting += 1;
         }
         Asking {
             of: self,
@@ -172,56 +190,70 @@ impl Pending {
     /// `photo` have come (the layer's `coming` fact). Kept while it is
     /// asked; nothing for a rendition not asked here.
     pub fn bytes(&self, photo: &str, want: Rendition, done: u64, total: u64) {
-        if !self.is_asked(photo, want) {
-            return;
+        let mut asked = self.asked.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some(ask) = asked
+            .get_mut(photo)
+            .and_then(|a| a.renditions.get_mut(&want))
+        {
+            ask.bytes = Some((done, total));
         }
-        let mut known = self.known.lock().unwrap_or_else(PoisonError::into_inner);
-        known
-            .entry(photo.to_string())
-            .or_default()
-            .bytes
-            .insert(want, (done, total));
     }
 
     /// Records that `done` stages of `total` of `photo`'s develop have
     /// ended ([`Pending::develop`]). Nothing when no develop of it is
     /// pending (a warm-up nobody waits on).
     pub fn step(&self, photo: &str, done: u32, total: u32) {
-        if !self.is_asked(photo, Rendition::Original) {
-            return;
+        let mut asked = self.asked.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some(a) = asked
+            .get_mut(photo)
+            .filter(|a| a.renditions.contains_key(&Rendition::Original))
+        {
+            a.steps = Some((done, total));
         }
-        let mut known = self.known.lock().unwrap_or_else(PoisonError::into_inner);
-        known.entry(photo.to_string()).or_default().steps = Some((done, total));
     }
 
     /// Where `photo`'s sharpest pending rendition stands, when something
     /// real is known: its develop once it said its stages, else its
     /// download once its size is known. None otherwise (the busy pip).
     pub fn stage(&self, photo: &str) -> Option<Stage> {
-        let sharpest = self.sharpest(photo)?;
-        let known = self.known.lock().unwrap_or_else(PoisonError::into_inner);
-        let known = known.get(photo)?;
+        let asked = self.asked.lock().unwrap_or_else(PoisonError::into_inner);
+        let a = asked.get(photo)?;
+        let (&sharpest, ask) = a.renditions.last_key_value()?;
         if sharpest == Rendition::Original
-            && let Some((done, total)) = known.steps
+            && let Some((done, total)) = a.steps
             && total > 0
         {
             return Some(Stage::Develop { done, total });
         }
-        match known.bytes.get(&sharpest) {
-            Some(&(done, total)) if total > 0 => Some(Stage::Download { done, total }),
+        match ask.bytes {
+            Some((done, total)) if total > 0 => Some(Stage::Download { done, total }),
             _ => None,
         }
-    }
-
-    fn is_asked(&self, photo: &str, want: Rendition) -> bool {
-        let asked = self.asked.lock().unwrap_or_else(PoisonError::into_inner);
-        asked.get(photo).is_some_and(|r| r.contains_key(&want))
     }
 
     /// The sharpest rendition of `photo` still pending, if any.
     pub fn sharpest(&self, photo: &str) -> Option<Rendition> {
         let asked = self.asked.lock().unwrap_or_else(PoisonError::into_inner);
-        asked.get(photo)?.keys().next_back().copied()
+        asked.get(photo)?.renditions.keys().next_back().copied()
+    }
+
+    /// Since when `want` of `photo` has been asked and not answered, if
+    /// it is: a cell says it waits only past a short delay
+    /// ([`crate::cell_fetch`]).
+    pub fn since(&self, photo: &str, want: Rendition) -> Option<Instant> {
+        let asked = self.asked.lock().unwrap_or_else(PoisonError::into_inner);
+        asked
+            .get(photo)?
+            .renditions
+            .get(&want)
+            .map(|ask| ask.started)
+    }
+
+    /// Whether any ask of `want` waits: the poller of the layer's states
+    /// sleeps otherwise.
+    pub fn any(&self, want: Rendition) -> bool {
+        let asked = self.asked.lock().unwrap_or_else(PoisonError::into_inner);
+        asked.values().any(|a| a.renditions.contains_key(&want))
     }
 
     /// Whether a rendition of `photo` sharper than `shown` (none: no
@@ -232,27 +264,23 @@ impl Pending {
 
     fn answered(&self, photos: &[String], want: Rendition) {
         let mut asked = self.asked.lock().unwrap_or_else(PoisonError::into_inner);
-        let mut known = self.known.lock().unwrap_or_else(PoisonError::into_inner);
         for photo in photos {
-            let Some(renditions) = asked.get_mut(photo) else {
+            let Some(a) = asked.get_mut(photo) else {
                 continue;
             };
-            if let Some(n) = renditions.get_mut(&want) {
-                *n = n.saturating_sub(1);
-                if *n == 0 {
-                    renditions.remove(&want);
-                    // What was known of it goes with its last ask.
-                    if let Some(k) = known.get_mut(photo) {
-                        k.bytes.remove(&want);
-                        if want == Rendition::Original {
-                            k.steps = None;
-                        }
+            if let Some(ask) = a.renditions.get_mut(&want) {
+                ask.waiting = ask.waiting.saturating_sub(1);
+                if ask.waiting == 0 {
+                    // What was known of it (its bytes, its develop's
+                    // stages) goes with its last ask.
+                    a.renditions.remove(&want);
+                    if want == Rendition::Original {
+                        a.steps = None;
                     }
                 }
             }
-            if renditions.is_empty() {
+            if a.renditions.is_empty() {
                 asked.remove(photo);
-                known.remove(photo);
             }
         }
     }
@@ -365,8 +393,12 @@ mod tests {
         );
         drop(again);
         assert_eq!(pending.sharpest("ab"), Some(Rendition::Thumb1024));
+        assert!(pending.since("ab", Rendition::Thumb1024).is_some());
+        assert!(pending.any(Rendition::Thumb1024));
         drop(large);
         assert_eq!(pending.sharpest("ab"), None);
+        assert_eq!(pending.since("ab", Rendition::Thumb1024), None);
+        assert!(!pending.any(Rendition::Thumb1024));
         assert!(pending.asked.lock().unwrap().is_empty(), "nothing kept");
     }
 
@@ -418,9 +450,9 @@ mod tests {
         );
         drop(develop);
         assert_eq!(pending.stage("ab"), None);
-        assert!(pending.known.lock().unwrap().is_empty(), "nothing kept");
+        assert!(pending.asked.lock().unwrap().is_empty(), "nothing kept");
         // A develop nobody waits on says nothing.
         pending.step("ab", 1, 2);
-        assert!(pending.known.lock().unwrap().is_empty());
+        assert!(pending.asked.lock().unwrap().is_empty());
     }
 }
