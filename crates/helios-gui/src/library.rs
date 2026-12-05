@@ -420,6 +420,27 @@ struct HeadTexture {
     /// The edit or the network changed since: rendered again, drawn
     /// until the new one lands.
     stale: bool,
+    /// The image's size at full resolution, as rendered.
+    full: Option<[u32; 2]>,
+}
+
+impl HeadTexture {
+    /// The image's size at full resolution as the texture shows it
+    /// (turned with it): Compare's 100 % is one of its pixels per screen
+    /// pixel.
+    fn full_size(&self) -> Option<[u32; 2]> {
+        let full = self.full?;
+        let [w, h] = self.texture.texture().size();
+        let long = w.max(h);
+        if long == 0 {
+            return None;
+        }
+        let scale = f64::from(full[0].max(full[1])) / long as f64;
+        Some([
+            (w as f64 * scale).round() as u32,
+            (h as f64 * scale).round() as u32,
+        ])
+    }
 }
 
 /// The renders of images' head versions the Compare panel draws, in
@@ -4877,6 +4898,7 @@ impl Library {
                             size: r.size,
                             texture,
                             stale: asked != Some(now),
+                            full: r.full,
                         },
                     );
                 }
@@ -4927,6 +4949,13 @@ impl Library {
             .renders
             .get(id)
             .map(|r| (r.version.as_deref(), r.texture.texture().size(), r.stale))
+    }
+
+    /// The photo's size at full resolution as its head render shows it
+    /// (turned with it), once a render landed: what a Compare pane counts
+    /// its 100 % against.
+    pub fn head_full_size(&self, id: &str) -> Option<[u32; 2]> {
+        self.heads.renders.get(id).and_then(HeadTexture::full_size)
     }
 
     /// The grid's cells in view at its last pass, by id.
@@ -7375,7 +7404,13 @@ impl Library {
             .iter()
             .filter_map(|k| {
                 let i = self.at(k)?;
-                Some(Pane::new(k.clone(), self.entries[i].name.clone()))
+                let pane = Pane::new(k.clone(), self.entries[i].name.clone());
+                // A raw's render knows the photo's full size: 100 % is
+                // one of its pixels per screen pixel, as in the darkroom.
+                Some(match self.head_full_size(k) {
+                    Some(size) => pane.size(size),
+                    None => pane,
+                })
             })
             .collect();
         // Each raw drawn from its head version, rendered at about the
@@ -7432,6 +7467,22 @@ impl Library {
         }
         let mut active = active;
         for intent in out.intents {
+            // The pointer profile's "leave the view" on a pane
+            // (darktable's double click): back to the grid, as the image
+            // goes back where it was opened from.
+            if let Intent::Leave { .. } = intent {
+                if comparing {
+                    crate::dialogs::request(
+                        ui.ctx(),
+                        crate::dialogs::Request::Run(
+                            crate::comparison::LEAVE_COMMAND.into(),
+                            Value::Null,
+                            helios_shell::commands::Origin::User,
+                        ),
+                    );
+                }
+                continue;
+            }
             if let Some(i) = Self::compare_intent(ui.ctx(), cmp, &keys, chosen, instance, intent) {
                 active = i;
             }

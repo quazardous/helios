@@ -1475,6 +1475,7 @@ impl App {
                     version: None,
                     size,
                     image: Err(e),
+                    full: None,
                 });
             }
         }

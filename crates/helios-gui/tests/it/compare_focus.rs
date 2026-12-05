@@ -19,6 +19,7 @@ use egui::accesskit::Role;
 use egui::{Key, vec2};
 use egui_kittest::Harness;
 use egui_kittest::kittest::{NodeT as _, Queryable};
+use egui_pop::viewport::view::Zoom;
 use helios_gui::library::Entry;
 use helios_gui::{Shell, headless, helios_panels};
 use helios_shell::commands::Origin;
@@ -120,7 +121,11 @@ fn compare_three_photos_sync_their_zoom_and_rate_the_active_one() {
         let c = h.state().comparison();
         [0, 1, 2].map(|i| c.view(i).zoom)
     };
-    assert_eq!(zooms(&h), [2.0, 2.0, 2.0]);
+    let z = zooms(&h);
+    assert!(
+        matches!(z[0], Zoom::Px(_)) && z.iter().all(|x| *x == z[0]),
+        "{z:?}"
+    );
     // Off, through its checkbox: the next zoom stays on its photo.
     h.get_by_role_and_label(Role::CheckBox, "Sync zoom and pan")
         .click();
@@ -128,8 +133,8 @@ fn compare_three_photos_sync_their_zoom_and_rate_the_active_one() {
     assert!(!h.state().comparison().synced);
     zoom_over(&mut h, "IMG_0003.jpg", 3.0);
     let z = zooms(&h);
-    assert_eq!(z[2], 3.0, "{z:?}");
-    assert_ne!(z[0], 3.0, "{z:?}");
+    assert!(matches!(z[2], Zoom::Px(_)), "{z:?}");
+    assert_eq!(z[0], Zoom::Fit, "{z:?}");
     // On again: every photo shares the view.
     h.get_by_role_and_label(Role::CheckBox, "Sync zoom and pan")
         .click();

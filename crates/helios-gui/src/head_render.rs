@@ -36,6 +36,9 @@ pub struct HeadRender {
     pub size: u32,
     /// The render, in the working space; or why there is none.
     pub image: Result<Image, String>,
+    /// The image's size at full resolution, as rendered (its crop
+    /// applied): what Compare counts its 100 % against.
+    pub full: Option<[u32; 2]>,
 }
 
 /// The scale and region of a render of `extent` whose longest side is at
@@ -59,7 +62,8 @@ pub fn plan(extent: Region, size: u32) -> (f64, Region) {
 /// Renders `image` (its file at `path`) through `bundle`'s network with
 /// its head version's edit (`version`, one of its heads by id, else its
 /// current one), its longest side at most `size` pixels: the
-/// version rendered, and the render. A raw goes through its sensor data,
+/// version rendered, the render, and the image's size at full
+/// resolution. A raw goes through its sensor data,
 /// never its embedded preview (see [`crate::templates::develop_file`]); a
 /// part of the edit the network has no place for is left out, as the
 /// darkroom does. The head is read through the node (`library.edit.head`,
@@ -72,7 +76,7 @@ pub fn render(
     image: &str,
     version: Option<&str>,
     size: u32,
-) -> Result<(Option<String>, Image), String> {
+) -> Result<(Option<String>, Image, [u32; 2]), String> {
     // The head's develop stages, then the render: one more. Said to the
     // pending renditions, for the pane's loader ([`spawn`]); a version's
     // render (the versions strip) says none.
@@ -102,7 +106,7 @@ pub fn render(
     let out = engine
         .render_at(&graph, node, "output", region, scale)
         .map_err(|e| e.to_string())?;
-    Ok((head.map(|h| h.id.hex()), out))
+    Ok((head.map(|h| h.id.hex()), out, [extent.width, extent.height]))
 }
 
 /// Renders on a thread of its own and hands the result to `send`; an
@@ -126,15 +130,16 @@ pub fn spawn(
             // Over before the render is handed over: the pane drawing it
             // then shows no loader.
             drop(developing);
-            let (version, image) = match rendered {
-                Ok((version, image)) => (version, Ok(image)),
-                Err(e) => (None, Err(e)),
+            let (version, image, full) = match rendered {
+                Ok((version, image, full)) => (version, Ok(image), Some(full)),
+                Err(e) => (None, Err(e), None),
             };
             send(HeadRender {
                 id,
                 version,
                 size,
                 image,
+                full,
             });
         })
         .map(|_| ())
@@ -216,7 +221,7 @@ pub fn spawn_versions(
                         Some(&job.version),
                         job.size,
                     )
-                    .map(|(_, image)| {
+                    .map(|(_, image, _)| {
                         let picture = rgb8(&image);
                         if let Some(cache) = &cache {
                             // A render not kept is made again next time.
