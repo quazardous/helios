@@ -122,7 +122,7 @@ pub use file_ops::{
 };
 pub use gallery::{
     DETAILS_PANEL, EXPLORE_PANEL, EXPLORER, Explorer, FILTERS_PANEL, Gallery, GalleryOptions,
-    MAIN_GALLERY, OLD_WINDOW_GALLERY, Parts, RESULTS_PANEL, SearchMode, SourcesPlace,
+    MAIN_GALLERY, OLD_WINDOW_GALLERY, Parts, RESULTS_PANEL, SearchMode, SourcesPlace, Waiting,
     auto_advance_of, explorer_of, gallery_of, set_auto_advance, set_view, view_of,
 };
 pub use grouping::{GROUP_COMMAND, STACK_TOP_COMMAND, StackAsk, UNGROUP_COMMAND};
@@ -165,6 +165,20 @@ pub const LIBRARY: &str = "helios.library";
 /// What the search field's box holds beside its text (its icon, its "+"
 /// and their spacing), so the bar can give the text what is left.
 const SEARCH_BESIDE: f32 = 72.0;
+
+/// How long a new selection's empty grid waits before its loader
+/// shows, in seconds: a quick source (this computer) shows none.
+const WAIT_DELAY: f64 = 0.15;
+
+/// Why a new selection's empty grid waits, its loader's tooltip and
+/// accessible name: the node it waits on (`None`: this computer).
+fn waiting_words(node: Option<&NodeNote>) -> Message {
+    match node {
+        Some(n) => Message::new("gui-library-waiting-on-node", "Waiting on { $node }")
+            .with("node", n.name.as_str()),
+        None => Message::new("gui-library-waiting-here", "Waiting on this computer"),
+    }
+}
 
 /// How many times wider than tall a Filters panel is to be drawn as a
 /// bar: docked above the Results across the window, not a side panel's
@@ -4030,6 +4044,7 @@ impl Library {
             // No query for every photo: a late answer to the last one is
             // dropped.
             self.view.awaiting = None;
+            self.view.waiting = None;
         }
         self.view.filter = filter;
         self.reorder_view();
@@ -4210,6 +4225,12 @@ impl Library {
         }
         self.with_gallery(gallery, |lib| {
             lib.view.awaiting = Some(id);
+            // A new selection waits with its grid empty; a re-read keeps
+            // what it shows.
+            lib.view.waiting = fresh.then(|| Waiting {
+                query: id,
+                ..Waiting::default()
+            });
             if fresh {
                 lib.view.matches = Some(HashSet::new());
                 lib.view.facets = None;
@@ -4217,6 +4238,76 @@ impl Library {
                 lib.shown_changed();
             }
         });
+    }
+
+    /// The progress of the query `query` of the gallery `gallery`
+    /// (`helios.library.progress`): how many photos the node counted,
+    /// once it did, and how many ids came. Kept while the gallery waits
+    /// for that query with its grid empty (a new selection); another's
+    /// is dropped: false.
+    pub fn set_progress(
+        &mut self,
+        gallery: &str,
+        query: u64,
+        expected: Option<usize>,
+        received: usize,
+    ) -> bool {
+        if !self.has_gallery(gallery) {
+            return false;
+        }
+        let kept = self.with_gallery(gallery, |lib| match &mut lib.view.waiting {
+            Some(w) if w.query == query && lib.view.awaiting == Some(query) => {
+                let changed = w.expected != expected || w.received != received;
+                w.expected = expected;
+                w.received = received;
+                Some(changed)
+            }
+            _ => None,
+        });
+        if kept == Some(true) {
+            self.shown_changed();
+        }
+        kept.is_some()
+    }
+
+    /// What the grid of `gallery` waits for: its new selection's query
+    /// and its progress, until it is answered.
+    pub fn waiting(&self, gallery: &str) -> Option<Waiting> {
+        if self.view_id == gallery {
+            return self.view.waiting.clone();
+        }
+        self.parked
+            .iter()
+            .find(|(g, _)| g == gallery)
+            .and_then(|(_, g)| g.waiting.clone())
+    }
+
+    /// The other node the gallery in force's selection is read from (its
+    /// folder on that node), as the library knows it: its name and
+    /// whether it was reached; `None`: this computer's.
+    pub fn waited_node(&self) -> Option<NodeNote> {
+        let folder = self.folder()?;
+        let node = helios_node_core::shared::node_of(Path::new(&folder))?;
+        Some(self.nodes.get(&node).cloned().unwrap_or(NodeNote {
+            name: node,
+            last_seen: None,
+            online: true,
+        }))
+    }
+
+    /// The node the gallery `gallery`'s selection waits on, by name
+    /// (`helios.library.progress`'s `waiting_on`).
+    pub fn waiting_on(&self, gallery: &str) -> Option<String> {
+        if self.view_id == gallery {
+            return self.waited_node().map(|n| n.name);
+        }
+        let folder = self
+            .parked
+            .iter()
+            .find(|(g, _)| g == gallery)
+            .and_then(|(_, g)| helios_terms(&g.filter.text).folder)?;
+        let node = helios_node_core::shared::node_of(Path::new(&folder))?;
+        Some(self.nodes.get(&node).map_or(node, |n| n.name.clone()))
     }
 
     /// The query of `gallery` whose answer it waits for, by id.
@@ -4269,6 +4360,7 @@ impl Library {
                 return false;
             }
             lib.view.awaiting = None;
+            lib.view.waiting = None;
             lib.set_facets(facets);
             lib.set_matches(ids);
             true
@@ -6434,6 +6526,12 @@ impl Library {
             self.import_button(ui);
             return;
         }
+        if self.view.order.is_empty() && self.view.waiting.is_some() {
+            // A new selection on its way: no photo of the one before, and
+            // no "nothing matches" before it is answered.
+            self.waiting_part(ui);
+            return;
+        }
         if self.view.order.is_empty() && self.answered() {
             // Photos there, none shown: say why, with the way out (a
             // workspace may open on an empty album).
@@ -6584,6 +6682,58 @@ impl Library {
                 json!({ "view": self.view_id }),
                 helios_shell::commands::Origin::User,
             ),
+        );
+    }
+
+    /// The empty grid of a new selection on its way: before the node
+    /// counted its photos, a loader once [`WAIT_DELAY`] passed (a quick
+    /// source shows none), its reason in its tooltip (the node it waits
+    /// on); the offline-node symbol instead when that node is not
+    /// reached. Once the count is in, the loader goes.
+    fn waiting_part(&mut self, ui: &mut Ui) {
+        use egui_pop::core::motion::{self, Busy};
+        use egui_pop::core::progress::Spinner;
+        let ctx = ui.ctx().clone();
+        let Some(waiting) = self.view.waiting.as_mut() else {
+            return;
+        };
+        // The delay counts from the first pass that waited.
+        let since = *waiting.since.get_or_insert_with(|| motion::now(&ctx));
+        let (query, counted) = (waiting.query, waiting.expected.is_some());
+        let area = ui.available_rect_before_wrap();
+        crate::name_rect(&ctx, "helios.library.waiting", area);
+        if counted {
+            return;
+        }
+        let node = self.waited_node();
+        if let Some(n) = node.as_ref().filter(|n| !n.online) {
+            crate::no_picture::symbol(
+                ui,
+                area,
+                &Reason::NodeOffline {
+                    node: n.name.clone(),
+                    since: n.last_seen.map(|ms| ms / 1000),
+                },
+            );
+            return;
+        }
+        let id = egui::Id::unique(("helios.library.waiting", &self.view_id, query));
+        if !Busy::new(id, since)
+            .delay(WAIT_DELAY)
+            .min(0.0)
+            .visible(&ctx, true)
+        {
+            return;
+        }
+        let said = crate::i18n::text(&ctx, waiting_words(node.as_ref()));
+        let room = egui::Rect::from_center_size(area.center(), egui::vec2(48.0, 48.0));
+        ui.scope_builder(
+            egui::UiBuilder::new()
+                .max_rect(room)
+                .layout(egui::Layout::top_down(egui::Align::Center)),
+            |ui| {
+                ui.add(Spinner::new().name(&said).size(32.0)).tip(&said);
+            },
         );
     }
 

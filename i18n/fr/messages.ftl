@@ -2352,6 +2352,10 @@ gui-album-not-changed = L’album n’a pas été modifié : { $error }
 
 gui-library-empty = Aucune photo pour l’instant : importez une carte ou un dossier, ou déposez des photos sur la fenêtre
 
+gui-library-waiting-here = En attente de cet ordinateur
+
+gui-library-waiting-on-node = En attente de { $node }
+
 gui-library-images = Images
 
 gui-library-keep-best = Garder la meilleure : la choisir, rejeter les autres
