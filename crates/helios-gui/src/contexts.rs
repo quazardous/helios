@@ -329,6 +329,16 @@ pub fn leave_darkroom(app: &AppHandle, origin: &Origin) {
     }
 }
 
+/// What the status bar says when the image a workspace was left on
+/// cannot be opened again.
+pub fn not_reopened(error: &str) -> helios_core::Message {
+    helios_core::Message::new(
+        "gui-image-not-reopened",
+        "The image left open could not be opened again: { $error }",
+    )
+    .with("error", error)
+}
+
 /// Goes to a place at the top of the workspace (the library, its
 /// network).
 pub fn go(app: &AppHandle, frame: FrameId, payload: Json, origin: &Origin) -> Result<Json, String> {

@@ -2467,6 +2467,35 @@ impl Shell {
         Ok(())
     }
 
+    /// Shows a raw's embedded preview while the raw is developed: the
+    /// first paint of the photo being opened ([`Shell::set_view_source`]),
+    /// drawn with its loader while the developed picture is pending
+    /// ([`crate::renditions`]).
+    pub fn set_first_paint(
+        &mut self,
+        graph: helios_core::Graph,
+        node: helios_core::NodeId,
+    ) -> Result<(), String> {
+        self.set_view_source(graph, node, "image")?;
+        self.focus.viewport.borrow_mut().set_first_paint();
+        Ok(())
+    }
+
+    /// Photo `id` of the library could not be opened (`error`): its large
+    /// thumbnail is no longer drawn, and the error said; a darkroom
+    /// restored on it is left, with a word.
+    pub fn library_open_failed(&mut self, id: &str, error: &str) {
+        use crate::contexts::{self, Opened};
+        self.open_from_library(None);
+        let handle = self.core.app.handle();
+        if contexts::darkroom(handle) == Some(Opened::Image(id.to_string())) {
+            contexts::leave_darkroom(handle, &egui_pop::model::commands::Origin::User);
+            self.notify(Level::Warning, contexts::not_reopened(error));
+        } else {
+            self.notify(Level::Error, error.to_string());
+        }
+    }
+
     /// Reads the library's conflicts as decisions from the desktop's node,
     /// and asks the nodes linked to it through it
     /// (`crate::decisions::NodeRunner`).
