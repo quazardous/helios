@@ -561,6 +561,14 @@ gui-copied-image = copied the image ({ $width } × { $height })
 
 gui-copy-image-failed = the image was not copied: { $error }
 
+gui-darkroom-inactive = Another Darkroom is editing
+
+gui-darkroom-none = No Darkroom for this panel
+
+gui-darkroom-take-turn = Edit this photo
+
+gui-darkroom-window = Darkroom
+
 gui-decisions-accept = Accept
 
 gui-decisions-accept-above = Accept the { $count } above { $percent } %

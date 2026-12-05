@@ -70,6 +70,9 @@ command-controls-reveal-all =
 command-controls-set =
     .title = Set a control on a node (`node`, `control`, `value`; `force`)
 
+command-darkroom-open-in-new-window =
+    .title = Edit in a new window (`photo`: its id)
+
 command-decision-accept =
     .title = Accept a decision's proposal (`node`; `option`, 0 for the model's best)
 

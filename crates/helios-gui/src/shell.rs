@@ -75,7 +75,9 @@ pub use workspace_edit::STATE as WORKSPACE_STATE;
 mod accounts_admin;
 mod core;
 mod darkroom_topology;
+mod darkroom_window;
 mod darkroom_work;
+use darkroom_work::DarkroomWork;
 mod export;
 mod focus;
 mod window_state;
@@ -395,6 +397,9 @@ enum Action {
     ActivityPause(Value),
     /// Open the Library focus in its own window (`library.window`).
     LibraryWindow,
+    /// Open a photo in a Darkroom in a new window
+    /// (`darkroom.open_in_new_window`'s arguments).
+    DarkroomInNewWindow(Value),
     /// Export photos (`library.export`'s arguments), as whom.
     Export(Value, Origin),
     /// Show a folder in the file manager (`library.openFolder`'s
@@ -955,6 +960,8 @@ pub struct Shell {
     activity_focus: activity_focus::ActivityFocus,
     /// The Library focus, in an OS window of its own.
     library_focus: library_focus::LibraryFocus,
+    /// The Darkroom window: a photo edited in a Darkroom of its own.
+    darkroom_window: darkroom_window::DarkroomFocus,
     /// The live studio topologies, said on the bus as they change.
     topologies: Rc<RefCell<crate::studio_topologies::StudioTopologies>>,
     /// The main window's Library topology's contracts: what its displays
@@ -1466,6 +1473,7 @@ impl Shell {
             calibration: calibrate_focus::CalibrationFocus::default(),
             activity_focus: activity_focus::ActivityFocus::default(),
             library_focus: library_focus::LibraryFocus::default(),
+            darkroom_window: darkroom_window::DarkroomFocus::default(),
             topologies: Rc::default(),
             contracts: Rc::default(),
             focus_windows_kept: None,
@@ -1575,13 +1583,15 @@ impl Shell {
                 .params
                 .borrow_mut()
                 .set_app(shell.core.app.handle().clone());
-            let (params, viewport, values, marks) = (
-                shell.focus.darkroom.params.clone(),
-                shell.focus.darkroom.viewport.clone(),
+            let (works, values) = (
+                shell.focus.darkroom_works.clone(),
                 shell.core.values.clone(),
-                shell.focus.darkroom.edit_marks.clone(),
             );
-            shell.set_content("helios.params", move |ui| {
+            shell.set_instance_content("helios.params", move |ui, _, drawn| {
+                let Some(work) = active_work(ui, &works, drawn) else {
+                    return;
+                };
+                let (params, viewport, marks) = (work.params, work.viewport, work.edit_marks);
                 let (selection, members) = {
                     let store = lock(&values);
                     let selection =
@@ -1644,14 +1654,25 @@ impl Shell {
             });
         }
         if has(&shell, "helios.viewport") {
-            let (viewport, values, app, library) = (
-                shell.focus.darkroom.viewport.clone(),
+            let (works, values, app, library) = (
+                shell.focus.darkroom_works.clone(),
                 shell.core.values.clone(),
                 shell.core.app.handle().clone(),
                 shell.focus.library.clone(),
             );
-            shell.set_content("helios.viewport", move |ui| {
+            shell.set_instance_content("helios.viewport", move |ui, _, drawn| {
                 let area = ui.max_rect();
+                let home = crate::darkrooms::home_of_panel(drawn.as_str());
+                let Some(work) = works.borrow().get(home).cloned() else {
+                    no_darkroom(ui);
+                    return;
+                };
+                let viewport = work.viewport;
+                // A click on an inactive Darkroom's image gives it the
+                // turn ([`crate::darkrooms`]).
+                if ui.rect_contains_pointer(area) && ui.input(|i| i.pointer.any_pressed()) {
+                    crate::darkrooms::ask(home);
+                }
                 // The double click's target, marked at the image's top
                 // right while another surface is open.
                 let marked =
@@ -1721,14 +1742,22 @@ impl Shell {
             });
         }
         if has(&shell, crate::modules::PANEL) {
-            let (viewport, values, marks) = (
-                shell.focus.darkroom.viewport.clone(),
+            let (works, values) = (
+                shell.focus.darkroom_works.clone(),
                 shell.core.values.clone(),
-                shell.focus.darkroom.edit_marks.clone(),
             );
             let workshops = has(&shell, crate::workshops::PANEL);
-            shell.set_content(crate::modules::PANEL, move |ui| {
-                crate::modules::ui(ui, &viewport, &values, &marks.borrow(), workshops);
+            shell.set_instance_content(crate::modules::PANEL, move |ui, _, drawn| {
+                let Some(work) = active_work(ui, &works, drawn) else {
+                    return;
+                };
+                crate::modules::ui(
+                    ui,
+                    &work.viewport,
+                    &values,
+                    &work.edit_marks.borrow(),
+                    workshops,
+                );
             });
         }
         if has(&shell, crate::mask_tree::PANEL) {
@@ -1738,15 +1767,17 @@ impl Shell {
                 .mask_tree
                 .borrow_mut()
                 .set_app(shell.core.app.handle().clone());
-            let (tree, viewport, values, app) = (
-                shell.focus.darkroom.mask_tree.clone(),
-                shell.focus.darkroom.viewport.clone(),
+            let (works, values, app) = (
+                shell.focus.darkroom_works.clone(),
                 shell.core.values.clone(),
                 shell.core.app.handle().clone(),
             );
-            shell.set_content(crate::mask_tree::PANEL, move |ui| {
+            shell.set_instance_content(crate::mask_tree::PANEL, move |ui, _, drawn| {
                 let area = ui.max_rect();
-                tree.borrow_mut().ui(ui, &viewport, &values);
+                let Some(work) = active_work(ui, &works, drawn) else {
+                    return;
+                };
+                work.mask_tree.borrow_mut().ui(ui, &work.viewport, &values);
                 // While a row has the focus, the Edit commands copy the
                 // mask's shapes (the selected one) and paste into it.
                 if let Some(id) = crate::clipboard::focused_within(ui.ctx(), area) {
@@ -1755,27 +1786,37 @@ impl Shell {
             });
         }
         if has(&shell, crate::navigator::PANEL) {
-            let mut panel = crate::navigator::NavigatorPanel::default();
-            let (viewport, preview, values, app) = (
-                shell.focus.darkroom.viewport.clone(),
-                shell.focus.darkroom.preview.clone(),
+            let mut panels: std::collections::BTreeMap<String, crate::navigator::NavigatorPanel> =
+                std::collections::BTreeMap::new();
+            let (works, values, app) = (
+                shell.focus.darkroom_works.clone(),
                 shell.core.values.clone(),
                 shell.core.app.handle().clone(),
             );
-            shell.set_content(crate::navigator::PANEL, move |ui| {
-                panel.ui(ui, &viewport, &preview, &values, &app);
+            shell.set_instance_content(crate::navigator::PANEL, move |ui, _, drawn| {
+                let home = crate::darkrooms::home_of_panel(drawn.as_str());
+                let Some(work) = works.borrow().get(home).cloned() else {
+                    no_darkroom(ui);
+                    return;
+                };
+                let panel = panels.entry(drawn.to_string()).or_default();
+                panel.ui(ui, &work.viewport, &work.preview, &values, &app);
             });
         }
         if has(&shell, "helios.scopes") {
-            let (scopes, preview, values, app) = (
-                shell.focus.darkroom.scopes.clone(),
-                shell.focus.darkroom.preview.clone(),
+            let (works, values, app) = (
+                shell.focus.darkroom_works.clone(),
                 shell.core.values.clone(),
                 shell.core.app.handle().clone(),
             );
-            shell.set_content("helios.scopes", move |ui| {
-                let mut scopes = scopes.borrow_mut();
-                scopes.follow(&preview);
+            shell.set_instance_content("helios.scopes", move |ui, _, drawn| {
+                let home = crate::darkrooms::home_of_panel(drawn.as_str());
+                let Some(work) = works.borrow().get(home).cloned() else {
+                    no_darkroom(ui);
+                    return;
+                };
+                let mut scopes = work.scopes.borrow_mut();
+                scopes.follow(&work.preview);
                 scopes.ui_with(ui, Some((&app, &*values)));
             });
         }
@@ -1800,17 +1841,32 @@ impl Shell {
                 bus.clone(),
                 crate::values_changed::MAIN_SURFACE,
             );
+            // The active Darkroom's work follows the values
+            // ([`crate::darkrooms`]); the others keep theirs.
+            let active = {
+                let works = shell.focus.darkroom_works.clone();
+                let main = shell.focus.darkroom.clone();
+                move || {
+                    works
+                        .borrow()
+                        .get(&crate::darkrooms::active())
+                        .cloned()
+                        .unwrap_or_else(|| main.clone())
+                }
+            };
+            let work = active.clone();
             crate::values_changed::listen_darkroom(
                 &bus,
                 crate::values_changed::MAIN_SURFACE,
-                shell.focus.darkroom.viewport.clone(),
+                move || work().viewport,
                 shell.core.values.clone(),
             );
+            let work = active.clone();
             crate::values_changed::listen_edit_marks(
                 shell.core.app.handle(),
                 crate::values_changed::MAIN_SURFACE,
                 shell.core.values.clone(),
-                shell.focus.darkroom.edit_marks.clone(),
+                move || work().edit_marks,
             );
             crate::values_changed::listen_due(
                 &bus,
@@ -1821,8 +1877,10 @@ impl Shell {
             crate::values_changed::listen_decisions(
                 &bus,
                 crate::values_changed::MAIN_SURFACE,
-                shell.focus.darkroom.viewport.clone(),
-                shell.focus.darkroom.decisions.clone(),
+                move || {
+                    let w = active();
+                    (w.viewport, w.decisions)
+                },
             );
             crate::values_changed::listen_queue(
                 &bus,
@@ -4977,6 +5035,16 @@ impl Shell {
             // when open.
             CommandSpec::new(library_focus::COMMAND, "Library", "Window"),
             Box::new(|_, _| Ok(Action::LibraryWindow)),
+        );
+        add(
+            // A photo in a Darkroom of its own, in a new window: it
+            // edits there at once (`crate::darkrooms`).
+            CommandSpec::new(
+                crate::darkrooms::OPEN_IN_NEW_WINDOW,
+                "Edit in a new window (`photo`: its id)",
+                "Window",
+            ),
+            Box::new(|a, _| Ok(Action::DarkroomInNewWindow(a.clone()))),
         );
         // The main window's commands, greyed in the other windows' menus
         // (docs/design/windows.md, section 7).
@@ -8278,7 +8346,19 @@ impl Shell {
 
     /// The photo `photo.show` sent to the Image, once: the host opens it.
     pub fn take_show_in_image(&mut self) -> Option<String> {
-        self.focus.show_in_image.take()
+        let id = self.focus.show_in_image.take()?;
+        // The Image is the main window's: while another Darkroom edits,
+        // the main window's takes the turn on that photo
+        // (`crate::darkrooms`), opened by [`Shell::take_darkroom_open`].
+        let main = crate::studio_topologies::MAIN_WINDOW;
+        if !crate::darkrooms::is_active(main) {
+            if let Some(w) = self.focus.darkroom_works.borrow_mut().get_mut(main) {
+                w.photo = Some(id);
+            }
+            self.give_darkroom_turn(main);
+            return None;
+        }
+        Some(id)
     }
 
     /// `photo.show`: the photo shown on the surface asked, else on the
@@ -9460,6 +9540,7 @@ impl Shell {
                 self.open_library_window();
                 return Ok(Value::Null);
             }
+            Action::DarkroomInNewWindow(args) => return self.open_darkroom_window(&args),
             Action::Export(args, origin) => return self.export(&args, &origin),
             Action::OpenFolder(args) => return Self::open_folder(&args),
             Action::ChooseLibraryFolder(args) => return self.choose_library_folder(&args),
@@ -9994,6 +10075,9 @@ impl Shell {
                 .with("count", asked),
             );
         }
+        // A Darkroom asked the turn: it takes the edit now, before the
+        // panels draw (`crate::darkrooms`).
+        self.darkroom_turn_frame();
         self.focus
             .darkroom
             .preview
@@ -10011,6 +10095,7 @@ impl Shell {
         self.calibration_frame(&ctx);
         self.activity_frame(&ctx);
         self.library_window_frame(&ctx);
+        self.darkroom_window_frame(&ctx);
         self.keep_focus_windows();
         self.workshop_frame(&ctx);
         let refused = std::mem::take(&mut self.focus.library.borrow_mut().notes);
@@ -10991,6 +11076,40 @@ fn serves_a_pane(app: &AppHandle, id: &PanelId) -> bool {
 
 /// Another Compare's comparison as its instance's payload kept it
 /// (`{"images": [...]}`), or an empty one.
+/// The works of the Darkroom topologies, by home window
+/// ([`crate::darkrooms`]).
+type DarkroomWorks = Rc<RefCell<std::collections::BTreeMap<String, DarkroomWork>>>;
+
+/// The work a Darkroom inspector `drawn` edits, while its Darkroom has
+/// the turn; else what it says (another Darkroom edits, an action gives
+/// this one the turn) and `None`.
+fn active_work(ui: &mut Ui, works: &DarkroomWorks, drawn: &PanelId) -> Option<DarkroomWork> {
+    use egui_pop::core::ui::UiPop as _;
+    let home = crate::darkrooms::home_of_panel(drawn.as_str());
+    let Some(work) = works.borrow().get(home).cloned() else {
+        no_darkroom(ui);
+        return None;
+    };
+    if crate::darkrooms::is_active(home) {
+        return Some(work);
+    }
+    let said = crate::i18n::text(ui.ctx(), crate::darkrooms::inactive_message());
+    ui.muted(said);
+    let label = crate::i18n::text(ui.ctx(), crate::darkrooms::take_turn_message());
+    if helios_ui::action(ui, helios_ui::Action::Primary, &label).clicked() {
+        crate::darkrooms::ask(home);
+    }
+    None
+}
+
+/// A Darkroom panel opened where no Darkroom is (an instance of it
+/// with the Darkroom window closed).
+fn no_darkroom(ui: &mut Ui) {
+    use egui_pop::core::ui::UiPop as _;
+    let said = crate::i18n::text(ui.ctx(), crate::darkrooms::none_message());
+    ui.muted(said);
+}
+
 fn kept_comparison(app: &AppHandle, id: &PanelId) -> crate::comparison::Comparison {
     let mut cmp = crate::comparison::Comparison::default();
     let layout = app.layout();

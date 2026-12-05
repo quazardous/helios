@@ -204,10 +204,30 @@ impl egui_pop::api::Plugin for OriginHooks {
 /// [`OriginHooks`]' before-hook on `pop.history.target`.
 fn history_target(app: &AppHandle, args: &Json) -> egui_pop::api::steps::Before {
     use egui_pop::api::steps::Before;
-    let Some(origin) = current() else {
+    let drawn = window_name(app, app.egui().viewport_id());
+    let origin = current();
+    // An undo of the edit asked from a Darkroom that is not editing
+    // would walk the other photo's: that Darkroom asks the turn instead
+    // ([`crate::darkrooms`]).
+    let asking = origin
+        .as_ref()
+        .map_or(drawn.as_str(), |o| o.window.as_str());
+    let edit = args.get("scope").and_then(Json::as_str) == Some(crate::history::EDIT.as_str())
+        || origin.as_ref().and_then(history_scope_for) == Some(crate::history::EDIT);
+    if edit
+        && let Some(home) = crate::darkrooms::home_of(asking)
+        && !crate::darkrooms::is_active(home)
+        && (home != MAIN_WINDOW || crate::contexts::darkroom(app).is_some())
+    {
+        crate::darkrooms::ask(home);
+        return Before::Veto(format!(
+            "the Darkroom in `{home}` was not editing: it takes the turn first"
+        ));
+    }
+    let Some(origin) = origin else {
         return Before::Go;
     };
-    if origin.window == window_name(app, app.egui().viewport_id()) {
+    if origin.window == drawn {
         // Asked in the window drawn: egui-pop's focus there is the origin's.
         return Before::Go;
     }
