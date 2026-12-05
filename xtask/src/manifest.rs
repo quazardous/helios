@@ -39,8 +39,14 @@
 //!   refuse the target, so the job would prove nothing. A job whose
 //!   Benchfile command reads `${features…}` (`egui-pop-test`) takes
 //!   `features=a+b`; one that does not (`test-crate`) cannot run it.
+//! - A `test-crate` job's `crate=` names a workspace member, and each of
+//!   its `test=` targets exists (`cargo metadata`): `lib` only on a crate
+//!   with a lib target, any other name only as an integration test target
+//!   (for helios-gui, `it` or a module of it, as the box runs them). A
+//!   bin-only crate such as xtask takes no `test=`: the job runs the whole
+//!   crate. The refusal lists the crate's valid targets.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::io::Read as _;
 use std::path::Path;
 use std::process::ExitCode;
@@ -256,7 +262,19 @@ pub fn required_features_from_metadata(json: &str) -> Result<RequiredFeatures, S
 }
 
 /// [`RequiredFeatures`] of the workspace at `root`.
+#[cfg(test)]
 pub fn required_features(root: &Path) -> Result<RequiredFeatures, String> {
+    required_features_from_metadata(&metadata(root)?)
+}
+
+/// [`Targets`] of the workspace at `root`.
+#[cfg(test)]
+pub fn targets(root: &Path) -> Result<Targets, String> {
+    targets_from_metadata(&metadata(root)?, read_modules)
+}
+
+/// `cargo metadata --no-deps --format-version 1` of the workspace at `root`.
+fn metadata(root: &Path) -> Result<String, String> {
     let cargo = std::env::var_os("CARGO").unwrap_or_else(|| "cargo".into());
     let out = std::process::Command::new(cargo)
         .args(["metadata", "--no-deps", "--format-version", "1"])
@@ -269,7 +287,7 @@ pub fn required_features(root: &Path) -> Result<RequiredFeatures, String> {
             String::from_utf8_lossy(&out.stderr).trim()
         ));
     }
-    required_features_from_metadata(&String::from_utf8_lossy(&out.stdout))
+    Ok(String::from_utf8_lossy(&out.stdout).into_owned())
 }
 
 /// Whether `job`'s Benchfile command reads a `features` parameter.
@@ -339,6 +357,157 @@ pub fn feature_problems(
                     job.name
                 )
             });
+        }
+    }
+    problems
+}
+
+/// The test targets of a workspace member, as `test-crate`'s `test=` names
+/// them.
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
+pub struct CrateTargets {
+    /// Whether the crate has a lib target (`test=lib`).
+    pub lib: bool,
+    /// Its integration test targets (`test=<name>`, `tests/<name>.rs`).
+    pub tests: BTreeSet<String>,
+    /// For helios-gui, whose integration tests are one `it` binary, the
+    /// modules `it` declares: the box runs `test=<module>` as a filter on
+    /// that binary (`tools/bench/Benchfile`, `[jobs.test-crate]`).
+    pub it_modules: Option<BTreeSet<String>>,
+}
+
+/// The workspace members and their test targets, by crate name.
+pub type Targets = BTreeMap<String, CrateTargets>;
+
+/// The target kinds `cargo test --lib` runs.
+const LIB_KINDS: [&str; 6] = ["lib", "rlib", "dylib", "cdylib", "staticlib", "proc-macro"];
+
+/// [`Targets`] from `cargo metadata --no-deps --format-version 1`;
+/// `modules` reads the modules a test target's root file (its `src_path`)
+/// declares, for helios-gui's `it` binary.
+pub fn targets_from_metadata(
+    json: &str,
+    modules: impl Fn(&Path) -> Option<BTreeSet<String>>,
+) -> Result<Targets, String> {
+    let v: serde_json::Value =
+        serde_json::from_str(json).map_err(|e| format!("cargo metadata: {e}"))?;
+    let mut out = Targets::new();
+    for p in v["packages"]
+        .as_array()
+        .ok_or("cargo metadata: no packages")?
+    {
+        let Some(name) = p["name"].as_str() else {
+            continue;
+        };
+        let krate = out.entry(name.to_string()).or_default();
+        for t in p["targets"].as_array().into_iter().flatten() {
+            let kinds: Vec<&str> = t["kind"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(serde_json::Value::as_str)
+                .collect();
+            let Some(target) = t["name"].as_str() else {
+                continue;
+            };
+            if kinds.iter().any(|k| LIB_KINDS.contains(k)) {
+                krate.lib = true;
+            }
+            if kinds.contains(&"test") {
+                krate.tests.insert(target.to_string());
+                if name == crate::affected::GUI_CRATE && target == "it" {
+                    krate.it_modules = t["src_path"].as_str().and_then(|s| modules(Path::new(s)));
+                }
+            }
+        }
+    }
+    Ok(out)
+}
+
+/// The modules the Rust file at `path` declares, if it reads.
+fn read_modules(path: &Path) -> Option<BTreeSet<String>> {
+    std::fs::read_to_string(path)
+        .ok()
+        .map(|s| declared_modules(&s))
+}
+
+/// The modules a Rust file declares (`mod name;`, `pub mod name;`).
+pub fn declared_modules(source: &str) -> BTreeSet<String> {
+    source
+        .lines()
+        .filter_map(|l| {
+            let l = l.trim();
+            let l = l.strip_prefix("pub ").unwrap_or(l);
+            let name = l.strip_prefix("mod ")?.strip_suffix(';')?.trim();
+            (!name.is_empty() && name.chars().all(|c| c.is_alphanumeric() || c == '_'))
+                .then(|| name.to_string())
+        })
+        .collect()
+}
+
+/// The problems of a valid manifest's `test-crate` jobs against the
+/// workspace's targets: a `crate=` that is no workspace member, a
+/// `test=lib` on a crate without a lib target, a `test=<name>` naming no
+/// integration test target (for helios-gui: neither `it` nor a module of
+/// it). Each names the line and lists the valid targets. A job run on
+/// another checkout (`src=` other than helios) is not checked.
+pub fn target_problems(manifest: &Manifest, targets: &Targets) -> Vec<String> {
+    let Manifest::Jobs { jobs, .. } = manifest else {
+        return Vec::new();
+    };
+    let mut problems = Vec::new();
+    for job in jobs.iter().filter(|j| j.name == "test-crate") {
+        let param = |key: &str| {
+            job.params
+                .iter()
+                .find(|(k, _)| k == key)
+                .map(|(_, v)| v.as_str())
+        };
+        if param("src").is_some_and(|s| s != "helios") {
+            continue;
+        }
+        let Some(krate) = param("crate") else {
+            continue;
+        };
+        let line = std::iter::once(job.name.clone())
+            .chain(job.params.iter().map(|(k, v)| format!("{k}={v}")))
+            .collect::<Vec<_>>()
+            .join(" ");
+        let Some(have) = targets.get(krate) else {
+            problems.push(format!(
+                "`{line}`: `{krate}` is not a workspace member; members: {}",
+                targets.keys().cloned().collect::<Vec<_>>().join(", ")
+            ));
+            continue;
+        };
+        let Some(tests) = param("test") else {
+            continue;
+        };
+        for test in tests.split('+') {
+            let known = match test {
+                "lib" => have.lib,
+                _ => match &have.it_modules {
+                    Some(modules) => test == "it" || modules.contains(test),
+                    None => have.tests.contains(test),
+                },
+            };
+            if known {
+                continue;
+            }
+            let mut valid: Vec<String> =
+                have.lib.then(|| "`lib`".to_string()).into_iter().collect();
+            valid.extend(have.tests.iter().map(|t| format!("`{t}`")));
+            let mut listed = if valid.is_empty() {
+                "none".to_string()
+            } else {
+                valid.join(", ")
+            };
+            if have.it_modules.is_some() {
+                listed.push_str(", or a module `it` declares (`mod <name>;` in tests/it/main.rs)");
+            }
+            problems.push(format!(
+                "`{line}`: {krate} has no test target `{test}`; its `test=` targets: {listed}; or no `test=` to run the whole crate"
+            ));
         }
     }
     problems
@@ -463,9 +632,20 @@ pub fn run(root: &Path, args: &[&str]) -> Option<ExitCode> {
             Vec::new()
         }
     };
-    match required_features(root) {
-        Ok(required) => guards.extend(feature_problems(&manifest, &required, &benchfile)),
-        Err(e) => eprintln!("test target features not checked: {e}"),
+    match metadata(root) {
+        Ok(json) => {
+            match targets_from_metadata(&json, read_modules) {
+                Ok(targets) => guards.extend(target_problems(&manifest, &targets)),
+                Err(e) => eprintln!("test targets not checked: {e}"),
+            }
+            match required_features_from_metadata(&json) {
+                Ok(required) => {
+                    guards.extend(feature_problems(&manifest, &required, &benchfile));
+                }
+                Err(e) => eprintln!("test target features not checked: {e}"),
+            }
+        }
+        Err(e) => eprintln!("test targets and their features not checked: {e}"),
     }
     if !guards.is_empty() {
         for p in guards {
@@ -653,5 +833,109 @@ mod tests {
         let whole = parse("Tests:\n- test-crate crate=helios-vault\nCoverage: y\n", BF).unwrap();
         assert!(guard_problems(&whole, diff).is_empty());
         assert!(guard_problems(&narrow, "").is_empty());
+    }
+
+    /// The metadata of a lib crate with two test targets, a bin-only crate
+    /// and helios-gui with its single `it` binary.
+    const TARGETS: &str = r#"{"packages":[
+        {"name":"helios-node","targets":[
+            {"name":"helios_node","kind":["lib"],"src_path":"/n/src/lib.rs"},
+            {"name":"helios","kind":["bin"],"src_path":"/n/src/bin/helios.rs"},
+            {"name":"jobs","kind":["test"],"src_path":"/n/tests/jobs.rs"},
+            {"name":"workflow","kind":["test"],"src_path":"/n/tests/workflow.rs"}]},
+        {"name":"xtask","targets":[
+            {"name":"xtask","kind":["bin"],"src_path":"/x/src/main.rs"}]},
+        {"name":"helios-gui","targets":[
+            {"name":"helios_gui","kind":["lib"],"src_path":"/g/src/lib.rs"},
+            {"name":"it","kind":["test"],"src_path":"/g/tests/it/main.rs"}]}]}"#;
+
+    fn target_check(line: &str) -> Vec<String> {
+        let targets = targets_from_metadata(TARGETS, |p| {
+            (p == Path::new("/g/tests/it/main.rs"))
+                .then(|| declared_modules("mod library_filter;\npub mod culling;\nfn x() {}\n"))
+        })
+        .unwrap();
+        let m = parse(&format!("Tests:\n- {line}\nCoverage: y\n"), BF).unwrap();
+        target_problems(&m, &targets)
+    }
+
+    #[test]
+    fn manifest_targets_lib_on_a_bin_only_crate_is_refused_with_its_targets() {
+        let p = target_check("test-crate crate=xtask test=lib filter=raw_egui::");
+        assert_eq!(p.len(), 1, "{p:?}");
+        assert!(
+            p[0].starts_with("`test-crate crate=xtask test=lib filter=raw_egui::`: xtask has no test target `lib`"),
+            "{}",
+            p[0]
+        );
+        assert!(p[0].contains("its `test=` targets: none"), "{}", p[0]);
+        assert!(
+            p[0].ends_with("no `test=` to run the whole crate"),
+            "{}",
+            p[0]
+        );
+        let p = target_check("test-crate crate=helios-node test=lib+nope");
+        assert_eq!(p.len(), 1, "{p:?}");
+        assert!(
+            p[0].contains("its `test=` targets: `lib`, `jobs`, `workflow`;"),
+            "{}",
+            p[0]
+        );
+    }
+
+    #[test]
+    fn manifest_targets_a_crate_without_test_is_accepted() {
+        assert_eq!(target_check("test-crate crate=xtask"), Vec::<String>::new());
+        assert_eq!(
+            target_check("test-crate crate=xtask filter=manifest_targets"),
+            Vec::<String>::new()
+        );
+    }
+
+    #[test]
+    fn manifest_targets_known_targets_and_gui_modules_are_accepted() {
+        for line in [
+            "test-crate crate=helios-gui test=it",
+            "test-crate crate=helios-gui test=lib+it filter=x",
+            "test-crate crate=helios-gui test=library_filter+culling",
+            "test-crate crate=helios-node test=lib+workflow",
+            "test-crate crate=egui-pop src=egui-pop test=whatever",
+        ] {
+            assert_eq!(target_check(line), Vec::<String>::new(), "{line}");
+        }
+    }
+
+    #[test]
+    fn manifest_targets_an_unknown_test_or_crate_is_refused() {
+        let p = target_check("test-crate crate=helios-node test=nope");
+        assert_eq!(p.len(), 1, "{p:?}");
+        assert!(
+            p[0].contains("helios-node has no test target `nope`"),
+            "{}",
+            p[0]
+        );
+        let p = target_check("test-crate crate=helios-gui test=no_such_module");
+        assert_eq!(p.len(), 1, "{p:?}");
+        assert!(p[0].contains("or a module `it` declares"), "{}", p[0]);
+        let p = target_check("test-crate crate=helios-nope test=lib");
+        assert_eq!(p.len(), 1, "{p:?}");
+        assert!(
+            p[0].contains(
+                "`helios-nope` is not a workspace member; members: helios-gui, helios-node, xtask"
+            ),
+            "{}",
+            p[0]
+        );
+    }
+
+    #[test]
+    fn manifest_targets_of_the_workspace_are_read() {
+        let targets = targets(Path::new(env!("CARGO_MANIFEST_DIR"))).unwrap();
+        assert!(!targets["xtask"].lib);
+        assert!(targets["xtask"].tests.is_empty());
+        assert!(targets["helios-node"].lib);
+        assert!(targets["helios-node"].tests.contains("workflow"));
+        let modules = targets["helios-gui"].it_modules.as_ref().unwrap();
+        assert!(modules.contains("activity_focus"), "{modules:?}");
     }
 }
