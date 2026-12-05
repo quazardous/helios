@@ -2861,6 +2861,40 @@ gui-params-show-values = Show the values
 
 gui-params-values = { $count } values
 
+gui-photo-op-duplicate = Duplicate
+
+gui-photo-op-export = Export
+
+gui-photo-op-failed = { $what } failed: { $reason }
+
+gui-photo-op-files = Rename or move
+
+gui-photo-op-look-fit = Fit camera look
+
+gui-photo-op-marks = Marks
+
+gui-photo-op-other = { $id }
+
+gui-photo-op-pair = RAW+JPEG pair
+
+gui-photo-op-remove = Remove from Library
+
+gui-photo-op-restore = Put back
+
+gui-photo-op-rotate = Rotate
+
+gui-photo-op-save-metadata = Save metadata to files
+
+gui-photo-op-stack = Stack
+
+gui-photo-op-trash = Move to Trash
+
+gui-photo-op-version = Version
+
+gui-photo-op-writing-catalogue = { $what }: writing the catalogue…
+
+gui-photo-op-writing-files = { $what }: writing the files…
+
 gui-pick-choose-folder = Choose the library folder
 
 gui-picture-loading-develop = Loading the full-resolution picture: developing { $done }/{ $total }

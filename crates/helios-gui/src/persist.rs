@@ -583,6 +583,41 @@ impl Write {
             Self::Snapshots(image, _) => Touches::of([image.hex().as_str()], []),
         }
     }
+
+    /// The photo operation it is ([`crate::photo_ops`]) and the photos it
+    /// acts on, when it acts on named photos: what their cells show while
+    /// it is written, or why it failed.
+    fn operation(&self) -> Option<(&'static str, Vec<String>)> {
+        use crate::library::{PairAsk, StackAsk};
+        use crate::photo_ops as ops;
+        let (op, images) = match self {
+            Self::Rotate(images, ..) => (ops::ROTATE, images.clone()),
+            Self::Meta(edit, ..) => (ops::MARKS, edit.images.clone()),
+            Self::Remove(images, ..) => (ops::REMOVE, images.clone()),
+            Self::Restore(images) => (ops::RESTORE, images.clone()),
+            Self::Duplicate(images, _) => (ops::DUPLICATE, images.clone()),
+            Self::SaveMetadata(images) => (ops::SAVE_METADATA, images.clone()),
+            Self::Trash(images, _) => (ops::TRASH, images.clone()),
+            Self::Files(ask) => (ops::FILES, ask.images.clone()),
+            Self::SwitchVersion(image, ..) | Self::RemoveVersion(image, ..) => {
+                (ops::VERSION, vec![image.clone()])
+            }
+            Self::Stack(StackAsk::Group { images, .. } | StackAsk::Ungroup { images }, ..) => {
+                (ops::STACK, images.clone())
+            }
+            Self::Stack(StackAsk::Top { image, .. }, ..) => (ops::STACK, vec![image.clone()]),
+            Self::Pair(
+                PairAsk::Pair {
+                    images: Some(images),
+                    ..
+                }
+                | PairAsk::Unpair { images },
+                ..,
+            ) => (ops::PAIR, images.clone()),
+            _ => return None,
+        };
+        (!images.is_empty()).then_some((op, images))
+    }
 }
 
 /// A write the node runs now, in its lane, since when.
@@ -2102,6 +2137,7 @@ impl<S: Store + 'static> Persist<S> {
     /// Picks up the node's answers that came and sends the next writes,
     /// one a lane.
     fn pump(&mut self, shell: &mut Shell) {
+        self.operations_asked(shell);
         let mut at = 0;
         while at < self.writing.len() {
             let Some(answer) = self.writing[at].pending.poll() else {
@@ -2121,9 +2157,23 @@ impl<S: Store + 'static> Persist<S> {
                     lane.word()
                 );
             }
+            let operation = write.operation();
+            let failed = answer.as_ref().err().map(|e| e.message.clone());
             self.written(shell, write, answer);
+            if let Some((op, photos)) = operation {
+                self.operation_ended(shell, op, &photos, failed.as_deref());
+            }
         }
         self.start_writes();
+        // An operation past its delay shows now: the displays redraw (the
+        // host comes back each frame while a write runs, `busy`).
+        let shows = shell
+            .library_mut()
+            .operations_mut()
+            .tick(std::time::Instant::now());
+        if shows {
+            shell.library_mut().shown_changed();
+        }
         let mut still = Vec::new();
         for (images, pending) in std::mem::take(&mut self.reading) {
             match pending.poll() {
@@ -2689,6 +2739,14 @@ impl<S: Store + 'static> Persist<S> {
             };
             let (method, params) = write.call();
             let pending = self.node.call(method, params);
+            if let Some((op, photos)) = write.operation() {
+                self.bus.publish_value(
+                    "helios",
+                    None,
+                    crate::photo_ops::STARTED,
+                    json!({ "op": op, "photos": photos }),
+                );
+            }
             self.writing.push(Running {
                 lane,
                 write,
@@ -2696,6 +2754,63 @@ impl<S: Store + 'static> Persist<S> {
                 since: std::time::Instant::now(),
             });
         }
+    }
+
+    /// The photo operations queued or running, shown on their photos
+    /// ([`crate::photo_ops::States::asked`]): each from the first frame it
+    /// is seen, so its delay counts from the ask, waiting its turn
+    /// included.
+    fn operations_asked(&self, shell: &Shell) {
+        let operations: Vec<_> = {
+            let writes = held(&self.writes);
+            self.writing
+                .iter()
+                .map(|r| &r.write)
+                .chain(writes.iter())
+                .filter_map(Write::operation)
+                .collect()
+        };
+        if operations.is_empty() {
+            return;
+        }
+        let now = std::time::Instant::now();
+        let mut lib = shell.library_mut();
+        for (op, photos) in operations {
+            lib.operations_mut().asked(op, &photos, now);
+        }
+    }
+
+    /// Photo operation `op` on `photos` answered: written, or `failed`
+    /// with the node's reason. Said on the bus and on its photos.
+    fn operation_ended(
+        &self,
+        shell: &Shell,
+        op: &'static str,
+        photos: &[String],
+        failed: Option<&str>,
+    ) {
+        let mut lib = shell.library_mut();
+        match failed {
+            None => {
+                lib.operations_mut().done(op, photos);
+                self.bus.publish_value(
+                    "helios",
+                    None,
+                    crate::photo_ops::DONE,
+                    json!({ "op": op, "photos": photos }),
+                );
+            }
+            Some(reason) => {
+                lib.operations_mut().failed(op, photos, reason);
+                self.bus.publish_value(
+                    "helios",
+                    None,
+                    crate::photo_ops::FAILED,
+                    json!({ "op": op, "photos": photos, "reason": reason }),
+                );
+            }
+        }
+        lib.shown_changed();
     }
 
     /// The images with a write running or queued whose shown fields it
@@ -3121,6 +3236,10 @@ impl<S: Store + 'static> Persist<S> {
         );
         if let Err(e) = listened {
             log::error!(target: "helios", "{}: {e}", crate::library_write::WRITE);
+        }
+        // The operations these writes are, declared on the bus.
+        if let Err(e) = crate::photo_ops::listen_core(&*bus) {
+            log::error!(target: "helios", "{}: {e}", crate::photo_ops::OPS);
         }
         *held(&self.asking) = Some(bus.clone());
         bus

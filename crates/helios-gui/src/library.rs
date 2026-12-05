@@ -2403,6 +2403,9 @@ pub struct Library {
     /// Why an image shows no picture, for every display that draws it
     /// (`crate::no_picture`).
     no_pictures: HashMap<String, Reason>,
+    /// The photo operations asked and not written yet, or failed, by
+    /// image: their symbol on every display (`crate::photo_ops`).
+    operations: crate::photo_ops::States,
     /// The images with no copy at hand and nothing cached.
     unavailable: HashSet<String>,
     /// The grid's cells in view changed since the margin was asked.
@@ -2658,6 +2661,7 @@ impl Default for Library {
             large_awaited: HashSet::new(),
             on_large: None,
             no_pictures: HashMap::new(),
+            operations: crate::photo_ops::States::default(),
             unavailable: HashSet::new(),
             view_changed: std::cell::Cell::new(false),
             placeholders: HashMap::new(),
@@ -2854,6 +2858,10 @@ struct Items<'a> {
     volumes: &'a HashMap<String, VolumeNote>,
     /// Why photos show no picture (`crate::no_picture`).
     no_pictures: &'a HashMap<String, Reason>,
+    /// The photo operations running or failed (`crate::photo_ops`).
+    operations: &'a crate::photo_ops::States,
+    /// When the cells are drawn: an operation shows past its delay.
+    now: std::time::Instant,
 }
 
 impl Items<'_> {
@@ -2928,6 +2936,16 @@ impl LibraryItems<String> for Items<'_> {
                 BadgeTone::Warning
             };
             badges.push(Badge::icon(no.icon(), said).tone(tone));
+        }
+        // An operation being written on it past its delay, or failed:
+        // its symbol, the operation and where it writes, or why it
+        // failed, in its tooltip.
+        if let Some(op) = self.operations.shown(&entry.id, self.now) {
+            let tone = match op {
+                crate::photo_ops::Shown::Writing(_) => BadgeTone::Info,
+                crate::photo_ops::Shown::Failed(..) => BadgeTone::Danger,
+            };
+            badges.push(Badge::icon(op.icon(), op.words(&self.words.ctx)).tone(tone));
         }
         // Its file rewritten by another application, not acknowledged.
         if entry.changed_outside.is_some() {
@@ -3822,6 +3840,8 @@ impl Library {
             heads: &self.head_counts,
             volumes: &self.volumes,
             no_pictures: &self.no_pictures,
+            operations: &self.operations,
+            now: std::time::Instant::now(),
         };
         items
             .badges(0)
@@ -4649,6 +4669,18 @@ impl Library {
     /// known: what every display draws over its placeholder.
     pub fn no_picture(&self, id: &str) -> Option<&Reason> {
         self.no_pictures.get(id)
+    }
+
+    /// The photo operations' state, by image ([`crate::photo_ops`]): fed
+    /// by the host as its writes are asked and answered.
+    pub fn operations_mut(&mut self) -> &mut crate::photo_ops::States {
+        &mut self.operations
+    }
+
+    /// What image `id`'s displays show of its operation now: one being
+    /// written past its delay, or one that failed, and why.
+    pub fn operation(&self, id: &str) -> Option<crate::photo_ops::Shown<'_>> {
+        self.operations.shown(id, std::time::Instant::now())
     }
 
     /// Records why image `id` shows no picture (`None`: it shows one, or
@@ -6720,6 +6752,8 @@ impl Library {
                 },
                 volumes: &self.volumes,
                 no_pictures: &self.no_pictures,
+                operations: &self.operations,
+                now: std::time::Instant::now(),
             };
             let thumbs = Thumbs {
                 textures: &self.textures,
@@ -7261,6 +7295,8 @@ impl Library {
                 heads: &self.head_counts,
                 volumes: &self.volumes,
                 no_pictures: &self.no_pictures,
+                operations: &self.operations,
+                now: std::time::Instant::now(),
             };
             let thumbs = Thumbs {
                 textures: &self.textures,

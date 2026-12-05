@@ -1648,6 +1648,16 @@ impl Shell {
                     let wanted = crate::display::follow_window(ui.ctx(), &app);
                     let mut viewport = viewport.borrow_mut();
                     viewport.set_wanted(wanted);
+                    // The open photo's operation, past its delay or failed.
+                    let operation = viewport.photo().and_then(|photo| {
+                        let library = library.borrow();
+                        let shown = library.operation(photo)?;
+                        Some(crate::viewport::Operation {
+                            failed: matches!(shown, crate::photo_ops::Shown::Failed(..)),
+                            words: shown.words(ui.ctx()),
+                        })
+                    });
+                    viewport.set_operation(operation);
                     viewport.ui(ui, &values);
                     viewport.take_leave()
                 };

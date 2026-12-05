@@ -117,6 +117,7 @@ mod panel_placement;
 mod params;
 mod persist;
 mod photo_open;
+mod photo_ops;
 mod photo_panels;
 mod picture_orientation;
 mod platform;
