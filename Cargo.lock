@@ -1335,7 +1335,7 @@ dependencies = [
 [[package]]
 name = "egui-pop"
 version = "0.26.0"
-source = "git+https://github.com/quazardous/egui-pop?rev=a263d830ea79b4e5222c1d9efe8d3cf1fdc8f2df#a263d830ea79b4e5222c1d9efe8d3cf1fdc8f2df"
+source = "git+https://github.com/quazardous/egui-pop?rev=a263d830#a263d830ea79b4e5222c1d9efe8d3cf1fdc8f2df"
 dependencies = [
  "egui",
  "egui-pop-api",
@@ -1354,7 +1354,7 @@ dependencies = [
 [[package]]
 name = "egui-pop-agent"
 version = "0.19.0"
-source = "git+https://github.com/quazardous/egui-pop?rev=a263d830ea79b4e5222c1d9efe8d3cf1fdc8f2df#a263d830ea79b4e5222c1d9efe8d3cf1fdc8f2df"
+source = "git+https://github.com/quazardous/egui-pop?rev=a263d830#a263d830ea79b4e5222c1d9efe8d3cf1fdc8f2df"
 dependencies = [
  "base64 0.22.1",
  "egui",
@@ -1374,7 +1374,7 @@ dependencies = [
 [[package]]
 name = "egui-pop-api"
 version = "0.24.0"
-source = "git+https://github.com/quazardous/egui-pop?rev=a263d830ea79b4e5222c1d9efe8d3cf1fdc8f2df#a263d830ea79b4e5222c1d9efe8d3cf1fdc8f2df"
+source = "git+https://github.com/quazardous/egui-pop?rev=a263d830#a263d830ea79b4e5222c1d9efe8d3cf1fdc8f2df"
 dependencies = [
  "bus-contract",
  "bus-contract-crossing",
@@ -1402,7 +1402,7 @@ dependencies = [
 [[package]]
 name = "egui-pop-core"
 version = "0.22.0"
-source = "git+https://github.com/quazardous/egui-pop?rev=a263d830ea79b4e5222c1d9efe8d3cf1fdc8f2df#a263d830ea79b4e5222c1d9efe8d3cf1fdc8f2df"
+source = "git+https://github.com/quazardous/egui-pop?rev=a263d830#a263d830ea79b4e5222c1d9efe8d3cf1fdc8f2df"
 dependencies = [
  "egui",
  "egui-pop-model",
@@ -1420,7 +1420,7 @@ dependencies = [
 [[package]]
 name = "egui-pop-editors"
 version = "0.24.0"
-source = "git+https://github.com/quazardous/egui-pop?rev=a263d830ea79b4e5222c1d9efe8d3cf1fdc8f2df#a263d830ea79b4e5222c1d9efe8d3cf1fdc8f2df"
+source = "git+https://github.com/quazardous/egui-pop?rev=a263d830#a263d830ea79b4e5222c1d9efe8d3cf1fdc8f2df"
 dependencies = [
  "egui",
  "egui-pop-api",
@@ -1437,7 +1437,7 @@ dependencies = [
 [[package]]
 name = "egui-pop-fit"
 version = "0.1.2"
-source = "git+https://github.com/quazardous/egui-pop?rev=a263d830ea79b4e5222c1d9efe8d3cf1fdc8f2df#a263d830ea79b4e5222c1d9efe8d3cf1fdc8f2df"
+source = "git+https://github.com/quazardous/egui-pop?rev=a263d830#a263d830ea79b4e5222c1d9efe8d3cf1fdc8f2df"
 dependencies = [
  "serde",
 ]
@@ -1445,7 +1445,7 @@ dependencies = [
 [[package]]
 name = "egui-pop-hooks"
 version = "0.5.0"
-source = "git+https://github.com/quazardous/egui-pop?rev=a263d830ea79b4e5222c1d9efe8d3cf1fdc8f2df#a263d830ea79b4e5222c1d9efe8d3cf1fdc8f2df"
+source = "git+https://github.com/quazardous/egui-pop?rev=a263d830#a263d830ea79b4e5222c1d9efe8d3cf1fdc8f2df"
 dependencies = [
  "bus-kernel",
 ]
@@ -1453,7 +1453,7 @@ dependencies = [
 [[package]]
 name = "egui-pop-i18n"
 version = "0.24.0"
-source = "git+https://github.com/quazardous/egui-pop?rev=a263d830ea79b4e5222c1d9efe8d3cf1fdc8f2df#a263d830ea79b4e5222c1d9efe8d3cf1fdc8f2df"
+source = "git+https://github.com/quazardous/egui-pop?rev=a263d830#a263d830ea79b4e5222c1d9efe8d3cf1fdc8f2df"
 dependencies = [
  "egui",
  "egui-pop-api",
@@ -1473,7 +1473,7 @@ dependencies = [
 [[package]]
 name = "egui-pop-imaging"
 version = "0.24.0"
-source = "git+https://github.com/quazardous/egui-pop?rev=a263d830ea79b4e5222c1d9efe8d3cf1fdc8f2df#a263d830ea79b4e5222c1d9efe8d3cf1fdc8f2df"
+source = "git+https://github.com/quazardous/egui-pop?rev=a263d830#a263d830ea79b4e5222c1d9efe8d3cf1fdc8f2df"
 dependencies = [
  "egui",
  "egui-pop-api",
@@ -1485,7 +1485,7 @@ dependencies = [
 [[package]]
 name = "egui-pop-model"
 version = "0.17.0"
-source = "git+https://github.com/quazardous/egui-pop?rev=a263d830ea79b4e5222c1d9efe8d3cf1fdc8f2df#a263d830ea79b4e5222c1d9efe8d3cf1fdc8f2df"
+source = "git+https://github.com/quazardous/egui-pop?rev=a263d830#a263d830ea79b4e5222c1d9efe8d3cf1fdc8f2df"
 dependencies = [
  "idna",
  "log",
@@ -1506,7 +1506,7 @@ dependencies = [
 [[package]]
 name = "egui-pop-platform"
 version = "0.24.0"
-source = "git+https://github.com/quazardous/egui-pop?rev=a263d830ea79b4e5222c1d9efe8d3cf1fdc8f2df#a263d830ea79b4e5222c1d9efe8d3cf1fdc8f2df"
+source = "git+https://github.com/quazardous/egui-pop?rev=a263d830#a263d830ea79b4e5222c1d9efe8d3cf1fdc8f2df"
 dependencies = [
  "ashpd",
  "async-io",
@@ -1528,7 +1528,7 @@ dependencies = [
 [[package]]
 name = "egui-pop-test"
 version = "0.25.0"
-source = "git+https://github.com/quazardous/egui-pop?rev=a263d830ea79b4e5222c1d9efe8d3cf1fdc8f2df#a263d830ea79b4e5222c1d9efe8d3cf1fdc8f2df"
+source = "git+https://github.com/quazardous/egui-pop?rev=a263d830#a263d830ea79b4e5222c1d9efe8d3cf1fdc8f2df"
 dependencies = [
  "egui",
  "egui-pop-api",
@@ -1544,12 +1544,12 @@ dependencies = [
 [[package]]
 name = "egui-pop-test-macros"
 version = "0.1.0"
-source = "git+https://github.com/quazardous/egui-pop?rev=a263d830ea79b4e5222c1d9efe8d3cf1fdc8f2df#a263d830ea79b4e5222c1d9efe8d3cf1fdc8f2df"
+source = "git+https://github.com/quazardous/egui-pop?rev=a263d830#a263d830ea79b4e5222c1d9efe8d3cf1fdc8f2df"
 
 [[package]]
 name = "egui-pop-tokens"
 version = "0.2.11"
-source = "git+https://github.com/quazardous/egui-pop?rev=a263d830ea79b4e5222c1d9efe8d3cf1fdc8f2df#a263d830ea79b4e5222c1d9efe8d3cf1fdc8f2df"
+source = "git+https://github.com/quazardous/egui-pop?rev=a263d830#a263d830ea79b4e5222c1d9efe8d3cf1fdc8f2df"
 dependencies = [
  "serde-saphyr",
  "serde_json",
@@ -1558,7 +1558,7 @@ dependencies = [
 [[package]]
 name = "egui-pop-viewport"
 version = "0.22.0"
-source = "git+https://github.com/quazardous/egui-pop?rev=a263d830ea79b4e5222c1d9efe8d3cf1fdc8f2df#a263d830ea79b4e5222c1d9efe8d3cf1fdc8f2df"
+source = "git+https://github.com/quazardous/egui-pop?rev=a263d830#a263d830ea79b4e5222c1d9efe8d3cf1fdc8f2df"
 dependencies = [
  "egui",
  "egui-pop-core",
@@ -1573,7 +1573,7 @@ dependencies = [
 [[package]]
 name = "egui-pop-views"
 version = "0.25.0"
-source = "git+https://github.com/quazardous/egui-pop?rev=a263d830ea79b4e5222c1d9efe8d3cf1fdc8f2df#a263d830ea79b4e5222c1d9efe8d3cf1fdc8f2df"
+source = "git+https://github.com/quazardous/egui-pop?rev=a263d830#a263d830ea79b4e5222c1d9efe8d3cf1fdc8f2df"
 dependencies = [
  "egui",
  "egui-pop-api",
@@ -1588,7 +1588,7 @@ dependencies = [
 [[package]]
 name = "egui-pop-wayland"
 version = "0.2.0"
-source = "git+https://github.com/quazardous/egui-pop?rev=a263d830ea79b4e5222c1d9efe8d3cf1fdc8f2df#a263d830ea79b4e5222c1d9efe8d3cf1fdc8f2df"
+source = "git+https://github.com/quazardous/egui-pop?rev=a263d830#a263d830ea79b4e5222c1d9efe8d3cf1fdc8f2df"
 dependencies = [
  "raw-window-handle",
  "wayland-backend",
@@ -1599,7 +1599,7 @@ dependencies = [
 [[package]]
 name = "egui-pop-win32"
 version = "0.2.1"
-source = "git+https://github.com/quazardous/egui-pop?rev=a263d830ea79b4e5222c1d9efe8d3cf1fdc8f2df#a263d830ea79b4e5222c1d9efe8d3cf1fdc8f2df"
+source = "git+https://github.com/quazardous/egui-pop?rev=a263d830#a263d830ea79b4e5222c1d9efe8d3cf1fdc8f2df"
 dependencies = [
  "windows-sys 0.61.2",
 ]
@@ -1607,7 +1607,7 @@ dependencies = [
 [[package]]
 name = "egui-pop-winit"
 version = "0.1.2"
-source = "git+https://github.com/quazardous/egui-pop?rev=a263d830ea79b4e5222c1d9efe8d3cf1fdc8f2df#a263d830ea79b4e5222c1d9efe8d3cf1fdc8f2df"
+source = "git+https://github.com/quazardous/egui-pop?rev=a263d830#a263d830ea79b4e5222c1d9efe8d3cf1fdc8f2df"
 dependencies = [
  "raw-window-handle",
  "winit",
@@ -4979,7 +4979,7 @@ dependencies = [
 [[package]]
 name = "ortho-router"
 version = "0.1.1"
-source = "git+https://github.com/quazardous/egui-pop?rev=a263d830ea79b4e5222c1d9efe8d3cf1fdc8f2df#a263d830ea79b4e5222c1d9efe8d3cf1fdc8f2df"
+source = "git+https://github.com/quazardous/egui-pop?rev=a263d830#a263d830ea79b4e5222c1d9efe8d3cf1fdc8f2df"
 
 [[package]]
 name = "os_pipe"
