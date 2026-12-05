@@ -43,6 +43,16 @@ use serde_json::{Value as Json, json};
 /// (`packaging/linux`), the single instance's socket.
 pub const APP_ID: &str = "io.github.quazardous.Helios";
 
+/// The single instance's id: [`APP_ID`], and for a profile other than
+/// the default its name after it, so a profile's Helios never hands its
+/// launch to another profile's (`crate::data_profile`).
+pub fn instance_id() -> String {
+    match crate::data_profile::shown_name() {
+        Some(name) => format!("{APP_ID}.profile-{name}"),
+        None => APP_ID.to_string(),
+    }
+}
+
 /// The application's id for egui-pop (`AppBuilder::app_id`): it names the
 /// agent socket, `egui-pop-agent-helios.sock` in the runtime directory.
 pub const AGENT_APP_ID: &str = "helios";
@@ -139,6 +149,9 @@ pub enum LibraryOrigin {
     /// A library already in Helios's data directory (the place used
     /// before the root was chosen), found and kept.
     Legacy,
+    /// A profile's own library (`--profile NAME`), in the profile's data
+    /// directory, made there on its first launch.
+    Profile,
 }
 
 /// The library a launch opens, and where that came from.
@@ -313,11 +326,20 @@ pub fn root_unreachable(config: &Path, root: &Path, origin: LibraryOrigin) -> Op
 /// the person chooses ("Where is your library?"). A root that had a
 /// library which has gone ([`root_unreachable`]) is never replaced by a
 /// new one: unreachable, the person says what to do.
+///
+/// A profile other than the default (`--profile NAME`,
+/// [`crate::data_profile`]) never reads [`ENV_LIBRARY_ROOT`] (a variable
+/// set for the real library must not leak into it) and ends on its own
+/// library, in its data directory, made there when missing; `--vault`,
+/// `--library-root` and the root it remembers still come first.
 pub fn resolve_library_with(
     args: &[String],
     env: impl Fn(&str) -> Option<String>,
     config: &Path,
 ) -> Result<Resolved, String> {
+    let profile = crate::data_profile::named(args, &env)?;
+    let changes = crate::data_profile::plan(&profile, &env)?;
+    let env = crate::data_profile::overlaid(&changes, env);
     let at_root = |root: PathBuf, origin| match root_unreachable(config, &root, origin) {
         Some(why) => Resolved::Unreachable(UnreachableLibrary { root, origin, why }),
         // A folder of other files named explicitly: no library made in
@@ -344,13 +366,24 @@ pub fn resolve_library_with(
         let dir = std::path::absolute(dir).unwrap_or_else(|_| PathBuf::from(dir));
         return Ok(at_root(dir, LibraryOrigin::Flag));
     }
-    if let Some(dir) = env(ENV_LIBRARY_ROOT).filter(|v| !v.trim().is_empty()) {
+    if let Some(dir) = env(ENV_LIBRARY_ROOT)
+        .filter(|v| !v.trim().is_empty())
+        .filter(|_| profile.is_default())
+    {
         let dir = PathBuf::from(dir);
         let dir = std::path::absolute(&dir).unwrap_or(dir);
         return Ok(at_root(dir, LibraryOrigin::Env));
     }
     if let Some(dir) = remembered_root(config) {
         return Ok(at_root(dir, LibraryOrigin::Remembered));
+    }
+    if !profile.is_default() {
+        return Ok(data_dir_with(&env).map_or(Resolved::None, |d| {
+            Resolved::Found(FoundLibrary {
+                file: d.join(LIBRARY_FILE),
+                origin: LibraryOrigin::Profile,
+            })
+        }));
     }
     Ok(data_dir_with(env)
         .filter(|d| is_library_root(d))
@@ -387,7 +420,7 @@ pub fn root_to_record(found: &FoundLibrary) -> Option<PathBuf> {
         LibraryOrigin::Flag | LibraryOrigin::Env | LibraryOrigin::Remembered => {
             found.file.parent().map(Path::to_path_buf)
         }
-        LibraryOrigin::CatalogueFile | LibraryOrigin::Legacy => None,
+        LibraryOrigin::CatalogueFile | LibraryOrigin::Legacy | LibraryOrigin::Profile => None,
     }
 }
 
@@ -701,13 +734,14 @@ impl Opens {
 }
 
 /// Flags of `helios-gui` followed by a value that is not something to open.
-const VALUED: [&str; 6] = [
+const VALUED: [&str; 7] = [
     "--vault",
     "--library-root",
     "--node",
     "--token-file",
     crate::mask_display::FLAG,
     crate::workshops::SET_FLAG,
+    crate::data_profile::FLAG,
 ];
 
 /// What a launch's arguments ask to open: paths (relative ones from
@@ -717,7 +751,17 @@ const VALUED: [&str; 6] = [
 pub fn opens(args: &[String], cwd: Option<&Path>) -> Vec<Open> {
     let mut out = Vec::new();
     let mut args = args.iter();
+    // After `--`, everything is a file, even a name starting with `-`.
+    let mut files_only = false;
     while let Some(a) = args.next() {
+        if !files_only && a == "--" {
+            files_only = true;
+            continue;
+        }
+        if files_only {
+            out.push(Open::of(resolve(Path::new(a), cwd)));
+            continue;
+        }
         if a == "--image" {
             if let Some(file) = args.next() {
                 out.push(Open::Image(resolve(Path::new(file), cwd)));
@@ -1206,6 +1250,74 @@ mod tests {
         assert!(resolve_library_with(&args(&["--library-root"]), no_env, &config).is_err());
         // The flag's value is not something to open.
         assert!(opens(&args(&["--library-root", "/x"]), None).is_empty());
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    /// A profile other than the default ends on its own library, in its
+    /// data directory; `--library-root` still wins (the real library with
+    /// the profile's settings); `HELIOS_LIBRARY_ROOT` is never read in it;
+    /// its flag's value is not something to open.
+    #[cfg(all(unix, not(target_os = "macos")))]
+    #[test]
+    fn a_profile_opens_its_own_library_unless_a_root_is_given() {
+        let base = scratch("profile");
+        let (config, data) = (base.join("config"), base.join("data"));
+        let env_root = base.join("from-env");
+        let data_s = data.display().to_string();
+        let env_s = env_root.display().to_string();
+        let env = |name: &str| match name {
+            "XDG_DATA_HOME" => Some(data_s.clone()),
+            "HOME" => Some("/nonexistent-home".to_string()),
+            ENV_LIBRARY_ROOT => Some(env_s.clone()),
+            _ => None,
+        };
+        // The real data directory holds a library: a profile does not see it.
+        let real = data.join("helios");
+        std::fs::create_dir_all(&real).unwrap();
+        std::fs::write(real.join(LIBRARY_FILE), b"").unwrap();
+        let found = resolve_library_with(&args(&["--profile", "test"]), env, &config)
+            .unwrap()
+            .found()
+            .unwrap();
+        assert_eq!(found.origin, LibraryOrigin::Profile);
+        assert_eq!(
+            found.file,
+            data.join("helios-profiles/test/helios").join(LIBRARY_FILE)
+        );
+        assert_eq!(root_to_record(&found), None);
+        // From the environment variable too, and the same once applied.
+        let by_env = |name: &str| match name {
+            crate::data_profile::ENV => Some("test".to_string()),
+            n => env(n),
+        };
+        let again = resolve_library_with(&[], by_env, &config)
+            .unwrap()
+            .found()
+            .unwrap();
+        assert_eq!(again.file, found.file);
+        // `--profile x --library-root DIR`: the root named.
+        let flag = base.join("real-library");
+        let a = args(&[
+            "--profile",
+            "test",
+            "--library-root",
+            &flag.display().to_string(),
+        ]);
+        let found = resolve_library_with(&a, env, &config)
+            .unwrap()
+            .found()
+            .unwrap();
+        assert_eq!(found.origin, LibraryOrigin::Flag);
+        assert_eq!(found.file, flag.join(LIBRARY_FILE));
+        // The default profile is as before: the environment's root.
+        let found = resolve_library_with(&args(&["--profile", "default"]), env, &config)
+            .unwrap()
+            .found()
+            .unwrap();
+        assert_eq!(found.origin, LibraryOrigin::Env);
+        // A bad name is refused, never the default.
+        assert!(resolve_library_with(&args(&["--profile", "../x"]), env, &config).is_err());
+        assert!(opens(&args(&["--profile", "test"]), None).is_empty());
         let _ = std::fs::remove_dir_all(&base);
     }
 

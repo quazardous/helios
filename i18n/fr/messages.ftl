@@ -1294,6 +1294,8 @@ gui-status-culled = { $picked ->
    *[other] { $rejected } rejetées
 }
 
+gui-status-data-profile = Profil « { $name } » : ses propres réglages, disposition, caches, journaux et bibliothèque, pas les habituels
+
 gui-status-decisions = { $count ->
     [one] { $count } décision attend une réponse
    *[other] { $count } décisions attendent une réponse

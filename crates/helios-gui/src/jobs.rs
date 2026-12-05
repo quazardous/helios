@@ -290,6 +290,9 @@ pub struct StatusLine {
     pub decisions_for_a_person: usize,
     /// The profile in use.
     pub profile: String,
+    /// The data profile this Helios runs on (`--profile NAME`), when it
+    /// is not the default one (`crate::data_profile`).
+    pub data_profile: Option<String>,
     /// The health check's worst finding needing attention, and how many
     /// need it (`crate::shell::health`); `None` while all is well.
     pub health: Option<(helios_health::Level, usize)>,
@@ -309,6 +312,10 @@ pub fn status_block(status: Status) -> impl FnMut(&mut egui::Ui, &AppHandle) + '
         // height (the viewport under it would move).
         ui.set_min_height(ui.spacing().interact_size.y);
         ui.horizontal_centered(|ui| {
+            if let Some(name) = &line.data_profile {
+                data_profile_badge(ui, name);
+                ui.divider();
+            }
             // Always there: quiet while nothing runs, so the Activity
             // focus (the history) opens from it at any time.
             crate::activity::indicator(ui, app, line.activity.as_ref());
@@ -334,6 +341,32 @@ pub fn status_block(status: Status) -> impl FnMut(&mut egui::Ui, &AppHandle) + '
             }
         });
     }
+}
+
+/// The id of the status bar's data profile badge.
+pub const DATA_PROFILE_MARK: &str = "helios.status.data-profile";
+
+/// The data profile badge: a symbol in the warning tone, the profile's
+/// name and meaning in its tooltip and accessible name (the window's
+/// title names it too). Shown only for a profile other than the default,
+/// so a test profile is never taken for the real one.
+fn data_profile_badge(ui: &mut egui::Ui, name: &str) {
+    use egui_pop::core::indicator::{Indicator, Tone};
+    let meaning = crate::i18n::text(
+        ui.ctx(),
+        Message::new(
+            "gui-status-data-profile",
+            "Profile “{ $name }”: its own settings, layout, caches, logs and library, not your usual ones",
+        )
+        .with("name", name),
+    );
+    ui.add(
+        Indicator::text("◈")
+            .tone(Tone::Warning)
+            .id(DATA_PROFILE_MARK)
+            .name(meaning.clone())
+            .tooltip(meaning),
+    );
 }
 
 /// The pending badge: how many of the open image's decisions wait, in

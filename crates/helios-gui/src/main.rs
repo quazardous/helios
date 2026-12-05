@@ -2187,16 +2187,40 @@ fn main() -> Result<(), String> {
     #[cfg(windows)]
     attach_parent_console();
     let args: Vec<String> = std::env::args().skip(1).collect();
-    if let [flag] = args.as_slice()
-        && (flag == "--version" || flag == "-V")
+    // The command line is checked before anything opens: `--help` and
+    // `--version` print and end, a flag Helios does not know ends with
+    // the usage (exit code 2), so a typo never opens the real data.
     {
         // A closed stdout is no panic: on Windows a shell may not wait
         // for a windowed program and close the pipe first.
         use std::io::Write;
-        let mut out = std::io::stdout();
-        let _ = writeln!(out, "helios-gui {}", env!("HELIOS_VERSION"));
-        let _ = out.flush();
-        return Ok(());
+        let refuse = |error: &str| -> ! {
+            let mut err = std::io::stderr();
+            let _ = writeln!(err, "helios-gui: {error}\n\n{}", helios_gui::cli::USAGE);
+            let _ = err.flush();
+            std::process::exit(2)
+        };
+        match helios_gui::cli::parse(&args) {
+            Err(e) => refuse(&e),
+            Ok(helios_gui::cli::Asked::Help) => {
+                let mut out = std::io::stdout();
+                let _ = write!(out, "{}", helios_gui::cli::USAGE);
+                let _ = out.flush();
+                return Ok(());
+            }
+            Ok(helios_gui::cli::Asked::Version) => {
+                let mut out = std::io::stdout();
+                let _ = writeln!(out, "helios-gui {}", env!("HELIOS_VERSION"));
+                let _ = out.flush();
+                return Ok(());
+            }
+            Ok(helios_gui::cli::Asked::Run) => {}
+        }
+        // The profile's folders, set while this is the only thread
+        // (`data_profile::apply` sets environment variables).
+        let profile = helios_gui::data_profile::named(&args, |n| std::env::var(n).ok())
+            .unwrap_or_else(|e| refuse(&e));
+        helios_gui::data_profile::apply(profile).unwrap_or_else(|e| refuse(&e));
     }
     start::begin();
     let _open_trace = start::open_trace();
@@ -2217,7 +2241,7 @@ fn main() -> Result<(), String> {
         let restarted = std::env::var_os(RESTARTED).is_some();
         let deadline = std::time::Instant::now() + RESTART_WAIT;
         loop {
-            match instance::single(platform::APP_ID) {
+            match instance::single(&platform::instance_id()) {
                 Ok(Single::Handed) if restarted && std::time::Instant::now() < deadline => {
                     std::thread::sleep(std::time::Duration::from_millis(200));
                 }
@@ -2424,7 +2448,7 @@ fn main() -> Result<(), String> {
         .map_err(|_| "the GPU's opening stopped (a panic)".to_string())?
         .map_err(|e| format!("no GPU to draw with: {e}"))?;
     start::mark("GPU device ready");
-    let title = format!("{name} — Helios");
+    let title = helios_gui::shell::titled(&name);
     let mut options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_title(title.clone())
