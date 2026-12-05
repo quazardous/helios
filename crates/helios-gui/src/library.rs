@@ -6716,7 +6716,15 @@ impl Library {
         if ui.input(|i| i.pointer.any_pressed()) && ui.rect_contains_pointer(ui.max_rect()) {
             self.pane = MAIN_GALLERY.to_string();
         }
-        self.show_part_of(ui, MAIN_GALLERY, |library, ui| {
+        self.explore_of(ui, MAIN_GALLERY);
+    }
+
+    /// The Explore of the gallery `id`, as [`Library::explore`] draws the
+    /// main gallery's: a Library view's own, drawn by an Explore instance
+    /// paired with it ([`crate::library_views::CompanionState`]). A click
+    /// in its tree scopes that view alone.
+    pub fn explore_of(&mut self, ui: &mut Ui, id: &str) {
+        self.show_part_of(ui, id, |library, ui| {
             if !library.explorable() {
                 let text = crate::i18n::text(
                     ui.ctx(),

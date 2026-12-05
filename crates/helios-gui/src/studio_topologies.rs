@@ -431,9 +431,13 @@ pub fn seen(
                     role: PanelRole::Display,
                 }),
         );
-        // The panels paired with its home views (their Filters, their
-        // Photo details), wherever they are docked.
-        for panel in [crate::library::FILTERS_PANEL, crate::library::DETAILS_PANEL] {
+        // The panels paired with its home views (their Filters, Explore
+        // and Photo details), wherever they are docked.
+        for panel in [
+            crate::library::FILTERS_PANEL,
+            crate::library::EXPLORE_PANEL,
+            crate::library::DETAILS_PANEL,
+        ] {
             let Ok(kind) = egui_pop::model::ids::PanelId::new(panel) else {
                 continue;
             };

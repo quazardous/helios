@@ -612,9 +612,11 @@ pub const PANELS: &[PanelDecl] = &[
     // side, never the centre (the grid's). Open by default, so every
     // fresh layout showing the Filters shows them too: the Filters only
     // filter, the sources are Explore's and the marks the Photo details'
-    // (principle 2).
+    // (principle 2). As many as asked: the Library window's home view
+    // has one of its own ([`crate::library_views::companions`]).
     PanelDecl {
         role: PanelRole::Navigator,
+        multiplicity: Multiplicity::Multiple,
         template: Some(LIBRARY),
         provides: &[PHOTO_SET],
         accepts: SOURCE_DROPS,
@@ -884,6 +886,7 @@ mod tests {
                 library::RESULTS_PANEL,
                 library::FILTERS_PANEL,
                 display_surfaces::COMPARE,
+                library::EXPLORE_PANEL,
                 library::DETAILS_PANEL
             ]
         );
