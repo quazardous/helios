@@ -3523,6 +3523,8 @@ gui-stacks-top-why = Proposed on top: { $why }
 
 gui-status-culled = { $picked } picked, { $rejected } rejected
 
+gui-status-data-profile = Profile “{ $name }”: its own settings, layout, caches, logs and library, not your usual ones
+
 gui-status-decisions = { $count } decisions wait for an answer
 
 gui-status-decisions-show = Show the decisions

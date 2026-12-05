@@ -24,11 +24,15 @@
 //!   "Helios Dev (home)" launcher starts `current/helios-gui`, and the five
 //!   latest installs are kept (`--keep N`, or `HELIOS_DEV_KEEP`); `--use
 //!   VERSION` points `current` and the launcher back at a kept one.
-//!   The launcher gives the program **its own data**: `XDG_DATA_HOME`,
-//!   `XDG_CONFIG_HOME`, `XDG_CACHE_HOME`, `XDG_STATE_HOME` and
-//!   `XDG_PICTURES_DIR` point under `helios-dev/home/`, so it never opens
-//!   the real library, settings, caches or logs, and `--new-instance`
-//!   keeps it from handing over to a released Helios already running. The
+//!   The launcher gives the program **its own data**: it runs on the
+//!   `dev-home` profile (`--profile dev-home`, see `docs/profiles.md`),
+//!   whose four folders are links to `helios-dev/home/{config,data,state,
+//!   cache}` (the data installs from before profiles wrote stays in use),
+//!   and `XDG_PICTURES_DIR` points at `helios-dev/home/Pictures`; a program
+//!   older than profiles (`--use VERSION`) gets the five `XDG_*` variables
+//!   pointing there instead. It never opens the real library, settings,
+//!   caches or logs, and `--new-instance` keeps it from handing over to a
+//!   released Helios already running. The
 //!   rest of the session's environment (the Google OAuth `HELIOS_*`
 //!   variables of `environment.d`) passes through as it is.
 //!
@@ -601,6 +605,84 @@ fn home_environment(home: &Path) -> [(&'static str, PathBuf); 5] {
     ]
 }
 
+/// The profile the home install runs on (`helios-gui --profile`).
+const PROFILE: &str = "dev-home";
+
+/// A string only a `helios-gui` that knows `--profile` carries: an older
+/// one ignores the flag and would open the real data, so its launcher
+/// keeps the variables instead ([`desktop_file`]). Read from the bytes,
+/// never by starting the program.
+const PROFILE_MARK: &[u8] = b"HELIOS_PROFILE_BASE_";
+
+/// Whether the program `gui` knows `--profile` ([`PROFILE_MARK`]).
+fn knows_profiles(gui: &Path) -> bool {
+    std::fs::read(gui)
+        .is_ok_and(|bytes| bytes.windows(PROFILE_MARK.len()).any(|w| w == PROFILE_MARK))
+}
+
+/// The four folders of the home install's data, each with the XDG
+/// variable it stood for and that variable's default under `HOME`.
+const HOME_KINDS: [(&str, &str, &str); 4] = [
+    ("XDG_CONFIG_HOME", ".config", "config"),
+    ("XDG_DATA_HOME", ".local/share", "data"),
+    ("XDG_STATE_HOME", ".local/state", "state"),
+    ("XDG_CACHE_HOME", ".cache", "cache"),
+];
+
+/// Where `helios-gui --profile dev-home` keeps each kind of folder (its
+/// `data_profile` module: `<xdg>/helios-profiles/dev-home`), each paired
+/// with the home install's folder of that kind (`home/config`, ...), from
+/// the environment `env` gives.
+fn profile_links(home: &Path, env: impl Fn(&str) -> Option<String>) -> Vec<(PathBuf, PathBuf)> {
+    HOME_KINDS
+        .iter()
+        .filter_map(|(var, under_home, kind)| {
+            let root = env(var)
+                .map(PathBuf::from)
+                .filter(|p| p.is_absolute())
+                .or_else(|| {
+                    env("HOME")
+                        .map(PathBuf::from)
+                        .filter(|p| p.is_absolute())
+                        .map(|h| h.join(under_home))
+                })?;
+            Some((root.join("helios-profiles").join(PROFILE), home.join(kind)))
+        })
+        .collect()
+}
+
+/// Keeps the home install's data where it was: each folder of the
+/// `dev-home` profile is a link to the home install's folder of its kind
+/// (`~/.config/helios-profiles/dev-home` -> `helios-dev/home/config`), so
+/// the data an install from before profiles wrote stays in use, and an
+/// older install switched back to (`--use`) shares it. Nothing moves; a
+/// place already taken is left as it is, said.
+#[cfg(unix)]
+fn link_profile(home: &Path) {
+    for (link, target) in profile_links(home, |n| std::env::var(n).ok()) {
+        if std::fs::symlink_metadata(&link).is_ok() {
+            if std::fs::read_link(&link).ok().as_deref() != Some(target.as_path()) {
+                println!(
+                    "note: {} exists and is not a link to {}: the dev-home profile uses it as it is",
+                    link.display(),
+                    target.display()
+                );
+            }
+            continue;
+        }
+        let made = link
+            .parent()
+            .map_or(Ok(()), std::fs::create_dir_all)
+            .and_then(|()| std::os::unix::fs::symlink(&target, &link));
+        if let Err(e) = made {
+            eprintln!("note: {}: {e}", link.display());
+        }
+    }
+}
+
+#[cfg(not(unix))]
+fn link_profile(_: &Path) {}
+
 /// One argument of a launcher's `Exec=` line, quoted as the desktop entry
 /// specification says (`"`, `` ` ``, `$` and `\` escaped).
 fn exec_arg(arg: &str) -> String {
@@ -617,8 +699,11 @@ fn exec_arg(arg: &str) -> String {
 
 /// The "Helios Dev" launcher, from the released one: its name with the
 /// version, starting `exec` through `env` with the home install's own
-/// folders and `--new-instance`, and opening no files by type.
-fn desktop_file(template: &str, version: &str, exec: &Path, home: &Path) -> String {
+/// folders and `--new-instance`, and opening no files by type. A program
+/// that knows profiles (`profile`) gets `--profile dev-home` and only
+/// `XDG_PICTURES_DIR` (where a new library is offered); an older one the
+/// five variables.
+fn desktop_file(template: &str, version: &str, exec: &Path, home: &Path, profile: bool) -> String {
     let mut out = String::new();
     for line in template.lines() {
         if line.starts_with("MimeType=") {
@@ -631,11 +716,18 @@ fn desktop_file(template: &str, version: &str, exec: &Path, home: &Path) -> Stri
         } else if let Some(rest) = line.strip_prefix("Exec=helios-gui") {
             let mut exec_line = String::from("Exec=env");
             for (k, v) in home_environment(home) {
+                if profile && k != "XDG_PICTURES_DIR" {
+                    continue;
+                }
                 exec_line.push(' ');
                 exec_line.push_str(&exec_arg(&format!("{k}={}", v.display())));
             }
             exec_line.push(' ');
             exec_line.push_str(&exec_arg(&exec.display().to_string()));
+            if profile {
+                exec_line.push_str(" --profile ");
+                exec_line.push_str(PROFILE);
+            }
             exec_line.push_str(" --new-instance");
             exec_line.push_str(rest);
             exec_line
@@ -657,12 +749,17 @@ fn write_launcher(root: &Path, data: &Path, version: &str) -> Result<(), String>
     for (_, dir) in home_environment(&home) {
         std::fs::create_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
     }
+    link_profile(&home);
+    let profile = knows_profiles(&data.join("helios-dev").join(version).join("helios-gui"));
     move_old_launcher(data);
     let launcher = launcher_path(data);
     let apps = launcher.parent().expect("in applications/");
     std::fs::create_dir_all(apps).map_err(|e| format!("{}: {e}", apps.display()))?;
-    std::fs::write(&launcher, desktop_file(&template, version, &exec, &home))
-        .map_err(|e| format!("{}: {e}", launcher.display()))?;
+    std::fs::write(
+        &launcher,
+        desktop_file(&template, version, &exec, &home, profile),
+    )
+    .map_err(|e| format!("{}: {e}", launcher.display()))?;
     // the icons, shared with the released launcher
     let icons = data.join("icons/hicolor");
     let mut copies = vec![(
@@ -1048,6 +1145,37 @@ mod tests {
     }
 
     #[test]
+    fn install_dev_links_the_dev_home_profile_to_the_home_data() {
+        let env = |n: &str| match n {
+            "HOME" => Some("/h".to_string()),
+            "XDG_CONFIG_HOME" => Some("/cfg".to_string()),
+            "XDG_DATA_HOME" => Some("relative".to_string()),
+            _ => None,
+        };
+        let links = profile_links(Path::new("/d/helios-dev/home"), env);
+        let want = [
+            ("/cfg/helios-profiles/dev-home", "/d/helios-dev/home/config"),
+            (
+                "/h/.local/share/helios-profiles/dev-home",
+                "/d/helios-dev/home/data",
+            ),
+            (
+                "/h/.local/state/helios-profiles/dev-home",
+                "/d/helios-dev/home/state",
+            ),
+            (
+                "/h/.cache/helios-profiles/dev-home",
+                "/d/helios-dev/home/cache",
+            ),
+        ];
+        let want: Vec<(PathBuf, PathBuf)> = want
+            .iter()
+            .map(|(l, t)| (PathBuf::from(l), PathBuf::from(t)))
+            .collect();
+        assert_eq!(links, want);
+    }
+
+    #[test]
     fn install_dev_desktop_file() {
         let template = "[Desktop Entry]\nName=Helios\nComment=x\nExec=helios-gui %U\nIcon=io.github.quazardous.Helios\nMimeType=image/jpeg;\nStartupWMClass=helios-gui\n";
         let file = desktop_file(
@@ -1055,6 +1183,7 @@ mod tests {
             "0.79.1-dev.4+1a2b3c4d",
             Path::new("/d/helios-dev/current/helios-gui"),
             Path::new("/d/helios-dev/home"),
+            false,
         );
         assert_eq!(
             file,
@@ -1062,6 +1191,20 @@ mod tests {
         );
         // no HELIOS_* value is written: the session's pass through
         assert!(!file.contains("HELIOS_"));
+        // A program that knows profiles runs on dev-home, its data
+        // reached through the profile's links (`profile_links`).
+        let file = desktop_file(
+            template,
+            "0.99.2-dev.1+1a2b3c4d",
+            Path::new("/d/helios-dev/current/helios-gui"),
+            Path::new("/d/helios-dev/home"),
+            true,
+        );
+        assert!(
+            file.contains("\nExec=env \"XDG_PICTURES_DIR=/d/helios-dev/home/Pictures\" \"/d/helios-dev/current/helios-gui\" --profile dev-home --new-instance %U\n"),
+            "{file}"
+        );
+        assert!(!file.contains("XDG_DATA_HOME"));
         assert_eq!(exec_arg("/a b/$x\"q"), "\"/a b/\\$x\\\"q\"");
         assert_eq!(
             launcher_path(Path::new("/d")),

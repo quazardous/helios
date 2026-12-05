@@ -48,6 +48,21 @@ On Windows the data, state and cache folders are one `%LOCALAPPDATA%\helios`
 today. Each kind then keeps its own sub-folder there, so the cache is still
 one folder to delete.
 
+### Profiles
+
+A launch on a profile other than `default` (`--profile NAME`, see
+[profiles.md](./profiles.md)) moves the four user folders above into
+`helios-profiles/NAME/` in each XDG base directory:
+`$XDG_CONFIG_HOME/helios-profiles/NAME/helios`,
+`$XDG_DATA_HOME/helios-profiles/NAME/helios` (its own library),
+`$XDG_STATE_HOME/helios-profiles/NAME/helios` and
+`$XDG_CACHE_HOME/helios-profiles/NAME/helios`. The folder is a sibling of
+`helios`, not inside it: the configuration's `profiles/` already holds the
+layout profiles, and deleting a profile stays one folder per kind. The
+runtime folder is not moved; the single instance's socket takes the
+profile's name instead. The default profile keeps the folders above,
+unchanged.
+
 ## The library side
 
 A library is the folder that holds its catalogue file (`library.db` by
@@ -125,6 +140,7 @@ afterwards is read as a cache (used or deleted), never as data.
 | Folder or file | Kind | Today | Target | Status |
 |---|---|---|---|---|
 | Workspaces, `profiles/`, `machine/compute.toml` | config | `$XDG_CONFIG_HOME/helios/` | same | stays |
+| A profile's four folders (`--profile NAME`) | config, data, state, cache | `$XDG_*_HOME/helios-profiles/NAME/helios/` | same | stays |
 | Installed plugins | config | `$XDG_CONFIG_HOME/helios/plugins/` | same | stays |
 | AI settings and prompts | config | `$XDG_CONFIG_HOME/helios/ai/` | same | stays |
 | Project plugins | config | `<project>/.helios/plugins/` | same | stays |

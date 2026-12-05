@@ -3297,11 +3297,7 @@ impl Shell {
     /// The window's title: the workspace, then Helios. The frame's title
     /// bar shows it.
     pub fn window_title(&self) -> String {
-        if self.focus.title.is_empty() {
-            "Helios".into()
-        } else {
-            format!("{} — Helios", self.focus.title)
-        }
+        titled(&self.focus.title)
     }
 
     /// Draws the window's frame (title bar, buttons, resize edges) instead
@@ -9952,6 +9948,7 @@ impl Shell {
             line.decisions_for_a_person = decisions.for_a_person() + asks;
         }
         line.profile.clone_from(&self.core.profile_name);
+        line.data_profile = crate::data_profile::shown_name();
         self.core.activity.set_context(ctx);
         line.activity = self.core.activity.summary();
     }
@@ -10218,6 +10215,26 @@ pub fn remember_workspace(path: &std::path::Path) -> Result<(), String> {
         serde_json::to_string_pretty(&list).expect("paths serialize"),
     )
     .map_err(|e| format!("{}: {e}", file.display()))
+}
+
+/// A window's title: `name`, then Helios, then the profile's name in
+/// brackets when it is not the default one (`crate::data_profile`), so a
+/// test profile is never taken for the real one.
+pub fn titled(name: &str) -> String {
+    titled_with(name, crate::data_profile::shown_name().as_deref())
+}
+
+/// [`titled`] for the profile `profile` (`None`: the default one).
+pub fn titled_with(name: &str, profile: Option<&str>) -> String {
+    let base = if name.is_empty() {
+        "Helios".to_string()
+    } else {
+        format!("{name} — Helios")
+    };
+    match profile {
+        Some(p) => format!("{base} [{p}]"),
+        None => base,
+    }
 }
 
 /// The user's configuration directory for Helios.
