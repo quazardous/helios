@@ -145,8 +145,11 @@ Helios's two libraries move with it (owner, 2026-11-15):
   included. `deny.toml` allows git sources from the quazardous
   organisation only.
 - **A bump is a command, not a hand-written pull request:** `cargo xtask
-  pin-bump --pr` moves every pin to the newest commit of each `next` its
-  CI passed on (or to `egui-pop=REV egui_hud=REV`), lets cargo move
+  pin-bump --pr` moves every pin to the head of each `next` once every
+  workflow run on that commit has completed with success (`ci.yml`,
+  `Platforms` and any other; or to `egui-pop=REV egui_hud=REV`). While
+  one still runs it says "not ready", exits with code 2 and opens
+  nothing; a failed one is an error. It lets cargo move
   Cargo.lock for those crates only, checks the graph still holds one of
   each, and opens `chore/pin-bump-<revs>` into `next` with its test
   manifest (`check`, `lint`, `journey`); a branch already pushed for those
