@@ -800,7 +800,6 @@ gui-jobs-console = Console
 
 gui-jobs-log = Journal
 gui-jobs-none-selected = Aucune tâche sélectionnée
-gui-jobs-show-library = Afficher dans la Bibliothèque
 gui-jobs-skipped = Ignorées
 gui-jobs-source = Source
 gui-jobs-started = Début
@@ -3707,11 +3706,9 @@ gui-import-album-failed = Impossible de lire l’album :
 
 gui-import-album-choose = Choisissez un album sous le compte, dans Sources.
 
-gui-import-history-show = Montrer dans la bibliothèque
 
 gui-import-session-ended = L’importation est terminée : ses photos sont dans la bibliothèque
 
-gui-import-session-show = Montrer dans la bibliothèque
 
 gui-library-imports = Importations
 
@@ -3888,8 +3885,6 @@ gui-surface-compare-n = Comparer { $n }
 gui-show-in-new = Nouvelle surface
 gui-show-in-new-window = Nouvelle fenêtre
 gui-surface-image = Image
-gui-show-in-window = { $surface } (sa propre fenêtre)
-gui-show-in = Montrer dans
 gui-surface-target = ◎ Cible du double clic
 gui-surface-target-tip = Un double clic dans une galerie montre la photo ici (Réglages : Le double clic montre la photo dans)
 
@@ -4118,7 +4113,6 @@ errors-reason-hint = { $reason } { $hint }
 
 gui-notice-job-failed = Échec : { $job }
 
-gui-notice-job-show = Voir dans Activité
 
 gui-jobs-open-notices = Ouvrir dans Notifications
 
@@ -4145,3 +4139,11 @@ gui-library-select-similar-stack = Dans la même pile
 gui-library-marks-copy = Copier les marques
 gui-library-marks-paste = Coller les marques
 gui-library-marks-paste-overwrite = Coller les marques en remplaçant
+gui-send-to = Envoyer vers
+gui-send-open-in = Ouvrir dans { $template }
+gui-send-show-in = Afficher dans { $template }
+gui-send-add-to = Ajouter à { $template }
+gui-send-library = la Bibliothèque
+gui-send-activity = Activité
+gui-send-image = l'Image
+gui-send-compare = la comparaison

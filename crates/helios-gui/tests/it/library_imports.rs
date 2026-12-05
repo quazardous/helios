@@ -164,7 +164,21 @@ impl Setup {
 
     /// The photos the Library's filter selects in the vault, sorted.
     fn filtered(&self) -> Vec<String> {
-        let query = helios_gui::library::query_of(self.h.state().library().filter());
+        self.filtered_in(None)
+    }
+
+    /// The photos the filter of the Library display `view` (none: the
+    /// one in use) selects in the vault, sorted.
+    fn filtered_in(&self, view: Option<&str>) -> Vec<String> {
+        let filter = match view {
+            Some(v) => self
+                .h
+                .state()
+                .library_mut()
+                .with_gallery(v, |l| l.filter().clone()),
+            None => self.h.state().library().filter().clone(),
+        };
+        let query = helios_gui::library::query_of(&filter);
         let cursor = self.vault.open_cursor(query).unwrap();
         let mut ids: Vec<String> = self
             .vault
@@ -431,16 +445,35 @@ fn show_in_library_after_an_import_shows_that_import_s_photos() {
             .notice;
     assert_eq!(
         notice.actions[0].args,
-        json!({ "id": records[0].id, "select": true }),
-        "Show in Library names this import"
+        json!({ "template": "library", "item": { "kind": "import", "import": records[0].id } }),
+        "Show in Library sends this import to the Library"
     );
     s.h.get_by_role_and_label(Role::Button, "Show in Library")
         .click_accesskit();
-    s.h.run_steps(3);
-    assert_eq!(
-        s.h.state().library().import_session().as_deref(),
-        Some(records[0].id.as_str())
-    );
-    assert_eq!(s.filtered(), brought);
-    assert_ne!(s.filtered(), earlier);
+    // The nearest Library takes it: the main window's, else one opened
+    // for it in its own window; the darkroom stays where it is.
+    let wanted = Some(records[0].id.clone());
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    let view = loop {
+        s.h.step();
+        if s.h.state().library().import_session() == wanted {
+            break None;
+        }
+        if let Some(home) = s.h.state().library_home_view() {
+            let session =
+                s.h.state()
+                    .library_mut()
+                    .with_gallery(&home, |l| l.import_session());
+            if session == wanted {
+                break Some(home);
+            }
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "the session never shown"
+        );
+    };
+    assert!(helios_gui::contexts::darkroom(s.h.state().app().handle()).is_some());
+    assert_eq!(s.filtered_in(view.as_deref()), brought);
+    assert_ne!(s.filtered_in(view.as_deref()), earlier);
 }

@@ -12,6 +12,10 @@
 //!   background or on one of its elements, the most specific winning;
 //!   and what it **offers as a drag source** ([`DragDecl`]): the payload
 //!   and its ghost ([`GhostKind`]), the drag session painting it;
+//! - for a Studio's core, how it **receives an item sent to it**
+//!   ([`ReceiveDecl`]): the verb its buttons and menus say, its symbol,
+//!   the item kinds it takes and the bus command it runs on one
+//!   (`send.to`, [`crate::send_to`]);
 //! - its **side** in a topology's home window ([`HomeSide`]);
 //! - what egui-pop's workbench needs today: its title, its area and the
 //!   areas it may move to, whether it starts open, its kind
@@ -28,6 +32,8 @@
 //! the design).
 
 use egui_pop::model::panels::{Area, PanelKind};
+use helios_core::Message;
+use serde_json::{Value, json};
 
 use crate::{display_surfaces, library, workshops};
 
@@ -352,6 +358,177 @@ pub fn template(id: &str) -> Option<&'static TopologyTemplate> {
     TEMPLATES.iter().find(|t| t.id == id)
 }
 
+/// What an item sent to a Studio is (`send.to`'s `item.kind`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum ItemKind {
+    /// Photos, by id (`ids`).
+    Photos,
+    /// An import of the import history (`import`: its record's id).
+    Import,
+    /// A background job (`id`: its promise, or `job`: its journal id).
+    Job,
+}
+
+impl ItemKind {
+    /// Its word in `item.kind`.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            ItemKind::Photos => "photos",
+            ItemKind::Import => "import",
+            ItemKind::Job => "job",
+        }
+    }
+
+    /// The kind `word` names.
+    pub fn parse(word: &str) -> Option<ItemKind> {
+        [ItemKind::Photos, ItemKind::Import, ItemKind::Job]
+            .into_iter()
+            .find(|k| k.as_str() == word)
+    }
+}
+
+/// The receive contract of a Studio's core: what `send.to` does with an
+/// item sent to that Studio, and the words its buttons and menus say.
+/// The module owning the core declares it, so a target that edits says
+/// so ("Edit in…") and one that reveals says "Show in…".
+#[derive(Clone, Copy, Debug)]
+pub struct ReceiveDecl {
+    /// The target `send.to` names: its topology template ([`LIBRARY`],
+    /// [`ACTIVITY`]), or, for a display of no template, the target's own
+    /// word ([`IMAGE_TARGET`], [`COMPARE_TARGET`]).
+    pub target: &'static str,
+    /// Its name as a verb's object (the French says it with its
+    /// article).
+    pub name: fn() -> Message,
+    /// Its verb, the name as `$template`; `None`: [`open_in`].
+    pub verb: Option<fn() -> Message>,
+    /// Its symbol, by name in egui-pop's icon registry.
+    pub symbol: &'static str,
+    /// The item kinds it takes.
+    pub accepts: &'static [ItemKind],
+    /// The bus command it runs on an item.
+    pub effect: &'static str,
+    /// The effect's arguments for an item (`send.to`'s `item`).
+    pub args: fn(&Value) -> Value,
+    /// The command opening its Studio when none is open (beside the
+    /// origin); `None`: its effect opens it.
+    pub opens: Option<&'static str>,
+}
+
+impl ReceiveDecl {
+    /// What its buttons and menu entries say: its verb, else "Open in".
+    pub fn label(&self) -> Message {
+        self.verb.unwrap_or(open_in)().with("template", (self.name)())
+    }
+
+    /// Whether it takes items of `kind`.
+    pub fn takes(&self, kind: ItemKind) -> bool {
+        self.accepts.contains(&kind)
+    }
+}
+
+/// The verb of a core declaring none.
+pub fn open_in() -> Message {
+    Message::new("gui-send-open-in", "Open in { $template }")
+}
+
+/// The verb of the cores that reveal: select and scroll to the item.
+fn show_in() -> Message {
+    Message::new("gui-send-show-in", "Show in { $template }")
+}
+
+/// The verb of the cores that collect items.
+fn add_to() -> Message {
+    Message::new("gui-send-add-to", "Add to { $template }")
+}
+
+/// `send.to`'s target word for the Image.
+pub const IMAGE_TARGET: &str = "image";
+/// `send.to`'s target word for Compare.
+pub const COMPARE_TARGET: &str = "compare";
+
+/// An item's own fields, its kind left out: the effect's arguments.
+fn item_fields(item: &Value) -> Value {
+    let mut args = item.clone();
+    if let Some(map) = args.as_object_mut() {
+        map.remove("kind");
+    }
+    args
+}
+
+/// The Library's display: the photos or the import's session revealed,
+/// selected (`library.show`).
+const LIBRARY_RECEIVES: ReceiveDecl = ReceiveDecl {
+    target: LIBRARY,
+    name: || Message::new("gui-send-library", "Library"),
+    verb: Some(show_in),
+    symbol: "phosphor:images-square",
+    accepts: &[ItemKind::Photos, ItemKind::Import],
+    effect: library::SHOW_COMMAND,
+    args: item_fields,
+    opens: Some(crate::shell::LIBRARY_WINDOW_COMMAND),
+};
+
+/// The Activity's Job detail: the job selected (`activity.show`, which
+/// opens the Activity when it is not).
+const ACTIVITY_RECEIVES: ReceiveDecl = ReceiveDecl {
+    target: ACTIVITY,
+    name: || Message::new("gui-send-activity", "Activity"),
+    verb: Some(show_in),
+    symbol: "phosphor:pulse",
+    accepts: &[ItemKind::Job],
+    effect: crate::activity::COMMAND,
+    args: item_fields,
+    opens: None,
+};
+
+/// The Image: the photo shown full size (`photo.show` on it, which
+/// opens it where it can be seen). No verb: "Open in Image".
+const IMAGE_RECEIVES: ReceiveDecl = ReceiveDecl {
+    target: IMAGE_TARGET,
+    name: || Message::new("gui-send-image", "Image"),
+    verb: None,
+    symbol: "phosphor:image",
+    accepts: &[ItemKind::Photos],
+    effect: display_surfaces::SHOW_COMMAND,
+    args: |item| json!({ "photos": item["ids"], "surface": display_surfaces::IMAGE }),
+    opens: None,
+};
+
+/// Compare: the photos added to its comparison (`compare.add`, which
+/// opens Compare when it is not).
+const COMPARE_RECEIVES: ReceiveDecl = ReceiveDecl {
+    target: COMPARE_TARGET,
+    name: || Message::new("gui-send-compare", "Compare"),
+    verb: Some(add_to),
+    symbol: "phosphor:square-split-horizontal",
+    accepts: &[ItemKind::Photos],
+    effect: crate::comparison::ADD_COMMAND,
+    args: |item| json!({ "images": item["ids"] }),
+    opens: None,
+};
+
+/// The cores that receive items, each with its contract, in the order
+/// menus list them.
+pub fn receivers() -> impl Iterator<Item = (&'static PanelDecl, &'static ReceiveDecl)> {
+    PANELS
+        .iter()
+        .filter_map(|p| p.receive.as_ref().map(|r| (p, r)))
+}
+
+/// The core receiving for `target`, with its contract.
+pub fn receiver(target: &str) -> Option<(&'static PanelDecl, &'static ReceiveDecl)> {
+    receivers().find(|(_, r)| r.target == target)
+}
+
+/// The contracts taking items of `kind`, in menu order.
+pub fn receiving(kind: ItemKind) -> Vec<&'static ReceiveDecl> {
+    receivers()
+        .map(|(_, r)| r)
+        .filter(|r| r.takes(kind))
+        .collect()
+}
+
 /// The contract of a set of photos to show: a place and filters.
 pub const PHOTO_SET: &str = "photo-set";
 /// The contract of the photo in view and the selection.
@@ -400,6 +577,9 @@ pub struct PanelDecl {
     pub follows_photo: bool,
     /// What may hold it ([`PanelHost`]).
     pub hosts: &'static [PanelHost],
+    /// How it receives an item sent to its Studio (`send.to`), for a
+    /// core: `None` for the other panels.
+    pub receive: Option<ReceiveDecl>,
 }
 
 impl PanelDecl {
@@ -425,6 +605,7 @@ impl PanelDecl {
             palette: false,
             follows_photo: false,
             hosts: &[PanelHost::StudioTopology],
+            receive: None,
         }
     }
 }
@@ -474,6 +655,7 @@ pub const PANELS: &[PanelDecl] = &[
         areas: CENTRE,
         open: true,
         kind: PanelKind::Mixed,
+        receive: Some(IMAGE_RECEIVES),
         ..PanelDecl::new(display_surfaces::IMAGE, "Image", "phosphor:image")
     },
     PanelDecl {
@@ -503,6 +685,7 @@ pub const PANELS: &[PanelDecl] = &[
         area: Area::StartSide,
         areas: ANYWHERE,
         open: true,
+        receive: Some(LIBRARY_RECEIVES),
         ..PanelDecl::new(library::RESULTS_PANEL, "Library", "phosphor:images-square")
     },
     // Anywhere, as its Results: docked above them in the middle, it
@@ -590,6 +773,7 @@ pub const PANELS: &[PanelDecl] = &[
         side: HomeSide::Centre,
         area: Area::Center,
         areas: ANYWHERE,
+        receive: Some(COMPARE_RECEIVES),
         ..PanelDecl::new(
             display_surfaces::COMPARE,
             "Compare",
@@ -656,6 +840,7 @@ pub const PANELS: &[PanelDecl] = &[
     PanelDecl {
         template: Some(ACTIVITY),
         areas: ANYWHERE,
+        receive: Some(ACTIVITY_RECEIVES),
         ..PanelDecl::new(JOB_PANEL, "Job detail", "phosphor:pulse")
     },
     // The Calibration's core: the chart shot and its handles. One per

@@ -2,8 +2,8 @@
 //! Image or on Compare through one bus request, `photo.show`. A double
 //! click (Enter) in a gallery goes through it, and the strategy the user
 //! picked chooses the surface: the primary one, the one focused last, the
-//! one in the gallery's window, or ask. The photo menu's "Show in ▸" runs
-//! the same request an agent does, with the same answer and effect, and
+//! one in the gallery's window, or ask. The photo menu's "Send to ›" runs
+//! the same `send.to` an agent does, with the same answer and effect, and
 //! the surface a double click reaches wears a target mark. Compare opens
 //! as many times as asked ("New surface", "New window", the always-new
 //! strategy), each with a comparison of its own. Zen mode without a panel
@@ -190,39 +190,79 @@ fn each_double_click_strategy_routes_the_photo_as_set() {
     assert_eq!(shown(&mut h).0.as_deref(), Some("b"));
 }
 
+/// Runs `send.to` as given: a shell command, done in the next frames.
+fn send(h: &mut Harness<'_, Shell>, args: Value, origin: Origin) {
+    let _ = h
+        .state_mut()
+        .run(helios_gui::send_to::COMMAND, args, origin);
+    h.run_steps(3);
+}
+
+/// The "Send to ›" entries, as (label, `send.to`'s arguments).
+fn send_items(items: &[MenuItem]) -> Vec<(String, Value)> {
+    items
+        .iter()
+        .filter_map(|i| match i {
+            MenuItem::Command {
+                id, args, label, ..
+            } if id == helios_gui::send_to::COMMAND => {
+                Some((label.clone().unwrap_or_default(), args.clone()))
+            }
+            _ => None,
+        })
+        .collect()
+}
+
+/// "Send to ›" lists only the Studios whose core takes photos, each in
+/// its core's words (the Image declares no verb: "Open in"), and each
+/// entry runs what an agent's `send.to` runs.
 #[test]
-fn an_agents_photo_show_equals_the_show_in_menus() {
+fn send_to_lists_the_takers_in_their_words_and_equals_an_agents_request() {
     let mut h = harness();
     open_compare(&mut h);
     let ctx = h.ctx.clone();
-    let items = h.state().library().show_in_items(&ctx, "c");
-    let shows: Vec<Value> = items
+    let items = h.state().library().send_to_items(&ctx, "c");
+    assert_eq!(items.len(), 3, "no other entry: {items:?}");
+    let entries = send_items(&items);
+    let labels: Vec<&str> = entries.iter().map(|(l, _)| l.as_str()).collect();
+    assert_eq!(
+        labels,
+        ["Open in Image", "Show in Library", "Add to Compare"]
+    );
+    let templates: Vec<&str> = entries
         .iter()
-        .filter_map(|i| match i {
-            MenuItem::Command { id, args, .. } if id == SHOW_COMMAND => Some(args.clone()),
-            _ => None,
-        })
-        .filter(|a| ![NEW, NEW_WINDOW].contains(&a["surface"].as_str().unwrap_or_default()))
+        .filter_map(|(_, a)| a["template"].as_str())
         .collect();
-    let surfaces: Vec<&str> = shows.iter().filter_map(|a| a["surface"].as_str()).collect();
-    assert_eq!(surfaces, [IMAGE, COMPARE], "both open surfaces offered");
-    for args in shows {
+    assert_eq!(templates, ["image", "library", "compare"], "no Activity");
+    for (label, args) in entries.iter().filter(|(_, a)| a["template"] != "library") {
         compare_only(&mut h, &["a"]);
-        run(&mut h, args.clone(), Origin::User);
+        send(&mut h, args.clone(), Origin::User);
         let by_menu = shown(&mut h);
         compare_only(&mut h, &["a"]);
-        run(&mut h, args.clone(), Origin::Agent("test".into()));
+        send(&mut h, args.clone(), Origin::Agent("test".into()));
         let by_agent = shown(&mut h);
-        assert_eq!(by_menu, by_agent, "{args}");
-        assert_ne!(by_menu, (None, vec!["a".to_string()]), "{args}: shown");
+        assert_eq!(by_menu, by_agent, "{label}");
+        assert_ne!(by_menu, (None, vec!["a".to_string()]), "{label}: shown");
     }
-    // A surface that is not one shows nothing.
+    // Add to Compare adds the photo to the comparison.
     compare_only(&mut h, &["a"]);
-    run(
-        &mut h,
-        json!({ "photo": "c", "surface": "helios.graph" }),
-        Origin::Agent("test".into()),
-    );
+    send(&mut h, entries[2].1.clone(), Origin::User);
+    assert_eq!(shown(&mut h).1, ["a", "c"]);
+    // A target no core receives for, or an item it does not take, is
+    // refused and changes nothing.
+    compare_only(&mut h, &["a"]);
+    for args in [
+        json!({ "template": "darkroom", "item": { "kind": "photos", "ids": ["c"] } }),
+        json!({ "template": "compare", "item": { "kind": "job", "job": "j" } }),
+    ] {
+        assert!(
+            h.state_mut()
+                .run(helios_gui::send_to::COMMAND, args.clone(), Origin::User)
+                .is_err(),
+            "{args}"
+        );
+    }
+    h.run_steps(2);
     assert_eq!(shown(&mut h), (None, vec!["a".to_string()]));
 }
 
@@ -245,20 +285,6 @@ fn new_surface_and_new_window_open_compares_of_their_own() {
     let mut h = harness();
     open_compare(&mut h);
     compare_only(&mut h, &["a"]);
-    let ctx = h.ctx.clone();
-    // "Show in ▸" offers a new surface and a new window.
-    let items = h.state().library().show_in_items(&ctx, "c");
-    let surfaces: Vec<String> = items
-        .iter()
-        .filter_map(|i| match i {
-            MenuItem::Command { id, args, .. } if id == SHOW_COMMAND => {
-                args["surface"].as_str().map(String::from)
-            }
-            _ => None,
-        })
-        .collect();
-    assert_eq!(surfaces, [IMAGE, COMPARE, NEW, NEW_WINDOW]);
-
     // New surface: a second Compare, comparing the photo alone; the
     // first keeps its own.
     run(
@@ -697,23 +723,16 @@ fn the_zen_entry_and_tooltip_name_the_centres_tab_with_nothing_to_choose() {
 
 /// The `photo.show` (and `compare.add`) arguments of the menu's item
 /// for `surface`, `None` for "Add to comparison".
-fn menu_args(items: &[MenuItem], surface: Option<&str>) -> Value {
-    items
-        .iter()
-        .find_map(|i| match i {
-            MenuItem::Command { id, args, .. }
-                if surface.is_some_and(|s| id == SHOW_COMMAND && args["surface"] == s)
-                    || (surface.is_none() && id == "compare.add") =>
-            {
-                Some(args.clone())
-            }
-            _ => None,
-        })
+fn menu_args(items: &[MenuItem], template: &str) -> Value {
+    send_items(items)
+        .into_iter()
+        .find(|(_, a)| a["template"] == template)
+        .map(|(_, a)| a)
         .expect("the menu has the item")
 }
 
 #[test]
-fn show_in_compare_takes_the_whole_selection() {
+fn send_to_takes_the_whole_selection() {
     let mut h = harness();
     open_compare(&mut h);
     compare_only(&mut h, &["a"]);
@@ -722,37 +741,21 @@ fn show_in_compare_takes_the_whole_selection() {
         .library_mut()
         .select_ids(&["b".into(), "d".into()]);
     let ctx = h.ctx.clone();
-    let items = h.state().library().show_in_items(&ctx, "d");
+    let items = h.state().library().send_to_items(&ctx, "d");
 
-    // Show in ▸ Compare: both, as a drop of the same two shows them.
-    run(&mut h, menu_args(&items, Some(COMPARE)), Origin::User);
-    assert_eq!(
-        shown(&mut h),
-        (None, vec!["b".to_string(), "d".to_string()])
-    );
+    // Add to Compare: both, the one the menu was opened on first.
+    send(&mut h, menu_args(&items, "compare"), Origin::User);
+    assert_eq!(shown(&mut h).1, ["a", "d", "b"]);
 
-    // Add to comparison: both too.
-    compare_only(&mut h, &["a"]);
-    h.state_mut()
-        .run("compare.add", menu_args(&items, None), Origin::User)
-        .unwrap();
-    h.run_steps(2);
-    assert_eq!(shown(&mut h).1, ["a", "b", "d"]);
-
-    // Show in ▸ New surface: a new Compare comparing both.
-    run(&mut h, menu_args(&items, Some(NEW)), Origin::User);
-    h.run_steps(3);
-    assert_eq!(h.state().compared_in("helios.compare#2"), ["b", "d"]);
-
-    // Show in ▸ Image: one photo only, the one the menu was opened on.
-    run(&mut h, menu_args(&items, Some(IMAGE)), Origin::User);
+    // Open in Image: one photo only, the one the menu was opened on.
+    send(&mut h, menu_args(&items, "image"), Origin::User);
     assert_eq!(shown(&mut h).0.as_deref(), Some("d"));
 
     // The menu opened on a photo outside the selection: that photo alone.
-    let items = h.state().library().show_in_items(&ctx, "e");
+    let items = h.state().library().send_to_items(&ctx, "e");
     compare_only(&mut h, &["a"]);
-    run(&mut h, menu_args(&items, Some(COMPARE)), Origin::User);
-    assert_eq!(shown(&mut h).1, ["e"]);
+    send(&mut h, menu_args(&items, "compare"), Origin::User);
+    assert_eq!(shown(&mut h).1, ["a", "e"]);
 
     // An agent names the set with `photos`, and the ask strategy keeps it.
     compare_only(&mut h, &["a"]);
@@ -790,11 +793,11 @@ fn show_in_image_opens_the_image_again_when_its_window_was_closed() {
     let windows: Vec<String> = app.windows().iter().map(|w| w.id.to_string()).collect();
     assert_eq!(windows, [LIBRARY_WINDOW], "the Library window alone");
 
-    // Show in ▸ Image from the Library: the Image opens in the Library
-    // window's topology, and shows the photo.
+    // Send to › Open in Image from the Library: the Image opens in the
+    // Library window's topology, and shows the photo.
     let ctx = h.ctx.clone();
-    let items = h.state().library().show_in_items(&ctx, "c");
-    run(&mut h, menu_args(&items, Some(IMAGE)), Origin::User);
+    let items = h.state().library().send_to_items(&ctx, "c");
+    send(&mut h, menu_args(&items, "image"), Origin::User);
     h.run_steps(2);
     assert_eq!(shown(&mut h).0.as_deref(), Some("c"));
     let image = egui_pop::model::ids::PanelId::from_static(IMAGE);

@@ -163,7 +163,9 @@ impl Words {
             title: t(Message::new("gui-import-history-imports", "Imports")),
             none: t(Message::new("gui-import-history-none", "No import yet")),
             again: t(Message::new("gui-import-history-again", "Import again")),
-            show: t(Message::new("gui-import-history-show", "Show in Library")),
+            // The Library display's verb: the import sent to it.
+            show: t(crate::send_to::label(crate::panel_registry::LIBRARY)
+                .unwrap_or_else(|| Message::plain("Library"))),
         }
     }
 }
@@ -242,7 +244,8 @@ pub(super) fn history_ui(
                     asked = Some(r.id.clone());
                 }
             }
-            // Its photos, as the Library's import session.
+            // Its photos, sent to the nearest Library as its import
+            // session (`send.to`).
             if r.error.is_none() {
                 let button = helios_ui::row_action(ui, Action::Secondary, &words.show);
                 a11y::name(&button, Role::Button, &format!("{}: {text}", words.show));
@@ -250,8 +253,11 @@ pub(super) fn history_ui(
                     crate::dialogs::request(
                         ui.ctx(),
                         crate::dialogs::Request::Run(
-                            crate::library::IMPORT_SESSION_COMMAND.into(),
-                            json!({ "id": r.id, "select": true }),
+                            crate::send_to::COMMAND.into(),
+                            crate::send_to::args(
+                                crate::panel_registry::LIBRARY,
+                                crate::send_to::import(&r.id),
+                            ),
                             Origin::User,
                         ),
                     );

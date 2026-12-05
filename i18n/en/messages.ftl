@@ -1201,8 +1201,6 @@ gui-import-history-imports = Imports
 
 gui-import-history-none = No import yet
 
-gui-import-history-show = Show in Library
-
 gui-import-include = Include
 
 gui-import-include-all = All photos
@@ -1308,8 +1306,6 @@ gui-import-remember = Remember for this workspace
 gui-import-remember-help = The workspace's import source: the next import does not ask
 
 gui-import-session-ended = The import ended: its photos are in the Library
-
-gui-import-session-show = Show in Library
 
 gui-import-verb = Import
 
@@ -1572,8 +1568,6 @@ gui-jobs-open-folder = Open folder
 gui-jobs-open-notices = Open in Notices
 
 gui-jobs-row-source = Library tasks
-
-gui-jobs-show-library = Show in Library
 
 gui-jobs-skipped = Skipped
 
@@ -2793,8 +2787,6 @@ gui-notice-failed = Something went wrong
 
 gui-notice-job-failed = { $job } failed
 
-gui-notice-job-show = Show in Activity
-
 gui-notice-no-details = No failure to show the details of
 
 gui-notice-report = Bug report
@@ -3287,6 +3279,22 @@ gui-scopes-stops = Stops
 
 gui-scopes-waveform = Waveform
 
+gui-send-activity = Activity
+
+gui-send-add-to = Add to { $template }
+
+gui-send-compare = Compare
+
+gui-send-image = Image
+
+gui-send-library = Library
+
+gui-send-open-in = Open in { $template }
+
+gui-send-show-in = Show in { $template }
+
+gui-send-to = Send to
+
 gui-settings-account-last-used = Last used
 
 gui-settings-account-name = Account
@@ -3475,15 +3483,11 @@ gui-settings-workbench = Workbench
 
 gui-settings-workers = Workers
 
-gui-show-in = Show in
-
 gui-show-in-new = New surface
 
 gui-show-in-new-window = New window
 
 gui-show-in-title = Show in
-
-gui-show-in-window = { $surface } (its own window)
 
 gui-size-bytes = { $size } B
 
