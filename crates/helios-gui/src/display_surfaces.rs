@@ -17,7 +17,8 @@
 //! Without a `surface`, the request follows the double-click strategy the
 //! user picked ([`STRATEGY_SETTING`]): the Studio's primary surface (the
 //! Image, as before), the surface focused last, the surface in the same
-//! window as the gallery, a new Compare each time, or ask each time. When more than one surface is
+//! panel network as the gallery (in the windows its network is in, its
+//! home first), a new Compare each time, or ask each time. When more than one surface is
 //! open, the one a double click would reach wears a small target mark.
 //!
 //! The conventions are those of catalogue apps with a loupe beside a
@@ -70,8 +71,10 @@ pub enum Strategy {
     Primary,
     /// The surface that had the focus last.
     LastFocused,
-    /// The surface in the same window as the gallery clicked.
-    SameWindow,
+    /// The surface in the gallery's network: in a window the network
+    /// is in, its home window first (`docs/design/ergonomics.md`,
+    /// principle 3); for a gallery in no network, its own window.
+    SameNetwork,
     /// A new Compare each time.
     AlwaysNew,
     /// A menu of the surfaces each time.
@@ -82,7 +85,7 @@ pub enum Strategy {
 pub const STRATEGIES: &[&str] = &[
     "primary",
     "last_focused",
-    "same_window",
+    "same_network",
     "always_new",
     "ask",
 ];
@@ -92,7 +95,8 @@ impl Strategy {
     pub fn parse(word: &str) -> Strategy {
         match word {
             "last_focused" => Strategy::LastFocused,
-            "same_window" => Strategy::SameWindow,
+            // `same_window`: the word before networks, kept in settings.
+            "same_network" | "same_window" => Strategy::SameNetwork,
             "always_new" => Strategy::AlwaysNew,
             "ask" => Strategy::Ask,
             _ => Strategy::Primary,
@@ -104,7 +108,7 @@ impl Strategy {
         match self {
             Strategy::Primary => STRATEGIES[0],
             Strategy::LastFocused => STRATEGIES[1],
-            Strategy::SameWindow => STRATEGIES[2],
+            Strategy::SameNetwork => STRATEGIES[2],
             Strategy::AlwaysNew => STRATEGIES[3],
             Strategy::Ask => STRATEGIES[4],
         }
@@ -225,8 +229,17 @@ impl Surfaces {
     }
 
     /// Where a request without a surface goes, by `strategy`, from the
-    /// panel `from` (the gallery clicked; none: the main window).
-    pub fn route(&self, strategy: Strategy, layout: &Layout, from: Option<&str>) -> Route {
+    /// panel `from` (the gallery clicked; none: the main window), whose
+    /// network is in `network` (the windows it is in, as
+    /// [`crate::panel_networks::window_of`] names them, its home first;
+    /// empty: the gallery is in no network).
+    pub fn route(
+        &self,
+        strategy: Strategy,
+        layout: &Layout,
+        from: Option<&str>,
+        network: &[String],
+    ) -> Route {
         let open = open(layout);
         let image = || Route::Surface(IMAGE.to_string());
         match strategy {
@@ -236,10 +249,23 @@ impl Surfaces {
                 .clone()
                 .filter(|s| open.contains(s))
                 .map_or_else(image, Route::Surface),
-            Strategy::SameWindow => {
-                let window = from.and_then(|f| window_of(layout, f));
-                open.into_iter()
-                    .find(|s| window_of(layout, s) == window)
+            Strategy::SameNetwork => {
+                let window_of = |p: &str| crate::panel_networks::window_of(layout, p);
+                let windows: Vec<String> = if network.is_empty() {
+                    from.and_then(window_of)
+                        .or_else(|| Some(crate::panel_networks::MAIN_WINDOW.to_string()))
+                        .into_iter()
+                        .collect()
+                } else {
+                    network.to_vec()
+                };
+                windows
+                    .iter()
+                    .find_map(|w| {
+                        open.iter()
+                            .find(|s| window_of(s).as_deref() == Some(w.as_str()))
+                            .cloned()
+                    })
                     .map_or_else(image, Route::Surface)
             }
             Strategy::AlwaysNew => Route::New,
@@ -255,11 +281,12 @@ impl Surfaces {
         strategy: Strategy,
         layout: &Layout,
         from: Option<&str>,
+        network: &[String],
     ) -> Option<String> {
         if open(layout).len() < 2 {
             return None;
         }
-        match self.route(strategy, layout, from) {
+        match self.route(strategy, layout, from, network) {
             Route::Surface(s) => Some(s),
             Route::New | Route::Ask => None,
         }
@@ -286,7 +313,7 @@ pub fn zen_choice(
             return Some(s.to_string());
         }
     }
-    match surfaces.route(strategy, layout, None) {
+    match surfaces.route(strategy, layout, None, &[]) {
         Route::Surface(s) if open.contains(&s) => Some(s),
         _ => None,
     }
@@ -427,40 +454,70 @@ mod tests {
         assert_eq!(open(&layout), [IMAGE, COMPARE]);
         let surf = |s: &str| Route::Surface(s.to_string());
         let mut s = Surfaces::default();
-        let route = |s: &Surfaces, k, from| s.route(k, &layout, from);
+        let route = |s: &Surfaces, k, from| s.route(k, &layout, from, &[]);
         // Primary: the Image, wherever the click.
         assert_eq!(
             route(&s, Strategy::Primary, Some("helios.vault#2")),
             surf(IMAGE)
         );
         // Same window: the surface beside the gallery clicked.
+        // A gallery in no network: the surface in its own window.
         assert_eq!(
-            route(&s, Strategy::SameWindow, Some("helios.vault")),
+            route(&s, Strategy::SameNetwork, Some("helios.vault")),
             surf(IMAGE)
         );
         assert_eq!(
-            route(&s, Strategy::SameWindow, Some("helios.vault#2")),
+            route(&s, Strategy::SameNetwork, Some("helios.vault#2")),
             surf(COMPARE)
         );
+        // In a network: the surface in one of its windows, its home
+        // first, wherever the gallery itself is.
+        let net = |w: &[&str]| w.iter().map(|w| (*w).to_string()).collect::<Vec<_>>();
+        assert_eq!(
+            s.route(
+                Strategy::SameNetwork,
+                &layout,
+                Some("helios.vault"),
+                &net(&[COMPARE, "main"])
+            ),
+            surf(COMPARE),
+            "the network's home window holds Compare"
+        );
+        assert_eq!(
+            s.route(
+                Strategy::SameNetwork,
+                &layout,
+                Some("helios.vault#2"),
+                &net(&["main", COMPARE])
+            ),
+            surf(IMAGE)
+        );
+        assert_eq!(
+            s.route(Strategy::SameNetwork, &layout, None, &net(&["library"])),
+            surf(IMAGE),
+            "no surface in the network's windows: the Image"
+        );
+        // The word before networks still reads as this strategy.
+        assert_eq!(Strategy::parse("same_window"), Strategy::SameNetwork);
         // Last focused: the primary until a surface had the focus.
         assert_eq!(route(&s, Strategy::LastFocused, None), surf(IMAGE));
         s.follow(Some(COMPARE));
         s.follow(Some("helios.vault"));
         assert_eq!(route(&s, Strategy::LastFocused, None), surf(COMPARE));
         assert_eq!(
-            s.target(Strategy::LastFocused, &layout, None),
+            s.target(Strategy::LastFocused, &layout, None, &[]),
             Some(COMPARE.to_string())
         );
         // Always new: a new Compare, and no target mark.
         assert_eq!(route(&s, Strategy::AlwaysNew, None), Route::New);
-        assert_eq!(s.target(Strategy::AlwaysNew, &layout, None), None);
+        assert_eq!(s.target(Strategy::AlwaysNew, &layout, None, &[]), None);
         // Ask: a question, and no target mark.
         assert_eq!(route(&s, Strategy::Ask, None), Route::Ask);
-        assert_eq!(s.target(Strategy::Ask, &layout, None), None);
+        assert_eq!(s.target(Strategy::Ask, &layout, None, &[]), None);
         // One surface open: no mark.
         let mut one = layout.clone();
         one.auxiliary.clear();
-        assert_eq!(s.target(Strategy::Primary, &one, None), None);
+        assert_eq!(s.target(Strategy::Primary, &one, None, &[]), None);
     }
 
     #[test]
@@ -474,7 +531,7 @@ mod tests {
         let mut s = Surfaces::default();
         s.follow(Some("helios.compare#2"));
         assert_eq!(
-            s.route(Strategy::LastFocused, &layout, None),
+            s.route(Strategy::LastFocused, &layout, None, &[]),
             Route::Surface("helios.compare#2".into())
         );
     }

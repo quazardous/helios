@@ -21,6 +21,7 @@ pub mod caption;
 pub mod catalogue;
 pub mod cli;
 pub mod clipboard;
+pub mod command_origin;
 pub mod command_policy;
 pub mod compare_originals;
 pub mod comparison;

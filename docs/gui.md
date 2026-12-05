@@ -446,9 +446,18 @@ the network of the window the request came from.
 
 Without a `surface`, the setting **Double click shows the photo in**
 (`library.double_click`) chooses: the primary surface (the Image, as
-before), the surface focused last, the surface in the same window as the
-gallery, a new Compare each time, or ask (a list of the surfaces). With
-two surfaces open, the one a double click reaches wears a target mark.
+before), the surface focused last, the surface in the same panel network
+as the gallery (in one of the windows its network is in, the network's
+home window first), a new Compare each time, or ask (a list of the
+surfaces). With two surfaces open, the one a double click reaches wears
+a target mark.
+
+A command asked from a window (a menu's item, a context menu, a panel's
+button) runs in the main window's pass but acts where it was asked: in
+that window, the panel focused there and their network
+(`helios_gui::command_origin`). Rated from the Library window, the photo
+selected there is rated; its Edit › Undo walks the Library's history,
+whatever the main window focused last.
 
 Compare opens as many times as asked: each instance (`helios.compare#<n>`,
 its tab "Compare 2") holds a comparison of its own, kept in its instance's

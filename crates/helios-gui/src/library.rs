@@ -3272,6 +3272,18 @@ impl Library {
         &self.focused
     }
 
+    /// Makes the gallery `id` the one commands without a gallery act
+    /// on, while it is there (a command run in the network it displays,
+    /// `crate::command_origin`): the gallery that was, to put back.
+    pub fn focus_gallery(&mut self, id: &str) -> Option<String> {
+        if !self.has_gallery(id) || self.focused == id {
+            return None;
+        }
+        let was = std::mem::replace(&mut self.focused, id.to_string());
+        self.activate_focused();
+        Some(was)
+    }
+
     /// Puts the gallery the user works in in force.
     pub fn activate_focused(&mut self) {
         let id = self.focused.clone();

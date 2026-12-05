@@ -8,9 +8,11 @@
 //! which every window draws in its own pass (the main window, a detached
 //! panel's, a focus window such as the Library's), and the block draws
 //! the open menu only in the pass of the window it belongs to. A menu
-//! whose window closed before it showed goes to the main window, said in
-//! the log. The item chosen runs in the main window's pass, as any
-//! command a panel asks (`dialogs::Request::Run`).
+//! whose window closed before it showed is dropped, said in the log:
+//! nothing lands in another window than the one it was asked from. The
+//! item chosen runs in the main window's pass, as any command a panel
+//! asks (`dialogs::Request::Run`), in the origin of the window it was
+//! chosen in (`crate::command_origin`).
 
 use std::cell::RefCell;
 use std::rc::Rc;
@@ -91,18 +93,17 @@ impl Menus {
         };
         let Some(open) = slot.as_mut() else { return };
         if open.window != here {
-            // Its window is gone: the menu shows in the main window
-            // rather than nowhere.
-            if here == ViewportId::ROOT && !still_open(app, open.window) {
+            // Its window is gone: the menu goes with it, never to
+            // another window.
+            if !still_open(app, open.window) {
                 log::warn!(
                     target: "helios",
-                    "menu: its window {:?} closed, shown in the main window",
+                    "menu: its window {:?} closed, the menu dropped",
                     open.window
                 );
-                open.window = ViewportId::ROOT;
-            } else {
-                return;
+                *slot = None;
             }
+            return;
         }
         let mut shown = true;
         let mut chosen = None;
@@ -128,14 +129,13 @@ impl Menus {
         }
         if let Some((id, args)) = chosen {
             *slot = None;
-            // Run by the shell, in the main window's pass.
+            // Run by the shell, in the main window's pass, in this
+            // window's origin (the request keeps the window drawing).
             crate::dialogs::request(
                 ui.ctx(),
                 crate::dialogs::Request::Run(id, args, Origin::User),
             );
-            if here != ViewportId::ROOT {
-                super::main_pass::ask(app, "menu");
-            }
+            super::main_pass::ask(app, "menu");
         } else if !shown {
             *slot = None;
         }
@@ -145,9 +145,7 @@ impl Menus {
 /// Whether `window` is still open: the main window, a detached panel's
 /// or an application window's.
 fn still_open(app: &AppHandle, window: ViewportId) -> bool {
-    window == ViewportId::ROOT
-        || app.window_panel(window).is_some()
-        || app.window_at(window).is_some()
+    app.window_panel(window).is_some() || app.window_at(window).is_some()
 }
 
 /// A menu's rows, the item chosen kept in `chosen`.
