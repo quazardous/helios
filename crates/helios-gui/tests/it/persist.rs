@@ -1069,6 +1069,7 @@ fn a_drag_makes_compare_render_again_once_at_its_end() {
                 4,
                 |_, _, _| 0.5,
             )),
+            full: None,
         });
         assert!(library.receive_heads(&ctx));
     };

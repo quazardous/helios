@@ -74,7 +74,7 @@ fn a_raw_s_head_version_renders_developed_pixels_not_its_preview() {
     let bundle = templates::find("helios.develop-preview").unwrap();
 
     // Never edited: the network's own development, at the size asked.
-    let (version, developed) = head_render::render(
+    let (version, developed, full) = head_render::render(
         &persist.reader(),
         &engine,
         &bundle,
@@ -86,6 +86,10 @@ fn a_raw_s_head_version_renders_developed_pixels_not_its_preview() {
     .unwrap();
     assert_eq!(version, None);
     let r = developed.region();
+    assert!(
+        full[0].max(full[1]) > 256,
+        "the full size is the image's, not the render's: {full:?}"
+    );
     assert!((255..=257).contains(&r.width.max(r.height)), "{r:?}");
     let preview = helios_load::preview(&path).unwrap().expect("a preview");
     let off = difference(&developed, &preview);
@@ -107,7 +111,7 @@ fn a_raw_s_head_version_renders_developed_pixels_not_its_preview() {
     // A reader of its own: the first one's cache may not have heard of
     // the save yet.
     let fresh = Persist::on(vault.clone(), bus);
-    let (version, brighter) = head_render::render(
+    let (version, brighter, _) = head_render::render(
         &fresh.reader(),
         &engine,
         &bundle,
@@ -137,6 +141,7 @@ fn landed(id: &str, version: &str, size: u32, shade: f32) -> HeadRender {
         image: Ok(Image::from_fn(Region::sized(8, 6), 4, |_, _, c| {
             if c == 3 { 1.0 } else { shade }
         })),
+        full: Some([4000, 3000]),
     }
 }
 
@@ -158,6 +163,10 @@ fn compare_asks_a_raw_s_render_once_keeps_it_and_asks_again_when_the_edit_change
     library.head_sink().send(landed("a", "v1", 600, 0.5));
     assert!(library.receive_heads(&ctx));
     assert_eq!(library.head_render("a"), Some((Some("v1"), [8, 6], false)));
+    // Compare counts its 100 % against the photo's full size, not the
+    // render's.
+    assert_eq!(library.head_full_size("a"), Some([4000, 3000]));
+    assert_eq!(library.head_full_size("b"), None);
     library.ask_heads(&keys, 600);
     assert!(library.take_head_requests().is_empty());
 

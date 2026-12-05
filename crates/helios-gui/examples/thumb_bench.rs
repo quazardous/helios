@@ -508,7 +508,7 @@ fn decode(files: &[PathBuf], renders: usize, cache_dir: &Path) -> Vec<Value> {
             });
             let d = t.elapsed();
             render = Some(match r {
-                Ok((_, im)) => {
+                Ok((_, im, _)) => {
                     render_ms.push(ms(d));
                     json!({ "ms": ms(d), "size": [im.region().width, im.region().height] })
                 }
