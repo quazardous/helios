@@ -343,7 +343,8 @@ pub fn schema(command: &str) -> Option<Json> {
             object(&[], &[("from", string_or_null()), ("to", string_or_null())])
         }
         "library.fitCameraLook" => object(&[], &[("images", images()), ("default", any())]),
-        "library.show" => object(&[], &[("ids", images())]),
+        "library.show" | "renditions.regenerate" => object(&[], &[("ids", images())]),
+        "darkroom.open_in_new_window" => object(&["photo"], &[("photo", string())]),
         "library.explorer" => object(&[], &[("mode", string_or_null())]),
         "library.browse" => object(
             &[],
@@ -464,6 +465,10 @@ mod tests {
             "mask edits beyond deletion: a schema per shape, later",
         ),
         ("network.", "network edits beyond removal, later"),
+        (
+            "darkroom.open.in.new.window",
+            "has its schema as `darkroom.open_in_new_window`: the catalogue's key reads `_` as `.`",
+        ),
         ("node.", "node edits beyond reset, later"),
         ("subworkspace.", "sub-workspace edits, later"),
         ("workspace.", "workspace edits beyond opening, later"),
