@@ -12,7 +12,10 @@
 //!   runs (or none has started yet) it says "not ready", exits with
 //!   code 2 and moves nothing; a failed one is an error (code 1). It
 //!   rewrites the table, lets cargo move Cargo.lock for those crates only
-//!   (`cargo metadata`: no `cargo update`, nothing else re-resolved), checks
+//!   (`cargo metadata`, nothing else re-resolved; when a new revision asks
+//!   for a newer version of a crate the lock holds, as egui-pop-hooks once
+//!   asked bus-kernel 0.4.1 over a locked 0.4.0, `cargo update -p` moves
+//!   that crate alone and the bump goes on: [`conflicting_crate`]), checks
 //!   the graph holds one of each egui-family crate (`deps-worlds`' lock
 //!   check, sources counted) and prints the pull request's body. With
 //!   `--pr` it does so in a worktree of its own from `origin/next`, commits
@@ -494,20 +497,46 @@ fn bump(dir: &Path, revs: &[(&Repo, String)]) -> Result<(Vec<Move>, String), Str
         return Ok((moves, String::new()));
     }
     write(&manifest_path, &text)?;
-    // cargo resolves the changed patches and nothing else
+    // cargo resolves the changed patches and nothing else; a crate the new
+    // revisions need newer than the lock holds is moved alone, then again
     let cargo = std::env::var_os("CARGO").unwrap_or_else(|| "cargo".into());
-    let status = Command::new(cargo)
-        .args(["metadata", "--format-version", "1", "--quiet"])
-        .current_dir(dir)
-        .stdout(std::process::Stdio::null())
-        .status()
-        .map_err(|e| format!("cannot run cargo metadata: {e}"))?;
-    if !status.success() {
-        write(&manifest_path, &manifest)?;
-        write(&lock_path, &old_lock)?;
-        return Err(
-            "cargo metadata failed on the new revisions: Cargo.toml and Cargo.lock restored".into(),
-        );
+    let mut updated: Vec<String> = Vec::new();
+    loop {
+        let out = Command::new(&cargo)
+            .args(["metadata", "--format-version", "1", "--quiet"])
+            .current_dir(dir)
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::piped())
+            .output()
+            .map_err(|e| format!("cannot run cargo metadata: {e}"))?;
+        if out.status.success() {
+            break;
+        }
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        let fail = |why: String| -> Result<(Vec<Move>, String), String> {
+            write(&manifest_path, &manifest)?;
+            write(&lock_path, &old_lock)?;
+            Err(format!(
+                "cargo metadata failed on the new revisions{why}: Cargo.toml and Cargo.lock restored\n{}",
+                stderr.trim()
+            ))
+        };
+        let Some(spec) = conflicting_crate(&stderr) else {
+            return fail(String::new());
+        };
+        if updated.contains(&spec) || updated.len() >= MAX_UPDATES {
+            return fail(format!(" (cargo update -p {spec} already tried)"));
+        }
+        eprintln!("pin-bump: the new revisions need a newer {spec}: cargo update -p {spec}");
+        let status = Command::new(&cargo)
+            .args(["update", "--quiet", "-p", &spec])
+            .current_dir(dir)
+            .status()
+            .map_err(|e| format!("cannot run cargo update: {e}"))?;
+        if !status.success() {
+            return fail(format!(" (cargo update -p {spec} failed)"));
+        }
+        updated.push(spec);
     }
     let new_lock = read(&lock_path)?;
     let duplicates = crate::deps_worlds::lock_duplicates(&new_lock);
@@ -521,6 +550,31 @@ fn bump(dir: &Path, revs: &[(&Repo, String)]) -> Result<(Vec<Move>, String), Str
     }
     let body = pr_body(&moves, &other_changes(&old_lock, &new_lock));
     Ok((moves, body))
+}
+
+/// How many locked crates a bump may move with `cargo update -p` before
+/// it gives up.
+const MAX_UPDATES: usize = 8;
+
+/// The locked crate cargo could not keep for the new revisions, as a
+/// `cargo update -p` spec (`name@version`, the version locked), from
+/// `cargo metadata`'s error: "failed to select a version for `name`" and
+/// the "previously selected package `name vX`" it conflicts with.
+pub fn conflicting_crate(stderr: &str) -> Option<String> {
+    let name = stderr
+        .split("failed to select a version for `")
+        .nth(1)?
+        .split('`')
+        .next()?;
+    let selected = format!("previously selected package `{name} v");
+    let version = stderr
+        .split(selected.as_str())
+        .nth(1)
+        .and_then(|rest| rest.split('`').next());
+    Some(match version {
+        Some(v) => format!("{name}@{v}"),
+        None => name.to_string(),
+    })
 }
 
 /// Why a bump does not go: a workflow still runs ([`NOT_READY`]), or an
@@ -712,6 +766,31 @@ pub fn run_pins(root: &Path, args: &[&str]) -> Option<ExitCode> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_crate_the_new_revisions_need_newer_is_named_with_its_locked_version() {
+        // cargo metadata's error when egui-pop-hooks asked bus-kernel ^0.4.1
+        // over a locked 0.4.0 (2026-12-05)
+        let stderr = "error: failed to select a version for `bus-kernel`.
+    ... required by package `egui-pop-hooks v0.5.0 (https://github.com/quazardous/egui-pop?rev=acbef35b#acbef35b)`
+versions that meet the requirements `^0.4.1` are: 0.4.1
+
+all possible versions conflict with previously selected packages.
+
+  previously selected package `bus-kernel v0.4.0`
+    ... which satisfies dependency `bus-kernel = \"^0.4\"` (locked to 0.4.0) of package `helios-core v0.99.0`
+
+failed to select a version for `bus-kernel` which could resolve this conflict";
+        assert_eq!(
+            conflicting_crate(stderr).as_deref(),
+            Some("bus-kernel@0.4.0")
+        );
+        assert_eq!(
+            conflicting_crate("error: failed to select a version for `foo`.").as_deref(),
+            Some("foo")
+        );
+        assert_eq!(conflicting_crate("error: failed to load manifest"), None);
+    }
 
     #[test]
     fn the_icon_font_is_not_patched_to_the_egui_pop_repository() {
