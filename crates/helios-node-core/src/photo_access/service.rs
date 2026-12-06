@@ -156,6 +156,8 @@ pub struct Service {
     next: AtomicU64,
     /// The library's caches, whose owner keeps the originals' quota.
     caches: std::sync::OnceLock<Arc<super::cache::Caches>>,
+    /// The library's thumbnails, which its cache and file drivers keep.
+    thumbs: std::sync::OnceLock<Arc<helios_thumbs::ThumbCache>>,
 }
 
 impl Service {
@@ -172,6 +174,7 @@ impl Service {
             changed: Condvar::new(),
             next: AtomicU64::new(1),
             caches: std::sync::OnceLock::new(),
+            thumbs: std::sync::OnceLock::new(),
         })
     }
 
@@ -266,6 +269,50 @@ impl Service {
     /// The library's caches, when it has them.
     pub fn caches(&self) -> Option<&Arc<super::cache::Caches>> {
         self.caches.get()
+    }
+
+    /// Serves a library whose thumbnails are `thumbs` (set once; a second
+    /// call is ignored): what [`Service::forget`] drops.
+    pub fn set_thumbs(&self, thumbs: Arc<helios_thumbs::ThumbCache>) {
+        let _ = self.thumbs.set(thumbs);
+    }
+
+    /// The library's thumbnails, when it keeps them.
+    pub fn thumbs(&self) -> Option<&Arc<helios_thumbs::ThumbCache>> {
+        self.thumbs.get()
+    }
+
+    /// Drops the renditions the layer keeps of photos `photos` (hex), on
+    /// each of its tiers: the thumbnails rendered here (both sizes) and
+    /// those fetched from other nodes. Never an original: those are the
+    /// photo's bytes, not a rendition. The next ask of one makes it
+    /// again, from the photo's copy; how many files were dropped.
+    pub fn forget(&self, photos: &[String]) -> usize {
+        let mut dropped = 0;
+        for photo in photos {
+            if let Some(thumbs) = self.thumbs.get() {
+                let key = helios_thumbs::key_of(photo);
+                for size in [helios_thumbs::SMALL, helios_thumbs::LARGE] {
+                    if thumbs.dir().join(thumbs.file_of(&key, size)).is_file() {
+                        dropped += 1;
+                    }
+                    thumbs.drop_entry(&key, size);
+                }
+            }
+            dropped += self.forget_fetched(photo);
+        }
+        dropped
+    }
+
+    /// Drops the thumbnails of photo `photo` (hex) fetched from other
+    /// nodes: how many files.
+    pub fn forget_fetched(&self, photo: &str) -> usize {
+        self.caches.get().map_or(0, |caches| {
+            [caches.node_thumb(photo), caches.node_thumb_large(photo)]
+                .into_iter()
+                .filter(|file| std::fs::remove_file(file).is_ok())
+                .count()
+        })
     }
 
     /// Where fetch `ticket` comes from (a node's name), while it runs.

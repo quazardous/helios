@@ -15,7 +15,7 @@ use std::time::{Duration, Instant};
 use helios_node_core::photo_access::scheduler::Visible;
 use helios_node_core::photo_access::{
     Reason, Rendition,
-    command::{GET, VISIBLE},
+    command::{FORGET, GET, VISIBLE},
 };
 use helios_thumbs::{Found, Job, Outcome, Purpose, Source, ThumbCache};
 use serde_json::{Value, json};
@@ -77,13 +77,28 @@ pub struct LayerSource {
     /// thumbnail comes from there has its large one rendered only when
     /// asked, never filled ahead.
     nodes: Option<PathBuf>,
+    /// Asks the layer to drop photos' renditions (`photo.forget`'s
+    /// params): what a thumbnail made again starts from.
+    forget: Option<Arc<Ask>>,
 }
 
 impl LayerSource {
     /// The layer asked through `ask`, the other nodes' thumbnails in
     /// `nodes` (the library's cache owner's `node_thumbs`).
     pub fn new(ask: Arc<Ask>, nodes: Option<PathBuf>) -> Self {
-        Self { ask, nodes }
+        Self {
+            ask,
+            nodes,
+            forget: None,
+        }
+    }
+
+    /// The layer told to drop photos' renditions through `forget`
+    /// (`photo.forget`'s params) before their thumbnails are made again.
+    #[must_use]
+    pub fn with_forget(mut self, forget: Arc<Ask>) -> Self {
+        self.forget = Some(forget);
+        self
     }
 
     /// The layer of the node behind `node`, the library's thumbnails in
@@ -92,10 +107,14 @@ impl LayerSource {
         let nodes = cache
             .and_then(|c| c.dir().parent())
             .map(|root| helios_node_core::photo_access::cache::Caches::at(root).node_thumbs());
+        let forget = node.clone();
         Self::new(
             Arc::new(move |params| node.request(GET, params).map_err(|e| e.message)),
             nodes,
         )
+        .with_forget(Arc::new(move |params| {
+            forget.request(FORGET, params).map_err(|e| e.message)
+        }))
     }
 
     /// What `photo.get` answered for photo `id`.
@@ -176,6 +195,14 @@ impl Source for LayerSource {
                 (id.clone(), got)
             })
             .collect()
+    }
+
+    fn forget(&self, ids: &[String]) {
+        if let Some(forget) = &self.forget
+            && let Err(e) = forget(json!({ "photos": ids }))
+        {
+            log::warn!(target: "helios::thumbs", "`{FORGET}`: {e}");
+        }
     }
 }
 
@@ -363,6 +390,18 @@ pub fn arrived(shell: &mut Shell, loader: &Loader, ids: &[String]) -> usize {
     let asked = jobs.len();
     loader.load(jobs);
     asked
+}
+
+/// Hands the thumbnails the library was asked to make again
+/// (`renditions.regenerate`) to `loader`, which drops them on each tier
+/// and reads them anew on its threads: how many.
+pub fn regenerate(shell: &mut Shell, loader: &Loader) -> usize {
+    let again = shell.library_mut().take_regenerate();
+    let n = again.len();
+    if n > 0 {
+        loader.regenerate(again);
+    }
+    n
 }
 
 #[cfg(test)]

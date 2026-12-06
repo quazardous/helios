@@ -947,3 +947,112 @@ fn a_window_does_not_free_the_thumbnails_another_window_draws() {
     assert!(library.has_thumbnail("a"), "a, drawn, kept");
     assert!(!library.has_thumbnail("b"), "b, drawn by no window, freed");
 }
+
+/// A phone's Ultra HDR JPEG: its colour picture `w`×`h`, then a grey gain
+/// map of another ratio appended, in three components (what a reader
+/// taking the smallest colour stream large enough took for the picture).
+fn ultra_hdr_jpeg(path: &Path, w: u32, h: u32) {
+    picture_jpeg(path, w, h);
+    let mut bytes = std::fs::read(path).unwrap();
+    let gain = image::RgbImage::from_pixel(w / 2, h / 6, image::Rgb([128, 128, 128]));
+    let mut map = Vec::new();
+    image::codecs::jpeg::JpegEncoder::new_with_quality(std::io::Cursor::new(&mut map), 90)
+        .encode_image(&gain)
+        .unwrap();
+    bytes.extend(map);
+    std::fs::write(path, bytes).unwrap();
+}
+
+/// A thumbnail made badly once (an older reader showed a phone's Ultra
+/// HDR gain map: grey, at its own ratio) is made again from its file by
+/// "Regenerate Thumbnails" on the selection: its cell shows its loading
+/// state meanwhile, never the old entry, then the picture's shape and
+/// colours, stored in the cache in place of the bad one.
+#[test]
+fn regenerate_thumbnails_makes_a_badly_made_thumbnail_again_from_its_file() {
+    use helios_shell::commands::Origin;
+    let dir = scratch("regenerate");
+    let cache = Arc::new(ThumbCache::open(&dir.join("thumbs"), 1 << 30).unwrap());
+    let path = dir.join("PXL_20261112_210057952.jpg");
+    ultra_hdr_jpeg(&path, 1200, 900);
+    let bad = helios_thumbs::Rgb8 {
+        width: SMALL,
+        height: 64,
+        pixels: vec![128; (SMALL * 64 * 3) as usize],
+    };
+    cache.put(&Key::preview("pxl"), SMALL, &bad).unwrap();
+    let mut shell = Shell::new(helios_panels(), None);
+    shell.set_library(vec![Entry {
+        id: "pxl".into(),
+        name: "PXL_20261112_210057952.jpg".into(),
+        ..Entry::default()
+    }]);
+    let files = vec![("pxl".to_string(), path)];
+    let loader = helios_gui::thumbnails::start(
+        &shell,
+        Some(cache.clone()),
+        helios_gui::thumbnails::Files::new(&files),
+    );
+    let mut h = headless::harness(shell, vec2(1024.0, 700.0));
+    wait_for(&mut h, &|s| {
+        s.library().thumb_size("pxl") == Some([256, 64])
+    });
+    // The selection's thumbnails made again.
+    h.state_mut().library_mut().select_ids(&["pxl".to_string()]);
+    let mut answer = h
+        .state_mut()
+        .run(
+            helios_gui::library::REGENERATE_COMMAND,
+            serde_json::json!({}),
+            Origin::User,
+        )
+        .unwrap();
+    // A person's command is queued for the shell's frame: its answer is
+    // read from the history once the frame ran it.
+    if answer == serde_json::json!({ "queued": true }) {
+        h.settle();
+        answer = h
+            .state()
+            .history()
+            .into_iter()
+            .rev()
+            .find(|r| r.id == helios_gui::library::REGENERATE_COMMAND)
+            .expect("renditions.regenerate ran")
+            .result
+            .unwrap();
+    }
+    assert_eq!(answer["regenerating"], 1, "{answer}");
+    assert!(h.state().library().regenerating("pxl"));
+    assert_eq!(
+        h.state().library().thumb_size("pxl"),
+        None,
+        "its loading state"
+    );
+    // Drawn while the pool is not told yet: the old entry is not read.
+    h.settle();
+    assert_eq!(h.state().library().thumb_size("pxl"), None);
+    assert_eq!(
+        helios_gui::thumbnails::regenerate(h.state_mut(), &loader),
+        1
+    );
+    wait_for(&mut h, &|s| {
+        !s.library().regenerating("pxl") && s.library().thumb_size("pxl").is_some()
+    });
+    assert_eq!(
+        h.state().library().thumb_size("pxl"),
+        Some([256, 192]),
+        "the picture's ratio, not the gain map's"
+    );
+    let (stored, current) = cache.get_marked(&Key::preview("pxl"), SMALL).unwrap();
+    assert!(current);
+    assert_eq!((stored.width, stored.height), (256, 192));
+    let chroma = stored
+        .pixels
+        .chunks_exact(3)
+        .map(|p| u64::from(p[0].abs_diff(p[1])) + u64::from(p[2].abs_diff(p[1])))
+        .sum::<u64>() as f64
+        / (stored.pixels.len() / 3) as f64;
+    assert!(chroma > 10.0, "the picture's colours: chroma {chroma}");
+    drop(loader);
+    let _ = std::fs::remove_dir_all(&dir);
+}

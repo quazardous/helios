@@ -3,9 +3,10 @@
 //! and may wait for what comes and hand a file as a stream ticket, whose
 //! bytes [`READ`] gives by chunks; [`CANCEL`] asks
 //! `helios.photo.rendition.cancel`; [`VISIBLE`] says what a view shows
-//! (`helios.photo.visible`), so the layer serves it first. A [`GET`] answers, besides each
-//! photo's answer, `from`: where each fetch still under way comes from
-//! (a node's name), for a display to say it.
+//! (`helios.photo.visible`), so the layer serves it first; [`FORGET`]
+//! drops the renditions it keeps of photos, made again when next asked. A
+//! [`GET`] answers, besides each photo's answer, `from`: where each fetch
+//! still under way comes from (a node's name), for a display to say it.
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -28,6 +29,9 @@ pub const READ: &str = "photo.stream.read";
 pub const CANCEL: &str = "photo.cancel";
 /// Says what a view shows.
 pub const VISIBLE: &str = "photo.visible";
+/// Drops the renditions the layer keeps of photos, made again when next
+/// asked.
+pub const FORGET: &str = "photo.forget";
 
 /// The most a chunk carries.
 pub const CHUNK_MAX: u64 = 4 << 20;
@@ -38,7 +42,7 @@ pub const WAIT_MAX: u64 = 600_000;
 
 /// Whether `id` is one of the layer's commands.
 pub fn handles(id: &str) -> bool {
-    [GET, READ, CANCEL, VISIBLE].contains(&id)
+    [GET, READ, CANCEL, VISIBLE, FORGET].contains(&id)
 }
 
 /// The layer's commands.
@@ -146,6 +150,14 @@ pub fn specs() -> Vec<CommandSpec> {
                     false,
                 ),
             ])),
+        CommandSpec::new(FORGET, "Drop photos' cached renditions", "Library")
+            .needs(Need::Vault)
+            .params(object(&[(
+                "photos",
+                json!({ "type": "array", "items": { "type": "string" },
+                        "description": "the photos' ids (hex): their thumbnails rendered here and fetched from other nodes are dropped, made again when next asked; never an original" }),
+                true,
+            )])),
     ]
 }
 
@@ -190,6 +202,11 @@ pub fn run(
                 .alter::<RenditionCancel>(CancelAsk { ticket: ticket()? }, Cancelled::Unknown)
                 .value;
             Ok(json!({ "cancelled": done }))
+        }
+        FORGET => {
+            let photos: Vec<String> = serde_json::from_value(params["photos"].clone())
+                .map_err(|e| format!("`photos`: {e}"))?;
+            Ok(json!({ "dropped": service.forget(&photos) }))
         }
         _ => Err(format!("no command `{id}` on the photo access layer")),
     }
@@ -285,7 +302,7 @@ mod tests {
     #[test]
     fn its_commands_are_declared_with_their_params() {
         let ids: Vec<String> = specs().into_iter().map(|s| s.id.clone()).collect();
-        assert_eq!(ids, [GET, READ, CANCEL, VISIBLE]);
+        assert_eq!(ids, [GET, READ, CANCEL, VISIBLE, FORGET]);
         assert!(ids.iter().all(|id| handles(id)));
         assert!(!handles("photo.other"));
         let get = specs().remove(0);

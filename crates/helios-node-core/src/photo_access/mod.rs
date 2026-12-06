@@ -24,6 +24,7 @@ pub mod node_link;
 pub mod originals;
 pub mod points;
 pub mod reason;
+pub mod refresh;
 pub mod scheduler;
 pub mod service;
 
@@ -65,10 +66,14 @@ where
         .map(Arc::new);
     let places: Arc<dyn drivers::Places> = Arc::new(drivers::VaultPlaces::new(vault.clone()));
     let linked = vault.clone();
+    let refreshed = vault.clone();
     let key = vault_key(&vault);
     let copies: service::Copies = Arc::new(move |id| vault.locations(id));
     let service = Service::new(copies, hooks, facts);
     service.set_caches(caches.clone());
+    if let Some(thumbs) = &thumbs {
+        service.set_thumbs(thumbs.clone());
+    }
     service.listen()?;
     service.add_driver(Arc::new(drivers::CacheDriver::new(
         thumbs.clone(),
@@ -89,6 +94,9 @@ where
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner)
         .insert(key, Arc::downgrade(&service));
+    // Thumbnails an older reader made from a phone JPEG's gain map: made
+    // again once, in the background.
+    refresh::spawn(&service, &refreshed);
     Ok(service)
 }
 
@@ -333,6 +341,7 @@ mod tests {
         ("crates/helios-node-core/src/photo_access/cache.rs", 1),
         ("crates/helios-node-core/src/photo_access/drivers.rs", 1),
         ("crates/helios-node-core/src/photo_access/node_link.rs", 2),
+        ("crates/helios-node-core/src/photo_access/refresh.rs", 1),
         ("crates/helios-node-core/src/shared.rs", 1),
         ("crates/helios-node-core/src/workshops.rs", 1),
         ("crates/helios-node/src/lib.rs", 1),
