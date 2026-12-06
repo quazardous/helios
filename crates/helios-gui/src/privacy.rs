@@ -309,6 +309,7 @@ mod tests {
         ("param.paste", "`path` names a value, not a file"),
         ("param.reset", "`path` names a value, not a file"),
         ("param.set", "`path` names a value, not a file"),
+        ("send.to", "`item` names items by their ids, not a file"),
     ];
 
     #[test]

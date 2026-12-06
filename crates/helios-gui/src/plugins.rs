@@ -117,6 +117,7 @@ pub const COMMAND_ICONS: &[(&str, &str)] = &[
     ("import.disconnect", "phosphor:plugs"),
     ("import.history.again", "phosphor:arrow-clockwise"),
     ("renditions.regenerate", "phosphor:arrow-clockwise"),
+    ("send.to", "phosphor:paper-plane-tilt"),
     ("import.history.list", "phosphor:clock-counter-clockwise"),
     ("import.reconnect", "phosphor:plugs-connected"),
     ("import.signOut", "phosphor:sign-out"),
