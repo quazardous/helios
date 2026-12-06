@@ -60,6 +60,7 @@ pub mod importers;
 pub mod jobs;
 pub mod keymaps;
 pub mod keys;
+pub mod layout_templates;
 pub mod library;
 pub mod library_changed;
 pub mod library_history;
@@ -145,8 +146,8 @@ pub mod workspace_applied;
 
 pub use shell::{Shell, headless, name_rect};
 pub use workbench::{
-    BROWSE, IMAGE_FIRST, LIBRARY as COMMANDER, PANES, area_named, beside_the_end_side,
-    gather_palettes, image_first,
+    BROWSE, COMPARISON, DARKROOM, IMAGE_FIRST, LIBRARY as COMMANDER, PANES, area_named,
+    arrangement, beside_the_end_side, gather_palettes,
 };
 
 use egui_pop::model::ids::PanelId;

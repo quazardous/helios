@@ -4,18 +4,18 @@
 //! sizes, whether it detaches into an auxiliary window), and the layout
 //! changes only through egui-pop's steps (`workbench.move`,
 //! `workbench.focus`...). Helios gives each panel its content and offers
-//! its layouts as arrangement templates.
+//! its layouts as arrangement templates, written as data
+//! (`layouts/*.json`, [`crate::layout_templates`]).
 
 use std::cell::RefCell;
 use std::collections::BTreeMap;
 use std::rc::Rc;
 
 use egui::Ui;
-use egui_pop::api::history_view::PANEL_HISTORY;
 use egui_pop::api::{AppHandle, Ctx, Plugin, PluginError};
 use egui_pop::core::ui::UiPop as _;
 use egui_pop::model::ids::{PanelId, PluginId};
-use egui_pop::model::layout::{Anchor, AnchorEdge, Arrangement, FloatingGroup, Layout, Node};
+use egui_pop::model::layout::{Arrangement, FloatingGroup, Layout, Node};
 use egui_pop::model::panels::{Area, Instances, PanelSpec};
 
 use crate::name_rect;
@@ -35,7 +35,7 @@ pub const PANELS: PluginId = PluginId::from_static("helios.workbench");
 /// other panel closed (small screens, culling).
 pub const IMAGE_FIRST: &str = "Image";
 
-/// The library's arrangement, the Commander ([`library`]): Explore and
+/// The library's arrangement, the Commander (`layouts/library.json`): Explore and
 /// the Filters on the start side, the vault's grid in the centre, the
 /// Details and the Stacks on the end side, every other panel closed.
 pub const LIBRARY: &str = helios_template::contexts::LIBRARY_ARRANGEMENT;
@@ -113,14 +113,15 @@ impl Plugin for Panels {
                 ctx.panel(spec.clone(), move |ui, app| draw(ui, app, &panel))?;
             }
         }
-        ctx.arrangement(IMAGE_FIRST, image_first(&self.specs));
-        ctx.arrangement(LIBRARY, library(&self.specs));
-        ctx.arrangement(BROWSE, browse(&self.specs));
-        ctx.arrangement(PANES, panes(&self.specs));
-        ctx.arrangement(COMPARISON, comparison(&self.specs));
-        ctx.arrangement(NETWORK, network(&self.specs));
-        ctx.arrangement(SUBWORKSPACE, network(&self.specs));
-        ctx.arrangement(DARKROOM, darkroom(&self.specs));
+        // The shipped templates, as data; the workspace's graph also as
+        // the sub-workspaces' own, so a change made there stays theirs.
+        for template in crate::layout_templates::shipped() {
+            let layout = template.build(&self.specs);
+            ctx.arrangement(&template.name, layout.clone());
+            if template.name == NETWORK {
+                ctx.arrangement(SUBWORKSPACE, layout);
+            }
+        }
         Ok(())
     }
 }
@@ -163,136 +164,36 @@ fn placeholder(ui: &mut Ui, id: &str, title: &str) {
     });
 }
 
-/// The image-first layout of these panels: the image alone in the
-/// centre, the filmstrip below, the rest closed.
-pub fn image_first(specs: &[PanelSpec]) -> Layout {
-    let id = |s: &str| PanelId::new(s).expect("Helios's panel ids are valid");
-    let shown = ["helios.viewport", "helios.filmstrip"];
-    Layout {
-        areas: vec![
-            (Area::Center, Node::tab(id("helios.viewport"))),
-            (Area::Bottom, Node::tab(id("helios.filmstrip"))),
-        ],
-        hidden: specs
-            .iter()
-            .filter(|s| !shown.contains(&s.id.as_str()))
-            .map(|s| s.id.clone())
-            .collect(),
-        ..Layout::default()
-    }
+/// A shipped arrangement's layout for these panels, from its data
+/// template (`layouts/*.json`, [`crate::layout_templates`]).
+pub fn arrangement(name: &str, specs: &[PanelSpec]) -> Option<Layout> {
+    crate::layout_templates::template(name).map(|t| t.build(specs))
 }
 
-/// A layout showing these panels where they go, every other one closed.
-fn only(specs: &[PanelSpec], shown: &[(Area, &str)]) -> Layout {
-    let id = |s: &str| PanelId::new(s).expect("Helios's panel ids are valid");
-    Layout {
-        areas: shown.iter().map(|(a, p)| (*a, Node::tab(id(p)))).collect(),
-        hidden: specs
-            .iter()
-            .filter(|s| !shown.iter().any(|(_, p)| *p == s.id.as_str()))
-            .map(|s| s.id.clone())
-            .collect(),
-        ..Layout::default()
-    }
-}
-
-/// The darkroom layout of these panels (see [`DARKROOM`]): each panel
-/// open by default in its own area, as tabs in declaration order, the
-/// image shown in the centre; the others closed. egui-pop's History
-/// panel (the edit's undo steps) is a tab beside the Modules, on the
-/// start side, where darktable and Lightroom keep their history. A
-/// darkroom layout the user saved keeps its own tabs: History, closed
-/// there, opens from Window > Panels > History.
-pub fn darkroom(specs: &[PanelSpec]) -> Layout {
-    let image = "helios.viewport";
-    let modules = "helios.modules";
-    let areas = [Area::Center, Area::StartSide, Area::EndSide, Area::Bottom]
-        .into_iter()
-        .filter_map(|area| {
-            let mut panels: Vec<PanelId> = specs
-                .iter()
-                .filter(|s| s.open && s.area == area)
-                .map(|s| s.id.clone())
-                .collect();
-            if let Some(at) = panels.iter().position(|p| p.as_str() == modules) {
-                panels.insert(at + 1, PANEL_HISTORY);
-            }
-            // The Library's Filters above its Results, both in view: an
-            // explorer's two panels side by side, never tabs of one group.
-            let filters = panels
-                .iter()
-                .position(|p| p.as_str() == crate::library::FILTERS_PANEL)
-                .filter(|_| panels.len() > 1)
-                .map(|at| panels.remove(at));
-            // Explore a tab beside the Filters, the Library's ways into
-            // the photos together, the tab bar under them left roomy.
-            let explore = filters
-                .as_ref()
-                .and_then(|_| {
-                    panels
-                        .iter()
-                        .position(|p| p.as_str() == crate::library::EXPLORE_PANEL)
-                })
-                .filter(|_| panels.len() > 1)
-                .map(|at| panels.remove(at));
-            let active = panels.iter().position(|p| p.as_str() == image).unwrap_or(0);
-            let tabs = Node::Tabs { panels, active };
-            let node = match filters {
-                Some(filters) => Node::Split {
-                    vertical: true,
-                    ratio: FILTERS_SHARE,
-                    a: Box::new(Node::Tabs {
-                        panels: std::iter::once(filters).chain(explore).collect(),
-                        active: 0,
-                    }),
-                    b: Box::new(tabs),
-                },
-                None => tabs,
-            };
-            (!matches!(&node, Node::Tabs { panels, .. } if panels.is_empty()))
-                .then_some((area, node))
-        })
-        .collect();
-    Layout {
-        areas,
-        hidden: specs
-            .iter()
-            .filter(|s| !s.open)
-            .map(|s| s.id.clone())
-            .collect(),
-        ..Layout::default()
-    }
-}
-
-/// The share of a side's height the Library's Filters panel opens with,
-/// above the panels under it.
-const FILTERS_SHARE: f32 = 0.4;
-
-/// Puts the Library's Filters panel above the panels it shares a tab
-/// group with, when that group is an area's whole node: an explorer's
-/// two panels both in view, never two tabs of one group. Whether it moved
-/// it. A new layout made from the panels' areas has them as tabs.
-pub fn split_filters(layout: &mut Layout) -> bool {
+/// Puts a panel above the others of the tab group it is in, when that
+/// group is an area's whole node, as `rule` says (the Library's Filters:
+/// [`crate::layout_templates::NewLayout::filters`]): two panels both in
+/// view, never two tabs of one group. Whether it moved it. A new layout
+/// made from the panels' areas has them as tabs.
+pub fn split_off(layout: &mut Layout, rule: &crate::layout_templates::SplitOff) -> bool {
     for (_, node) in &mut layout.areas {
         let Node::Tabs { panels, active } = node else {
             continue;
         };
-        let Some(at) = panels
-            .iter()
-            .position(|p| p.as_str() == crate::library::FILTERS_PANEL)
-        else {
+        let Some(at) = panels.iter().position(|p| p.as_str() == rule.panel) else {
             continue;
         };
         if panels.len() < 2 {
             continue;
         }
         let shown_id = panels.get(*active).cloned();
-        let filters = panels.remove(at);
-        // Explore a tab beside the Filters, the Library's ways into the
-        // photos together, the tab bar under them left roomy.
-        let explore = panels
-            .iter()
-            .position(|p| p.as_str() == crate::library::EXPLORE_PANEL)
+        let top = panels.remove(at);
+        // Its companion a tab beside it, the tab bar under them left
+        // roomy.
+        let with = rule
+            .with
+            .as_deref()
+            .and_then(|with| panels.iter().position(|p| p.as_str() == with))
             .filter(|_| panels.len() > 1)
             .map(|at| panels.remove(at));
         // The tab shown stays shown (the first, if it moved up).
@@ -305,9 +206,9 @@ pub fn split_filters(layout: &mut Layout) -> bool {
         };
         *node = Node::Split {
             vertical: true,
-            ratio: FILTERS_SHARE,
+            ratio: rule.share,
             a: Box::new(Node::Tabs {
-                panels: std::iter::once(filters).chain(explore).collect(),
+                panels: std::iter::once(top).chain(with).collect(),
                 active: 0,
             }),
             b: Box::new(rest),
@@ -317,178 +218,26 @@ pub fn split_filters(layout: &mut Layout) -> bool {
     false
 }
 
-/// The library layout of these panels (see [`LIBRARY`]), the
-/// **Commander**: the Library as a file commander. Explore on the start
-/// side (its tree) with the Filters under it, both in view; the grid
-/// (`helios.vault`) the whole centre; the current photo's Details on the
-/// end side, the Stacks a tab beside them. Each panel then resizes,
-/// moves, docks, floats and closes as any other, and the layout the user
-/// makes is kept with the place, as every place's.
-pub fn library(specs: &[PanelSpec]) -> Layout {
-    let id = |s: &str| PanelId::new(s).expect("Helios's panel ids are valid");
-    let shown = [
-        crate::library::EXPLORE_PANEL,
-        crate::library::FILTERS_PANEL,
-        crate::library::RESULTS_PANEL,
-        crate::library::DETAILS_PANEL,
-        crate::stack_review::PANEL,
-    ];
-    Layout {
-        areas: vec![
-            (
-                Area::StartSide,
-                Node::Split {
-                    vertical: true,
-                    ratio: EXPLORE_SHARE,
-                    a: Box::new(Node::tab(id(crate::library::EXPLORE_PANEL))),
-                    b: Box::new(Node::tab(id(crate::library::FILTERS_PANEL))),
-                },
-            ),
-            (Area::Center, Node::tab(id(crate::library::RESULTS_PANEL))),
-            (
-                Area::EndSide,
-                Node::Tabs {
-                    panels: vec![
-                        id(crate::library::DETAILS_PANEL),
-                        id(crate::stack_review::PANEL),
-                    ],
-                    active: 0,
-                },
-            ),
-        ],
-        hidden: specs
-            .iter()
-            .filter(|s| !shown.contains(&s.id.as_str()))
-            .map(|s| s.id.clone())
-            .collect(),
-        ..Layout::default()
-    }
+/// Puts the Library's Filters above the panels they share a tab group
+/// with, Explore a tab beside them (`layouts/new-layout.json`).
+pub fn split_filters(layout: &mut Layout) -> bool {
+    split_off(layout, &crate::layout_templates::new_layout().filters)
 }
 
-/// The share of the start side's height the Commander's Explore panel
-/// opens with, above the Filters.
-pub const EXPLORE_SHARE: f32 = 0.6;
-
-/// The **Browse** layout of these panels (see [`BROWSE`]): the grid the
-/// whole centre, the current photo's details on the end side, every
-/// other panel closed.
-pub fn browse(specs: &[PanelSpec]) -> Layout {
-    only(
-        specs,
-        &[
-            (Area::Center, crate::library::RESULTS_PANEL),
-            (Area::EndSide, crate::library::DETAILS_PANEL),
-        ],
-    )
+/// The share of a group's height Explore opens with above the Filters
+/// (`layouts/new-layout.json`).
+pub fn explore_share() -> f32 {
+    crate::layout_templates::new_layout().explore_share
 }
-
-/// The **Compare panes** layout of these panels (see [`PANES`]): two
-/// Library topologies side by side, as a two-pane file manager's sides.
-/// The first is the Commander's: Explore and the Filters on the start
-/// side, the main grid in the centre's left half. The second is a Library
-/// view made a pane (`helios.vault#2`, its own scope:
-/// [`crate::library_views::pane_state`]) in the centre's right half, its
-/// own Filters (`helios.filters#2`) on the end side above the Photo
-/// details. Each topology's navigator drives its own grid; F5 and F6 copy
-/// and move from the topology the user works in to the other. Photos
-/// dragged from one pane onto an album, a virtual folder or a keyword of
-/// Explore (or of the other pane's sources) are added there, as from the
-/// grid.
-pub fn panes(specs: &[PanelSpec]) -> Layout {
-    let mut layout = library(specs);
-    let second = PanelId::from_static(crate::library_views::SECOND_PANE);
-    let filters = PanelId::from_static(crate::library_views::SECOND_PANE_FILTERS);
-    let main = PanelId::from_static(crate::library::RESULTS_PANEL);
-    for (area, node) in &mut layout.areas {
-        match area {
-            Area::Center => {
-                *node = Node::Split {
-                    vertical: false,
-                    ratio: 0.5,
-                    a: Box::new(Node::tab(main.clone())),
-                    b: Box::new(Node::tab(second.clone())),
-                };
-            }
-            Area::EndSide => {
-                let below = std::mem::replace(node, Node::tab(filters.clone()));
-                *node = Node::Split {
-                    vertical: true,
-                    ratio: EXPLORE_SHARE,
-                    a: Box::new(Node::tab(filters.clone())),
-                    b: Box::new(below),
-                };
-            }
-            _ => {}
-        }
-    }
-    // Titled from the start (its first draw puts it in the user's
-    // language), not "Library 2".
-    let mut instance = egui_pop::model::layout::PanelInstance::new(second)
-        .payload(crate::library_views::pane_state());
-    instance.title = Some(crate::library_views::pane_title().english);
-    layout.instances.push(instance);
-    layout.instances.push(
-        egui_pop::model::layout::PanelInstance::new(filters)
-            .payload(crate::library_views::pane_filters_state()),
-    );
-    layout
-}
-
-/// The comparison's layout of these panels (see [`COMPARISON`]): Compare
-/// in the centre, the culling strip under it (a Library view in one row,
-/// linked to the main view: `library_views::open_command` with `strip`),
-/// the Filmstrip a tab beside it.
-pub fn comparison(specs: &[PanelSpec]) -> Layout {
-    let mut layout = only(
-        specs,
-        &[
-            (Area::Center, "helios.compare"),
-            (Area::Bottom, "helios.filmstrip"),
-        ],
-    );
-    let strip = PanelId::from_static(crate::library_views::DEFAULT_STRIP);
-    for (area, node) in &mut layout.areas {
-        if let (Area::Bottom, Node::Tabs { panels, active }) = (area, node) {
-            panels.insert(0, strip.clone());
-            *active = 0;
-        }
-    }
-    // Titled from the start (its first draw puts it in the user's
-    // language), not "Library 2".
-    let mut instance = egui_pop::model::layout::PanelInstance::new(strip)
-        .payload(crate::library_views::strip_state());
-    instance.title = Some(crate::library_views::strip_title().english);
-    layout.instances.push(instance);
-    layout
-}
-
-/// The workspace's network layout of these panels (see [`NETWORK`]).
-pub fn network(specs: &[PanelSpec]) -> Layout {
-    only(
-        specs,
-        &[
-            (Area::Center, "helios.graph"),
-            (Area::StartSide, "helios.modules"),
-            (Area::EndSide, "helios.params"),
-        ],
-    )
-}
-
-/// Where the palettes a new layout gathers stick at first: the
-/// workbench's end edge, at the top.
-const GATHERED: Anchor = Anchor {
-    x: AnchorEdge::End,
-    y: AnchorEdge::Start,
-    offset: [0.0, 0.0],
-};
 
 /// Gathers a new layout's palettes where Helios opens them (2026-10-28):
-/// stacked in one group against the end edge, at the top, out of the
-/// image's way, as an image editor's palettes start against the screen's
-/// edge. The group is anchored there (egui-pop's `Anchor`), so it keeps
-/// to that edge as the window is resized, and moves, docks or comes
-/// apart as any group does. Once the areas are drawn, the shell moves it
-/// beside the end side bar ([`beside_the_end_side`]).
+/// stacked in one group against an edge (`layouts/new-layout.json`: the
+/// end edge, at the top), out of the image's way, as an image editor's
+/// palettes start against the screen's edge. The group is anchored there
+/// (egui-pop's `Anchor`), so it keeps to that edge as the window is
+/// resized, and moves, docks or comes apart as any group does. Once the
+/// areas are drawn, the shell moves it beside the end side bar
+/// ([`beside_the_end_side`]).
 ///
 /// egui-pop floats each palette of a new layout alone, cascaded from the
 /// workbench's top left (`FloatingGroup::cascade`), over the image: a
@@ -516,20 +265,21 @@ pub fn gather_palettes(layout: &mut Layout) -> Option<PanelId> {
         // Unused on the anchored axes: the edges place it.
         pos: [0.0, 0.0],
         pinned: false,
-        anchor: GATHERED,
+        anchor: crate::layout_templates::new_layout().palettes,
         size: None,
     });
     Some(lead)
 }
 
-/// Moves the palettes [`gather_palettes`] put at the workbench's end edge
+/// Moves the palettes [`gather_palettes`] put at the workbench's edge
 /// to `offset` points from it, the end side bar's width: they then lie
 /// against the image's end edge, the end side bar left in sight. A group
 /// moved, anchored elsewhere or gone since is left as it is. Says whether
 /// it changed the layout.
 pub fn beside_the_end_side(layout: &mut Layout, lead: &PanelId, offset: f32) -> bool {
+    let gathered = crate::layout_templates::new_layout().palettes;
     match layout.floating_mut(lead) {
-        Some(g) if g.anchor == GATHERED && offset > 0.0 => {
+        Some(g) if g.anchor == gathered && offset > 0.0 => {
             g.anchor.offset[0] = offset;
             true
         }
@@ -556,6 +306,19 @@ mod tests {
 
     fn id(s: &str) -> PanelId {
         PanelId::new(s).unwrap()
+    }
+
+    fn darkroom(specs: &[PanelSpec]) -> Layout {
+        arrangement(DARKROOM, specs).unwrap()
+    }
+    fn library(specs: &[PanelSpec]) -> Layout {
+        arrangement(LIBRARY, specs).unwrap()
+    }
+    fn browse(specs: &[PanelSpec]) -> Layout {
+        arrangement(BROWSE, specs).unwrap()
+    }
+    fn panes(specs: &[PanelSpec]) -> Layout {
+        arrangement(PANES, specs).unwrap()
     }
 
     /// The Commander: Explore (above the Filters) on the start side, the

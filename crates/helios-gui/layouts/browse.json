@@ -1,0 +1,10 @@
+{
+  "name": "Browse",
+  "others": "closed",
+  "layout": {
+    "areas": [
+      ["center", { "kind": "tabs", "panels": ["helios.vault"], "active": 0 }],
+      ["end_side", { "kind": "tabs", "panels": ["helios.library.details"], "active": 0 }]
+    ]
+  }
+}

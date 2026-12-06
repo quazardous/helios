@@ -1,0 +1,31 @@
+{
+  "name": "Compare panes",
+  "others": "closed",
+  "layout": {
+    "areas": [
+      ["start_side", {
+        "kind": "split", "vertical": true, "ratio": 0.6,
+        "a": { "kind": "tabs", "panels": ["helios.library.explore"], "active": 0 },
+        "b": { "kind": "tabs", "panels": ["helios.filters"], "active": 0 }
+      }],
+      ["center", {
+        "kind": "split", "vertical": false, "ratio": 0.5,
+        "a": { "kind": "tabs", "panels": ["helios.vault"], "active": 0 },
+        "b": { "kind": "tabs", "panels": ["helios.vault#2"], "active": 0 }
+      }],
+      ["end_side", {
+        "kind": "split", "vertical": true, "ratio": 0.6,
+        "a": { "kind": "tabs", "panels": ["helios.filters#2"], "active": 0 },
+        "b": { "kind": "tabs", "panels": ["helios.library.details", "helios.stacks"], "active": 0 }
+      }]
+    ],
+    "instances": [
+      {
+        "id": "helios.vault#2",
+        "title": "Second pane",
+        "payload": { "companions": { "helios.filters": "helios.filters#2" }, "pane": true }
+      },
+      { "id": "helios.filters#2", "payload": { "view": "helios.vault#2" } }
+    ]
+  }
+}

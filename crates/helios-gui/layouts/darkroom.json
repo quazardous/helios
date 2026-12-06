@@ -1,0 +1,16 @@
+{
+  "name": "Darkroom",
+  "others": "defaults",
+  "layout": {
+    "areas": [
+      ["center", { "kind": "tabs", "panels": ["helios.viewport", "helios.graph"], "active": 0 }],
+      ["start_side", {
+        "kind": "split", "vertical": true, "ratio": 0.4,
+        "a": { "kind": "tabs", "panels": ["helios.filters", "helios.library.explore"], "active": 0 },
+        "b": { "kind": "tabs", "panels": ["helios.vault", "helios.modules", "egui_pop.history", "helios.masks"], "active": 0 }
+      }],
+      ["end_side", { "kind": "tabs", "panels": ["helios.params", "helios.scopes", "helios.library.details"], "active": 0 }],
+      ["bottom", { "kind": "tabs", "panels": ["helios.filmstrip", "helios.queue", "helios.log"], "active": 0 }]
+    ]
+  }
+}

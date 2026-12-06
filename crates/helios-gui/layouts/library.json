@@ -1,0 +1,15 @@
+{
+  "name": "Library",
+  "others": "closed",
+  "layout": {
+    "areas": [
+      ["start_side", {
+        "kind": "split", "vertical": true, "ratio": 0.6,
+        "a": { "kind": "tabs", "panels": ["helios.library.explore"], "active": 0 },
+        "b": { "kind": "tabs", "panels": ["helios.filters"], "active": 0 }
+      }],
+      ["center", { "kind": "tabs", "panels": ["helios.vault"], "active": 0 }],
+      ["end_side", { "kind": "tabs", "panels": ["helios.library.details", "helios.stacks"], "active": 0 }]
+    ]
+  }
+}

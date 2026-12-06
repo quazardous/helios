@@ -1,0 +1,5 @@
+{
+  "filters": { "panel": "helios.filters", "with": "helios.library.explore", "share": 0.4 },
+  "explore_share": 0.6,
+  "palettes": { "x": "end", "y": "start" }
+}
