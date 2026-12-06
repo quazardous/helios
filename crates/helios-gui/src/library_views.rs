@@ -3,10 +3,11 @@
 //! `helios.vault#3`…). Each new one is a Library view of its own, as a
 //! catalogue app's contact sheets are: its own gallery (the gallery id is
 //! the instance's id), its own filter and cursor. It draws its photos
-//! alone: its Filters, and for the Library window's home view its Photo
-//! details (the Metadata panel), are panel instances of their own paired
-//! with it ([`companions`]), placed by the workbench beside it; a view
-//! kept from before they were (0.95) has them opened at its first draw.
+//! alone: its Filters, and for the Library window's home view its
+//! Explore and its Photo details (the Metadata panel), are panel
+//! instances of their own paired with it ([`companions`]), placed by the
+//! workbench beside it; a view kept from before they were (0.95, and
+//! before the home view's Explore) has them opened at its first draw.
 //! Moving in one never moves another, unless it is linked: a linked
 //! view ([`LINK_COMMAND`], the link drop-down in its bar) takes the
 //! selection and cursor of the display it follows each time they change,
@@ -66,7 +67,9 @@ use helios_template::ResultsDesc;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
-use crate::library::{DETAILS_PANEL, FILTERS_PANEL, GalleryOptions, Library, RESULTS_PANEL};
+use crate::library::{
+    DETAILS_PANEL, EXPLORE_PANEL, FILTERS_PANEL, GalleryOptions, Library, RESULTS_PANEL,
+};
 use crate::panel_contracts::{Board, Followed, Link, PHOTO_IN_VIEW};
 
 /// Opens a new Library view (`place`: `last`, the default, `here` or an
@@ -183,9 +186,9 @@ pub struct ViewState {
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub pane: bool,
     /// The Library window's home view: the Results instance its window
-    /// opens with, docked in its centre, drawn whole (its Filters and
-    /// sources inside it, the full search, the marks), the core of the
-    /// window's topology wherever it is moved to.
+    /// opens with, docked in its centre, its Explore, Filters and Photo
+    /// details instances paired with it, the core of the window's
+    /// topology wherever it is moved to.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub home: bool,
     /// What its left panel shows, when not the virtual folders.
@@ -389,6 +392,103 @@ pub fn open_command(app: &AppHandle, args: &Value) -> Result<Value, String> {
 /// Where a strip asked while drawing waits for its view to open.
 fn strip_pending_id() -> egui::Id {
     egui::Id::unique("helios.library.strip.pending")
+}
+
+/// Where a home view's Explore just paired waits to be laid out above
+/// its Filters ([`place_explore`]).
+fn explore_pending_id() -> egui::Id {
+    egui::Id::unique("helios.library.explore.pending")
+}
+
+/// Lays out the home views' Explore instances paired since the last call
+/// above their Filters, once each, after the drawing (a layout is not
+/// changed while its areas draw): the Explore and the Filters both in
+/// view, each with its own scroll, so the facets' height never moves the
+/// tree. An Explore the user already moved away from its Filters' tabs
+/// stays where it is. Whether the layout changed.
+pub fn place_explore(app: &AppHandle, ctx: &egui::Context) -> bool {
+    let pending: Vec<String> = ctx
+        .data_mut(|d| d.remove_temp::<Vec<String>>(explore_pending_id()))
+        .unwrap_or_default();
+    if pending.is_empty() {
+        return false;
+    }
+    let mut layout = app.layout();
+    let mut changed = false;
+    for explore in pending {
+        let Ok(explore) = PanelId::new(&explore) else {
+            continue;
+        };
+        let Some(Serves::View(view)) = companion_view(app, &explore) else {
+            continue;
+        };
+        let Ok(view_id) = PanelId::new(&view) else {
+            continue;
+        };
+        let state: ViewState =
+            serde_json::from_value(app.instance_payload(&view_id)).unwrap_or_default();
+        let Some(filters) = state
+            .companions
+            .get(FILTERS_PANEL)
+            .and_then(|f| PanelId::new(f).ok())
+        else {
+            continue;
+        };
+        changed |= split_explore(&mut layout, &explore, &filters);
+    }
+    if changed {
+        for note in app.set_layout(layout) {
+            log::info!(target: "helios", "the Library window's Explore placed: {note}");
+        }
+    }
+    changed
+}
+
+/// Takes `explore` out of the tab group it shares with `filters` and
+/// puts it above that group, split at the main window's share
+/// ([`crate::workbench::EXPLORE_SHARE`]), in whichever
+/// window's areas the group is. Whether it did: not when the two are in
+/// different groups.
+pub fn split_explore(
+    layout: &mut egui_pop::model::layout::Layout,
+    explore: &PanelId,
+    filters: &PanelId,
+) -> bool {
+    use egui_pop::model::layout::Node;
+    fn split(node: &mut Node, explore: &PanelId, filters: &PanelId) -> bool {
+        match node {
+            Node::Tabs { panels, active } => {
+                if !(panels.contains(explore) && panels.contains(filters)) {
+                    return false;
+                }
+                let shown = panels.get(*active).filter(|p| *p != explore).cloned();
+                panels.retain(|p| p != explore);
+                let shown = shown
+                    .and_then(|s| panels.iter().position(|p| *p == s))
+                    .or_else(|| panels.iter().position(|p| p == filters))
+                    .unwrap_or(0);
+                let rest = Node::Tabs {
+                    panels: std::mem::take(panels),
+                    active: shown,
+                };
+                *node = Node::Split {
+                    vertical: true,
+                    ratio: crate::workbench::EXPLORE_SHARE,
+                    a: Box::new(Node::tab(explore.clone())),
+                    b: Box::new(rest),
+                };
+                true
+            }
+            Node::Split { a, b, .. } => split(a, explore, filters) || split(b, explore, filters),
+            Node::Grid { children, .. } => children.iter_mut().any(|c| split(c, explore, filters)),
+        }
+    }
+    layout
+        .windows
+        .iter_mut()
+        .flat_map(|w| w.areas.iter_mut())
+        .chain(layout.areas.iter_mut())
+        .any(|(_, node)| split(node, explore, filters))
 }
 
 /// What a culling strip keeps when it opens: one row, linked to the
@@ -619,7 +719,10 @@ pub enum Pairs {
 /// each an instance of its own placed by the workbench beside it, never
 /// a part the view splits off by hand: its Filters on the start side,
 /// and for the Library window's home view its Photo details (the
-/// Metadata panel) on the end side. A commander's pane has its Filters
+/// Metadata panel) on the end side and its Explore above its Filters, as
+/// the main window has them ([`place_explore`]). The Explore comes last,
+/// so a home view kept from before it (its Filters and Photo details
+/// paired already) gets it once, beside its Filters. A commander's pane has its Filters
 /// on the end side, across from the main grid's: the two topologies of
 /// the Compare panes template, each its navigator and its display, as a
 /// two-pane file manager's sides. A quick collection and a culling strip
@@ -630,6 +733,7 @@ pub fn companions(kind: Pairs) -> &'static [(&'static str, egui_pop::model::pane
         Pairs::Home => &[
             (FILTERS_PANEL, Area::StartSide),
             (DETAILS_PANEL, Area::EndSide),
+            (EXPLORE_PANEL, Area::StartSide),
         ],
         Pairs::Pane => &[(FILTERS_PANEL, Area::EndSide)],
         Pairs::View => &[(FILTERS_PANEL, Area::StartSide)],
@@ -708,13 +812,13 @@ pub fn is_home_view(app: &AppHandle, view: &str) -> bool {
     })
 }
 
-/// Draws a Filters or Photo details instance (`id`): paired with a view,
+/// Draws a Filters, Explore or Photo details instance (`id`): paired with a view,
 /// that view's gallery ([`CompanionState`]); its view closed or none, a
 /// word saying so. Answers whether it drew (false for the panel itself,
 /// which draws the pane in use).
 pub fn draw_companion(ui: &mut Ui, app: &AppHandle, id: &PanelId, library: &mut Library) -> bool {
     use egui_pop::core::ui::UiPop as _;
-    let filters = id.kind().as_str() == FILTERS_PANEL;
+    let kind = id.kind();
     let say = |ui: &mut Ui, m: helios_core::Message| {
         let said = crate::i18n::text(ui.ctx(), m);
         ui.muted(said);
@@ -730,7 +834,7 @@ pub fn draw_companion(ui: &mut Ui, app: &AppHandle, id: &PanelId, library: &mut 
             helios_core::Message::new("gui-library-companion-none", "Paired with no Library view"),
         ),
         Some(Serves::View(view)) => {
-            if filters {
+            if kind.as_str() == FILTERS_PANEL {
                 let options = if is_home_view(app, &view) {
                     GalleryOptions::HOME_FILTERS
                 } else if is_pane(app, &view) {
@@ -739,6 +843,8 @@ pub fn draw_companion(ui: &mut Ui, app: &AppHandle, id: &PanelId, library: &mut 
                     GalleryOptions::VIEW_FILTERS
                 };
                 library.show_as(ui, &options, &view);
+            } else if kind.as_str() == EXPLORE_PANEL {
+                library.explore_of(ui, &view);
             } else {
                 library.details_of(ui, &view);
             }
@@ -869,7 +975,7 @@ impl Views {
         if self.seen.get(key).map(unlinked) != Some(unlinked(&payload)) {
             self.restore(key, &payload, library);
         }
-        self.pair(app, key);
+        self.pair(ui.ctx(), app, key);
         // Its link: the provider of the photo in view it follows, read
         // from what that provider published (principle 8).
         let link = payload
@@ -1069,7 +1175,7 @@ impl Views {
     /// before its Filters were a panel of their own (the migration of
     /// the combined view), in the window holding the view. One ask at a
     /// time; the instance it opened, once seen, is told its view.
-    fn pair(&mut self, app: &AppHandle, key: &str) {
+    fn pair(&mut self, ctx: &egui::Context, app: &AppHandle, key: &str) {
         if let Some(mut p) = self.pairing.take() {
             let opened = instances_of(app, p.panel)
                 .into_iter()
@@ -1084,6 +1190,15 @@ impl Views {
                         && let Err(e) = app.set_instance_payload(&id, payload)
                     {
                         log::warn!(target: "helios", "library view {}: {instance} not paired: {e}", p.view);
+                    }
+                    // A home view's Explore, just opened as a tab of its
+                    // area: laid out above its Filters once the drawing
+                    // is over ([`place_explore`]).
+                    if p.panel == EXPLORE_PANEL && self.homes.contains(&p.view) {
+                        ctx.data_mut(|d| {
+                            d.get_temp_mut_or_default::<Vec<String>>(explore_pending_id())
+                                .push(instance.clone());
+                        });
                     }
                     self.companions
                         .entry(p.view)
@@ -1468,6 +1583,59 @@ fn quick_header(ui: &mut Ui, library: &Library, quick: &str) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A home view's Explore opened as a tab beside its Filters (a new
+    /// Library window's, or the one added to a window saved before it
+    /// had one) goes above them, split at the main window's share; one
+    /// the user moved to another group stays there.
+    #[test]
+    fn a_home_view_s_explore_goes_above_its_filters_once() {
+        use egui_pop::model::layout::{Layout, Node, WindowAreas};
+        use egui_pop::model::panels::Area;
+        let id = |s: &str| PanelId::new(s).unwrap();
+        let (explore, filters) = (id("helios.library.explore#2"), id("helios.filters#2"));
+        let saved = |start: Node| Layout {
+            windows: vec![WindowAreas {
+                window: "library".into(),
+                areas: vec![
+                    (Area::StartSide, start),
+                    (Area::Center, Node::tab(id("helios.vault#2"))),
+                ],
+                folded: Vec::new(),
+            }],
+            ..Layout::default()
+        };
+        let mut layout = saved(Node::Tabs {
+            panels: vec![filters.clone(), explore.clone()],
+            active: 1,
+        });
+        assert!(split_explore(&mut layout, &explore, &filters));
+        let (_, start) = &layout.windows[0].areas[0];
+        let Node::Split {
+            vertical: true,
+            ratio,
+            a,
+            b,
+        } = start
+        else {
+            panic!("not split: {start:?}");
+        };
+        assert_eq!(*ratio, crate::workbench::EXPLORE_SHARE);
+        assert_eq!(**a, Node::tab(explore.clone()));
+        assert_eq!(**b, Node::tab(filters.clone()));
+        // Done once: the two are no longer tabs of one group.
+        assert!(!split_explore(&mut layout, &explore, &filters));
+
+        let apart = Node::Split {
+            vertical: false,
+            ratio: 0.5,
+            a: Box::new(Node::tab(filters.clone())),
+            b: Box::new(Node::tab(explore.clone())),
+        };
+        let mut layout = saved(apart.clone());
+        assert!(!split_explore(&mut layout, &explore, &filters));
+        assert_eq!(layout.windows[0].areas[0].1, apart);
+    }
 
     #[test]
     fn only_the_results_instances_past_the_first_are_views() {

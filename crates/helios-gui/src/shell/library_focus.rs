@@ -294,6 +294,9 @@ impl Shell {
         let app = self.core.app.handle().clone();
         FRAME.follow(&app, ctx, &self.library_focus.state);
         self.library_home_frame(&app);
+        // Its home view's Explore, paired while drawing: above its
+        // Filters, now the drawing is over.
+        crate::library_views::place_explore(&app, ctx);
         // Something came in for the window (thumbnails, renders, a read
         // answered, a mark, what its own input asked): it is said on the
         // bus, whose listener, registered for the window, wakes it
