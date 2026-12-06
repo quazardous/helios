@@ -565,11 +565,18 @@ impl Shell {
         // Not done whole: the notice carries its batch job, a click from
         // its detail in the Activity focus (which shows it back).
         if s.failed > 0 && !s.job.is_empty() {
-            let show = self.text(Message::new("gui-notice-job-show", "Show in Activity"));
+            let show = self.text(super::activity_verb());
             notice = notice
                 .subject(crate::notices::job_subject(&s.job))
                 .details(format!("job: {}", s.job))
-                .action_with(crate::activity::COMMAND, show, json!({ "job": s.job }));
+                .action_with(
+                    crate::send_to::COMMAND,
+                    show,
+                    crate::send_to::args(
+                        crate::panel_registry::ACTIVITY,
+                        crate::send_to::job(&s.job),
+                    ),
+                );
         }
         self.report_notice(
             level,

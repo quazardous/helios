@@ -993,10 +993,10 @@ command-init-libraryFolder =
     .title = Choisir le dossier de la bibliothèque dans la configuration (`path` : réglé aussitôt)
 
 command-library-importSession =
-    .title = Montrer une importation dans la bibliothèque (`id` : une importation de `import.history.list` ; null : toute la bibliothèque), toutes ses photos sélectionnées avec `select: true` ; elle se combine aux autres filtres, rien n’est copié ni déplacé. Sans `id`, dit l’importation montrée
+    .title = Montrer une importation dans la bibliothèque (`id` : une importation de `import.history.list` ; null : toute la bibliothèque ; `view` : l’affichage, main ou l’identifiant d’une vue de la bibliothèque, sinon celui en usage), toutes ses photos sélectionnées avec `select: true` ; elle se combine aux autres filtres, rien n’est copié ni déplacé. Sans `id`, dit l’importation montrée
 
 command-library-show =
-    .title = Montrer exactement ces photos dans la bibliothèque (`ids` : des identifiants d’images, par exemple ceux d’une tâche), le filtre vidé et toutes sélectionnées ; le filtre suivant reprend la main. Sans `ids`, dit combien de photos l’ensemble montré contient
+    .title = Montrer exactement ces photos dans la bibliothèque (`ids` : des identifiants d’images, par exemple ceux d’une tâche), le filtre vidé et toutes sélectionnées ; le filtre suivant reprend la main ; ou avec `import` la session d’une importation, ses photos sélectionnées (`view` : l’affichage, main ou l’identifiant d’une vue de la bibliothèque, sinon celui en usage). Sans `ids`, dit combien de photos l’ensemble montré contient
 
 command-library-runWorkshop =
     .title = Lancer l’atelier sur la sélection…
@@ -1110,3 +1110,6 @@ command-helios-calibrate-profiles-float =
 
 command-helios-calibrate-profiles-moveTo =
     .title = Déplacer Profils de couleur vers une zone (`area`)
+
+command-send-to =
+    .title = Envoyer un élément vers un Studio (`template` : library, activity, image ou compare ; `item` : `{"{"}kind: photos, ids{"}"}`, `{"{"}kind: import, import{"}"}` (un enregistrement de l’historique des imports), `{"{"}kind: job, id{"}"}` (une promesse) ou `{"{"}kind: job, job{"}"}` (un identifiant du journal)) : le plus proche de ce modèle (celui de l’origine, sinon le dernier utilisé) passe au premier plan, son panneau central prend le focus et agit sur l’élément comme il le déclare (l’afficher, le sélectionner, l’ajouter) ; sans aucun ouvert, un s’ouvre à côté de l’origine et prend l’élément dès qu’il s’affiche. Aucune fenêtre ne change de lieu

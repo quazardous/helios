@@ -171,6 +171,33 @@ window. This matches VS Code, Visual Studio and GIMP's single-window mode;
 the alternatives (always a new floating window, or reopening the closed
 window that last held the panel) were set aside.
 
+### Sending to a Studio
+
+Decided on 2026-12-05. "Show in Library", "Show in Activity" and the
+photo menu's "Send to ›" are one bus command, `send.to {template,
+item}` (`crate::send_to`):
+
+- **The core declares how it receives.** The module owning a topology's
+  core declares a receive contract in its panel declaration
+  (`panel_registry::ReceiveDecl`): its verb ("Show in { $template }",
+  "Add to { $template }"; with none, "Open in { $template }"), its symbol,
+  the item kinds it takes (photos, an import, a job) and the bus command
+  it runs on one (the Library's display `library.show`, the Activity's Job
+  detail `activity.show`, the Image `photo.show`, Compare `compare.add`).
+  Buttons and menus say the target's verb, so an editing target never
+  says "Show".
+- **The nearest Studio of that template takes it:** the origin's own
+  (the command's origin topology), else the one the user worked in last.
+  Its window comes to the front, its core takes the focus and runs its
+  effect on the item.
+- **With none open,** one opens beside the origin (the Library its own
+  window), and the item follows once it shows.
+- **No place switches.** A window's place changes only when the user
+  picks one; sending an item to a Studio never rebuilds another window's
+  docks (the Activity's panels stay as the user left them).
+- **"Send to ›"** lists only the Studios whose core takes the item, each
+  in its core's words. "Show in file manager" stays an OS reveal.
+
 ## The reference case: the Library
 
 The Library is a topology of navigators, displays and inspectors. Each

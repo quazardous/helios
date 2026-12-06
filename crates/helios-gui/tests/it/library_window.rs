@@ -1093,3 +1093,73 @@ fn a_click_in_the_library_window_s_explorer_scopes_its_own_view() {
     assert_eq!(window_scope.as_deref(), Some("quick"), "the window's view");
     assert_eq!(main_scope, None, "the main window's view keeps its scope");
 }
+
+/// Photos sent to the Library while none is open (the main window's
+/// Library panels closed): a Library opens in its own window, beside the
+/// origin, and its home view takes them, selected; the main window's
+/// place is unchanged.
+#[test]
+fn photos_sent_to_the_library_with_none_open_open_one_that_takes_them() {
+    use egui_pop::model::ids::PanelId;
+    use helios_gui::library::{FILTERS_PANEL, RESULTS_PANEL};
+    let mut shell = Shell::new(helios_panels(), None);
+    shell.set_library(entries());
+    let mut h = headless::harness(shell, vec2(1280.0, 800.0));
+    h.run_steps(3);
+    let app = h.state().app().handle().clone();
+    let place = app.context().get("place").to_string();
+    for panel in [RESULTS_PANEL, FILTERS_PANEL] {
+        app.set_panel_visible(&PanelId::from_static(panel), false);
+    }
+    h.run_steps(3);
+    let libraries = |h: &Harness<'_, Shell>| {
+        h.state().studio_topologies()["topologies"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter(|t| t["template"] == "library")
+            .cloned()
+            .collect::<Vec<Value>>()
+    };
+    assert!(libraries(&h).is_empty(), "{:?}", libraries(&h));
+    let answer = h
+        .state_mut()
+        .run(
+            helios_gui::send_to::COMMAND,
+            json!({ "template": "library", "item": { "kind": "photos", "ids": ["b", "c"] } }),
+            Origin::User,
+        )
+        .unwrap();
+    assert!(
+        answer.get("queued").is_some() || answer["pending"] == true,
+        "{answer}"
+    );
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    let taken = |h: &Harness<'_, Shell>| {
+        let home = h.state().library_home_view()?;
+        let mut lib = h.state().library_mut();
+        let (set, mut selected) = lib.with_gallery(&home, |l| (l.shown_set(), l.selection()));
+        selected.sort();
+        Some((set, selected))
+    };
+    loop {
+        h.step();
+        if taken(&h) == Some((Some(2), vec!["b".to_string(), "c".to_string()])) {
+            break;
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "never taken: {:?} {:?}",
+            taken(&h),
+            libraries(&h)
+        );
+    }
+    let opened = libraries(&h);
+    assert_eq!(opened.len(), 1, "{opened:?}");
+    assert_eq!(opened[0]["home"], LIBRARY_WINDOW);
+    assert_eq!(
+        app.context().get("place").to_string(),
+        place,
+        "no place switched"
+    );
+}

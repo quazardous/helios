@@ -231,11 +231,19 @@ impl Shell {
         let mut seen =
             crate::studio_topologies::seen(&handle, window_open.then_some(WINDOW), &templates);
         seen.extend(self.darkroom_window_seen());
-        let mut topologies = self.topologies.borrow_mut();
-        topologies.update(seen);
-        if let Some(data) = topologies.news() {
-            handle.publish("helios", None, crate::studio_topologies::TOPOLOGIES, data);
+        {
+            let mut topologies = self.topologies.borrow_mut();
+            topologies.update(seen);
+            // The topology the user works in: the most recent one.
+            if let Some(focused) = handle.focused_panel() {
+                topologies.touch(focused.as_str());
+            }
+            if let Some(data) = topologies.news() {
+                handle.publish("helios", None, crate::studio_topologies::TOPOLOGIES, data);
+            }
         }
+        // Items sent to a Studio that opened since (`send.to`).
+        self.deliver_pending_sends();
     }
 
     /// Whom each consumer of the main window's Library follows, as the

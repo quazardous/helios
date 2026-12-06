@@ -264,7 +264,7 @@ command-library-fitCameraLook.title d44b8305bbedeaeb
 command-library-folder.title ac44f922c4861c75
 command-library-importAutomatic-pause.title 28b2808bc7f059d3
 command-library-importFiles.title 6ec67e45346c8e41
-command-library-importSession.title 11b96190b7917ddd
+command-library-importSession.title 1ec7775fef2e6e24
 command-library-importSource.title b212d23cfe694c9e
 command-library-importWindow.title 5cf073c01aa7d73f
 command-library-importWith.title 8da42d005844e0c1
@@ -314,7 +314,7 @@ command-library-scanFolder.title 65e0df53774b720b
 command-library-select-invert.title 9fabaf6253c7fd7d
 command-library-select-none.title ac5584dd2b620845
 command-library-select-similar.title 341f6a0f2b867360
-command-library-show.title dd85a206815c4d00
+command-library-show.title 7bae6a979c7201ca
 command-library-sort.title ac723c2319de076f
 command-library-stack-group.title eb49ab3f0992e73e
 command-library-stack-top.title 86d66aed75468b70
@@ -388,6 +388,7 @@ command-scopes-linear.title 61c90dc896bb56b3
 command-scopes-parade.title 5dc176790ef255dc
 command-scopes-stops.title 5744f06785438735
 command-scopes-waveform.title 6ca90b9ea2b78819
+command-send-to.title 1eeb24573107f6e2
 command-storage-nodes-add.title 16d54c461101d610
 command-subworkspace-delete.title f18d10f55bcd71ef
 command-subworkspace-enter.title 18429e3375834f38
@@ -1023,7 +1024,6 @@ gui-import-history-counts 569d7fcabd1672e1
 gui-import-history-failed d15aea9ea7f99692
 gui-import-history-imports cfdb4501fe960455
 gui-import-history-none 951c0ebf5ea8bc49
-gui-import-history-show 7c528fb6f4bb611a
 gui-import-include fbf30e31dac7668f
 gui-import-include-all 50a56f492c631ea1
 gui-import-include-at-least eed858b0907c8da1
@@ -1077,7 +1077,6 @@ gui-import-profiles-title 54f542c963db9254
 gui-import-remember 75f1f4460d6a89ec
 gui-import-remember-help e20b1b9d5a401bc1
 gui-import-session-ended 2b6695242531ba05
-gui-import-session-show 7c528fb6f4bb611a
 gui-import-verb 809bb223e747d022
 gui-import-window-add 591b3b0a661f3885
 gui-import-window-add-button 69d8839a97ff0076
@@ -1209,7 +1208,6 @@ gui-jobs-on-node 36a6fb2f2e98b034
 gui-jobs-open-folder f210d24be00c9227
 gui-jobs-open-notices 6a3feeb6de6a6df5
 gui-jobs-row-source 51d9f0cdc94b96a0
-gui-jobs-show-library 7c528fb6f4bb611a
 gui-jobs-skipped fd41fca85ae5114f
 gui-jobs-source 4341e763e77e52fe
 gui-jobs-started bd2cec44267c9e44
@@ -1820,7 +1818,6 @@ gui-nodes-version-same 510fb6b64a66012e
 gui-notice-command-hint 7149245c6db1efd7
 gui-notice-failed fc253f41d7464394
 gui-notice-job-failed 8fd4b0b163c696a7
-gui-notice-job-show f9a4703e61ffa056
 gui-notice-no-details 0c2517717aad26c6
 gui-notice-report 4feab51932757629
 gui-oauth-client-built-in be40f2d0cf7fb1da
@@ -2067,6 +2064,14 @@ gui-scopes-parade 3719f9c87aca6ffe
 gui-scopes-red ec567f4422597e6a
 gui-scopes-stops 347769dcdd2911d0
 gui-scopes-waveform d59f7c83d51bc600
+gui-send-activity 2fd04c5910d8237a
+gui-send-add-to 59fd4323a9217b41
+gui-send-compare 0b2cb0ac030421c2
+gui-send-image 4b07fc2a14723e58
+gui-send-library 6d7e88ea6aaf5346
+gui-send-open-in 87fa12fbf87f9bfa
+gui-send-show-in 3f571463c575b9fb
+gui-send-to 022d0b9d5c468e5a
 gui-settings-account-last-used e896e0a432b5edc8
 gui-settings-account-name 4103a27ff07b58ca
 gui-settings-account-rename e8f800548ef8413c
@@ -2161,11 +2166,9 @@ gui-settings-volumes-none 1d573fa103c12c8a
 gui-settings-volumes-seen 04123e2c8eccdf72
 gui-settings-workbench a936c8db52b45324
 gui-settings-workers bf81b7210d6b861a
-gui-show-in 6da0b6571e2f1c5b
 gui-show-in-new 748d4e8d793cf8c4
 gui-show-in-new-window 2d42883410626b5b
 gui-show-in-title 6da0b6571e2f1c5b
-gui-show-in-window c3a356cb9f66d54f
 gui-size-bytes f7153bf939a9449c
 gui-size-gib 05df2d85b96c6970
 gui-size-kib 053b6d255ce6ae14
