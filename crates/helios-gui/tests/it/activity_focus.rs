@@ -293,15 +293,23 @@ fn a_running_import_shows_with_its_bar_and_counts_and_a_job_without_progress_has
     until(&mut h, "the trash cancelled", |_| {
         gate.cancelled.lock().unwrap().contains(&trash.id)
     });
-    // Cancel from the list, on the import's row.
+    // Cancel from the list, on the import's row (in its "Actions: title"
+    // menu when the row is narrow, egui-pop #741).
     until(&mut h, "the import's Cancel in the list", |h| {
         h.query_by_label("Cancel: Import 412 photos").is_some()
+            || h.query_by_label("Actions: Import 412 photos").is_some()
     });
-    // Its row hovered first, as a person's pointer would be.
-    let at = row_action(&h, "Cancel: Import 412 photos").rect().center();
-    h.hover_at(at);
-    h.run_steps(2);
-    row_action(&h, "Cancel: Import 412 photos").click();
+    if let Some(menu) = h.query_by_label("Actions: Import 412 photos") {
+        menu.click_accesskit();
+        h.run();
+        row_action(&h, "Cancel: Import 412 photos").click_accesskit();
+    } else {
+        // Its row hovered first, as a person's pointer would be.
+        let at = row_action(&h, "Cancel: Import 412 photos").rect().center();
+        h.hover_at(at);
+        h.run_steps(2);
+        row_action(&h, "Cancel: Import 412 photos").click();
+    }
     until(&mut h, "the import cancelled", |_| {
         gate.cancelled.lock().unwrap().contains(&import.id)
     });
