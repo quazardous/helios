@@ -446,7 +446,7 @@ pub fn place_explore(app: &AppHandle, ctx: &egui::Context) -> bool {
 
 /// Takes `explore` out of the tab group it shares with `filters` and
 /// puts it above that group, split at the main window's share
-/// ([`crate::workbench::EXPLORE_SHARE`]), in whichever
+/// ([`crate::workbench::explore_share`]), in whichever
 /// window's areas the group is. Whether it did: not when the two are in
 /// different groups.
 pub fn split_explore(
@@ -473,7 +473,7 @@ pub fn split_explore(
                 };
                 *node = Node::Split {
                     vertical: true,
-                    ratio: crate::workbench::EXPLORE_SHARE,
+                    ratio: crate::workbench::explore_share(),
                     a: Box::new(Node::tab(explore.clone())),
                     b: Box::new(rest),
                 };
@@ -503,7 +503,7 @@ pub fn strip_state() -> Value {
 }
 
 /// The Compare panes template's second grid
-/// (`workbench::panes`): the Results panel's second instance.
+/// (`layouts/compare-panes.json`): the Results panel's second instance.
 pub const SECOND_PANE: &str = "helios.vault#2";
 
 /// The second grid's Filters in the Compare panes template: a Filters
@@ -632,7 +632,7 @@ pub fn strip_title() -> helios_core::Message {
 }
 
 /// The culling strip the default Compare layout opens under Compare
-/// (`workbench::comparison`): the Results panel's second instance, the
+/// (`layouts/compare.json`): the Results panel's second instance, the
 /// first view after the main explorer's.
 pub const DEFAULT_STRIP: &str = "helios.vault#2";
 
@@ -1620,7 +1620,7 @@ mod tests {
         else {
             panic!("not split: {start:?}");
         };
-        assert_eq!(*ratio, crate::workbench::EXPLORE_SHARE);
+        assert_eq!(*ratio, crate::workbench::explore_share());
         assert_eq!(**a, Node::tab(explore.clone()));
         assert_eq!(**b, Node::tab(filters.clone()));
         // Done once: the two are no longer tabs of one group.

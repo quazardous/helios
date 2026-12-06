@@ -1,0 +1,13 @@
+{
+  "name": "Compare",
+  "others": "closed",
+  "layout": {
+    "areas": [
+      ["center", { "kind": "tabs", "panels": ["helios.compare"], "active": 0 }],
+      ["bottom", { "kind": "tabs", "panels": ["helios.vault#2", "helios.filmstrip"], "active": 0 }]
+    ],
+    "instances": [
+      { "id": "helios.vault#2", "title": "Culling strip", "payload": { "link": "main", "strip": true } }
+    ]
+  }
+}

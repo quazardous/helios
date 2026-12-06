@@ -1,0 +1,10 @@
+{
+  "name": "Image",
+  "others": "closed",
+  "layout": {
+    "areas": [
+      ["center", { "kind": "tabs", "panels": ["helios.viewport"], "active": 0 }],
+      ["bottom", { "kind": "tabs", "panels": ["helios.filmstrip"], "active": 0 }]
+    ]
+  }
+}

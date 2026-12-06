@@ -1150,7 +1150,7 @@ impl Shell {
                 i18n: i18n.clone(),
             })
             // egui-pop's History panel (a tab beside the Modules in the
-            // darkroom, `workbench::darkroom`; elsewhere closed until
+            // darkroom, `layouts/darkroom.json`; elsewhere closed until
             // Window > Panels > History or Ctrl+Shift+H) and the agents'
             // `history.*` commands, over
             // Helios's history owner (`crate::history::HeliosHistory`).
