@@ -301,7 +301,9 @@ fn a_running_import_shows_with_its_bar_and_counts_and_a_job_without_progress_has
     });
     if let Some(menu) = h.query_by_label("Actions: Import 412 photos") {
         menu.click_accesskit();
-        h.run();
+        until(&mut h, "the import's Actions menu open", |h| {
+            h.query_by_label("Cancel: Import 412 photos").is_some()
+        });
         row_action(&h, "Cancel: Import 412 photos").click_accesskit();
     } else {
         // Its row hovered first, as a person's pointer would be.
