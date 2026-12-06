@@ -228,8 +228,9 @@ impl Shell {
         if crate::contexts::darkroom(&handle).is_some() {
             templates.push(&crate::panel_registry::DARKROOM_TEMPLATE);
         }
-        let seen =
+        let mut seen =
             crate::studio_topologies::seen(&handle, window_open.then_some(WINDOW), &templates);
+        seen.extend(self.darkroom_window_seen());
         let mut topologies = self.topologies.borrow_mut();
         topologies.update(seen);
         if let Some(data) = topologies.news() {

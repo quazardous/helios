@@ -36,6 +36,7 @@ mod control_names;
 mod culling;
 mod darkroom_topology;
 mod darkroom_turned;
+mod darkroom_two;
 mod darktable_library;
 mod decisions;
 mod develop_raw;

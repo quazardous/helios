@@ -28,6 +28,7 @@ pub mod comparison;
 pub mod config;
 pub mod contexts;
 pub mod controls;
+pub mod darkrooms;
 pub mod data_profile;
 pub mod decisions;
 pub mod destructive;

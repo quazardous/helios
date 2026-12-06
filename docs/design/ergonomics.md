@@ -366,11 +366,18 @@ tests. The critical path is S1, S2, S3, S4, S5, S6.
   Modules) is the Darkroom's, and its undo walks the edit. The main
   window's render state (viewport id, named rectangles, scale, pictures,
   title, zen mode's choice, the image's surface) left the focus for a
-  `WindowState`; the focus keeps the topologies' work. Left: the
-  Darkroom's work (viewport, parameters, masks, scopes, decisions,
-  history) made per topology, so that two Darkroom topologies on two
-  photos coexist, each with its own undo and Metadata, and "Edit in a new
-  window" opens one.
+  `WindowState`; the focus keeps the topologies' work. The second part
+  (2026-12-05): each Darkroom topology carries its work (`DarkroomWork`),
+  and `darkroom.open_in_new_window {photo}` opens a second one in a
+  window of its own, its Image, Modules and Parameters instances of those
+  panels (the Masks, Scopes and Navigator too, when opened there). The
+  process keeps one value store holding one photo's values, so the
+  Darkroom topologies take turns at the edit (`crate::darkrooms`): the
+  active one's viewport follows the store, the others keep their image
+  as they left it; a click gives one the turn, which is a photo switch
+  (`image.open`) keeping each photo's undo; an undo asked from an
+  inactive one gives it the turn instead. Left: the Metadata panel
+  following its topology's photo.
 - **S12.** Places become topology templates, and the shipped layouts
   become data templates. After S11.
 - **S13.** One generic focus loop in the shell; Settings and the other

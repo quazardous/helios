@@ -305,6 +305,7 @@ impl super::Shell {
             super::activity_focus::FRAME.listen_close(&app, &self.activity_focus.state),
             super::calibrate_focus::FRAME.listen_close(&app, &self.calibration.state),
             super::library_focus::FRAME.listen_close(&app, &self.library_focus.state),
+            super::darkroom_window::FRAME.listen_close(&app, &self.darkroom_window.state),
             self.listen_import_window_close(),
         ];
         for e in listened.into_iter().filter_map(Result::err) {
