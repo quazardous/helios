@@ -275,7 +275,12 @@ fn a_running_import_shows_with_its_bar_and_counts_and_a_job_without_progress_has
     // The file at hand, in the detail's current step and its log.
     assert_eq!(h.get_all_by_label("IMG_0120.JPG").count(), 2);
     assert!(h.query_by_label("An agent").is_some());
-    // The trash's Details in the list: the detail follows.
+    // The trash's Details in the list: the detail follows. A narrow row
+    // folds its actions into one "Actions: title" menu (egui-pop #741).
+    if let Some(menu) = h.query_by_label("Actions: Empty the trash") {
+        menu.click_accesskit();
+        h.run();
+    }
     row_action(&h, "Details: Empty the trash").click_accesskit();
     until(&mut h, "the trash opened", |h| {
         focus(h)["selected"] == json!(trash.id)
@@ -288,15 +293,25 @@ fn a_running_import_shows_with_its_bar_and_counts_and_a_job_without_progress_has
     until(&mut h, "the trash cancelled", |_| {
         gate.cancelled.lock().unwrap().contains(&trash.id)
     });
-    // Cancel from the list, on the import's row.
+    // Cancel from the list, on the import's row (in its "Actions: title"
+    // menu when the row is narrow, egui-pop #741).
     until(&mut h, "the import's Cancel in the list", |h| {
         h.query_by_label("Cancel: Import 412 photos").is_some()
+            || h.query_by_label("Actions: Import 412 photos").is_some()
     });
-    // Its row hovered first, as a person's pointer would be.
-    let at = row_action(&h, "Cancel: Import 412 photos").rect().center();
-    h.hover_at(at);
-    h.run_steps(2);
-    row_action(&h, "Cancel: Import 412 photos").click();
+    if let Some(menu) = h.query_by_label("Actions: Import 412 photos") {
+        menu.click_accesskit();
+        until(&mut h, "the import's Actions menu open", |h| {
+            h.query_by_label("Cancel: Import 412 photos").is_some()
+        });
+        row_action(&h, "Cancel: Import 412 photos").click_accesskit();
+    } else {
+        // Its row hovered first, as a person's pointer would be.
+        let at = row_action(&h, "Cancel: Import 412 photos").rect().center();
+        h.hover_at(at);
+        h.run_steps(2);
+        row_action(&h, "Cancel: Import 412 photos").click();
+    }
     until(&mut h, "the import cancelled", |_| {
         gate.cancelled.lock().unwrap().contains(&import.id)
     });
@@ -337,6 +352,7 @@ fn the_activity_opens_as_its_topology_with_the_templates_panels() {
     // The list holds the job, as one of Helios's rows.
     until(&mut h, "the import's row", |h| {
         h.query_by_label("Details: Import 412 photos").is_some()
+            || h.query_by_label("Actions: Import 412 photos").is_some()
     });
     assert!(h.query_all_by_label("Job detail").count() > 0, "its tab");
     gate.end.store(true, Ordering::SeqCst);

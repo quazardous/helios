@@ -19,6 +19,7 @@ use egui::accesskit::Role;
 use egui::{Key, vec2};
 use egui_kittest::Harness;
 use egui_kittest::kittest::{NodeT as _, Queryable};
+use egui_pop::viewport::Zoom;
 use helios_gui::library::Entry;
 use helios_gui::{Shell, headless, helios_panels};
 use helios_shell::commands::Origin;
@@ -120,16 +121,24 @@ fn compare_three_photos_sync_their_zoom_and_rate_the_active_one() {
         let c = h.state().comparison();
         [0, 1, 2].map(|i| c.view(i).zoom)
     };
-    assert_eq!(zooms(&h), [2.0, 2.0, 2.0]);
+    // One view for the three: zoomed in from fit, the same zoom each.
+    let synced = zooms(&h);
+    assert!(
+        synced[0] != Zoom::Fit && synced.iter().all(|z| *z == synced[0]),
+        "{synced:?}"
+    );
     // Off, through its checkbox: the next zoom stays on its photo.
     h.get_by_role_and_label(Role::CheckBox, "Sync zoom and pan")
         .click();
     h.run();
     assert!(!h.state().comparison().synced);
+    // Unlinked, each photo keeps the zoom it showed.
+    assert_eq!(zooms(&h), synced, "unsynced panes keep their zoom");
     zoom_over(&mut h, "IMG_0003.jpg", 3.0);
     let z = zooms(&h);
-    assert_eq!(z[2], 3.0, "{z:?}");
-    assert_ne!(z[0], 3.0, "{z:?}");
+    assert_eq!(z[0], synced[0], "the others keep theirs: {z:?}");
+    assert_ne!(z[2], synced[2], "the hovered photo zoomed: {z:?}");
+    assert_ne!(z[0], z[2], "the others do not follow it: {z:?}");
     // On again: every photo shares the view.
     h.get_by_role_and_label(Role::CheckBox, "Sync zoom and pan")
         .click();

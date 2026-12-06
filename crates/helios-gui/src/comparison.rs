@@ -13,7 +13,8 @@
 //! (outlined), the arrow keys moving the active photo, the culling keys
 //! marking it, zoom and pan synchronised by default.
 
-use egui_pop::views::library::compare::{CompareState, PANE_LIMIT, PaneView};
+use egui_pop::viewport::View;
+use egui_pop::views::library::compare::{CompareState, PANE_LIMIT};
 
 /// How many photos a comparison holds at most: as many as egui-pop's
 /// Compare surface lays out (a 4 by 4 survey).
@@ -241,8 +242,21 @@ impl Comparison {
     }
 
     /// Photo `i`'s zoom and pan (the shared one when synced).
-    pub fn view(&self, i: usize) -> PaneView {
+    pub fn view(&self, i: usize) -> View {
         self.view.view(i, self.synced)
+    }
+
+    /// Turns the sync of zoom and pan on or off. Off, each photo keeps
+    /// the view it showed, as established apps do when panes are
+    /// unlinked, instead of going back to its own older view.
+    pub fn set_synced(&mut self, on: bool) {
+        if self.synced && !on {
+            let shared = self.view.view(0, true);
+            for i in 0..MAX_PANES {
+                self.view.set_view(i, false, shared);
+            }
+        }
+        self.synced = on;
     }
 }
 
@@ -318,5 +332,21 @@ mod tests {
             (c.photos(), c.best(), c.active_index(1)),
             (&ids(&["d"])[..], None, 0)
         );
+    }
+
+    #[test]
+    fn unsyncing_keeps_each_photo_on_the_view_it_showed() {
+        let mut c = Comparison::default();
+        c.set_photos(ids(&["a", "b", "c"]));
+        let zoomed = View {
+            zoom: egui_pop::viewport::Zoom::Px(2.0),
+            center: [40.0, 30.0],
+        };
+        c.view.set_view(0, true, zoomed);
+        c.set_synced(false);
+        assert!(!c.synced);
+        assert_eq!([0, 1, 2].map(|i| c.view(i)), [zoomed; 3]);
+        c.set_synced(true);
+        assert_eq!(c.view(1), zoomed, "on again: the shared view");
     }
 }

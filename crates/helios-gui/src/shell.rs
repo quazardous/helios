@@ -8781,7 +8781,7 @@ impl Shell {
         let surface = self.compare_surface(args)?;
         let on = args.get("on").and_then(Value::as_bool);
         let flip = |cmp: &mut crate::comparison::Comparison| {
-            cmp.synced = on.unwrap_or(!cmp.synced);
+            cmp.set_synced(on.unwrap_or(!cmp.synced));
             json!({ "surface": surface, "synced": cmp.synced })
         };
         if surface != crate::display_surfaces::COMPARE {

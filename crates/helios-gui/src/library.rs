@@ -7645,7 +7645,10 @@ impl Library {
                 target_mark(ui);
                 ui.divider();
             }
-            widgets::checkbox(ui, &mut cmp.synced, sync.as_str());
+            let mut synced = cmp.synced;
+            if widgets::checkbox(ui, &mut synced, sync.as_str()).changed() {
+                cmp.set_synced(synced);
+            }
             keep = ui
                 .add_enabled_ui(best.is_some(), |ui| {
                     helios_ui::action(ui, Action::Secondary, &keep_text)
