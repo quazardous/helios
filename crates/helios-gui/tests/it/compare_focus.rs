@@ -132,8 +132,11 @@ fn compare_three_photos_sync_their_zoom_and_rate_the_active_one() {
         .click();
     h.run();
     assert!(!h.state().comparison().synced);
+    // Unlinked, each photo keeps the zoom it showed.
+    assert_eq!(zooms(&h), synced, "unsynced panes keep their zoom");
     zoom_over(&mut h, "IMG_0003.jpg", 3.0);
     let z = zooms(&h);
+    assert_eq!(z[0], synced[0], "the others keep theirs: {z:?}");
     assert_ne!(z[2], synced[2], "the hovered photo zoomed: {z:?}");
     assert_ne!(z[0], z[2], "the others do not follow it: {z:?}");
     // On again: every photo shares the view.
